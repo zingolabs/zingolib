@@ -756,11 +756,7 @@ impl LightClient {
             let built = wallet
                 .get_migration_heights()
                 .map_err(SendError::OpReturn)
-                .and_then(|heights| {
-                    heights
-                        .map(|(target, _)| target)
-                        .ok_or(SendError::OpReturn(WalletError::NoSyncData))
-                })
+                .map(|(target, _)| target)
                 .and_then(|target_height| {
                     wallet
                         .find_transparent_output(deshield_txid, proposal.source_address())

@@ -783,9 +783,7 @@ impl LightClient {
                     // The round's outputs enter planning once the anchor
                     // reaches their confirmation heights; replanning earlier
                     // would read a note set with the round half-applied.
-                    let (_, anchor_height) = wallet
-                        .get_migration_heights()?
-                        .ok_or(WalletError::NoSyncData)?;
+                    let (_, anchor_height) = wallet.get_migration_heights()?;
                     let unanchored = pending_txids.iter().any(|txid| {
                         wallet
                             .transaction_confirmed_height(txid)
@@ -2273,14 +2271,14 @@ impl LightClient {
                 )
             };
             if let Some(txid) = failed {
-                return Err(MigrationError::SplitTransactionFailed(txid).into());
+                return Err(MigrationError::MigrationTransactionFailed(txid).into());
             }
             if all_confirmed {
                 return Ok(());
             }
             tokio::time::sleep(CONFIRMATION_POLL_INTERVAL).await;
         }
-        Err(MigrationError::SplitConfirmationTimeout.into())
+        Err(MigrationError::MigrationConfirmationTimeout.into())
     }
 }
 

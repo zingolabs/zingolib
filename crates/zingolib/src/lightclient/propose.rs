@@ -208,7 +208,6 @@ impl LightClient {
         let target_height = wallet
             .get_migration_heights()
             .map_err(SendError::OpReturn)?
-            .ok_or(SendError::OpReturn(WalletError::NoSyncData))?
             .0;
 
         let op_return_fee = wallet

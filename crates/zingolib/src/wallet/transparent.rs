@@ -467,7 +467,6 @@ mod tests {
             .expect("one address requested, one returned");
         let target_height = wallet
             .get_migration_heights()
-            .expect("height read")
             .expect("synced wallet has heights")
             .0;
         let fee = wallet
@@ -566,7 +565,10 @@ mod tests {
         for (recipient, payload_len) in cases {
             let data = OpReturnData::new(vec![0xab; payload_len]).unwrap();
             let (source_id, source) = wallet.generate_refund_addresses(1, ACCOUNT).unwrap()[0];
-            let target_height = wallet.get_migration_heights().unwrap().unwrap().0;
+            let target_height = wallet
+                .get_migration_heights()
+                .expect("synced wallet has heights")
+                .0;
             let fee = wallet
                 .op_return_send_fee(&recipient, &data, target_height)
                 .unwrap();
