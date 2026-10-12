@@ -88,6 +88,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Rejected` holds the second.
 
 ### Changed
+- **Breaking:** `MigrationError::SplitTransactionFailed` and
+  `SplitConfirmationTimeout` are `TransactionFailed` and
+  `ConfirmationTimeout`. The confirmation wait is shared by note splits and
+  migration parts, so the variants drop the `Split` prefix;
+  `SplitDidNotConverge` keeps its name, being split-only.
 - **Breaking:** `mixnet::acquire::ProxyHosting::start_transport` takes one
   `&ExitNodeId` in place of a slice. A host binds the one Exit Node it is
   given. The spawned `nym-proxy` child receives one `--exit` argument.
