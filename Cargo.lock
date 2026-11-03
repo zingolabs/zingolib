@@ -6680,6 +6680,7 @@ dependencies = [
  "subtle",
  "thiserror 2.0.19",
  "tokio",
+ "tokio-util",
  "tonic",
  "tracing",
  "zcash_address",
