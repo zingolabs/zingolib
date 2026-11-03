@@ -2443,7 +2443,9 @@ async fn an_indexer_switch_restarts_an_active_sync_on_the_new_indexer() {
     let tip = net.chain.read().await.tip();
     wait_until_scanned_to(&client, tip).await;
 
-    client.pause_sync().expect("running, so pausable");
+    client
+        .request_sync_mode(crate::lightclient::SyncModeRequest::Pause)
+        .expect("running, so pausable");
     client
         .set_indexer_uri(net.indexer_uri())
         .await

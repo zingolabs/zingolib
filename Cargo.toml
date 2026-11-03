@@ -112,6 +112,7 @@ protox = "0.10"
 ### Async
 futures = "0.3"
 tokio = "1"
+tokio-util = "0.7"
 
 ### Error interface
 thiserror = "2"
