@@ -30,11 +30,11 @@ const MAX_RETRIES: u8 = 3;
 use zl_netutils::time::STREAM_MSG_TIMEOUT;
 
 pub(crate) async fn next_stream_item<T>(
-    stream: &mut protocol::Streaming<T>,
+    stream: &mut (impl futures::Stream<Item = Result<T, protocol::Status>> + Unpin),
     timeout_message: &'static str,
 ) -> Result<Option<T>, protocol::Status> {
-    match tokio::time::timeout(STREAM_MSG_TIMEOUT, stream.message()).await {
-        Ok(res) => res,
+    match tokio::time::timeout(STREAM_MSG_TIMEOUT, futures::StreamExt::next(stream)).await {
+        Ok(item) => item.transpose(),
         Err(_) => Err(protocol::Status::deadline_exceeded(timeout_message)),
     }
 }
@@ -42,7 +42,6 @@ pub(crate) async fn next_stream_item<T>(
 /// Fetch requests are created and sent to the [`crate::client::fetch::fetch`] task when a connection to the server is required.
 ///
 /// Each variant includes a [`tokio::sync::oneshot::Sender`] for returning the fetched data to the requester.
-#[derive(Debug)]
 pub enum FetchRequest {
     /// Gets the height of the blockchain from the server.
     ChainTip(oneshot::Sender<Result<protocol::BlockId, protocol::Status>>),

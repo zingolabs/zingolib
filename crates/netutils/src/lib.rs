@@ -316,7 +316,7 @@ pub trait Indexer {
         &mut self,
         range: BlockRange,
         timeout: Duration,
-    ) -> impl Future<Output = Result<tonic::Streaming<CompactBlock>, tonic::Status>> + Send;
+    ) -> impl Future<Output = Result<tonic::codegen::BoxStream<CompactBlock>, tonic::Status>> + Send;
 
     /// Return a stream of consecutive compact blocks (nullifiers only) for the given range.
     ///
@@ -328,7 +328,7 @@ pub trait Indexer {
         &mut self,
         range: BlockRange,
         timeout: Duration,
-    ) -> impl Future<Output = Result<tonic::Streaming<CompactBlock>, tonic::Status>> + Send;
+    ) -> impl Future<Output = Result<tonic::codegen::BoxStream<CompactBlock>, tonic::Status>> + Send;
 
     /// Return the full serialized transaction matching the given filter.
     ///
@@ -350,7 +350,7 @@ pub trait Indexer {
         &mut self,
         request: GetMempoolTxRequest,
         timeout: Duration,
-    ) -> impl Future<Output = Result<tonic::Streaming<CompactTx>, tonic::Status>> + Send;
+    ) -> impl Future<Output = Result<tonic::codegen::BoxStream<CompactTx>, tonic::Status>> + Send;
 
     /// Return a stream of raw mempool transactions.
     ///
@@ -361,7 +361,7 @@ pub trait Indexer {
     /// it is opened on.
     fn get_mempool_stream(
         &mut self,
-    ) -> impl Future<Output = Result<tonic::Streaming<RawTransaction>, tonic::Status>> + Send;
+    ) -> impl Future<Output = Result<tonic::codegen::BoxStream<RawTransaction>, tonic::Status>> + Send;
 
     /// Return the note commitment tree state at the chain tip.
     ///
@@ -380,7 +380,7 @@ pub trait Indexer {
         &mut self,
         arg: GetSubtreeRootsArg,
         timeout: Duration,
-    ) -> impl Future<Output = Result<tonic::Streaming<SubtreeRoot>, tonic::Status>> + Send;
+    ) -> impl Future<Output = Result<tonic::codegen::BoxStream<SubtreeRoot>, tonic::Status>> + Send;
 
     /// Simulate server latency for testing.
     ///
@@ -633,8 +633,8 @@ impl<V: wire::Vocabulary> Indexer for GrpcIndexer<V> {
         &mut self,
         range: BlockRange,
         timeout: Duration,
-    ) -> Result<tonic::Streaming<CompactBlock>, tonic::Status> {
-        rpc::call(range, timeout, |request| {
+    ) -> Result<tonic::codegen::BoxStream<CompactBlock>, tonic::Status> {
+        rpc::stream_call(range, timeout, |request| {
             self.nakednet_client.get_block_range(request)
         })
         .await
@@ -645,8 +645,8 @@ impl<V: wire::Vocabulary> Indexer for GrpcIndexer<V> {
         &mut self,
         range: BlockRange,
         timeout: Duration,
-    ) -> Result<tonic::Streaming<CompactBlock>, tonic::Status> {
-        rpc::call(range, timeout, |request| {
+    ) -> Result<tonic::codegen::BoxStream<CompactBlock>, tonic::Status> {
+        rpc::stream_call(range, timeout, |request| {
             self.nakednet_client.get_block_range_nullifiers(request)
         })
         .await
@@ -667,8 +667,8 @@ impl<V: wire::Vocabulary> Indexer for GrpcIndexer<V> {
         &mut self,
         request: GetMempoolTxRequest,
         timeout: Duration,
-    ) -> Result<tonic::Streaming<CompactTx>, tonic::Status> {
-        rpc::call(request, timeout, |request| {
+    ) -> Result<tonic::codegen::BoxStream<CompactTx>, tonic::Status> {
+        rpc::stream_call(request, timeout, |request| {
             self.nakednet_client.get_mempool_tx(request)
         })
         .await
@@ -676,9 +676,14 @@ impl<V: wire::Vocabulary> Indexer for GrpcIndexer<V> {
 
     async fn get_mempool_stream(
         &mut self,
-    ) -> Result<tonic::Streaming<RawTransaction>, tonic::Status> {
+    ) -> Result<tonic::codegen::BoxStream<RawTransaction>, tonic::Status> {
         let request = Request::new(Empty {});
-        rpc::reply(self.nakednet_client.get_mempool_stream(request)).await
+        Ok(Box::pin(
+            self.nakednet_client
+                .get_mempool_stream(request)
+                .await?
+                .into_inner(),
+        ))
     }
 
     async fn get_latest_tree_state(
@@ -696,8 +701,8 @@ impl<V: wire::Vocabulary> Indexer for GrpcIndexer<V> {
         &mut self,
         arg: GetSubtreeRootsArg,
         timeout: Duration,
-    ) -> Result<tonic::Streaming<SubtreeRoot>, tonic::Status> {
-        rpc::call(arg, timeout, |request| {
+    ) -> Result<tonic::codegen::BoxStream<SubtreeRoot>, tonic::Status> {
+        rpc::stream_call(arg, timeout, |request| {
             self.nakednet_client.get_subtree_roots(request)
         })
         .await

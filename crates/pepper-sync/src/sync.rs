@@ -2710,8 +2710,8 @@ where
                 interval.reset();
                 loop {
                     tokio::select! {
-                        mempool_stream_message = mempool_stream.message() => {
-                            match mempool_stream_message {
+                        mempool_stream_message = futures::StreamExt::next(&mut mempool_stream) => {
+                            match mempool_stream_message.transpose() {
                                 Ok(Some(raw_transaction)) => {
                                      // counted before sending so the drain verdict never observes a zero count
                                      // while a transaction is queued in the channel.
