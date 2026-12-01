@@ -1,29 +1,26 @@
 //! Queue and prioritise fetch requests to fetch data from the server
 
-use std::ops::Range;
-
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use tracing::instrument;
-use zcash_primitives::transaction::TxId;
 use zcash_protocol::consensus::BlockHeight;
-use zl_netutils::{
-    Indexer, TransparentIndexer,
-    lightwallet_protocol::{
-        BlockId, BlockRange, CompactBlock, GetAddressUtxosArg, GetAddressUtxosReply, LightdInfo,
-        PoolType, RawTransaction, TransparentAddressBlockFilter, TreeState, TxFilter,
-    },
-};
+use zl_common::chain;
+use zl_netutils::{Indexer, TransparentIndexer};
 
-use crate::client::{
-    FetchRequest, MAX_RETRIES,
-    cover::{self, CoverCache, CoverSource},
-    next_stream_item,
+use std::ops::Range;
+
+use zcash_primitives::transaction::TxId;
+
+use crate::{
+    client::{
+        FetchRequest, MAX_RETRIES,
+        cover::{self, CoverCache, CoverSource},
+        next_stream_item,
+    },
+    protocol,
 };
 
 use zl_netutils::time::{FINITE_STREAM_TIMEOUT, UNARY_RPC_TIMEOUT};
-
-use zl_netutils::lightwallet_protocol::{GetSubtreeRootsArg, SubtreeRoot};
 
 /// Receives [`self::FetchRequest`]'s via an [`tokio::sync::mpsc::UnboundedReceiver`] for queueing,
 /// prioritisation and fetching from the server.
@@ -35,7 +32,12 @@ pub(crate) async fn fetch<C>(
     mut fetch_request_receiver: UnboundedReceiver<FetchRequest>,
     mut client: C,
 ) where
-    C: Clone + Indexer + TransparentIndexer + Sync + Send + 'static,
+    C: Clone
+        + Indexer<TreeState = chain::TreeStateReply>
+        + TransparentIndexer
+        + Sync
+        + Send
+        + 'static,
 {
     let mut fetch_request_queue: Vec<FetchRequest> = Vec::new();
     let mut cover_cache = CoverCache::default();
@@ -106,7 +108,12 @@ async fn fetch_from_server<C>(
     cover_cache: &mut CoverCache,
     fetch_request: FetchRequest,
 ) where
-    C: Clone + Indexer + TransparentIndexer + Sync + Send + 'static,
+    C: Clone
+        + Indexer<TreeState = chain::TreeStateReply>
+        + TransparentIndexer
+        + Sync
+        + Send
+        + 'static,
 {
     match fetch_request {
         FetchRequest::ChainTip(sender) => {
@@ -116,7 +123,9 @@ async fn fetch_from_server<C>(
         }
         FetchRequest::CompactBlock(sender, block_height) => {
             tracing::debug!("Fetching compact block. {:?}", &block_height);
-            let block = get_block(client, block_height).await;
+            let block = client
+                .get_block(protocol::block_id_at(block_height), UNARY_RPC_TIMEOUT)
+                .await;
             let _ignore_error = sender.send(block);
         }
         FetchRequest::CompactBlockRange(sender, block_range, include_transparent) => {
@@ -125,12 +134,24 @@ async fn fetch_from_server<C>(
                 &block_range,
                 include_transparent
             );
-            let block_stream = get_block_range(client, block_range, include_transparent).await;
+            let pool_types = protocol::pool_types(include_transparent);
+            let block_stream = client
+                .get_block_range(
+                    protocol::block_range(block_range, pool_types),
+                    FINITE_STREAM_TIMEOUT,
+                )
+                .await;
             let _ignore_error = sender.send(block_stream);
         }
         FetchRequest::NullifierRange(sender, block_range) => {
             tracing::debug!("Fetching nullifiers. {:?}", &block_range);
-            let block_stream = get_block_range_nullifiers(client, block_range).await;
+            #[allow(deprecated)]
+            let block_stream = client
+                .get_block_range_nullifiers(
+                    protocol::nullifier_range(block_range),
+                    FINITE_STREAM_TIMEOUT,
+                )
+                .await;
             let _ignore_error = sender.send(block_stream);
         }
         FetchRequest::SubtreeRoots(sender, start_index, shielded_protocol, max_entries) => {
@@ -139,8 +160,12 @@ async fn fetch_from_server<C>(
                 start_index,
                 shielded_protocol
             );
-            let subtree_roots =
-                get_subtree_roots(client, start_index, shielded_protocol, max_entries).await;
+            let subtree_roots = client
+                .get_subtree_roots(
+                    protocol::subtree_roots_arg(start_index, shielded_protocol, max_entries),
+                    FINITE_STREAM_TIMEOUT,
+                )
+                .await;
             let _ignore_error = sender.send(subtree_roots);
         }
         FetchRequest::TreeState(sender, block_height) => {
@@ -159,7 +184,17 @@ async fn fetch_from_server<C>(
                 &start_height,
                 &addresses
             );
-            let utxo_metadata = get_address_utxos(client, addresses, start_height, 0).await;
+            let utxo_metadata = client
+                .get_address_utxos(
+                    protocol::address_utxos_arg(
+                        addresses,
+                        start_height,
+                        protocol::UNLIMITED_ENTRIES,
+                    ),
+                    UNARY_RPC_TIMEOUT,
+                )
+                .await
+                .map(|reply| reply.address_utxos);
             let _ignore_error = sender.send(utxo_metadata);
         }
         FetchRequest::TransparentAddressTxs(sender, (address, block_range)) => {
@@ -168,14 +203,22 @@ async fn fetch_from_server<C>(
                 &block_range,
                 &address
             );
-            let raw_transaction_stream = get_taddress_txs(client, address, block_range).await;
+            #[allow(deprecated)]
+            let raw_transaction_stream = client
+                .get_taddress_txids(
+                    protocol::address_block_filter(address, block_range),
+                    FINITE_STREAM_TIMEOUT,
+                )
+                .await;
             let _ignore_error = sender.send(raw_transaction_stream);
         }
     }
 }
 
 #[instrument(skip(client), name = "fetch::get_lightd_info", err, level = "info")]
-pub(super) async fn get_lightd_info<C>(client: &mut C) -> Result<LightdInfo, tonic::Status>
+pub(super) async fn get_lightd_info<C>(
+    client: &mut C,
+) -> Result<protocol::LightdInfo, protocol::Status>
 where
     C: Indexer,
 {
@@ -183,135 +226,28 @@ where
 }
 
 #[instrument(skip(client), name = "fetch::get_latest_block", err, level = "info")]
-async fn get_latest_block<C>(client: &mut C) -> Result<BlockId, tonic::Status>
+async fn get_latest_block<C>(client: &mut C) -> Result<protocol::BlockId, protocol::Status>
 where
     C: Clone + Indexer + TransparentIndexer + Sync + Send + 'static,
 {
     client.get_latest_block(UNARY_RPC_TIMEOUT).await
 }
 
-async fn get_block<C>(
-    client: &mut C,
-    block_height: BlockHeight,
-) -> Result<CompactBlock, tonic::Status>
-where
-    C: Clone + Indexer + TransparentIndexer + Sync + Send + 'static,
-{
-    client
-        .get_block(
-            BlockId {
-                height: u64::from(block_height),
-                hash: vec![],
-            },
-            UNARY_RPC_TIMEOUT,
-        )
-        .await
-}
-
-/// Fetches compact blocks with shielded data only, or with transparent and shielded data if `include_transparent` is
-/// true.
-async fn get_block_range<C>(
-    client: &mut C,
-    block_range: Range<BlockHeight>,
-    include_transparent: bool,
-) -> Result<tonic::Streaming<CompactBlock>, tonic::Status>
-where
-    C: Clone + Indexer + TransparentIndexer + Sync + Send + 'static,
-{
-    client
-        .get_block_range(
-            BlockRange {
-                start: Some(BlockId {
-                    height: u64::from(block_range.start),
-                    hash: vec![],
-                }),
-                end: Some(BlockId {
-                    height: u64::from(block_range.end) - 1,
-                    hash: vec![],
-                }),
-                pool_types: if include_transparent {
-                    vec![
-                        PoolType::Transparent as i32,
-                        PoolType::Sapling as i32,
-                        PoolType::Orchard as i32,
-                        PoolType::Ironwood as i32,
-                    ]
-                } else {
-                    vec![
-                        PoolType::Sapling as i32,
-                        PoolType::Orchard as i32,
-                        PoolType::Ironwood as i32,
-                    ]
-                },
-            },
-            FINITE_STREAM_TIMEOUT,
-        )
-        .await
-}
-
-#[allow(deprecated)]
-async fn get_block_range_nullifiers<C>(
-    client: &mut C,
-    block_range: Range<BlockHeight>,
-) -> Result<tonic::Streaming<CompactBlock>, tonic::Status>
-where
-    C: Clone + Indexer + TransparentIndexer + Sync + Send + 'static,
-{
-    client
-        .get_block_range_nullifiers(
-            BlockRange {
-                start: Some(BlockId {
-                    height: u64::from(block_range.start),
-                    hash: vec![],
-                }),
-                end: Some(BlockId {
-                    height: u64::from(block_range.end) - 1,
-                    hash: vec![],
-                }),
-                pool_types: vec![],
-            },
-            FINITE_STREAM_TIMEOUT,
-        )
-        .await
-}
-
-async fn get_subtree_roots<C>(
-    client: &mut C,
-    start_index: u32,
-    shielded_protocol: i32,
-    max_entries: u32,
-) -> Result<tonic::Streaming<SubtreeRoot>, tonic::Status>
-where
-    C: Clone + Indexer + TransparentIndexer + Sync + Send + 'static,
-{
-    client
-        .get_subtree_roots(
-            GetSubtreeRootsArg {
-                start_index,
-                shielded_protocol,
-                max_entries,
-            },
-            FINITE_STREAM_TIMEOUT,
-        )
-        .await
-}
-
 #[instrument(skip(client), name = "fetch::get_tree_state", err, level = "info")]
 async fn get_tree_state<C>(
     client: &mut C,
     block_height: BlockHeight,
-) -> Result<TreeState, tonic::Status>
+) -> Result<chain::TreeStateReply, protocol::Status>
 where
-    C: Clone + Indexer + TransparentIndexer + Sync + Send + 'static,
+    C: Clone
+        + Indexer<TreeState = chain::TreeStateReply>
+        + TransparentIndexer
+        + Sync
+        + Send
+        + 'static,
 {
     client
-        .get_tree_state(
-            BlockId {
-                height: block_height.into(),
-                hash: vec![],
-            },
-            UNARY_RPC_TIMEOUT,
-        )
+        .get_tree_state(protocol::block_id_at(block_height), UNARY_RPC_TIMEOUT)
         .await
 }
 
@@ -320,9 +256,9 @@ const SNAPSHOT_RETRY_HINT: &str = "retry with a fresh snapshot";
 /// Sends `request` again after each refusal that carries [`SNAPSHOT_RETRY_HINT`], at most [`MAX_RETRIES`] times.
 async fn retry_snapshot_races<F>(
     mut request: impl FnMut() -> F,
-) -> Result<RawTransaction, tonic::Status>
+) -> Result<protocol::RawTransaction, protocol::Status>
 where
-    F: Future<Output = Result<RawTransaction, tonic::Status>>,
+    F: Future<Output = Result<protocol::RawTransaction, protocol::Status>>,
 {
     let mut retry_count = 0;
     loop {
@@ -346,8 +282,17 @@ where
     async fn compact_blocks(
         &mut self,
         block_range: Range<BlockHeight>,
-    ) -> Result<Vec<CompactBlock>, tonic::Status> {
-        let mut block_stream = get_block_range(self.0, block_range, true).await?;
+    ) -> Result<Vec<protocol::CompactBlock>, protocol::Status> {
+        let Some(block_span) = protocol::BlockSpan::of(&block_range) else {
+            return Ok(Vec::new());
+        };
+        let mut block_stream = self
+            .0
+            .get_block_range(
+                protocol::block_range(block_span, protocol::pool_types(true)),
+                FINITE_STREAM_TIMEOUT,
+            )
+            .await?;
         let mut compact_blocks = Vec::new();
         while let Some(compact_block) = next_stream_item(&mut block_stream, "cover block").await? {
             compact_blocks.push(compact_block);
@@ -356,82 +301,21 @@ where
         Ok(compact_blocks)
     }
 
-    async fn transaction(&mut self, txid: TxId) -> Result<RawTransaction, tonic::Status> {
+    async fn transaction(
+        &mut self,
+        txid: TxId,
+    ) -> Result<protocol::RawTransaction, protocol::Status> {
         let client = self.0.clone();
         retry_snapshot_races(|| {
             let mut client = client.clone();
-            async move { get_transaction(&mut client, txid).await }
+            async move {
+                client
+                    .get_transaction(protocol::tx_filter(txid), UNARY_RPC_TIMEOUT)
+                    .await
+            }
         })
         .await
     }
-}
-
-async fn get_transaction<C>(client: &mut C, txid: TxId) -> Result<RawTransaction, tonic::Status>
-where
-    C: Clone + Indexer + TransparentIndexer + Sync + Send + 'static,
-{
-    client
-        .get_transaction(
-            TxFilter {
-                block: None,
-                index: 0,
-                hash: txid.as_ref().to_vec(),
-            },
-            UNARY_RPC_TIMEOUT,
-        )
-        .await
-}
-
-async fn get_address_utxos<C>(
-    client: &mut C,
-    addresses: Vec<String>,
-    start_height: BlockHeight,
-    max_entries: u32,
-) -> Result<Vec<GetAddressUtxosReply>, tonic::Status>
-where
-    C: Clone + Indexer + TransparentIndexer + Sync + Send + 'static,
-{
-    let start_height: u64 = start_height.into();
-    Ok(client
-        .get_address_utxos(
-            GetAddressUtxosArg {
-                addresses,
-                start_height,
-                max_entries,
-            },
-            UNARY_RPC_TIMEOUT,
-        )
-        .await?
-        .address_utxos)
-}
-
-#[allow(deprecated)]
-async fn get_taddress_txs<C>(
-    client: &mut C,
-    address: String,
-    block_range: Range<BlockHeight>,
-) -> Result<tonic::Streaming<RawTransaction>, tonic::Status>
-where
-    C: Clone + Indexer + TransparentIndexer + Sync + Send + 'static,
-{
-    let range = Some(BlockRange {
-        start: Some(BlockId {
-            height: block_range.start.into(),
-            hash: vec![],
-        }),
-        end: Some(BlockId {
-            height: u64::from(block_range.end) - 1,
-            hash: vec![],
-        }),
-        pool_types: vec![],
-    });
-
-    client
-        .get_taddress_txids(
-            TransparentAddressBlockFilter { address, range },
-            FINITE_STREAM_TIMEOUT,
-        )
-        .await
 }
 
 /// Call `GetMempoolStream` client gPRC.
@@ -439,7 +323,7 @@ where
 /// This is not called from the fetch request framework and is intended to be called independently.
 pub(crate) async fn get_mempool_stream<C>(
     client: &mut C,
-) -> Result<tonic::Streaming<RawTransaction>, tonic::Status>
+) -> Result<protocol::RawTransactions, protocol::Status>
 where
     C: Clone + Indexer + TransparentIndexer + Sync + Send + 'static,
 {
@@ -450,14 +334,14 @@ where
 mod tests {
     use super::*;
 
-    fn snapshot_race() -> tonic::Status {
-        tonic::Status::unknown(
+    fn snapshot_race() -> protocol::Status {
+        protocol::Status::unknown(
             "Chain index error: unavailable: mempool is not coherent with the requested \
              snapshot; retry with a fresh snapshot",
         )
     }
 
-    async fn status_after(replies: Vec<tonic::Status>) -> tonic::Status {
+    async fn status_after(replies: Vec<protocol::Status>) -> protocol::Status {
         let mut replies = replies.into_iter();
         retry_snapshot_races(|| {
             let status = replies.next().expect("no request beyond the script");
@@ -471,30 +355,30 @@ mod tests {
     async fn a_snapshot_race_is_retried_up_to_the_ceiling() {
         let within_ceiling = (0..MAX_RETRIES)
             .map(|_| snapshot_race())
-            .chain([tonic::Status::not_found("gone")])
+            .chain([protocol::Status::not_found("gone")])
             .collect();
         assert_eq!(
             status_after(within_ceiling).await.code(),
-            tonic::Code::NotFound
+            protocol::Code::NotFound
         );
 
         let beyond_ceiling = (0..=MAX_RETRIES)
             .map(|_| snapshot_race())
-            .chain([tonic::Status::not_found("never asked")])
+            .chain([protocol::Status::not_found("never asked")])
             .collect();
         assert_eq!(
             status_after(beyond_ceiling).await.code(),
-            tonic::Code::Unknown
+            protocol::Code::Unknown
         );
     }
 
     #[tokio::test]
     async fn an_unrelated_failure_is_not_retried() {
         assert_eq!(
-            status_after(vec![tonic::Status::internal("broken")])
+            status_after(vec![protocol::Status::internal("broken")])
                 .await
                 .code(),
-            tonic::Code::Internal
+            protocol::Code::Internal
         );
     }
 }

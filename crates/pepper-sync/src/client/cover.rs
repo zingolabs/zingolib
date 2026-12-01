@@ -11,11 +11,12 @@ use std::{
     ops::Range,
 };
 
+use crate::{
+    protocol::{self, CompactBlock, RawTransaction},
+    utils::{block, transaction::get_compact_txid},
+};
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::{ShieldedPool, consensus::BlockHeight};
-use zl_netutils::lightwallet_protocol::{CompactBlock, RawTransaction};
-
-use crate::utils::{block, transaction::get_compact_txid};
 
 pub(crate) const AREA_BLOCKS: u32 = 1_000;
 pub(crate) const GROUP_OUTPUTS: u32 = 128;
@@ -40,7 +41,7 @@ impl CoverRequest {
 
 #[derive(Debug, Default)]
 pub struct CoverFetch {
-    pub target_replies: HashMap<TxId, Result<RawTransaction, tonic::Status>>,
+    pub target_replies: HashMap<TxId, Result<RawTransaction, protocol::Status>>,
     pub block_times: HashMap<BlockHeight, u32>,
 }
 
@@ -50,13 +51,13 @@ pub(crate) trait CoverSource {
     fn compact_blocks(
         &mut self,
         block_range: Range<BlockHeight>,
-    ) -> impl Future<Output = Result<Vec<CompactBlock>, tonic::Status>> + Send;
+    ) -> impl Future<Output = Result<Vec<CompactBlock>, protocol::Status>> + Send;
 
     /// Fetches the transaction `txid`.
     fn transaction(
         &mut self,
         txid: TxId,
-    ) -> impl Future<Output = Result<RawTransaction, tonic::Status>> + Send;
+    ) -> impl Future<Output = Result<RawTransaction, protocol::Status>> + Send;
 }
 
 struct AreaBlock {
@@ -153,7 +154,7 @@ async fn load_area(
     area_start: BlockHeight,
     block_range: Range<BlockHeight>,
     area_is_complete: bool,
-) -> Result<(), tonic::Status> {
+) -> Result<(), protocol::Status> {
     let mut blocks = cache.areas.remove(&area_start).unwrap_or_default();
     blocks.retain(|block| block_range.contains(&block.height));
     let is_whole =
@@ -193,7 +194,7 @@ pub(crate) async fn fetch(
     source: &mut impl CoverSource,
     cache: &mut CoverCache,
     request: CoverRequest,
-) -> Result<CoverFetch, tonic::Status> {
+) -> Result<CoverFetch, protocol::Status> {
     let chain_end = request.chain_height + 1;
     let tip_area_start = area_start(request.chain_height);
     let scanned_tip_heights = request.scanned_heights.start.max(tip_area_start)
@@ -327,7 +328,7 @@ pub(crate) async fn fetch(
 
 #[cfg(test)]
 mod tests {
-    use zl_netutils::lightwallet_protocol::{CompactOrchardAction, CompactTx};
+    use crate::protocol::{CompactOrchardAction, CompactTx};
 
     use super::*;
 
@@ -351,7 +352,7 @@ mod tests {
         outputs_per_block: usize,
         unserved: Vec<TxId>,
         replaced_blocks: Vec<u32>,
-        block_failure: Option<tonic::Code>,
+        block_failure: Option<protocol::Code>,
         served_blocks_end: Option<u32>,
         served_height: u64,
         block_requests: Vec<Range<u32>>,
@@ -362,11 +363,11 @@ mod tests {
         async fn compact_blocks(
             &mut self,
             block_range: Range<BlockHeight>,
-        ) -> Result<Vec<CompactBlock>, tonic::Status> {
+        ) -> Result<Vec<CompactBlock>, protocol::Status> {
             let block_range = u32::from(block_range.start)..u32::from(block_range.end);
             self.block_requests.push(block_range.clone());
             if let Some(code) = self.block_failure {
-                return Err(tonic::Status::new(code, "the block range is not served"));
+                return Err(protocol::Status::new(code, "the block range is not served"));
             }
             let block_range = block_range.start
                 ..self
@@ -396,10 +397,10 @@ mod tests {
                 .collect())
         }
 
-        async fn transaction(&mut self, txid: TxId) -> Result<RawTransaction, tonic::Status> {
+        async fn transaction(&mut self, txid: TxId) -> Result<RawTransaction, protocol::Status> {
             self.transaction_requests.push(txid);
             if self.unserved.contains(&txid) {
-                Err(tonic::Status::not_found("no such transaction"))
+                Err(protocol::Status::not_found("no such transaction"))
             } else {
                 Ok(RawTransaction {
                     data: txid.as_ref().to_vec(),
@@ -562,7 +563,7 @@ mod tests {
         assert_eq!(fetched.target_replies.len(), 2);
         assert!(matches!(
             fetched.target_replies.get(&target),
-            Some(Err(status)) if status.code() == tonic::Code::NotFound
+            Some(Err(status)) if status.code() == protocol::Code::NotFound
         ));
         assert!(matches!(
             fetched.target_replies.get(&stray_target),
@@ -600,7 +601,7 @@ mod tests {
         let target = txid(2_003, 2);
         let mut chain = TestChain {
             outputs_per_block: 64,
-            block_failure: Some(tonic::Code::OutOfRange),
+            block_failure: Some(protocol::Code::OutOfRange),
             ..Default::default()
         };
 

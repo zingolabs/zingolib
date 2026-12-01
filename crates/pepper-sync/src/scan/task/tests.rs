@@ -1,7 +1,9 @@
+use std::sync::atomic;
+
 use zcash_protocol::consensus::{MAIN_NETWORK, MainNetwork};
 use zcash_transparent::keys::NonHardenedChildIndex;
 
-use crate::keys::transparent::TransparentScope;
+use crate::{keys::transparent::TransparentScope, mocks};
 
 use super::*;
 
@@ -131,28 +133,7 @@ fn block_range() -> Range<BlockHeight> {
 }
 
 fn no_block_error() -> ServerError {
-    ServerError::RequestFailed(tonic::Status::not_found("no block"))
-}
-
-/// Answers chain height requests with `chain_height`.
-fn spawn_chain_height_fetcher(chain_height: u32) -> mpsc::UnboundedSender<FetchRequest> {
-    let (fetch_request_sender, mut fetch_request_receiver) = mpsc::unbounded_channel();
-    tokio::spawn(async move {
-        while let Some(fetch_request) = fetch_request_receiver.recv().await {
-            match fetch_request {
-                FetchRequest::ChainTip(reply_sender) => {
-                    let _ignore_error =
-                        reply_sender.send(Ok(zl_netutils::lightwallet_protocol::BlockId {
-                            height: u64::from(chain_height),
-                            hash: Vec::new(),
-                        }));
-                }
-                _ => panic!("unexpected fetch request"),
-            }
-        }
-    });
-
-    fetch_request_sender
+    ServerError::RequestFailed(protocol::Status::not_found("no block"))
 }
 
 /// The server's chain height is below the last block of the scan range, so it has no block to serve for the top
@@ -160,7 +141,7 @@ fn spawn_chain_height_fetcher(chain_height: u32) -> mpsc::UnboundedSender<FetchR
 #[tokio::test]
 async fn fetch_failure_under_a_lowered_chain_height_reports_the_chain_height() {
     let error = fetch_failure(
-        spawn_chain_height_fetcher(SCAN_RANGE_END - 1),
+        mocks::spawn_chain_tip_fetcher(SCAN_RANGE_END - 1),
         &block_range(),
         no_block_error(),
     )
@@ -179,7 +160,7 @@ async fn fetch_failure_under_a_lowered_chain_height_reports_the_chain_height() {
 async fn fetch_failure_with_the_scan_range_on_chain_returns_the_fetch_error() {
     for chain_height in [SCAN_RANGE_END, SCAN_RANGE_END + 1] {
         let error = fetch_failure(
-            spawn_chain_height_fetcher(chain_height),
+            mocks::spawn_chain_tip_fetcher(chain_height),
             &block_range(),
             no_block_error(),
         )
@@ -381,4 +362,44 @@ fn a_verify_task_splits_at_a_load_budget_like_any_other() {
 
     assert!(splittable_at(&verify, BlockHeight::from_u32(31)));
     assert!(!splittable_at(&verify, BlockHeight::from_u32(21)));
+}
+
+const MAX_LOAD_OUTPUTS: usize = 1;
+
+fn scan_task_that_holds_no_block() -> ScanTask {
+    let height = BlockHeight::from_u32(mocks::EMPTY_RANGE_HEIGHT);
+
+    ScanTask::from_parts(
+        TaskId::first(),
+        ScanRange::from_parts(mocks::empty_block_range(), ScanPriority::FoundNote),
+        None,
+        None,
+        BTreeSet::new(),
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+        height,
+        height,
+        height,
+    )
+}
+
+#[tokio::test]
+async fn a_scan_task_that_holds_no_block_ends_no_loader() {
+    let (fetch_request_sender, request_count) = mocks::spawn_request_counter();
+    let mut loader = Loader::new(MAIN_NETWORK, fetch_request_sender);
+    loader.run(MAX_LOAD_OUTPUTS);
+    loader.add_scan_task(scan_task_that_holds_no_block());
+
+    let ended = loader.shutdown().await;
+
+    assert!(
+        ended.is_ok(),
+        "a scan task that holds no block ended the loader with {ended:?}"
+    );
+    assert_eq!(
+        request_count.load(atomic::Ordering::Acquire),
+        mocks::NO_REQUESTS,
+        "a scan task that holds no block reached the fetcher"
+    );
 }

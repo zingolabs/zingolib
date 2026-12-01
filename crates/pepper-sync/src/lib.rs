@@ -1,4 +1,3 @@
-#![warn(missing_docs)]
 #![allow(clippy::result_large_err)]
 #![doc = r#"
 # Pepper Sync
@@ -109,10 +108,12 @@ pub use zl_common::config;
 pub(crate) use zl_common::engine;
 pub mod error;
 pub mod keys;
+pub(crate) mod protocol;
 pub(crate) mod scan;
 pub use zl_common::shardtree_ext;
 pub mod sync;
 pub(crate) mod utils;
+pub mod vocabulary;
 pub mod wallet;
 pub(crate) mod witness;
 
@@ -132,7 +133,8 @@ pub mod test_support {
     /// Per-transaction counts.
     pub mod transaction {
         use zcash_protocol::ShieldedPool;
-        use zl_netutils::lightwallet_protocol::CompactTx;
+
+        use crate::protocol::CompactTx;
 
         /// Counts the outputs `compact_tx` appends to `pool`'s note commitment tree.
         pub fn shielded_output_count(compact_tx: &CompactTx, pool: ShieldedPool) -> u32 {
@@ -149,7 +151,8 @@ pub mod test_support {
     /// the same name over `vtx`.
     pub mod block {
         use zcash_protocol::ShieldedPool;
-        use zl_netutils::lightwallet_protocol::CompactBlock;
+
+        use crate::protocol::CompactBlock;
 
         /// Counts the outputs `compact_block` appends to `pool`'s note commitment tree.
         pub fn shielded_output_count(compact_block: &CompactBlock, pool: ShieldedPool) -> u32 {

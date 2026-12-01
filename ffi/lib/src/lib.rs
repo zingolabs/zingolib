@@ -30,10 +30,6 @@ use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_protocol::consensus::{NetworkType, NetworkUpgrade, Parameters};
 use zip32::AccountId;
 
-use pepper_sync::config::{PerformanceLevel, SyncConfig, TransparentAddressDiscovery};
-use pepper_sync::error::SyncModeError;
-use pepper_sync::keys::transparent;
-use pepper_sync::wallet::{KeyIdInterface, SyncMode};
 use tokio::runtime::Runtime;
 use zcash_address::ZcashAddress;
 use zcash_client_backend::proposal::Proposal;
@@ -65,6 +61,10 @@ use zingolib::wallet::keys;
 use zingolib::wallet::keys::{WalletAddressRef, unified::ReceiverSelection};
 use zingolib::wallet::migration::{
     MigrationParams, MigrationPhase, RecommendedAction, parts::PartState,
+};
+use zingolib::{
+    KeyIdInterface, PerformanceLevel, SyncConfig, SyncMode, SyncModeError,
+    TransparentAddressDiscovery, transparent,
 };
 
 use zingo_common_components::protocol::ActivationHeights;
@@ -1260,7 +1260,7 @@ mod cause_chain_tests {
     #[test]
     fn a_wrapper_that_prints_nothing_of_its_cause_gains_the_whole_chain() {
         let mapped = ffi_error(LightClientError::SyncError(
-            pepper_sync::error::SyncError::ChainError(1, 2, 3),
+            zingolib::SyncError::ChainError(1, 2, 3),
         ));
         let text = mapped.to_string();
         // `LightClientError::SyncError` is declared `#[error("Sync error.")]`,
@@ -1874,16 +1874,15 @@ fn timed_out(error: &impl std::error::Error) -> bool {
     false
 }
 
-async fn resolve(host: &str, port: u16) -> Result<Vec<std::net::IpAddr>, String> {
-    let addresses =
-        tokio::time::timeout(PROBE_CONNECT_TIMEOUT, tokio::net::lookup_host((host, port)))
-            .await
-            .map_err(|elapsed| chain_text(&elapsed))?
-            .map_err(|cause| chain_text(&cause))?;
+async fn resolve(host: &str) -> Result<Vec<std::net::IpAddr>, String> {
+    let addresses = tokio::time::timeout(PROBE_CONNECT_TIMEOUT, netutils::dns::lookup(host))
+        .await
+        .map_err(|elapsed| chain_text(&elapsed))?
+        .map_err(|cause| chain_text(&cause))?;
     let mut resolved: Vec<std::net::IpAddr> = Vec::new();
     for address in addresses {
-        if !resolved.contains(&address.ip()) {
-            resolved.push(address.ip());
+        if !resolved.contains(&address) {
+            resolved.push(address);
         }
     }
     Ok(resolved)
@@ -1911,7 +1910,7 @@ impl Probe {
                 literal: true,
             },
             Err(_) => {
-                let resolved = match resolve(&host, port).await {
+                let resolved = match resolve(&host).await {
                     Ok(resolved) => resolved,
                     Err(cause) => return Self::Unresolved { host, port, cause },
                 };
@@ -2388,8 +2387,7 @@ fn status_sync() -> Result<String, ZingolibError> {
             );
         }
         RT.block_on(async {
-            let wallet = lightclient.wallet().read().await;
-            match pepper_sync::sync_status(&*wallet).await {
+            match lightclient.sync_status().await {
                 Ok(status) => {
                     Ok(json::JsonValue::from(sync_progress::SyncProgress::from(status)).pretty(2))
                 }

@@ -17,14 +17,14 @@ use zcash_primitives::transaction::TxId;
 use zcash_protocol::ShieldedPool;
 use zcash_protocol::consensus::{self, BlockHeight};
 use zip32::AccountId;
-use zl_netutils::lightwallet_protocol::CompactBlock;
 
 use crate::engine::{SyncStateOps, TransactionRecordOps};
 use crate::{
     client::{self, FetchRequest},
     config::PerformanceLevel,
-    error::{ScanError, ServerError, SyncError},
+    error::{ScanError, ServerError, SyncError, stream_error_is_retryable},
     keys::transparent::TransparentAddressId,
+    protocol,
     sync::{self, ScanPriority, ScanRange},
     utils::block,
     wallet::{
@@ -38,7 +38,7 @@ use super::{ScanResults, scan};
 const MAX_WORKER_POOLSIZE: usize = 2;
 const MAX_LOAD_NULLIFIERS: usize = 2usize.pow(14);
 
-use zl_netutils::time::{SCANNER_SHUTDOWN_TIMEOUT, STREAM_MSG_TIMEOUT};
+use zl_netutils::time::SCANNER_SHUTDOWN_TIMEOUT;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ScanTaskRunnerActivity {
@@ -495,11 +495,16 @@ where
                 let mut current_block_ironwood_nullifier_count = 0;
                 let mut awaiting_first_block = true;
 
+                let block_range = scan_task.scan_range.block_range();
+                let Some(block_span) = protocol::BlockSpan::of(block_range) else {
+                    continue;
+                };
+
                 let mut block_stream = match open_block_stream(
                     fetch_request_sender.clone(),
-                    scan_task.scan_range.block_range().clone(),
+                    block_span,
                     fetch_nullifiers_only,
-                    scan_task.transparent_scan_floor,
+                    includes_blocks_above_floor(block_range, scan_task.transparent_scan_floor),
                 )
                 .await
                 {
@@ -515,28 +520,29 @@ where
                 };
 
                 loop {
-                    let msg_res: Result<Option<CompactBlock>, tonic::Status> =
-                        match tokio::time::timeout(STREAM_MSG_TIMEOUT, block_stream.message()).await
-                        {
-                            Ok(res) => res,
-                            Err(_) => {
-                                Err(tonic::Status::deadline_exceeded("stream message timeout"))
-                            }
-                        };
+                    let msg_res: Result<Option<protocol::CompactBlock>, protocol::Status> =
+                        client::next_stream_item(&mut block_stream, "stream message timeout").await;
 
                     let maybe_block = match msg_res {
                         Ok(b) => b,
-                        Err(e)
-                            if e.code() == tonic::Code::DeadlineExceeded
-                                || e.message().contains("Unexpected EOF decoding stream.") =>
-                        {
+                        Err(e) if stream_error_is_retryable(&e) => {
+                            let unfetched_blocks =
+                                retry_height..scan_task.scan_range.block_range().end;
+                            let Some(unfetched_span) = protocol::BlockSpan::of(&unfetched_blocks)
+                            else {
+                                break;
+                            };
+
                             tokio::time::sleep(Duration::from_secs(3)).await;
 
                             block_stream = match open_block_stream(
                                 fetch_request_sender.clone(),
-                                retry_height..scan_task.scan_range.block_range().end,
+                                unfetched_span,
                                 fetch_nullifiers_only,
-                                scan_task.transparent_scan_floor,
+                                includes_blocks_above_floor(
+                                    &unfetched_blocks,
+                                    scan_task.transparent_scan_floor,
+                                ),
                             )
                             .await
                             {
@@ -551,18 +557,14 @@ where
                                 }
                             };
 
-                            let first_msg_res: Result<Option<CompactBlock>, tonic::Status> =
-                                match tokio::time::timeout(
-                                    STREAM_MSG_TIMEOUT,
-                                    block_stream.message(),
-                                )
-                                .await
-                                {
-                                    Ok(res) => res,
-                                    Err(_) => Err(tonic::Status::deadline_exceeded(
-                                        "stream message timeout after retry",
-                                    )),
-                                };
+                            let first_msg_res: Result<
+                                Option<protocol::CompactBlock>,
+                                protocol::Status,
+                            > = client::next_stream_item(
+                                &mut block_stream,
+                                "stream message timeout after retry",
+                            )
+                            .await;
 
                             match first_msg_res {
                                 Ok(b) => b,
@@ -798,22 +800,16 @@ fn splittable_at(scan_range: &ScanRange, block_height: BlockHeight) -> bool {
     scan_range.block_range().start != block_height
 }
 
-/// Opens a stream of compact blocks for `block_range` (end exclusive), or of nullifiers only if `fetch_nullifiers_only`
-/// is true.
-///
-/// Compact block transparent data is only fetched if `block_range` contains blocks above the `transparent_scan_floor`.
 async fn open_block_stream(
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
-    block_range: Range<BlockHeight>,
+    block_span: protocol::BlockSpan,
     fetch_nullifiers_only: bool,
-    transparent_scan_floor: BlockHeight,
-) -> Result<tonic::Streaming<CompactBlock>, ServerError> {
+    include_transparent: bool,
+) -> Result<protocol::CompactBlocks, ServerError> {
     if fetch_nullifiers_only {
-        client::get_nullifier_range(fetch_request_sender, block_range).await
+        client::get_nullifier_range(fetch_request_sender, block_span).await
     } else {
-        let include_transparent = includes_blocks_above_floor(&block_range, transparent_scan_floor);
-        client::get_compact_block_range(fetch_request_sender, block_range, include_transparent)
-            .await
+        client::get_compact_block_range(fetch_request_sender, block_span, include_transparent).await
     }
 }
 
@@ -1042,7 +1038,7 @@ impl LoadOrder {
 #[derive(Debug, Clone)]
 pub(crate) struct ScanTask {
     pub(crate) task_id: TaskId,
-    pub(crate) compact_blocks: Vec<CompactBlock>,
+    pub(crate) compact_blocks: Vec<protocol::CompactBlock>,
     pub(crate) scan_range: ScanRange,
     pub(crate) start_seam_block: Option<WalletBlock>,
     pub(crate) end_seam_block: Option<WalletBlock>,

@@ -12,24 +12,16 @@ use std::{
 use tokio::sync::{mpsc::UnboundedSender, oneshot};
 
 use zcash_primitives::transaction::Transaction;
-use zcash_protocol::{
-    PoolType, ShieldedPool,
-    consensus::{self, BlockHeight},
-};
+use zcash_protocol::consensus::{self, BlockHeight};
 
-use zl_netutils::{
-    Indexer, TransparentIndexer,
-    lightwallet_protocol::{
-        BlockId, CompactBlock, GetAddressUtxosReply, RawTransaction, TreeState,
-    },
-};
+use zl_common::chain;
+use zl_netutils::{Indexer, TransparentIndexer};
 
 use crate::{
-    error::{MempoolError, ServerError},
+    error::{MempoolError, ServerError, stream_error_is_retryable},
+    protocol,
     witness::Frontiers,
 };
-
-use zl_netutils::lightwallet_protocol::SubtreeRoot;
 
 pub(crate) mod cover;
 pub(crate) mod fetch;
@@ -40,15 +32,13 @@ const MAX_RETRIES: u8 = 3;
 
 use zl_netutils::time::STREAM_MSG_TIMEOUT;
 
-async fn next_stream_item<T>(
-    stream: &mut tonic::Streaming<T>,
-    what: &'static str,
-) -> Result<Option<T>, tonic::Status> {
+pub(crate) async fn next_stream_item<T>(
+    stream: &mut protocol::Streaming<T>,
+    timeout_message: &'static str,
+) -> Result<Option<T>, protocol::Status> {
     match tokio::time::timeout(STREAM_MSG_TIMEOUT, stream.message()).await {
         Ok(res) => res,
-        Err(_) => Err(tonic::Status::deadline_exceeded(format!(
-            "{what} stream message timeout"
-        ))),
+        Err(_) => Err(protocol::Status::deadline_exceeded(timeout_message)),
     }
 }
 
@@ -58,49 +48,49 @@ async fn next_stream_item<T>(
 #[derive(Debug)]
 pub enum FetchRequest {
     /// Gets the height of the blockchain from the server.
-    ChainTip(oneshot::Sender<Result<BlockId, tonic::Status>>),
+    ChainTip(oneshot::Sender<Result<protocol::BlockId, protocol::Status>>),
     /// Gets  a compact block of the given block height.
     CompactBlock(
-        oneshot::Sender<Result<CompactBlock, tonic::Status>>,
+        oneshot::Sender<Result<protocol::CompactBlock, protocol::Status>>,
         BlockHeight,
     ),
     /// Gets the specified range of compact blocks from the server (end exclusive).
     ///
     /// Compact blocks include transparent data if the `bool` is true, otherwise only shielded data.
     CompactBlockRange(
-        oneshot::Sender<Result<tonic::Streaming<CompactBlock>, tonic::Status>>,
-        Range<BlockHeight>,
+        oneshot::Sender<Result<protocol::CompactBlocks, protocol::Status>>,
+        protocol::BlockSpan,
         bool,
     ),
     /// Gets the specified range of nullifiers from the server (end exclusive).
     NullifierRange(
-        oneshot::Sender<Result<tonic::Streaming<CompactBlock>, tonic::Status>>,
-        Range<BlockHeight>,
+        oneshot::Sender<Result<protocol::CompactBlocks, protocol::Status>>,
+        protocol::BlockSpan,
     ),
     /// Gets the tree states for a specified block height.
     TreeState(
-        oneshot::Sender<Result<TreeState, tonic::Status>>,
+        oneshot::Sender<Result<chain::TreeStateReply, protocol::Status>>,
         BlockHeight,
     ),
     /// Gets transactions together with the transactions that cover them.
     Cover(
-        oneshot::Sender<Result<CoverFetch, tonic::Status>>,
+        oneshot::Sender<Result<CoverFetch, protocol::Status>>,
         CoverRequest,
     ),
     /// Get a list of unspent transparent output metadata for a given list of transparent addresses and start height.
     #[allow(dead_code)]
     UtxoMetadata(
-        oneshot::Sender<Result<Vec<GetAddressUtxosReply>, tonic::Status>>,
+        oneshot::Sender<Result<Vec<protocol::GetAddressUtxosReply>, protocol::Status>>,
         (Vec<String>, BlockHeight),
     ),
     /// Get a list of transactions for a given transparent address and block range.
     TransparentAddressTxs(
-        oneshot::Sender<Result<tonic::Streaming<RawTransaction>, tonic::Status>>,
-        (String, Range<BlockHeight>),
+        oneshot::Sender<Result<protocol::RawTransactions, protocol::Status>>,
+        (String, protocol::BlockSpan),
     ),
     /// Get a stream of shards.
     SubtreeRoots(
-        oneshot::Sender<Result<tonic::Streaming<SubtreeRoot>, tonic::Status>>,
+        oneshot::Sender<Result<protocol::SubtreeRoots, protocol::Status>>,
         u32,
         i32,
         u32,
@@ -173,7 +163,7 @@ pub(crate) async fn get_chain_height(
 pub(crate) async fn get_compact_block(
     fetch_request_sender: UnboundedSender<FetchRequest>,
     block_height: BlockHeight,
-) -> Result<CompactBlock, ServerError> {
+) -> Result<protocol::CompactBlock, ServerError> {
     let (reply_sender, reply_receiver) = oneshot::channel();
     fetch_request_sender
         .send(FetchRequest::CompactBlock(reply_sender, block_height))
@@ -192,14 +182,14 @@ pub(crate) async fn get_compact_block(
 /// Requires [`crate::client::fetch::fetch`] to be running concurrently, connected via the `fetch_request` channel.
 pub(crate) async fn get_compact_block_range(
     fetch_request_sender: UnboundedSender<FetchRequest>,
-    block_range: Range<BlockHeight>,
+    block_span: protocol::BlockSpan,
     include_transparent: bool,
-) -> Result<tonic::Streaming<CompactBlock>, ServerError> {
+) -> Result<protocol::CompactBlocks, ServerError> {
     let (reply_sender, reply_receiver) = oneshot::channel();
     fetch_request_sender
         .send(FetchRequest::CompactBlockRange(
             reply_sender,
-            block_range,
+            block_span,
             include_transparent,
         ))
         .map_err(|_| ServerError::FetcherDropped)?;
@@ -219,11 +209,11 @@ pub(crate) async fn get_compact_block_range(
 /// Requires [`crate::client::fetch::fetch`] to be running concurrently, connected via the `fetch_request` channel.
 pub(crate) async fn get_nullifier_range(
     fetch_request_sender: UnboundedSender<FetchRequest>,
-    block_range: Range<BlockHeight>,
-) -> Result<tonic::Streaming<CompactBlock>, ServerError> {
+    block_span: protocol::BlockSpan,
+) -> Result<protocol::CompactBlocks, ServerError> {
     let (reply_sender, reply_receiver) = oneshot::channel();
     fetch_request_sender
-        .send(FetchRequest::NullifierRange(reply_sender, block_range))
+        .send(FetchRequest::NullifierRange(reply_sender, block_span))
         .map_err(|_| ServerError::FetcherDropped)?;
 
     let block_stream = reply_receiver
@@ -243,7 +233,7 @@ pub(crate) async fn get_subtree_roots(
     mut start_index: u32,
     shielded_protocol: i32,
     max_entries: u32,
-) -> Result<Vec<SubtreeRoot>, ServerError> {
+) -> Result<Vec<protocol::SubtreeRoot>, ServerError> {
     let mut subtree_roots = Vec::new();
     let mut retry_count = 0;
 
@@ -265,21 +255,20 @@ pub(crate) async fn get_subtree_roots(
             .map_err(|_| ServerError::FetcherDropped)?
             .map_err(ServerError::RequestFailed)?;
 
-        while let Some(subtree_root) =
-            match next_stream_item(&mut subtree_root_stream, "SubtreeRoots").await {
-                Ok(s) => s,
-                Err(e)
-                    if (e.code() == tonic::Code::DeadlineExceeded
-                        || e.message().contains("Unexpected EOF decoding stream."))
-                        && retry_count < MAX_RETRIES =>
-                {
-                    tokio::time::sleep(Duration::from_secs(3)).await;
-                    retry_count += 1;
-                    continue 'retry;
-                }
-                Err(e) => return Err(e.into()),
-            }
+        while let Some(subtree_root) = match next_stream_item(
+            &mut subtree_root_stream,
+            "SubtreeRoots stream message timeout",
+        )
+        .await
         {
+            Ok(s) => s,
+            Err(e) if stream_error_is_retryable(&e) && retry_count < MAX_RETRIES => {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                retry_count += 1;
+                continue 'retry;
+            }
+            Err(e) => return Err(e.into()),
+        } {
             subtree_roots.push(subtree_root);
             start_index += 1;
         }
@@ -317,35 +306,7 @@ pub(crate) async fn get_frontiers(
         .map_err(|_| ServerError::FetcherDropped)?
         .map_err(ServerError::RequestFailed)?;
 
-    // servers omit a pool's tree state below the pool's activation height. at and above the activation height, an
-    // empty tree is served as a serialized empty tree, so an omitted tree state means the server does not serve the
-    // pool.
-    for (pool, tree, network_upgrade) in [
-        (
-            ShieldedPool::Sapling,
-            &tree_state.sapling_tree,
-            consensus::NetworkUpgrade::Sapling,
-        ),
-        (
-            ShieldedPool::Orchard,
-            &tree_state.orchard_tree,
-            consensus::NetworkUpgrade::Nu5,
-        ),
-        (
-            ShieldedPool::Ironwood,
-            &tree_state.ironwood_tree,
-            consensus::NetworkUpgrade::Nu6_3,
-        ),
-    ] {
-        if tree.is_empty() && consensus_parameters.is_nu_active(network_upgrade, block_height) {
-            return Err(ServerError::TreeStateNotServed {
-                pool: PoolType::Shielded(pool),
-                height: block_height,
-            });
-        }
-    }
-
-    tree_state.try_into().map_err(ServerError::InvalidFrontier)
+    Frontiers::of_tree_state(&tree_state, consensus_parameters, block_height)
 }
 
 /// Sends `request` to the fetcher and returns its reply.
@@ -371,7 +332,7 @@ pub(crate) async fn fetch_cover(
 /// Panics if the block height does not fit in a `u32`.
 pub(crate) fn parse_raw_transaction(
     consensus_parameters: &impl consensus::Parameters,
-    raw_transaction: &RawTransaction,
+    raw_transaction: &protocol::RawTransaction,
 ) -> Result<(Transaction, BlockHeight), ServerError> {
     let block_height =
         BlockHeight::from_u32(u32::try_from(raw_transaction.height).expect("should be valid u32"));
@@ -392,7 +353,7 @@ pub(crate) async fn get_utxo_metadata(
     fetch_request_sender: UnboundedSender<FetchRequest>,
     transparent_addresses: Vec<String>,
     start_height: BlockHeight,
-) -> Result<Vec<GetAddressUtxosReply>, ServerError> {
+) -> Result<Vec<protocol::GetAddressUtxosReply>, ServerError> {
     if transparent_addresses.is_empty() {
         return Ok(Vec::new());
     }
@@ -421,7 +382,10 @@ pub(crate) async fn get_transparent_address_transactions(
     transparent_address: String,
     block_range: Range<BlockHeight>,
 ) -> Result<Vec<(BlockHeight, Transaction)>, ServerError> {
-    let mut raw_transactions: Vec<RawTransaction> = Vec::new();
+    let Some(block_span) = protocol::BlockSpan::of(&block_range) else {
+        return Ok(Vec::new());
+    };
+    let mut raw_transactions: Vec<protocol::RawTransaction> = Vec::new();
     let mut retry_count = 0;
 
     'retry: loop {
@@ -430,7 +394,7 @@ pub(crate) async fn get_transparent_address_transactions(
         fetch_request_sender
             .send(FetchRequest::TransparentAddressTxs(
                 reply_sender,
-                (transparent_address.clone(), block_range.clone()),
+                (transparent_address.clone(), block_span),
             ))
             .map_err(|_| ServerError::FetcherDropped)?;
 
@@ -439,22 +403,21 @@ pub(crate) async fn get_transparent_address_transactions(
             .map_err(|_| ServerError::FetcherDropped)?
             .map_err(ServerError::RequestFailed)?;
 
-        while let Some(raw_tx) =
-            match next_stream_item(&mut raw_transaction_stream, "TransparentAddressTxs").await {
-                Ok(s) => s,
-                Err(e)
-                    if (e.code() == tonic::Code::DeadlineExceeded
-                        || e.message().contains("Unexpected EOF decoding stream."))
-                        && retry_count < MAX_RETRIES =>
-                {
-                    tokio::time::sleep(Duration::from_secs(3)).await;
-                    retry_count += 1;
-                    raw_transactions.clear();
-                    continue 'retry;
-                }
-                Err(e) => return Err(e.into()),
-            }
+        while let Some(raw_tx) = match next_stream_item(
+            &mut raw_transaction_stream,
+            "TransparentAddressTxs stream message timeout",
+        )
+        .await
         {
+            Ok(s) => s,
+            Err(e) if stream_error_is_retryable(&e) && retry_count < MAX_RETRIES => {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                retry_count += 1;
+                raw_transactions.clear();
+                continue 'retry;
+            }
+            Err(e) => return Err(e.into()),
+        } {
             raw_transactions.push(raw_tx);
         }
 
@@ -487,7 +450,7 @@ pub(crate) async fn get_transparent_address_transactions(
 pub(crate) async fn get_mempool_transaction_stream<C>(
     client: &mut C,
     shutdown_mempool: Arc<AtomicBool>,
-) -> Result<tonic::Streaming<RawTransaction>, MempoolError>
+) -> Result<protocol::RawTransactions, MempoolError>
 where
     C: Clone + Indexer + TransparentIndexer + Sync + Send + 'static,
 {
@@ -512,11 +475,14 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic;
+
     use tokio::sync::mpsc;
-    use zcash_protocol::local_consensus::LocalNetwork;
-    use zl_netutils::lightwallet_protocol::TreeState;
+    use zcash_primitives::block;
+    use zcash_protocol::{PoolType, ShieldedPool, local_consensus::LocalNetwork};
 
     use super::*;
+    use crate::mocks;
 
     const SAPLING_ACTIVATION: u32 = 100;
     const ORCHARD_ACTIVATION: u32 = 200;
@@ -536,44 +502,16 @@ mod tests {
         nu7: Some(BlockHeight::from_u32(IRONWOOD_ACTIVATION)),
     };
 
-    /// Serialized empty commitment tree, as served at and above a pool's activation height.
-    const EMPTY_TREE: &str = "000000";
-
     /// Answers tree state requests with an empty tree for every pool except `omitted_pool`, whose tree state field
     /// is left empty.
     fn spawn_fetcher(omitted_pool: ShieldedPool) -> mpsc::UnboundedSender<FetchRequest> {
-        let tree = |pool: ShieldedPool| {
-            if pool == omitted_pool {
-                String::new()
-            } else {
-                EMPTY_TREE.to_string()
-            }
-        };
-        let (sapling_tree, orchard_tree, ironwood_tree) = (
-            tree(ShieldedPool::Sapling),
-            tree(ShieldedPool::Orchard),
-            tree(ShieldedPool::Ironwood),
-        );
-        let (fetch_request_sender, mut fetch_request_receiver) = mpsc::unbounded_channel();
-        tokio::spawn(async move {
-            while let Some(fetch_request) = fetch_request_receiver.recv().await {
-                match fetch_request {
-                    FetchRequest::TreeState(reply_sender, block_height) => {
-                        let _ignore_error = reply_sender.send(Ok(TreeState {
-                            height: u64::from(block_height),
-                            hash: "00".repeat(32),
-                            sapling_tree: sapling_tree.clone(),
-                            orchard_tree: orchard_tree.clone(),
-                            ironwood_tree: ironwood_tree.clone(),
-                            ..Default::default()
-                        }));
-                    }
-                    _ => panic!("unexpected fetch request"),
-                }
-            }
-        });
-
-        fetch_request_sender
+        mocks::spawn_tree_state_fetcher(move |block_height| {
+            mocks::with_tree_hex(
+                mocks::empty_trees(block_height),
+                omitted_pool,
+                mocks::OMITTED_TREE_HEX,
+            )
+        })
     }
 
     /// Servers omit a pool's tree state below the pool's activation height and serve an empty tree as `000000` at
@@ -604,6 +542,132 @@ mod tests {
         }
     }
 
+    const MALFORMED_HASH_HEX: &str = "zz";
+    const SHORT_HASH_HEX: &str = "00ff";
+    const HEIGHT_BEYOND_32_BITS: u64 = u32::MAX as u64 + 1;
+
+    async fn frontiers_of(tree_state: protocol::TreeState) -> Result<Frontiers, ServerError> {
+        get_frontiers(
+            mocks::spawn_tree_state_fetcher(move |_| tree_state.clone()),
+            &NETWORK,
+            IRONWOOD_ACTIVATION.into(),
+        )
+        .await
+    }
+
+    const MARKED_BYTE: u8 = 0x01;
+    const FIRST_BYTE: usize = 0;
+    const LAST_BYTE: usize = mocks::BLOCK_HASH_BYTES - 1;
+
+    #[tokio::test]
+    async fn a_well_formed_tree_state_keeps_its_height_and_reverses_its_block_hash() {
+        let mut wire_hash = [0; mocks::BLOCK_HASH_BYTES];
+        wire_hash[FIRST_BYTE] = MARKED_BYTE;
+        let mut reversed_hash = [0; mocks::BLOCK_HASH_BYTES];
+        reversed_hash[LAST_BYTE] = MARKED_BYTE;
+
+        let frontiers = frontiers_of(protocol::TreeState {
+            hash: hex::encode(wire_hash),
+            ..mocks::empty_trees(IRONWOOD_ACTIVATION.into())
+        })
+        .await;
+
+        assert_eq!(
+            frontiers
+                .map(|frontiers| (frontiers.block_height(), frontiers.block_hash()))
+                .map_err(|unread| unread.to_string()),
+            Ok((IRONWOOD_ACTIVATION.into(), block::BlockHash(reversed_hash)))
+        );
+    }
+
+    #[tokio::test]
+    async fn each_malformed_field_keeps_its_report() {
+        let well_formed = mocks::empty_trees(IRONWOOD_ACTIVATION.into());
+        for (malformed, report) in [
+            (
+                protocol::TreeState {
+                    hash: MALFORMED_HASH_HEX.to_string(),
+                    ..well_formed.clone()
+                },
+                "Block hash is not valid hex",
+            ),
+            (
+                protocol::TreeState {
+                    height: HEIGHT_BEYOND_32_BITS,
+                    ..well_formed.clone()
+                },
+                "Invalid block height",
+            ),
+            (
+                protocol::TreeState {
+                    hash: SHORT_HASH_HEX.to_string(),
+                    ..well_formed.clone()
+                },
+                "Invalid block hash length.",
+            ),
+        ] {
+            let frontiers = frontiers_of(malformed).await;
+
+            assert!(
+                matches!(
+                    &frontiers,
+                    Err(ServerError::InvalidFrontier(invalid))
+                        if invalid.to_string().starts_with(report)
+                ),
+                "a malformed tree state was reported as {:?}",
+                frontiers.map(|_| "valid frontiers")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_omitted_tree_is_reported_as_not_served_when_another_field_is_malformed() {
+        let frontiers = frontiers_of(protocol::TreeState {
+            hash: MALFORMED_HASH_HEX.to_string(),
+            ironwood_tree: mocks::OMITTED_TREE_HEX.to_string(),
+            ..mocks::empty_trees(IRONWOOD_ACTIVATION.into())
+        })
+        .await;
+
+        assert!(
+            matches!(
+                frontiers,
+                Err(ServerError::TreeStateNotServed {
+                    pool: PoolType::Shielded(ShieldedPool::Ironwood),
+                    height,
+                }) if height == IRONWOOD_ACTIVATION.into()
+            ),
+            "an omitted Ironwood tree was reported as {:?}",
+            frontiers.map(|_| "valid frontiers")
+        );
+    }
+
+    const TRANSPARENT_ADDRESS: &str = "t1abc";
+
+    #[tokio::test]
+    async fn an_empty_block_range_holds_no_transparent_transaction() {
+        let (fetch_request_sender, request_count) = mocks::spawn_request_counter();
+
+        let transactions = get_transparent_address_transactions(
+            fetch_request_sender,
+            &NETWORK,
+            TRANSPARENT_ADDRESS.to_string(),
+            mocks::empty_block_range(),
+        )
+        .await;
+
+        assert!(
+            matches!(transactions.as_deref(), Ok([])),
+            "an empty block range gave {:?}",
+            transactions.map(|transactions| transactions.len())
+        );
+        assert_eq!(
+            request_count.load(atomic::Ordering::Acquire),
+            mocks::NO_REQUESTS,
+            "an empty block range reached the fetcher"
+        );
+    }
+
     /// Zaino reports the protocol version with a `v` prefix. Servers that pre-date the field report an empty string.
     #[test]
     fn protocol_version_is_parsed_and_compared() {
@@ -631,7 +695,7 @@ mod tests {
     fn finding_7_a_served_height_beyond_u32_is_an_error() {
         let parsed = parse_raw_transaction(
             &NETWORK,
-            &RawTransaction {
+            &protocol::RawTransaction {
                 data: Vec::new(),
                 height: u64::MAX,
             },

@@ -818,7 +818,6 @@ mod tests {
 
     use zcash_primitives::block::BlockHash;
     use zcash_protocol::consensus::MAIN_NETWORK;
-    use zl_netutils::lightwallet_protocol::RawTransaction;
 
     use crate::{
         engine::{WalletBlockOps, WalletBlockParts},
@@ -826,6 +825,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::protocol::{self, RawTransaction};
 
     const CHAIN_HEIGHT: BlockHeight = BlockHeight::from_u32(1_000_000);
     const TARGET_HEIGHT: BlockHeight = BlockHeight::from_u32(500_004);
@@ -838,7 +838,7 @@ mod tests {
     /// The reply serves `served` and answers every other target with `status`.
     fn cover_fetcher(
         served: Option<&TransactionRecord>,
-        status: tonic::Status,
+        status: protocol::Status,
     ) -> (mpsc::UnboundedSender<FetchRequest>, CoverRequestLog) {
         let served = served.map(|served| {
             let mut data = Vec::new();
@@ -920,7 +920,7 @@ mod tests {
 
     async fn scan_unserved(
         scan_target: ScanTarget,
-        status: tonic::Status,
+        status: protocol::Status,
     ) -> Result<ScannedTransactions, ScanError> {
         scan(
             cover_fetcher(None, status).0,
@@ -975,9 +975,12 @@ mod tests {
     async fn an_external_target_the_server_does_not_serve_is_dropped() {
         let scan_target = ScanTarget::new(TARGET_HEIGHT, Some(TxId::from_bytes([1; 32])));
 
-        let scanned = scan_unserved(scan_target, tonic::Status::not_found("no such transaction"))
-            .await
-            .expect("an unserved external target fails no scan");
+        let scanned = scan_unserved(
+            scan_target,
+            protocol::Status::not_found("no such transaction"),
+        )
+        .await
+        .expect("an unserved external target fails no scan");
 
         assert!(scanned.transactions.is_empty());
         assert_eq!(scanned.dropped_targets, BTreeSet::from([scan_target]));
@@ -990,13 +993,13 @@ mod tests {
         assert!(matches!(
             scan_unserved(
                 ScanTarget::internal(TARGET_HEIGHT, txid),
-                tonic::Status::not_found("no such transaction")
+                protocol::Status::not_found("no such transaction")
             )
             .await,
             Err(ScanError::TransactionNotServed { txid: unserved, block_height, status })
                 if unserved == txid
                     && block_height == TARGET_HEIGHT
-                    && status.code() == tonic::Code::NotFound
+                    && status.code() == protocol::Code::NotFound
         ));
     }
 
@@ -1007,9 +1010,9 @@ mod tests {
             ScanTarget::internal(TARGET_HEIGHT, TxId::from_bytes([1; 32])),
         ] {
             assert!(matches!(
-                scan_unserved(scan_target, tonic::Status::unavailable("down")).await,
+                scan_unserved(scan_target, protocol::Status::unavailable("down")).await,
                 Err(ScanError::ServerError(ServerError::RequestFailed(status)))
-                    if status.code() == tonic::Code::Unavailable
+                    if status.code() == protocol::Code::Unavailable
             ));
         }
     }
@@ -1038,7 +1041,7 @@ mod tests {
         let pending_record = pending_record();
         let txid = pending_record.txid();
         let (fetch_request_sender, log) =
-            cover_fetcher(None, tonic::Status::not_found("no such transaction"));
+            cover_fetcher(None, protocol::Status::not_found("no such transaction"));
 
         let scanned = scan(
             fetch_request_sender,
@@ -1059,7 +1062,7 @@ mod tests {
         let txid = pending_record.txid();
         let (fetch_request_sender, log) = cover_fetcher(
             Some(&pending_record),
-            tonic::Status::not_found("no such transaction"),
+            protocol::Status::not_found("no such transaction"),
         );
 
         let scanned = scan(
@@ -1085,7 +1088,7 @@ mod tests {
         let wallet_blocks = block_at_target_height();
         assert!(!wallet_blocks[&TARGET_HEIGHT].txids().contains(&txid));
         let (fetch_request_sender, _log) =
-            cover_fetcher(None, tonic::Status::not_found("no such transaction"));
+            cover_fetcher(None, protocol::Status::not_found("no such transaction"));
 
         let scanned = scan(
             fetch_request_sender,
@@ -1107,7 +1110,7 @@ mod tests {
         let external_target = ScanTarget::new(TARGET_HEIGHT - 1, Some(txid));
         let internal_target = ScanTarget::internal(TARGET_HEIGHT, txid);
         let (fetch_request_sender, _log) =
-            cover_fetcher(None, tonic::Status::not_found("no such transaction"));
+            cover_fetcher(None, protocol::Status::not_found("no such transaction"));
 
         let scanned = scan_transactions(
             fetch_request_sender,
