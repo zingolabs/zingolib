@@ -73,6 +73,7 @@ hex.workspace = true
 simple-mermaid.workspace = true
 
 [dev-dependencies]
+http-body = "1"
 proptest.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 zcash_protocol = { workspace = true, features = [ "local-consensus"] }
