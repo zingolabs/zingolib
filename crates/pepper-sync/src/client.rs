@@ -565,6 +565,43 @@ mod tests {
         }
     }
 
+    /// A retryable stream error must resume from the index the stream
+    /// reached, not restart from the beginning, and for an unbounded
+    /// request a stream that ends cleanly must not be trusted until a
+    /// further, empty resume pass confirms it (the end could otherwise be
+    /// a stream cut mid-flight rather than the server's last root).
+    #[tokio::test(start_paused = true)]
+    async fn a_retryable_stream_error_resumes_from_the_last_fetched_index() {
+        let client = mocks::MockIndexer::default().with_subtree_roots_calls(vec![
+            vec![
+                Ok(mocks::subtree_root(0)),
+                Ok(mocks::subtree_root(1)),
+                Err(protocol::Status::deadline_exceeded("stream stalled")),
+            ],
+            vec![Ok(mocks::subtree_root(2))],
+            vec![],
+        ]);
+        let requests = client.subtree_roots_requests();
+        let fetch_request_sender = mocks::spawn_fetch_task(client);
+
+        let roots = get_subtree_roots(fetch_request_sender, 0, 0, 0)
+            .await
+            .expect("the retry and the confirming empty pass both succeed");
+
+        assert_eq!(
+            roots
+                .into_iter()
+                .map(|root| root.completing_block_height)
+                .collect::<Vec<_>>(),
+            vec![0, 1, 2]
+        );
+        assert_eq!(
+            *requests.lock().expect("not poisoned"),
+            vec![0, 2, 3],
+            "the second call resumes at the index the first reached, and the third confirms the end"
+        );
+    }
+
     const MALFORMED_HASH_HEX: &str = "zz";
     const SHORT_HASH_HEX: &str = "00ff";
     const HEIGHT_BEYOND_32_BITS: u64 = u32::MAX as u64 + 1;
