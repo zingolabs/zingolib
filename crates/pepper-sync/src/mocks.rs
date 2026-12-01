@@ -15,10 +15,16 @@ use std::sync::{
     Arc,
     atomic::{self, AtomicUsize},
 };
+use std::time::Duration;
 use tokio::sync::mpsc;
 use zcash_protocol::{ShieldedPool, TxId, consensus::BlockHeight};
+use zl_common::chain;
+use zl_netutils::lightwallet_protocol::{
+    Address, AddressList, Balance, GetAddressUtxosReplyList, GetMempoolTxRequest, StandardFee,
+};
 use zl_netutils::request;
 use zl_netutils::wire::Vocabulary as _;
+use zl_netutils::{Indexer, TransparentIndexer};
 
 use crate::{client, protocol, vocabulary};
 
@@ -481,5 +487,197 @@ impl SyncShardTrees for MockWallet {
 
     fn get_shard_trees_mut(&mut self) -> Result<&mut crate::wallet::ShardTrees, Self::Error> {
         Ok(&mut self.shard_trees)
+    }
+}
+
+/// A real, second [`Indexer`] implementor with no network dependency, for
+/// exercising `fetch_from_server`'s dispatch logic directly. Each method
+/// panics unless its result was scripted first; extend with a `with_*`
+/// builder method as more of `fetch_from_server`'s variants get tests.
+#[derive(Clone, Default)]
+pub(crate) struct MockIndexer {
+    subtree_roots: Option<Vec<Result<protocol::SubtreeRoot, protocol::Status>>>,
+}
+
+impl MockIndexer {
+    pub(crate) fn with_subtree_roots(
+        mut self,
+        roots: Vec<Result<protocol::SubtreeRoot, protocol::Status>>,
+    ) -> Self {
+        self.subtree_roots = Some(roots);
+        self
+    }
+}
+
+impl Indexer for MockIndexer {
+    type TreeState = chain::TreeStateReply;
+
+    async fn get_lightd_info(
+        &mut self,
+        _timeout: Duration,
+    ) -> Result<protocol::LightdInfo, protocol::Status> {
+        unimplemented!("MockIndexer::get_lightd_info is not scripted by this test")
+    }
+
+    async fn get_standard_fee(
+        &mut self,
+        _timeout: Duration,
+    ) -> Result<StandardFee, protocol::Status> {
+        unimplemented!("MockIndexer::get_standard_fee is not scripted by this test")
+    }
+
+    async fn get_latest_block(
+        &mut self,
+        _timeout: Duration,
+    ) -> Result<protocol::BlockId, protocol::Status> {
+        unimplemented!("MockIndexer::get_latest_block is not scripted by this test")
+    }
+
+    async fn send_transaction(
+        &mut self,
+        _tx: protocol::RawTransaction,
+        _timeout: Duration,
+    ) -> Result<String, protocol::Status> {
+        unimplemented!("MockIndexer::send_transaction is not scripted by this test")
+    }
+
+    async fn get_tree_state(
+        &mut self,
+        _block_id: protocol::BlockId,
+        _timeout: Duration,
+    ) -> Result<Self::TreeState, protocol::Status> {
+        unimplemented!("MockIndexer::get_tree_state is not scripted by this test")
+    }
+
+    async fn get_block(
+        &mut self,
+        _block_id: protocol::BlockId,
+        _timeout: Duration,
+    ) -> Result<protocol::CompactBlock, protocol::Status> {
+        unimplemented!("MockIndexer::get_block is not scripted by this test")
+    }
+
+    #[allow(deprecated)]
+    async fn get_block_nullifiers(
+        &mut self,
+        _block_id: protocol::BlockId,
+        _timeout: Duration,
+    ) -> Result<protocol::CompactBlock, protocol::Status> {
+        unimplemented!("MockIndexer::get_block_nullifiers is not scripted by this test")
+    }
+
+    async fn get_block_range(
+        &mut self,
+        _range: protocol::BlockRange,
+        _timeout: Duration,
+    ) -> Result<protocol::CompactBlocks, protocol::Status> {
+        unimplemented!("MockIndexer::get_block_range is not scripted by this test")
+    }
+
+    #[allow(deprecated)]
+    async fn get_block_range_nullifiers(
+        &mut self,
+        _range: protocol::BlockRange,
+        _timeout: Duration,
+    ) -> Result<protocol::CompactBlocks, protocol::Status> {
+        unimplemented!("MockIndexer::get_block_range_nullifiers is not scripted by this test")
+    }
+
+    async fn get_transaction(
+        &mut self,
+        _filter: protocol::TxFilter,
+        _timeout: Duration,
+    ) -> Result<protocol::RawTransaction, protocol::Status> {
+        unimplemented!("MockIndexer::get_transaction is not scripted by this test")
+    }
+
+    async fn get_mempool_tx(
+        &mut self,
+        _request: GetMempoolTxRequest,
+        _timeout: Duration,
+    ) -> Result<protocol::Streaming<protocol::CompactTx>, protocol::Status> {
+        unimplemented!("MockIndexer::get_mempool_tx is not scripted by this test")
+    }
+
+    async fn get_mempool_stream(&mut self) -> Result<protocol::RawTransactions, protocol::Status> {
+        unimplemented!("MockIndexer::get_mempool_stream is not scripted by this test")
+    }
+
+    async fn get_latest_tree_state(
+        &mut self,
+        _timeout: Duration,
+    ) -> Result<Self::TreeState, protocol::Status> {
+        unimplemented!("MockIndexer::get_latest_tree_state is not scripted by this test")
+    }
+
+    async fn get_subtree_roots(
+        &mut self,
+        _arg: protocol::GetSubtreeRootsArg,
+        _timeout: Duration,
+    ) -> Result<protocol::SubtreeRoots, protocol::Status> {
+        let roots = self
+            .subtree_roots
+            .take()
+            .expect("the test scripts subtree roots before calling get_subtree_roots");
+        Ok(protocol::Streaming::scripted(roots))
+    }
+
+    #[cfg(feature = "ping-very-insecure")]
+    async fn ping(
+        &mut self,
+        _duration: zl_netutils::lightwallet_protocol::Duration,
+        _timeout: Duration,
+    ) -> Result<zl_netutils::lightwallet_protocol::PingResponse, protocol::Status> {
+        unimplemented!("MockIndexer::ping is not scripted by this test")
+    }
+}
+
+impl TransparentIndexer for MockIndexer {
+    #[allow(deprecated)]
+    async fn get_taddress_txids(
+        &mut self,
+        _filter: protocol::TransparentAddressBlockFilter,
+        _timeout: Duration,
+    ) -> Result<protocol::RawTransactions, protocol::Status> {
+        unimplemented!("MockIndexer::get_taddress_txids is not scripted by this test")
+    }
+
+    async fn get_taddress_transactions(
+        &mut self,
+        _filter: protocol::TransparentAddressBlockFilter,
+        _timeout: Duration,
+    ) -> Result<protocol::RawTransactions, protocol::Status> {
+        unimplemented!("MockIndexer::get_taddress_transactions is not scripted by this test")
+    }
+
+    async fn get_taddress_balance(
+        &mut self,
+        _addresses: AddressList,
+        _timeout: Duration,
+    ) -> Result<Balance, protocol::Status> {
+        unimplemented!("MockIndexer::get_taddress_balance is not scripted by this test")
+    }
+
+    async fn get_taddress_balance_stream(
+        &mut self,
+        _addresses: Vec<Address>,
+    ) -> Result<Balance, protocol::Status> {
+        unimplemented!("MockIndexer::get_taddress_balance_stream is not scripted by this test")
+    }
+
+    async fn get_address_utxos(
+        &mut self,
+        _arg: protocol::GetAddressUtxosArg,
+        _timeout: Duration,
+    ) -> Result<GetAddressUtxosReplyList, protocol::Status> {
+        unimplemented!("MockIndexer::get_address_utxos is not scripted by this test")
+    }
+
+    async fn get_address_utxos_stream(
+        &mut self,
+        _arg: protocol::GetAddressUtxosArg,
+        _timeout: Duration,
+    ) -> Result<protocol::Streaming<protocol::GetAddressUtxosReply>, protocol::Status> {
+        unimplemented!("MockIndexer::get_address_utxos_stream is not scripted by this test")
     }
 }
