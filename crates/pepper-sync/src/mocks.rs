@@ -9,7 +9,7 @@ use crate::wallet::{
 };
 use incrementalmerkletree::{Hashable as _, Level, Marking, Position, Retention};
 use orchard::tree::MerkleHashOrchard;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ops::Range;
 use std::sync::{
     Arc,
@@ -490,23 +490,56 @@ impl SyncShardTrees for MockWallet {
     }
 }
 
+type SubtreeRootsScript =
+    Arc<std::sync::Mutex<VecDeque<Vec<Result<protocol::SubtreeRoot, protocol::Status>>>>>;
+
 /// A real, second [`Indexer`] implementor with no network dependency, for
 /// exercising `fetch_from_server`'s dispatch logic directly. Each method
 /// panics unless its result was scripted first; extend with a `with_*`
 /// builder method as more of `fetch_from_server`'s variants get tests.
 #[derive(Clone, Default)]
 pub(crate) struct MockIndexer {
-    subtree_roots: Option<Vec<Result<protocol::SubtreeRoot, protocol::Status>>>,
+    subtree_roots: SubtreeRootsScript,
+    subtree_roots_requests: Arc<std::sync::Mutex<Vec<u32>>>,
 }
 
 impl MockIndexer {
+    /// Scripts the one reply `get_subtree_roots` gives its only call.
     pub(crate) fn with_subtree_roots(
-        mut self,
+        self,
         roots: Vec<Result<protocol::SubtreeRoot, protocol::Status>>,
     ) -> Self {
-        self.subtree_roots = Some(roots);
+        self.with_subtree_roots_calls(vec![roots])
+    }
+
+    /// Scripts one reply per successive `get_subtree_roots` call, in call
+    /// order: `client::get_subtree_roots`'s retry/resume loop calls it
+    /// again on every retryable stream error and on every unbounded resume
+    /// pass, each time with the `start_index` the previous pass reached.
+    pub(crate) fn with_subtree_roots_calls(
+        self,
+        calls: Vec<Vec<Result<protocol::SubtreeRoot, protocol::Status>>>,
+    ) -> Self {
+        *self.subtree_roots.lock().expect("not poisoned") = calls.into_iter().collect();
         self
     }
+
+    /// The shared handle a test holds onto before moving `self` into the
+    /// fetcher task, to read back which `start_index` each
+    /// `get_subtree_roots` call was made with, in call order.
+    pub(crate) fn subtree_roots_requests(&self) -> Arc<std::sync::Mutex<Vec<u32>>> {
+        self.subtree_roots_requests.clone()
+    }
+}
+
+/// Spawns the real fetcher task ([`client::fetch::fetch`]) over `client`, so
+/// a test can drive `client.rs`'s request/retry functions against a
+/// scripted [`MockIndexer`] through the same channel the production fetcher
+/// uses, instead of hand-answering `FetchRequest`s itself.
+pub(crate) fn spawn_fetch_task(client: MockIndexer) -> mpsc::UnboundedSender<client::FetchRequest> {
+    let (fetch_request_sender, fetch_request_receiver) = mpsc::unbounded_channel();
+    tokio::spawn(client::fetch::fetch(fetch_request_receiver, client));
+    fetch_request_sender
 }
 
 impl Indexer for MockIndexer {
@@ -612,13 +645,19 @@ impl Indexer for MockIndexer {
 
     async fn get_subtree_roots(
         &mut self,
-        _arg: protocol::GetSubtreeRootsArg,
+        arg: protocol::GetSubtreeRootsArg,
         _timeout: Duration,
     ) -> Result<protocol::SubtreeRoots, protocol::Status> {
+        self.subtree_roots_requests
+            .lock()
+            .expect("not poisoned")
+            .push(arg.start_index);
         let roots = self
             .subtree_roots
-            .take()
-            .expect("the test scripts subtree roots before calling get_subtree_roots");
+            .lock()
+            .expect("not poisoned")
+            .pop_front()
+            .expect("the test scripts a get_subtree_roots reply for every retry/resume pass");
         Ok(Box::pin(futures::stream::iter(roots)))
     }
 
