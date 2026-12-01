@@ -485,6 +485,42 @@ mod tests {
     use super::*;
     use crate::mocks;
 
+    #[tokio::test]
+    async fn next_stream_item_yields_each_item_then_a_clean_end() {
+        let mut stream = futures::stream::iter([Ok(1), Ok(2)]);
+        assert_eq!(
+            next_stream_item(&mut stream, "unused").await.unwrap(),
+            Some(1)
+        );
+        assert_eq!(
+            next_stream_item(&mut stream, "unused").await.unwrap(),
+            Some(2)
+        );
+        assert_eq!(next_stream_item(&mut stream, "unused").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn next_stream_item_propagates_the_streams_own_error_without_waiting() {
+        let mut stream =
+            futures::stream::iter([Err::<i32, _>(protocol::Status::internal("server dropped"))]);
+        let error = next_stream_item(&mut stream, "unused")
+            .await
+            .expect_err("the stream's own error propagates as-is");
+        assert_eq!(error.code(), protocol::Code::Internal);
+    }
+
+    /// A stream that never yields must time out, not hang forever: the one
+    /// case `next_stream_item` adds on top of the `Stream` trait itself.
+    #[tokio::test(start_paused = true)]
+    async fn next_stream_item_times_out_on_a_stream_that_never_yields() {
+        let mut stream = futures::stream::pending::<Result<i32, protocol::Status>>();
+        let error = next_stream_item(&mut stream, "custom timeout message")
+            .await
+            .expect_err("a stalled stream times out instead of hanging");
+        assert_eq!(error.code(), protocol::Code::DeadlineExceeded);
+        assert_eq!(error.message(), "custom timeout message");
+    }
+
     const SAPLING_ACTIVATION: u32 = 100;
     const ORCHARD_ACTIVATION: u32 = 200;
     const IRONWOOD_ACTIVATION: u32 = 300;
