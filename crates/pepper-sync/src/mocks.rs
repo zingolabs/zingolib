@@ -492,6 +492,8 @@ impl SyncShardTrees for MockWallet {
 
 type SubtreeRootsScript =
     Arc<std::sync::Mutex<VecDeque<Vec<Result<protocol::SubtreeRoot, protocol::Status>>>>>;
+type TaddressTxidsScript =
+    Arc<std::sync::Mutex<VecDeque<Vec<Result<protocol::RawTransaction, protocol::Status>>>>>;
 
 /// A real, second [`Indexer`] implementor with no network dependency, for
 /// exercising `fetch_from_server`'s dispatch logic directly. Each method
@@ -501,6 +503,7 @@ type SubtreeRootsScript =
 pub(crate) struct MockIndexer {
     subtree_roots: SubtreeRootsScript,
     subtree_roots_requests: Arc<std::sync::Mutex<Vec<u32>>>,
+    taddress_txids: TaddressTxidsScript,
 }
 
 impl MockIndexer {
@@ -529,6 +532,17 @@ impl MockIndexer {
     /// `get_subtree_roots` call was made with, in call order.
     pub(crate) fn subtree_roots_requests(&self) -> Arc<std::sync::Mutex<Vec<u32>>> {
         self.subtree_roots_requests.clone()
+    }
+
+    /// Scripts one reply per successive `get_taddress_txids` call, in call
+    /// order: `client::get_transparent_address_transactions`'s retry loop
+    /// calls it again, from scratch, on every retryable stream error.
+    pub(crate) fn with_taddress_txids_calls(
+        self,
+        calls: Vec<Vec<Result<protocol::RawTransaction, protocol::Status>>>,
+    ) -> Self {
+        *self.taddress_txids.lock().expect("not poisoned") = calls.into_iter().collect();
+        self
     }
 }
 
@@ -678,7 +692,13 @@ impl TransparentIndexer for MockIndexer {
         _filter: protocol::TransparentAddressBlockFilter,
         _timeout: Duration,
     ) -> Result<protocol::RawTransactions, protocol::Status> {
-        unimplemented!("MockIndexer::get_taddress_txids is not scripted by this test")
+        let raw_transactions = self
+            .taddress_txids
+            .lock()
+            .expect("not poisoned")
+            .pop_front()
+            .expect("the test scripts a get_taddress_txids reply for every retry pass");
+        Ok(Box::pin(futures::stream::iter(raw_transactions)))
     }
 
     async fn get_taddress_transactions(
