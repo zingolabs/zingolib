@@ -249,3 +249,41 @@ where
 {
     client.get_mempool_stream().await
 }
+
+#[cfg(test)]
+mod tests {
+    use tokio::sync::oneshot;
+
+    use crate::client::FetchRequest;
+    use crate::mocks::{self, MockIndexer};
+
+    use super::fetch_from_server;
+
+    #[tokio::test]
+    async fn a_subtree_roots_request_streams_the_mock_indexers_scripted_roots() {
+        let mut client = MockIndexer::default()
+            .with_subtree_roots(vec![Ok(mocks::subtree_root(1)), Ok(mocks::subtree_root(2))]);
+        let (reply_sender, reply_receiver) = oneshot::channel();
+
+        fetch_from_server(
+            &mut client,
+            FetchRequest::SubtreeRoots(reply_sender, 0, 0, 0),
+        )
+        .await;
+
+        let mut stream = reply_receiver
+            .await
+            .expect("fetch_from_server always replies")
+            .expect("the mock indexer serves its scripted roots");
+        let mut heights = Vec::new();
+        while let Some(root) = futures::StreamExt::next(&mut stream)
+            .await
+            .transpose()
+            .expect("the scripted stream yields no error")
+        {
+            heights.push(root.completing_block_height);
+        }
+
+        assert_eq!(heights, vec![1, 2]);
+    }
+}

@@ -17,6 +17,9 @@ default = ["wallet_essentials"]
 wallet_essentials = ["zl-common/serialization"]
 # exposes test constructors for wallet types
 test-features = ["zl-common/test-features"]
+# forwards to zl-netutils, so a MockIndexer can implement the full Indexer
+# trait when the workspace builds with every feature on
+ping-very-insecure = ["zl-netutils/ping-very-insecure"]
 
 [dependencies]
 # Zingo
