@@ -75,7 +75,6 @@ const INDEXER_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const PENDING_INDEXER_DIAL_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
-#[uniffi::export(Display)]
 pub enum ZingolibError {
     #[error("Error: Lightclient is not initialized")]
     LightclientNotInitialized,
@@ -202,6 +201,13 @@ fn in_context<E: std::error::Error + 'static>(
     context: impl std::fmt::Display,
 ) -> impl FnOnce(E) -> ZingolibError {
     move |error| variant(format!("{context}: {}", chain_text(&error)))
+}
+
+#[uniffi::export]
+impl ZingolibError {
+    fn text(&self) -> String {
+        self.to_string()
+    }
 }
 
 impl ZingolibError {
