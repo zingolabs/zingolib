@@ -2330,7 +2330,7 @@ pub fn poll_sync() -> Result<String, ZingolibError> {
                 }
                 .pretty(2))
             }
-            Err(e) => Err(chained(ZingolibError::sync)(e)),
+            Err(e) => Err(ZingolibError::sync(chain_text(&e))),
         },
     })
 }
@@ -2385,7 +2385,7 @@ fn run_sync() -> Result<String, ZingolibError> {
             // instead of `expect` — panicking would poison LIGHTCLIENT.
             match lightclient.resume_sync() {
                 Ok(_) => Ok("Resuming sync task...".to_string()),
-                Err(e) => Err(chained(ZingolibError::sync)(e)),
+                Err(e) => Err(ZingolibError::sync(chain_text(&e))),
             }
         } else {
             RT.block_on(async {
@@ -2411,7 +2411,7 @@ fn run_sync() -> Result<String, ZingolibError> {
 pub fn pause_sync() -> Result<String, ZingolibError> {
     with_initialized_lightclient(|lightclient| match lightclient.pause_sync() {
         Ok(_) => Ok("Pausing sync task...".to_string()),
-        Err(e) => Err(chained(ZingolibError::sync)(e)),
+        Err(e) => Err(ZingolibError::sync(chain_text(&e))),
     })
 }
 
@@ -2423,7 +2423,7 @@ pub fn stop_sync() -> Result<String, ZingolibError> {
     with_initialized_lightclient_read(|lightclient| match lightclient.stop_sync() {
         Ok(_) => Ok("Stopping sync task...".to_string()),
         Err(SyncModeError::SyncNotRunning) => Ok("Sync already stopped.".to_string()),
-        Err(e) => Err(chained(ZingolibError::sync)(e)),
+        Err(e) => Err(ZingolibError::sync(chain_text(&e))),
     })
 }
 
@@ -2465,7 +2465,7 @@ fn status_sync() -> Result<String, ZingolibError> {
                 Ok(status) => {
                     Ok(json::JsonValue::from(sync_progress::SyncProgress::from(status)).pretty(2))
                 }
-                Err(e) => Err(chained(ZingolibError::sync)(e)),
+                Err(e) => Err(ZingolibError::sync(chain_text(&e))),
             }
         })
     })
@@ -3012,7 +3012,7 @@ pub fn get_messages(address: String) -> Result<String, ZingolibError> {
                 .await
             {
                 Ok(value_transfers) => Ok(json::JsonValue::from(value_transfers).pretty(2)),
-                Err(e) => Err(chained(ZingolibError::read)(e)),
+                Err(e) => Err(ZingolibError::read(chain_text(&e))),
             }
         })
     })
@@ -3024,7 +3024,7 @@ pub fn get_balance() -> Result<String, ZingolibError> {
         RT.block_on(async move {
             match lightclient.account_balance(AccountId::ZERO).await {
                 Ok(bal) => Ok(json::JsonValue::from(bal).pretty(2)),
-                Err(e) => Err(chained(ZingolibError::read)(e)),
+                Err(e) => Err(ZingolibError::read(chain_text(&e))),
             }
         })
     })
@@ -3036,7 +3036,7 @@ pub fn get_total_memobytes_to_address() -> Result<String, ZingolibError> {
         RT.block_on(async move {
             match lightclient.do_total_memobytes_to_address().await {
                 Ok(total_memo_bytes) => Ok(json::JsonValue::from(total_memo_bytes).pretty(2)),
-                Err(e) => Err(chained(ZingolibError::read)(e)),
+                Err(e) => Err(ZingolibError::read(chain_text(&e))),
             }
         })
     })
@@ -3048,7 +3048,7 @@ pub fn get_total_value_to_address() -> Result<String, ZingolibError> {
         RT.block_on(async move {
             match lightclient.do_total_value_to_address().await {
                 Ok(total_values) => Ok(json::JsonValue::from(total_values).pretty(2)),
-                Err(e) => Err(chained(ZingolibError::read)(e)),
+                Err(e) => Err(ZingolibError::read(chain_text(&e))),
             }
         })
     })
@@ -3060,7 +3060,7 @@ pub fn get_total_spends_to_address() -> Result<String, ZingolibError> {
         RT.block_on(async move {
             match lightclient.do_total_spends_to_address().await {
                 Ok(total_spends) => Ok(json::JsonValue::from(total_spends).pretty(2)),
-                Err(e) => Err(chained(ZingolibError::read)(e)),
+                Err(e) => Err(ZingolibError::read(chain_text(&e))),
             }
         })
     })
