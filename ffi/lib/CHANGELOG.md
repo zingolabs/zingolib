@@ -96,6 +96,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `message` in Kotlin was the whole text. It is `detail=...` for a variant
     with `detail`, and the empty string for a variant with no field, such as
     `Offline`.
+  - `toString()` in Kotlin gives the whole text alone. The first line of a
+    stack trace therefore no longer names the exception class, such as
+    `ZingolibException$Send`.
   - In Swift, only a direct read of `description` gives the whole text.
     `localizedDescription`, string interpolation and `String(describing:)`
     give the case and its fields.
