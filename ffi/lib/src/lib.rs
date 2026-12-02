@@ -1646,6 +1646,11 @@ mod error_funnel_tests {
                 "Sync",
             ),
             (
+                LightClientError::SyncPanicked("the sync task panicked".to_string()),
+                |e| matches!(e, ZingolibError::Panic(_)),
+                "Panic",
+            ),
+            (
                 LightClientError::SendError(SendError::NoStoredProposal),
                 |e| matches!(e, ZingolibError::Send(_)),
                 "Send",
