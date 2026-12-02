@@ -217,9 +217,8 @@ impl PrivateMigrationDriver {
         plan_hash_hex: String,
         per_bucket: Option<u32>,
     ) -> Result<String, ZingolibError> {
-        let hash = hex_to_hash32(&plan_hash_hex).ok_or_else(|| ZingolibError::InvalidInput {
-            detail: "invalid plan hash".to_string(),
-        })?;
+        let hash = hex_to_hash32(&plan_hash_hex)
+            .ok_or_else(|| ZingolibError::invalid_input("invalid plan hash"))?;
         write_json_unarmed(async |lightclient| {
             lightclient
                 .start_ironwood_migration(

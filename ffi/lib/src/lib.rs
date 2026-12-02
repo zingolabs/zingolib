@@ -185,9 +185,7 @@ fn open_error(error: &LightClientError) -> ZingolibError {
         .filter_map(std::io::Error::get_ref)
         .any(|inner| inner.is::<zingolib::wallet::disk::ChainMismatch>());
     if mismatch {
-        ZingolibError::WalletChainMismatch {
-            detail: chain_text(error),
-        }
+        ZingolibError::wallet_chain_mismatch(chain_text(error))
     } else {
         ZingolibError::init(chain_text(error))
     }
@@ -213,28 +211,64 @@ impl ZingolibError {
         }
     }
 
-    fn sync(detail: String) -> Self {
-        Self::Sync { detail }
+    fn panic(detail: impl Into<String>) -> Self {
+        Self::Panic {
+            detail: detail.into(),
+        }
     }
 
-    fn read(detail: String) -> Self {
-        Self::Read { detail }
+    fn sync(detail: impl Into<String>) -> Self {
+        Self::Sync {
+            detail: detail.into(),
+        }
     }
 
-    fn save(detail: String) -> Self {
-        Self::Save { detail }
+    fn rescan(detail: impl Into<String>) -> Self {
+        Self::Rescan {
+            detail: detail.into(),
+        }
     }
 
-    fn send(detail: String) -> Self {
-        Self::Send { detail }
+    fn read(detail: impl Into<String>) -> Self {
+        Self::Read {
+            detail: detail.into(),
+        }
     }
 
-    fn mixnet(detail: String) -> Self {
-        Self::Mixnet { detail }
+    fn save(detail: impl Into<String>) -> Self {
+        Self::Save {
+            detail: detail.into(),
+        }
     }
 
-    fn invalid_input(detail: String) -> Self {
-        Self::InvalidInput { detail }
+    fn send(detail: impl Into<String>) -> Self {
+        Self::Send {
+            detail: detail.into(),
+        }
+    }
+
+    fn mixnet(detail: impl Into<String>) -> Self {
+        Self::Mixnet {
+            detail: detail.into(),
+        }
+    }
+
+    fn invalid_input(detail: impl Into<String>) -> Self {
+        Self::InvalidInput {
+            detail: detail.into(),
+        }
+    }
+
+    fn wallet(detail: impl Into<String>) -> Self {
+        Self::Wallet {
+            detail: detail.into(),
+        }
+    }
+
+    fn wallet_chain_mismatch(detail: impl Into<String>) -> Self {
+        Self::WalletChainMismatch {
+            detail: detail.into(),
+        }
     }
 }
 
@@ -250,9 +284,7 @@ fn ffi_error(e: LightClientError) -> ZingolibError {
         | LightClientError::SyncNotRunning
         | LightClientError::SyncError(_)
         | LightClientError::SyncModeError(_) => ZingolibError::Sync { detail },
-        LightClientError::SyncPanicked(panic_message) => ZingolibError::Panic {
-            detail: panic_message,
-        },
+        LightClientError::SyncPanicked(panic_message) => ZingolibError::panic(panic_message),
         LightClientError::SendError(inner) => match inner {
             SendError::ProposeShieldError(_) | SendError::CalculateShieldError(_) => {
                 ZingolibError::Shield { detail }
@@ -315,9 +347,7 @@ where
     install_panic_hook_once();
     match panic::catch_unwind(f) {
         Ok(res) => res,
-        Err(payload) => Err(ZingolibError::Panic {
-            detail: format_panic_text(payload),
-        }),
+        Err(payload) => Err(ZingolibError::panic(format_panic_text(payload))),
     }
 }
 
@@ -761,9 +791,7 @@ fn performance_level_name(level: PerformanceLevel) -> Result<&'static str, Zingo
         .iter()
         .find(|(listed, _)| *listed == level)
         .map(|(_, name)| *name)
-        .ok_or_else(|| ZingolibError::Wallet {
-            detail: format!("performance level {level:?} has no name"),
-        })
+        .ok_or_else(|| ZingolibError::wallet(format!("performance level {level:?} has no name")))
 }
 
 fn performance_level(name: &str) -> Option<PerformanceLevel> {
@@ -1847,9 +1875,9 @@ pub fn get_zennies_for_zingo_donation_address() -> Result<String, ZingolibError>
 #[uniffi::export]
 pub fn get_latest_block_server(serveruri: String) -> Result<String, ZingolibError> {
     with_panic_guard(|| {
-        let lightwalletd_uri: http::Uri = serveruri.parse().map_err(|e| ZingolibError::Read {
-            detail: format!("failed to parse uri. {}", chain_text(&e)),
-        })?;
+        let lightwalletd_uri: http::Uri = serveruri
+            .parse()
+            .map_err(|e| ZingolibError::read(format!("failed to parse uri. {}", chain_text(&e))))?;
         RT.block_on(async move {
             let mut indexer = GrpcIndexer::new(lightwalletd_uri)
                 .await
@@ -2057,13 +2085,12 @@ impl Report for Probe {
 #[uniffi::export]
 pub fn probe_server(server_uri: String) -> Result<String, ZingolibError> {
     with_panic_guard(|| {
-        let uri = construct_indexer_uri(server_uri).map_err(|e| ZingolibError::InvalidInput {
-            detail: chain_text(&e),
-        })?;
+        let uri =
+            construct_indexer_uri(server_uri).map_err(chained(ZingolibError::invalid_input))?;
         if uri.host().is_none_or(str::is_empty) {
-            return Err(ZingolibError::InvalidInput {
-                detail: "the server address has no host".to_string(),
-            });
+            return Err(ZingolibError::invalid_input(
+                "the server address has no host",
+            ));
         }
         RT.block_on(Probe::of(uri)).report()
     })
@@ -2282,7 +2309,7 @@ pub fn poll_sync() -> Result<String, ZingolibError> {
     with_initialized_lightclient(|lightclient| match lightclient.poll_sync() {
         PollReport::NoHandle => Ok("Sync task has not been launched.".to_string()),
         PollReport::NotReady => Ok("Sync task is not complete.".to_string()),
-        PollReport::Panicked(text) => Err(ZingolibError::Panic { detail: text }),
+        PollReport::Panicked(text) => Err(ZingolibError::panic(text)),
         PollReport::Ready(result) => match result {
             Ok(sync_result) => {
                 // A bucket boundary's tree state is witnessable only while its
@@ -2444,9 +2471,7 @@ pub fn run_rescan() -> Result<String, ZingolibError> {
         RT.block_on(async move {
             match lightclient.rescan().await {
                 Ok(_) => Ok("Launching rescan...".to_string()),
-                Err(e) => Err(ZingolibError::Rescan {
-                    detail: chain_text(&e),
-                }),
+                Err(e) => Err(ZingolibError::rescan(chain_text(&e))),
             }
         })
     })
@@ -2519,9 +2544,9 @@ impl Seed {
 impl Report for Seed {
     fn report(self) -> Result<String, ZingolibError> {
         match self {
-            Self::LoadedFromKey => Err(ZingolibError::Read {
-                detail: "get seed. no mnemonic found. wallet loaded from key.".to_string(),
-            }),
+            Self::LoadedFromKey => Err(ZingolibError::read(
+                "get seed. no mnemonic found. wallet loaded from key.",
+            )),
             Self::Recoverable {
                 recovery_info,
                 chain,
@@ -2596,9 +2621,7 @@ impl Report for ViewingKey {
                 }
                 Ok(val.pretty(2))
             }
-            Self::Unavailable(unavailable) => Err(ZingolibError::Read {
-                detail: chain_text(&unavailable),
-            }),
+            Self::Unavailable(unavailable) => Err(ZingolibError::read(chain_text(&unavailable))),
         }
     }
 }
@@ -2649,7 +2672,7 @@ pub fn validate_wallet_bytes(wallet_bytes: Vec<u8>) -> Result<(), ZingolibError>
             }
         }
     }
-    Err(ZingolibError::Read { detail: deepest.1 })
+    Err(ZingolibError::read(deepest.1))
 }
 
 /// The salvage contract: a wallet file cut anywhere past its stable prefix
@@ -2775,9 +2798,7 @@ pub fn change_server(choice: IndexerChoice) -> Result<String, ZingolibError> {
                 .await
                 .map_err(|e| match e {
                     lightclient::ChooseIndexerError::NoDefaultIndexer(no_default) => {
-                        ZingolibError::InvalidInput {
-                            detail: no_default.to_string(),
-                        }
+                        ZingolibError::invalid_input(no_default.to_string())
                     }
                     lightclient::ChooseIndexerError::Connect(connect) => ffi_error(connect.into()),
                 })?;
@@ -2841,9 +2862,7 @@ pub fn wallet_kind() -> Result<String, ZingolibError> {
 pub fn parse_address(address: String) -> Result<String, ZingolibError> {
     with_panic_guard(|| {
         if address.is_empty() {
-            Err(ZingolibError::InvalidInput {
-                detail: "the address is empty".to_string(),
-            })
+            Err(ZingolibError::invalid_input("the address is empty"))
         } else {
             fn make_decoded_chain_pair(
                 address: &str,
@@ -2926,9 +2945,7 @@ pub fn parse_address(address: String) -> Result<String, ZingolibError> {
 pub fn parse_ufvk(ufvk: String) -> Result<String, ZingolibError> {
     with_panic_guard(|| {
         if ufvk.is_empty() {
-            Err(ZingolibError::InvalidInput {
-                detail: "the ufvk is empty".to_string(),
-            })
+            Err(ZingolibError::invalid_input("the ufvk is empty"))
         } else {
             Ok(json::stringify_pretty(
                 match Ufvk::decode(&ufvk) {
@@ -3067,9 +3084,7 @@ pub fn mixnet_fetch(url: String, timeout_ms: u64) -> Result<String, ZingolibErro
     let fetch = with_initialized_lightclient_read(|lightclient| {
         let url = url
             .parse::<http::Uri>()
-            .map_err(|error| ZingolibError::InvalidInput {
-                detail: format!("url: {error}"),
-            })?;
+            .map_err(|error| ZingolibError::invalid_input(format!("url: {error}")))?;
         RT.block_on(async move {
             lightclient
                 .fetch_over_mixnet(url, std::time::Duration::from_millis(timeout_ms))
@@ -3110,12 +3125,8 @@ impl Report for Removal {
     fn report(self) -> Result<String, ZingolibError> {
         match self {
             Self::Removed => Ok("Successfully removed transaction.".to_string()),
-            Self::InvalidTxid(invalid) => Err(ZingolibError::InvalidInput {
-                detail: chain_text(&invalid),
-            }),
-            Self::Refused(refusal) => Err(ZingolibError::Wallet {
-                detail: chain_text(&refusal),
-            }),
+            Self::InvalidTxid(invalid) => Err(ZingolibError::invalid_input(chain_text(&invalid))),
+            Self::Refused(refusal) => Err(ZingolibError::wallet(chain_text(&refusal))),
         }
     }
 }
@@ -3163,11 +3174,7 @@ pub fn get_spendable_balance_total() -> Result<String, ZingolibError> {
 }
 
 fn unimplemented_option() -> Result<String, ZingolibError> {
-    with_panic_guard(|| {
-        Err(ZingolibError::Wallet {
-            detail: "unimplemented".to_string(),
-        })
-    })
+    with_panic_guard(|| Err(ZingolibError::wallet("unimplemented")))
 }
 
 #[uniffi::export]
@@ -3244,9 +3251,7 @@ impl Report for NewUnifiedAddress {
                 "encoded_address" => encoded_address,
             }
             .pretty(2)),
-            Self::Refused(refusal) => Err(ZingolibError::Wallet {
-                detail: chain_text(&refusal),
-            }),
+            Self::Refused(refusal) => Err(ZingolibError::wallet(chain_text(&refusal))),
         }
     }
 }
@@ -3337,9 +3342,7 @@ impl Report for NewTransparentAddress {
                 "encoded_address" => encoded_address,
             }
             .pretty(2)),
-            Self::Refused(refusal) => Err(ZingolibError::Wallet {
-                detail: chain_text(&refusal),
-            }),
+            Self::Refused(refusal) => Err(ZingolibError::wallet(chain_text(&refusal))),
         }
     }
 }
@@ -3395,9 +3398,7 @@ fn ownership_report(
 ) -> Result<String, ZingolibError> {
     let ownership = match ownership {
         Err(unreadable) => {
-            return Err(ZingolibError::Wallet {
-                detail: chain_text(&unreadable),
-            });
+            return Err(ZingolibError::wallet(chain_text(&unreadable)));
         }
         Ok(None) => json::object! { "is_wallet_address" => false },
         Ok(Some(WalletAddressRef::Unified {
@@ -3496,15 +3497,10 @@ pub fn set_config_wallet_to_test() -> Result<String, ZingolibError> {
 #[uniffi::export]
 pub fn set_config_wallet_to_prod(settings: SyncSettings) -> Result<String, ZingolibError> {
     with_initialized_lightclient(|lightclient| {
-        let level = performance_level(&settings.performance_level).ok_or_else(|| {
-            ZingolibError::InvalidInput {
-                detail: "not a valid performance level".to_string(),
-            }
-        })?;
+        let level = performance_level(&settings.performance_level)
+            .ok_or_else(|| ZingolibError::invalid_input("not a valid performance level"))?;
         let min_confirmations = NonZeroU32::try_from(settings.min_confirmations).map_err(|_| {
-            ZingolibError::InvalidInput {
-                detail: "min_confirmations must be greater than 0".to_string(),
-            }
+            ZingolibError::invalid_input("min_confirmations must be greater than 0")
         })?;
         RT.block_on(async move {
             let mut wallet = lightclient.wallet().write().await;
@@ -3616,9 +3612,7 @@ fn send_request_from_json(send_json: &str) -> Result<TransactionRequest, Zingoli
             Some(addr) => ZcashAddress::try_from_encoded(addr)
                 .map_err(in_context(ZingolibError::invalid_input, "invalid address"))?,
             None => {
-                return Err(ZingolibError::InvalidInput {
-                    detail: "missing address".to_string(),
-                });
+                return Err(ZingolibError::invalid_input("missing address"));
             }
         };
 
@@ -3626,18 +3620,15 @@ fn send_request_from_json(send_json: &str) -> Result<TransactionRequest, Zingoli
             Some(a) => Zatoshis::from_u64(a)
                 .map_err(in_context(ZingolibError::invalid_input, "invalid amount"))?,
             None => {
-                return Err(ZingolibError::InvalidInput {
-                    detail: "missing amount".to_string(),
-                });
+                return Err(ZingolibError::invalid_input("missing amount"));
             }
         };
 
         let memo = match j["memo"].as_str() {
-            Some(m) => Some(interpret_memo_string(m.to_string()).map_err(|e| {
-                ZingolibError::InvalidInput {
-                    detail: format!("invalid memo: {e}"),
-                }
-            })?),
+            Some(m) => Some(
+                interpret_memo_string(m.to_string())
+                    .map_err(|e| ZingolibError::invalid_input(format!("invalid memo: {e}")))?,
+            ),
             None => None,
         };
 
@@ -3664,9 +3655,8 @@ fn send_all_request(
         None
     } else {
         Some(
-            interpret_memo_string(memo).map_err(|e| ZingolibError::InvalidInput {
-                detail: format!("invalid memo: {e}"),
-            })?,
+            interpret_memo_string(memo)
+                .map_err(|e| ZingolibError::invalid_input(format!("invalid memo: {e}")))?,
         )
     };
     Ok((address, memo))
@@ -3711,9 +3701,9 @@ fn shield_answer(
 ) -> Result<String, ZingolibError> {
     let proposal = proposed.map_err(|e| ffi_error(SendError::from(e).into()))?;
     if proposal.steps().len() != 1 {
-        return Err(ZingolibError::InvalidInput {
-            detail: "shielding transactions should not have multiple proposal steps".to_string(),
-        });
+        return Err(ZingolibError::invalid_input(
+            "shielding transactions should not have multiple proposal steps",
+        ));
     }
     let step = proposal.steps().first();
     let value_to_shield = step
@@ -3721,8 +3711,8 @@ fn shield_answer(
         .proposed_change()
         .iter()
         .try_fold(Zatoshis::ZERO, |acc, c| acc + c.value())
-        .ok_or_else(|| ZingolibError::InvalidInput {
-            detail: "shield amount outside valid range of zatoshis".to_string(),
+        .ok_or_else(|| {
+            ZingolibError::invalid_input("shield amount outside valid range of zatoshis")
         })?;
     let fee = step.balance().fee_required();
     Ok(object! {
