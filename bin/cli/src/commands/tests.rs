@@ -1569,16 +1569,16 @@ mod pure_helpers {
     use zingolib::wallet::keys::WalletAddressRef;
 
     use super::super::{
-        JSON_INDENT, MigrationCommandError, address_check_json, not_yet_typed, render_error_chain,
+        CommandError, JSON_INDENT, MigrationCommandError, address_check_json, render_error_chain,
         txids_json,
     };
 
     /// HYPOTHESIS: the wrapper stores the rendering verbatim, without an
     /// "Error: " prefix, so the edge renderer adds it exactly once.
     #[test]
-    fn not_yet_typed_renders_the_message_unprefixed() {
+    fn a_transparent_variant_renders_the_message_unprefixed() {
         assert_eq!(
-            not_yet_typed(std::io::Error::other("no such wallet file")).to_string(),
+            CommandError::from(std::io::Error::other("no such wallet file")).to_string(),
             "no such wallet file"
         );
     }
@@ -1587,8 +1587,8 @@ mod pure_helpers {
     /// outermost line, so the dispatch renderer walks the whole source
     /// chain; a rendering that drops the innermost detail falsifies it.
     #[test]
-    fn not_yet_typed_keeps_the_source_chain_renderable() {
-        let wrapped = not_yet_typed(LightClientError::SendError(SendError::NoStoredProposal));
+    fn a_transparent_variant_keeps_the_source_chain_renderable() {
+        let wrapped = CommandError::from(LightClientError::SendError(SendError::NoStoredProposal));
         assert_eq!(
             render_error_chain(&wrapped),
             "Send error.\ncaused by: No proposal found in the wallet."
@@ -1601,7 +1601,7 @@ mod pure_helpers {
     /// renderings differ by a single byte.
     #[test]
     fn the_dispatch_rendering_matches_the_sanctioned_walk() {
-        let wrapped = not_yet_typed(LightClientError::SendError(SendError::NoStoredProposal));
+        let wrapped = CommandError::from(LightClientError::SendError(SendError::NoStoredProposal));
 
         assert_eq!(
             render_error_chain(&wrapped),
@@ -1839,13 +1839,13 @@ mod finding_pins {
     #[cfg(not(feature = "nym"))]
     #[test]
     fn network_arguments_meet_the_unknown_command_refusal() {
-        use super::super::{CommandError, dispatch_parsed};
-        let rendered = match parse_command_tokens(&tokens(&["network", "probe", "http://x.com"]))
-            .map_err(|error| CommandError::NotYetTyped(error.into()))
-            .and_then(|parsed| RT.block_on(dispatch_parsed(parsed, &mut offline_client())))
-        {
-            Ok(output) => output,
-            Err(error) => error.to_string(),
+        use super::super::dispatch_parsed;
+        let rendered = match parse_command_tokens(&tokens(&["network", "probe", "http://x.com"])) {
+            Ok(parsed) => match RT.block_on(dispatch_parsed(parsed, &mut offline_client())) {
+                Ok(output) => output,
+                Err(error) => error.to_string(),
+            },
+            Err(refusal) => refusal,
         };
         assert!(rendered.contains("unrecognized subcommand"), "{rendered}");
     }
@@ -1920,15 +1920,16 @@ mod posture_surface {
         use zingolib::lightclient::LightClient;
         use zingolib::testutils::synthetic_wallet::SyntheticWalletBuilder;
 
-        use super::super::{CommandError, RT, dispatch_parsed, parse_command_tokens};
+        use super::super::{RT, dispatch_parsed, parse_command_tokens};
 
         let mut client = RT.block_on(LightClient::new_for_test(
             SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED).build(),
         ));
         let tokens: Vec<String> = ["network", "off"].map(String::from).into();
-        let report = parse_command_tokens(&tokens)
-            .map_err(|error| CommandError::NotYetTyped(error.into()))
-            .and_then(|parsed| RT.block_on(dispatch_parsed(parsed, &mut client)))
+        let parsed =
+            parse_command_tokens(&tokens).expect("`network off` is in the command grammar");
+        let report = RT
+            .block_on(dispatch_parsed(parsed, &mut client))
             .expect("network off succeeds offline");
         assert!(report.contains("Network off"), "{report}");
         assert!(report.contains("`--forget-online` erases it"), "{report}");
@@ -1942,17 +1943,15 @@ mod posture_surface {
         use zingolib::lightclient::LightClient;
         use zingolib::testutils::synthetic_wallet::SyntheticWalletBuilder;
 
-        use super::super::{
-            CommandError, RT, dispatch_parsed, parse_command_tokens, render_error_chain,
-        };
+        use super::super::{RT, dispatch_parsed, parse_command_tokens, render_error_chain};
 
         let mut client = RT.block_on(LightClient::new_for_test(
             SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED).build(),
         ));
         let tokens: Vec<String> = ["network", "on"].map(String::from).into();
-        let error = parse_command_tokens(&tokens)
-            .map_err(|error| CommandError::NotYetTyped(error.into()))
-            .and_then(|parsed| RT.block_on(dispatch_parsed(parsed, &mut client)))
+        let parsed = parse_command_tokens(&tokens).expect("`network on` is in the command grammar");
+        let error = RT
+            .block_on(dispatch_parsed(parsed, &mut client))
             .expect_err("a regtest client has no Default Indexer to bind");
         let rendered = render_error_chain(&error);
         assert!(
@@ -1977,16 +1976,15 @@ mod posture_surface {
     fn network_on_with_an_unspawnable_proxy(
         client: &mut zingolib::lightclient::LightClient,
     ) -> String {
-        use super::super::{
-            CommandError, RT, dispatch_parsed, parse_command_tokens, render_error_chain,
-        };
+        use super::super::{RT, dispatch_parsed, parse_command_tokens, render_error_chain};
 
         let tokens: Vec<String> = ["network", "on", UNSPAWNABLE_PROXY]
             .map(String::from)
             .into();
-        let error = parse_command_tokens(&tokens)
-            .map_err(|error| CommandError::NotYetTyped(error.into()))
-            .and_then(|parsed| RT.block_on(dispatch_parsed(parsed, client)))
+        let parsed =
+            parse_command_tokens(&tokens).expect("`network on <proxy>` is in the command grammar");
+        let error = RT
+            .block_on(dispatch_parsed(parsed, client))
             .expect_err("an unspawnable proxy fails the bootstrap");
         let rendered = render_error_chain(&error);
         assert!(
