@@ -3552,7 +3552,7 @@ mod strict_chain {
     const RETRIES_BEFORE_DELIVERY_CHECK: usize = 4;
     const ONE_INPUT_SEND_FEE: u64 = 10_000;
     const QUEUED_REJECTIONS: usize = 40;
-    const ZAINO_EXPIRED_MESSAGE: &str = "unhandled rpc-specific zaino_fetch::jsonrpsee::response::SendTransactionError error: RPC Error (code: -26): transaction has expired";
+    const VALIDATOR_VERIFY_CODE: i32 = -25;
 
     fn expected_after_one_send() -> u64 {
         FUNDING - PAYMENT - ONE_INPUT_SEND_FEE
@@ -3974,24 +3974,18 @@ mod strict_chain {
         let mut net = MockNet::launch().await;
         let mut sender = funded_sender(&mut net).await;
         let calculated = calculated_send(&mut sender).await;
-        {
-            let mut chain = net.chain.write().await;
-            for _ in 0..QUEUED_REJECTIONS {
-                chain.faults.inject(
-                    Rpc::SendTransaction,
-                    Fault::Fail(Code::Internal, ZAINO_EXPIRED_MESSAGE.to_string()),
-                );
-            }
-        }
+        net.chain.write().await.answer_sends_with_error_code = Some(VALIDATOR_VERIFY_CODE);
 
         sender
             .transmit_calculated(calculated.clone())
             .await
             .unwrap_err();
-        let attempts =
-            QUEUED_REJECTIONS - net.chain.read().await.faults.pending(Rpc::SendTransaction);
-        assert!(attempts > 0);
-        assert_eq!(attempts % RETRIES_BEFORE_DELIVERY_CHECK, 0);
+        let attempts = usize::try_from(net.chain.read().await.rejected_sends);
+        assert!(attempts.is_ok_and(|attempts| attempts > 0));
+        assert_eq!(
+            attempts.map(|attempts| attempts % RETRIES_BEFORE_DELIVERY_CHECK),
+            Ok(0)
+        );
         assert!(matches!(
             status_of(&sender, &calculated[0]).await,
             ConfirmationStatus::Failed(_)
