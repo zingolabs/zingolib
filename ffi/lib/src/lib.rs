@@ -1526,20 +1526,15 @@ mod sync_error_channel_tests {
     }
 
     #[test]
-    fn a_sync_launch_without_an_indexer_is_offline() {
-        let error = sync_launch_error(LightClientError::Offline);
+    fn run_sync_gives_offline_for_a_wallet_with_no_indexer() {
+        let _serial = lock_discipline_tests::serialized();
+        lock_discipline_tests::init_offline_wallet();
+        let outcome = run_sync();
+        reset_lightclient();
+        let error = outcome.expect_err("a wallet with no indexer cannot launch a sync");
         assert!(
             matches!(error, ZingolibError::Offline),
-            "an indexerless launch must be the Offline variant: {error}"
-        );
-    }
-
-    #[test]
-    fn a_sync_launch_failure_with_an_indexer_is_sync() {
-        let error = sync_launch_error(LightClientError::SyncLaunchError);
-        assert!(
-            matches!(error, ZingolibError::Sync { .. }),
-            "a failed launch must be the Sync variant: {error}"
+            "a wallet with no indexer must give the Offline variant: {error}"
         );
     }
 
@@ -1649,6 +1644,11 @@ mod error_funnel_tests {
                 LightClientError::SyncNotRunning,
                 |e| matches!(e, ZingolibError::Sync { .. }),
                 "Sync",
+            ),
+            (
+                LightClientError::SyncPanicked("the sync task panicked".to_string()),
+                |e| matches!(e, ZingolibError::Panic { .. }),
+                "Panic",
             ),
             (
                 LightClientError::SendError(SendError::NoStoredProposal),
@@ -2320,13 +2320,6 @@ fn attach_pending_indexer() {
     }
 }
 
-fn sync_launch_error(error: LightClientError) -> ZingolibError {
-    match error {
-        LightClientError::Offline => ZingolibError::Offline,
-        other => chained(|detail| ZingolibError::Sync { detail })(other),
-    }
-}
-
 #[uniffi::export]
 fn run_sync() -> Result<String, ZingolibError> {
     attach_pending_indexer();
@@ -2352,7 +2345,7 @@ fn run_sync() -> Result<String, ZingolibError> {
                     Err(LightClientError::SyncModeError(SyncModeError::SyncAlreadyRunning)) => {
                         Ok("Sync task already running.".to_string())
                     }
-                    Err(e) => Err(sync_launch_error(e)),
+                    Err(e) => Err(ffi_error(e)),
                 }
             })
         }
