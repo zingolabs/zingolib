@@ -30,11 +30,11 @@ const MAX_RETRIES: u8 = 3;
 use zl_netutils::time::STREAM_MSG_TIMEOUT;
 
 pub(crate) async fn next_stream_item<T>(
-    stream: &mut (impl futures::Stream<Item = Result<T, protocol::Status>> + Unpin),
+    stream: &mut protocol::Streaming<T>,
     timeout_message: &'static str,
 ) -> Result<Option<T>, protocol::Status> {
-    match tokio::time::timeout(STREAM_MSG_TIMEOUT, futures::StreamExt::next(stream)).await {
-        Ok(item) => item.transpose(),
+    match tokio::time::timeout(STREAM_MSG_TIMEOUT, stream.message()).await {
+        Ok(res) => res,
         Err(_) => Err(protocol::Status::deadline_exceeded(timeout_message)),
     }
 }
@@ -42,6 +42,7 @@ pub(crate) async fn next_stream_item<T>(
 /// Fetch requests are created and sent to the [`crate::client::fetch::fetch`] task when a connection to the server is required.
 ///
 /// Each variant includes a [`tokio::sync::oneshot::Sender`] for returning the fetched data to the requester.
+#[derive(Debug)]
 pub enum FetchRequest {
     /// Gets the height of the blockchain from the server.
     ChainTip(oneshot::Sender<Result<protocol::BlockId, protocol::Status>>),
@@ -483,6 +484,28 @@ mod tests {
 
     use super::*;
     use crate::mocks;
+
+    fn debug_and_sync<T: std::fmt::Debug + Sync>() {}
+
+    #[test]
+    fn the_fetch_request_and_its_stream_replies_have_debug_and_sync() {
+        debug_and_sync::<FetchRequest>();
+        debug_and_sync::<protocol::CompactBlocks>();
+        debug_and_sync::<protocol::RawTransactions>();
+        debug_and_sync::<protocol::SubtreeRoots>();
+    }
+
+    #[tokio::test]
+    async fn a_stream_reply_built_with_no_connection_gives_its_items() {
+        let mut blocks: protocol::CompactBlocks =
+            protocol::Streaming::scripted(vec![Ok(protocol::CompactBlock::default())]);
+
+        let first = next_stream_item(&mut blocks, "the scripted reply holds one block").await;
+        let end = next_stream_item(&mut blocks, "the scripted reply ends").await;
+
+        assert_eq!(first.ok(), Some(Some(protocol::CompactBlock::default())));
+        assert_eq!(end.ok(), Some(None));
+    }
 
     const SAPLING_ACTIVATION: u32 = 100;
     const ORCHARD_ACTIVATION: u32 = 200;
