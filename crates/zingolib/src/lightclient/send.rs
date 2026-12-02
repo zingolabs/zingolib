@@ -17,7 +17,7 @@ use zl_netutils::request;
 
 use crate::config::ChainType;
 use crate::data::proposal::{OpReturnProposal, ZingoProposal};
-use crate::lightclient::error::{LightClientError, NodeReject, SendError, TransmissionError};
+use crate::lightclient::error::{LightClientError, SendError, TransmissionError};
 use crate::lightclient::indexer_history::{
     AttemptKind, AttemptRoute, FailureKind, FaultDomain, IndexerAttempt, IndexerHistoryHandle,
     fault_domain, now_unix_secs,
@@ -57,7 +57,7 @@ fn record_send_attempt(
 pub(crate) struct TransmitError {
     host: String,
     failure: zl_netutils::diag::NetOpFailure,
-    reject: Option<NodeReject>,
+    reject: Option<zl_netutils::SendRejection>,
 }
 
 use crate::lightclient::{DEFAULT_REQUEST_TIMEOUT, LightClient};
@@ -168,25 +168,25 @@ struct NakednetTarget(zl_netutils::GrpcIndexer);
 
 impl NakednetTarget {
     fn failure(
-        status: &zl_netutils::Status,
+        failure: &zl_netutils::SendTransactionError,
         host: &crate::destination::Host,
     ) -> zl_netutils::diag::NetOpFailure {
         zl_netutils::diag::NetOpFailure::from_error(
             zl_netutils::diag::NetOpStage::RemoteHttp,
             host,
-            status,
+            &zl_netutils::Status::from(failure.clone()),
         )
     }
 }
 
 impl TransmitTarget for NakednetTarget {
-    type Failure = zl_netutils::Status;
+    type Failure = zl_netutils::SendTransactionError;
 
     fn submit(
         &self,
         raw_tx: &[u8],
         height: u64,
-    ) -> impl Future<Output = Result<String, zl_netutils::Status>> + Send {
+    ) -> impl Future<Output = Result<String, zl_netutils::SendTransactionError>> + Send {
         let mut client = self.0.clone();
         let data = raw_tx.to_vec();
         async move {
@@ -380,7 +380,7 @@ where
         Ok(server_txid) => (Ok(server_txid), None),
         Err(TransmitFailed(failure)) => (
             Err(describe_failure(&failure, host)),
-            failure.rejection_text().and_then(NodeReject::parse),
+            failure.rejection().cloned(),
         ),
     };
     record_send_attempt(

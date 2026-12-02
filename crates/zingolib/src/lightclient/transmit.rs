@@ -74,14 +74,23 @@ pub(crate) trait SubmitFailure: std::fmt::Display {
     /// The server's verdict text (a rejection message or an RPC status
     /// message), or `None` for a transport failure that carries no verdict.
     fn rejection_text(&self) -> Option<&str>;
+
+    fn rejection(&self) -> Option<&zl_netutils::SendRejection>;
 }
 
-/// The nakednet path's failure type: a gRPC status, carried whole. The
-/// server's verdict is the status message (rejections are folded into a
-/// status by `GrpcIndexer::send_transaction`).
-impl SubmitFailure for zl_netutils::Status {
+impl SubmitFailure for zl_netutils::SendTransactionError {
     fn rejection_text(&self) -> Option<&str> {
-        Some(self.message())
+        match self {
+            zl_netutils::SendTransactionError::Rejected(rejection) => Some(&rejection.message),
+            zl_netutils::SendTransactionError::Rpc(status) => Some(status.message()),
+        }
+    }
+
+    fn rejection(&self) -> Option<&zl_netutils::SendRejection> {
+        match self {
+            zl_netutils::SendTransactionError::Rejected(rejection) => Some(rejection),
+            zl_netutils::SendTransactionError::Rpc(_) => None,
+        }
     }
 }
 
@@ -94,6 +103,13 @@ impl SubmitFailure for zl_netutils::Socks5TransmitError {
         match self {
             zl_netutils::Socks5TransmitError::Rejected(rejection) => Some(&rejection.message),
             zl_netutils::Socks5TransmitError::Rpc { status, .. } => Some(status.message()),
+            _ => None,
+        }
+    }
+
+    fn rejection(&self) -> Option<&zl_netutils::SendRejection> {
+        match self {
+            zl_netutils::Socks5TransmitError::Rejected(rejection) => Some(rejection),
             _ => None,
         }
     }
@@ -254,6 +270,10 @@ mod tests {
     impl SubmitFailure for TestFailure {
         fn rejection_text(&self) -> Option<&str> {
             Some(&self.0)
+        }
+
+        fn rejection(&self) -> Option<&zl_netutils::SendRejection> {
+            None
         }
     }
 
