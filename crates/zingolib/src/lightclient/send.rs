@@ -23,8 +23,8 @@ use crate::lightclient::indexer_history::{
     fault_domain, now_unix_secs,
 };
 use crate::lightclient::transmit::{
-    TransmitFailed, TransmitProgressHandle, TransmitProgressScope, TransmitTarget,
-    resilient_transmit,
+    SubmitFailure as _, TransmitFailed, TransmitProgressHandle, TransmitProgressScope,
+    TransmitTarget, resilient_transmit,
 };
 
 /// Records one finished send attempt against `host` into the cross-session
@@ -57,6 +57,7 @@ fn record_send_attempt(
 pub(crate) struct TransmitError {
     host: String,
     failure: zl_netutils::diag::NetOpFailure,
+    reject: Option<zl_netutils::SendRejection>,
 }
 
 use crate::lightclient::{DEFAULT_REQUEST_TIMEOUT, LightClient};
@@ -167,25 +168,25 @@ struct NakednetTarget(zl_netutils::GrpcIndexer);
 
 impl NakednetTarget {
     fn failure(
-        status: &zl_netutils::Status,
+        failure: &zl_netutils::SendTransactionError,
         host: &crate::destination::Host,
     ) -> zl_netutils::diag::NetOpFailure {
         zl_netutils::diag::NetOpFailure::from_error(
             zl_netutils::diag::NetOpStage::RemoteHttp,
             host,
-            status,
+            &zl_netutils::Status::from(failure.clone()),
         )
     }
 }
 
 impl TransmitTarget for NakednetTarget {
-    type Failure = zl_netutils::Status;
+    type Failure = zl_netutils::SendTransactionError;
 
     fn submit(
         &self,
         raw_tx: &[u8],
         height: u64,
-    ) -> impl Future<Output = Result<String, zl_netutils::Status>> + Send {
+    ) -> impl Future<Output = Result<String, zl_netutils::SendTransactionError>> + Send {
         let mut client = self.0.clone();
         let data = raw_tx.to_vec();
         async move {
@@ -366,7 +367,7 @@ where
     F: Fn(&T::Failure, &crate::destination::Host) -> zl_netutils::diag::NetOpFailure,
 {
     let started = std::time::Instant::now();
-    let outcome = resilient_transmit(
+    let (outcome, reject) = match resilient_transmit(
         target,
         tx_bytes,
         height,
@@ -375,7 +376,13 @@ where
         |event| context.progress.set(format!("destination {host}: {event}")),
     )
     .await
-    .map_err(|TransmitFailed(failure)| describe_failure(&failure, host));
+    {
+        Ok(server_txid) => (Ok(server_txid), None),
+        Err(TransmitFailed(failure)) => (
+            Err(describe_failure(&failure, host)),
+            failure.rejection().cloned(),
+        ),
+    };
     record_send_attempt(
         context.history,
         host,
@@ -392,6 +399,7 @@ where
         Err(failure) => Err(TransmitError {
             host: host.to_string(),
             failure,
+            reject,
         }),
     }
 }
@@ -956,7 +964,10 @@ impl LightClient {
                     // The typed failure is rendered only here, at the
                     // report's existing prose field.
                     return Err(SendError::TransmissionError(
-                        TransmissionError::TransmissionFailed(failure.to_string()),
+                        TransmissionError::TransmissionFailed {
+                            detail: failure.to_string(),
+                            reject: failure.reject,
+                        },
                     )
                     .into());
                 }

@@ -86,9 +86,9 @@ type OrchardTree = CommitmentTree<MerkleHashOrchard, 32>;
 const MIN_MEMPOOL_FEE_RATE_ZAT_PER_KB: u64 = 100;
 const BYTES_PER_KB: u64 = 1000;
 const BLOCK_UNPAID_ACTION_LIMIT: usize = 50;
-const ZAINO_SEND_ERROR_PREFIX: &str = "unhandled rpc-specific zaino_fetch::jsonrpsee::response::SendTransactionError error: RPC Error";
-const ZAINO_DUPLICATE_CODE: i32 = -1;
-const ZAINO_REJECTION_CODE: i32 = -26;
+const VALIDATOR_MISC_CODE: i32 = -1;
+const VALIDATOR_DESERIALIZATION_CODE: i32 = -22;
+const VALIDATOR_VERIFY_CODE: i32 = -25;
 const STREAM_EOF_MESSAGE: &str = "Unexpected EOF decoding stream.";
 const MEMPOOL_RAW_TRANSACTION_HEIGHT: u64 = 0;
 const BLOCK_TIME_BASE: u32 = 1_700_000_000;
@@ -363,14 +363,23 @@ impl fmt::Display for Rejection {
 }
 
 impl Rejection {
-    /// Returns the rejection as the gRPC status zaino would return.
-    pub fn status(&self) -> Status {
-        zaino_send_error(ZAINO_REJECTION_CODE, &self.to_string())
+    pub fn code(&self) -> i32 {
+        match self {
+            Self::Unparseable(_) => VALIDATOR_DESERIALIZATION_CODE,
+            _ => VALIDATOR_VERIFY_CODE,
+        }
+    }
+
+    pub fn reply(&self) -> SendResponse {
+        refusal(self.code(), &self.to_string())
     }
 }
 
-fn zaino_send_error(code: i32, text: &str) -> Status {
-    Status::internal(format!("{ZAINO_SEND_ERROR_PREFIX} (code: {code}): {text}"))
+fn refusal(code: i32, text: &str) -> SendResponse {
+    SendResponse {
+        error_code: code,
+        error_message: text.to_string(),
+    }
 }
 
 /// Applies zebra's ZIP 317 mempool checks: minimum fee rate and unpaid action limit.
@@ -2168,14 +2177,14 @@ impl CompactTxStreamer for MockIndexerService {
         }
         // The validator rejects resubmitted bytes rather than
         // re-accepting them, with a phase-specific message; reproduce
-        // both rejections verbatim as zingod 0.6.0-rc.1 surfaces them
-        // (zingolabs/zaino#1392), so client handling is exercised
-        // against the messages it really receives.
+        // both rejections verbatim as zingod relays them, a gRPC OK
+        // reply carrying the validator's code and message, so client
+        // handling is exercised against the replies it really receives.
         if chain.mempool.contains(&bytes) {
-            return Err(zaino_send_error(
-                ZAINO_DUPLICATE_CODE,
+            return Ok(Response::new(refusal(
+                VALIDATOR_MISC_CODE,
                 "transaction already exists in mempool",
-            ));
+            )));
         }
         if chain.download_queue.contains(&bytes) {
             if chain.queued_rejections_before_promotion == 0 {
@@ -2183,46 +2192,42 @@ impl CompactTxStreamer for MockIndexerService {
                 // promotes and this probe already sees the
                 // mempool-phase rejection.
                 chain.promote_download_queue();
-                return Err(zaino_send_error(
-                    ZAINO_DUPLICATE_CODE,
+                return Ok(Response::new(refusal(
+                    VALIDATOR_MISC_CODE,
                     "transaction already exists in mempool",
-                ));
+                )));
             }
             chain.queued_rejections_before_promotion -= 1;
-            return Err(zaino_send_error(
-                ZAINO_DUPLICATE_CODE,
+            return Ok(Response::new(refusal(
+                VALIDATOR_MISC_CODE,
                 "transaction dropped because it is already queued for download",
-            ));
+            )));
         }
         // The fault of issue #2450: delivery happened, the caller
         // never learns.
         match chain.lose_next_send_response.take() {
-            Some(LostSendDestination::Mempool) => {
-                chain
-                    .submit_transaction(bytes)
-                    .map_err(|rejection| rejection.status())?;
-                Err(Status::deadline_exceeded(
+            Some(LostSendDestination::Mempool) => match chain.submit_transaction(bytes) {
+                Ok(_) => Err(Status::deadline_exceeded(
                     "mock fault: response lost after mempool acceptance",
-                ))
-            }
-            Some(LostSendDestination::DownloadQueue) => {
-                chain
-                    .validate(&bytes)
-                    .map_err(|rejection| rejection.status())?;
-                chain.download_queue.push(bytes);
-                Err(Status::deadline_exceeded(
-                    "mock fault: response lost while queued for download",
-                ))
-            }
-            None => {
-                let txid = chain
-                    .submit_transaction(bytes)
-                    .map_err(|rejection| rejection.status())?;
-                Ok(Response::new(SendResponse {
+                )),
+                Err(rejection) => Ok(Response::new(rejection.reply())),
+            },
+            Some(LostSendDestination::DownloadQueue) => match chain.validate(&bytes) {
+                Ok(_) => {
+                    chain.download_queue.push(bytes);
+                    Err(Status::deadline_exceeded(
+                        "mock fault: response lost while queued for download",
+                    ))
+                }
+                Err(rejection) => Ok(Response::new(rejection.reply())),
+            },
+            None => Ok(Response::new(match chain.submit_transaction(bytes) {
+                Ok(txid) => SendResponse {
                     error_code: 0,
                     error_message: txid.to_string(),
-                }))
-            }
+                },
+                Err(rejection) => rejection.reply(),
+            })),
         }
     }
 
@@ -3388,22 +3393,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn send_transaction_returns_rejection_in_zaino_error_format() {
+    async fn send_transaction_answers_a_rejection_with_a_reply_as_zingod_does() {
         let chain = Arc::new(RwLock::new(MockChain::new()));
         let service = MockIndexerService::new(chain.clone());
         let bytes = funding_bytes(&*chain.read().await).await;
-        let status = service
+        let rejection = chain
+            .read()
+            .await
+            .validate(&bytes)
+            .expect_err("a fresh mock chain holds no anchor the funding transaction can name");
+        assert!(matches!(rejection, Rejection::UnknownAnchor(_)));
+        let reply = service
             .send_transaction(Request::new(RawTransaction {
                 data: bytes,
                 height: 0,
             }))
             .await
-            .unwrap_err();
-        assert_eq!(status.code(), Code::Internal);
-        assert!(status.message().starts_with(ZAINO_SEND_ERROR_PREFIX));
-        assert!(status.message().contains("anchor"));
+            .expect("the mock answers a rejection with a reply, never a status")
+            .into_inner();
+        assert_eq!(reply.error_code, VALIDATOR_VERIFY_CODE);
+        assert_eq!(reply, rejection.reply());
         assert_eq!(
-            crate::lightclient::transmit::classify_rejection(status.message()),
+            crate::lightclient::transmit::classify_rejection(&reply.error_message),
             crate::lightclient::transmit::RejectionClass::Transient
         );
         assert_eq!(chain.read().await.mempool_len(), 0);

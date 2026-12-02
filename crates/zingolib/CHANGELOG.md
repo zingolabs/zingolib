@@ -84,6 +84,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   same path as the wallet's.
 
 ### Changed
+- **Breaking:** `TransmissionError::TransmissionFailed` holds the fields
+  `detail` and `reject`, where it held one `String`. `reject` is the
+  `netutils::SendRejection` of the indexer: the `error_code` and the
+  `error_message` of its reply. It is `Some` when the indexer received the
+  transaction and refused it, on the nakednet and on the mixnet. It is
+  `None` for every other failure. The error text is the same.
 - Indexer connections, the untunneled price fetch and the sync-server
   probe resolve host names over DNS-over-HTTPS and DNS-over-TLS through
   `netutils::dns`, where they asked the operating system's resolver. No

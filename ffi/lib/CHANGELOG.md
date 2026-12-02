@@ -104,6 +104,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `Offline`. `toString()` in Kotlin is the exception class and `message`.
   - In Swift, `localizedDescription`, string interpolation and
     `String(describing:)` give the case and its fields.
+- **Breaking:** a failed transmission gives
+  `ZingolibError::Transmission { detail, reject }`, where it gave `Failed`
+  with the `failure` `Send`. `reject` is a `NodeReject { code, reason }` when
+  the indexer received the transaction and refused it. `code` is the
+  `error_code` of the indexer, which zingod fills with the JSON-RPC code of
+  the node, such as `-25`. `reason` is its `error_message`. `reject` is
+  absent for every other failure.
 - **Breaking:** the package is `zingolib-ffi`, renamed from `zingo`, and its
   proxy feature is `zingolib-nym-proxy-ffi`, renamed from `zingo-nym-proxy-ffi`.
   The `[lib]` table pins the library name `zingo`, so the built libraries
@@ -209,6 +216,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `run_sync` gives `Offline` for a wallet with no indexer, and `Panic` when
   the sync task panics at launch. `run_sync` gave `Sync` for both, so a
   handler for `Offline` or `Panic` never ran.
+- `run_rescan` gives `Offline` for a wallet with no indexer. It gave
+  `Rescan`, so a handler for `Offline` never ran.
 - An error message no longer repeats a cause that an outer error prints
   before other text of its own. It already did not repeat a cause printed at
   the end of the outer text.

@@ -49,7 +49,7 @@ use zingolib::data::receivers::Receivers;
 use zingolib::data::receivers::transaction_request_from_receivers;
 use zingolib::lightclient;
 use zingolib::lightclient::LightClient;
-use zingolib::lightclient::error::{LightClientError, SendError};
+use zingolib::lightclient::error::{LightClientError, SendError, TransmissionError};
 use zingolib::netutils::{self, GrpcIndexer, Indexer, time};
 use zingolib::perspective::sync_progress;
 use zingolib::utils;
@@ -130,6 +130,12 @@ impl std::fmt::Display for Failure {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NodeReject {
+    pub code: i32,
+    pub reason: String,
+}
+
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum ZingolibError {
     #[error("Error: Lightclient is not initialized")]
@@ -138,6 +144,11 @@ pub enum ZingolibError {
     LightclientLockPoisoned,
     #[error("Error: {failure}: {detail}")]
     Failed { failure: Failure, detail: String },
+    #[error("Error: transmission: {detail}")]
+    Transmission {
+        detail: String,
+        reject: Option<NodeReject>,
+    },
     #[error("Error: offline: no indexer configured")]
     Offline,
     #[error("Error: progress side-channel lock poisoned")]
@@ -312,10 +323,22 @@ fn ffi_error(e: LightClientError) -> ZingolibError {
             | SendError::CalculateSendError(_)
             | SendError::RetargetError(_)
             | SendError::NoStoredProposal
-            | SendError::TransmissionError(_)
             | SendError::OpReturn(_)
             | SendError::OpReturnNotCalculable
             | SendError::OpReturnSourceAddressStale => Failure::Send.with(detail),
+            SendError::TransmissionError(transmission) => ZingolibError::Transmission {
+                detail,
+                reject: match transmission {
+                    TransmissionError::TransmissionFailed { reject, .. } => {
+                        reject.map(|reject| NodeReject {
+                            code: reject.code,
+                            reason: reject.message,
+                        })
+                    }
+                    TransmissionError::IncorrectTransactionStatus(_)
+                    | TransmissionError::IncorrectTxidFromServer(..) => None,
+                },
+            },
             SendError::OpReturnAfterDeshield { .. } | SendError::OpReturnResumePending { .. } => {
                 Failure::SendAfterDeshield.with(detail)
             }
@@ -1591,17 +1614,24 @@ mod sync_error_channel_tests {
         );
     }
 
+    type Launch = (fn() -> Result<String, ZingolibError>, &'static str);
+
+    const LAUNCHES: [Launch; 2] = [(run_sync, "run_sync"), (run_rescan, "run_rescan")];
+
     #[test]
-    fn run_sync_gives_offline_for_a_wallet_with_no_indexer() {
+    fn a_launch_gives_offline_for_a_wallet_with_no_indexer() {
         let _serial = lock_discipline_tests::serialized();
-        lock_discipline_tests::init_offline_wallet();
-        let outcome = run_sync();
-        reset_lightclient();
-        let error = outcome.expect_err("a wallet with no indexer cannot launch a sync");
-        assert!(
-            matches!(error, ZingolibError::Offline),
-            "a wallet with no indexer must give the Offline variant: {error}"
-        );
+        for (launch, ffi) in LAUNCHES {
+            lock_discipline_tests::init_offline_wallet();
+            let outcome = launch();
+            reset_lightclient();
+            let error =
+                outcome.expect_err("a wallet with no indexer cannot launch a sync or a rescan");
+            assert!(
+                matches!(error, ZingolibError::Offline),
+                "{ffi} must give the Offline variant for a wallet with no indexer: {error}"
+            );
+        }
     }
 
     #[test]
@@ -1693,7 +1723,17 @@ mod error_funnel_tests {
     use super::*;
     use zcash_protocol::TxId;
     use zingolib::lightclient::error::{MigrationError, TransmissionError};
+    use zingolib::netutils::SendRejection;
     use zingolib::wallet::error::WalletError;
+
+    fn failed_transmission(reject: Option<SendRejection>) -> LightClientError {
+        LightClientError::SendError(SendError::TransmissionError(
+            TransmissionError::TransmissionFailed {
+                detail: "node said no".to_string(),
+                reject,
+            },
+        ))
+    }
 
     /// (input, is-the-pinned-variant, the pinned variant's name).
     type FunnelCase = (LightClientError, fn(&ZingolibError) -> bool, &'static str);
@@ -1722,11 +1762,9 @@ mod error_funnel_tests {
                 "Send",
             ),
             (
-                LightClientError::SendError(SendError::TransmissionError(
-                    TransmissionError::TransmissionFailed("node said no".to_string()),
-                )),
-                |e| failed_as(e, Failure::Send),
-                "Send",
+                failed_transmission(None),
+                |e| matches!(e, ZingolibError::Transmission { reject: None, .. }),
+                "Transmission",
             ),
             (
                 LightClientError::FileError(std::io::Error::other("disk full")),
@@ -1797,12 +1835,28 @@ mod error_funnel_tests {
     }
 
     #[test]
+    fn a_transmission_the_node_rejected_carries_the_reject_code() {
+        const VERIFY_ERROR: i32 = -25;
+        let rejection = SendRejection {
+            code: VERIFY_ERROR,
+            message: "failed to validate tx: bad-txns-inputs-missingorspent".to_string(),
+        };
+        let mapped = ffi_error(failed_transmission(Some(rejection.clone())));
+        assert!(
+            matches!(
+                &mapped,
+                ZingolibError::Transmission { reject: Some(crossed), .. }
+                    if crossed.code == rejection.code && crossed.reason == rejection.message
+            ),
+            "the reject must cross whole: {mapped:?}"
+        );
+    }
+
+    #[test]
     fn the_funnel_preserves_the_upstream_message_verbatim_in_the_variant() {
         // The bridges forward the Display text as the rejection message, so
         // the funnel must not paraphrase or truncate the upstream prose.
-        let upstream = LightClientError::SendError(SendError::TransmissionError(
-            TransmissionError::TransmissionFailed("node said no".to_string()),
-        ));
+        let upstream = failed_transmission(None);
         let upstream_text = upstream.to_string();
         let mapped = ffi_error(upstream);
         assert!(
@@ -2487,6 +2541,7 @@ pub fn run_rescan() -> Result<String, ZingolibError> {
         RT.block_on(async move {
             match lightclient.rescan().await {
                 Ok(_) => Ok("Launching rescan...".to_string()),
+                Err(LightClientError::Offline) => Err(ZingolibError::Offline),
                 Err(e) => Err(Failure::Rescan.with(chain_text(&e))),
             }
         })
