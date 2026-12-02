@@ -42,10 +42,12 @@ use std::{
 
 use crate::diag::{NetOpFailure, NetOpStage};
 use nym_sdk::mixnet::{MixnetClientBuilder, Socks5, Socks5MixnetClient};
+use nym_validator_client::models::described::v2;
 
 use crate::arm_race::acquisition_launch_policy;
 use crate::arm_race::{LaunchPolicy, RaceAction, RaceEvent, RaceProgress, RaceState};
 use crate::error::NymProxyError;
+use crate::exit;
 use crate::mixnet_connect::seeded_shuffle;
 
 /// Default Nym API URL for mainnet.
@@ -469,12 +471,10 @@ impl NymProxy {
                 })?
                 .map_err(|e| NymProxyError::DiscoveryApi(e.to_string()))?;
 
-        // Collect all nodes that have a network requester with an address.
         let mut exit_nodes: Vec<String> = described_nodes
             .iter()
-            .filter_map(|node| node.description.network_requester.as_ref())
-            .map(|nr| nr.address.clone())
-            .filter(|addr| !addr.is_empty())
+            .filter_map(declared_exit)
+            .map(String::from)
             .collect();
 
         if exit_nodes.is_empty() {
@@ -484,6 +484,14 @@ impl NymProxy {
         seeded_shuffle(&mut exit_nodes, time_entropy_seed());
         Ok(exit_nodes)
     }
+}
+
+fn declared_exit(node: &v2::NymNodeDescriptionV2) -> Option<exit::ExitNodeId> {
+    node.description
+        .network_requester
+        .as_ref()
+        .filter(|_| node.description.declared_role.exit_nr)
+        .and_then(|requester| exit::ExitNodeId::parse(&requester.address).ok())
 }
 
 /// The producer classifier for one raced connect pull: a pure, total match
@@ -768,6 +776,52 @@ mod tests {
     fn the_proxy_announces_a_typed_socket_address() {
         let announce: fn(&NymProxy) -> SocketAddr = NymProxy::socks5_addr;
         let _ = announce;
+    }
+
+    const DESCRIBED_EXIT_NODE: &str = include_str!("nym_proxy/described_exit_node.json");
+
+    #[test]
+    fn only_a_node_declaring_the_exit_role_yields_an_exit_node() -> Result<(), serde_json::Error> {
+        let exit_node: v2::NymNodeDescriptionV2 = serde_json::from_str(DESCRIBED_EXIT_NODE)?;
+
+        let served = declared_exit(&exit_node);
+        assert!(served.is_some(), "the fixture declares the exit role");
+        assert_eq!(
+            served.as_ref().map(exit::ExitNodeId::as_str),
+            exit_node
+                .description
+                .network_requester
+                .as_ref()
+                .map(|requester| requester.address.as_str()),
+            "a declared exit yields its requester's address"
+        );
+
+        let mut mixing_only = exit_node.clone();
+        mixing_only.description.declared_role.exit_nr = false;
+        assert_eq!(
+            declared_exit(&mixing_only),
+            None,
+            "the same node without the exit role publishes an address it does not serve"
+        );
+
+        let mut blank = exit_node.clone();
+        if let Some(requester) = blank.description.network_requester.as_mut() {
+            requester.address.clear();
+        }
+        assert_eq!(
+            declared_exit(&blank),
+            None,
+            "a blank address names no Exit Node"
+        );
+
+        let mut without_requester = exit_node;
+        without_requester.description.network_requester = None;
+        assert_eq!(
+            declared_exit(&without_requester),
+            None,
+            "a declared exit without a requester has no address to bind"
+        );
+        Ok(())
     }
 
     /// The arm count the paused-time races below run over; the clutch is
