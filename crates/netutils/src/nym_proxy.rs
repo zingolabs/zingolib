@@ -42,7 +42,7 @@ use std::{
 
 use crate::diag::{NetOpFailure, NetOpStage};
 use nym_sdk::mixnet::{MixnetClientBuilder, Socks5, Socks5MixnetClient};
-use nym_validator_client::models::described::type_translation;
+use nym_validator_client::models::described::v2;
 
 use crate::arm_race::acquisition_launch_policy;
 use crate::arm_race::{LaunchPolicy, RaceAction, RaceEvent, RaceProgress, RaceState};
@@ -473,12 +473,7 @@ impl NymProxy {
 
         let mut exit_nodes: Vec<String> = described_nodes
             .iter()
-            .filter_map(|node| {
-                declared_exit(
-                    &node.description.declared_role,
-                    node.description.network_requester.as_ref(),
-                )
-            })
+            .filter_map(declared_exit)
             .map(String::from)
             .collect();
 
@@ -491,12 +486,11 @@ impl NymProxy {
     }
 }
 
-fn declared_exit(
-    roles: &type_translation::DeclaredRolesV1,
-    requester: Option<&type_translation::NetworkRequesterDetailsV1>,
-) -> Option<exit::ExitNodeId> {
-    requester
-        .filter(|_| roles.exit_nr)
+fn declared_exit(node: &v2::NymNodeDescriptionV2) -> Option<exit::ExitNodeId> {
+    node.description
+        .network_requester
+        .as_ref()
+        .filter(|_| node.description.declared_role.exit_nr)
         .and_then(|requester| exit::ExitNodeId::parse(&requester.address).ok())
 }
 
@@ -784,54 +778,50 @@ mod tests {
         let _ = announce;
     }
 
-    const REQUESTER_ADDRESS: &str = "requester.encryption@gateway";
-
-    const EXIT_ROLES: type_translation::DeclaredRolesV1 = type_translation::DeclaredRolesV1 {
-        mixnode: false,
-        entry: true,
-        exit_nr: true,
-        exit_ipr: true,
-    };
-
-    const MIXING_ROLES: type_translation::DeclaredRolesV1 = type_translation::DeclaredRolesV1 {
-        mixnode: true,
-        entry: false,
-        exit_nr: false,
-        exit_ipr: false,
-    };
-
-    fn requester_at(address: &str) -> type_translation::NetworkRequesterDetailsV1 {
-        type_translation::NetworkRequesterDetailsV1 {
-            address: address.to_string(),
-            uses_exit_policy: true,
-        }
-    }
+    const DESCRIBED_EXIT_NODE: &str = include_str!("nym_proxy/described_exit_node.json");
 
     #[test]
-    fn only_a_node_declaring_the_exit_role_yields_an_exit_node() {
-        let requester = requester_at(REQUESTER_ADDRESS);
+    fn only_a_node_declaring_the_exit_role_yields_an_exit_node() -> Result<(), serde_json::Error> {
+        let exit_node: v2::NymNodeDescriptionV2 = serde_json::from_str(DESCRIBED_EXIT_NODE)?;
+
+        let served = declared_exit(&exit_node);
+        assert!(served.is_some(), "the fixture declares the exit role");
         assert_eq!(
-            declared_exit(&EXIT_ROLES, Some(&requester))
+            served.as_ref().map(exit::ExitNodeId::as_str),
+            exit_node
+                .description
+                .network_requester
                 .as_ref()
-                .map(exit::ExitNodeId::as_str),
-            Some(REQUESTER_ADDRESS),
-            "a declared exit with a requester address is an Exit Node"
+                .map(|requester| requester.address.as_str()),
+            "a declared exit yields its requester's address"
         );
+
+        let mut mixing_only = exit_node.clone();
+        mixing_only.description.declared_role.exit_nr = false;
         assert_eq!(
-            declared_exit(&MIXING_ROLES, Some(&requester)),
+            declared_exit(&mixing_only),
             None,
-            "a node that never declared the exit role publishes an address it does not serve"
+            "the same node without the exit role publishes an address it does not serve"
         );
+
+        let mut blank = exit_node.clone();
+        if let Some(requester) = blank.description.network_requester.as_mut() {
+            requester.address.clear();
+        }
         assert_eq!(
-            declared_exit(&EXIT_ROLES, Some(&requester_at(""))),
+            declared_exit(&blank),
             None,
             "a blank address names no Exit Node"
         );
+
+        let mut without_requester = exit_node;
+        without_requester.description.network_requester = None;
         assert_eq!(
-            declared_exit(&EXIT_ROLES, None),
+            declared_exit(&without_requester),
             None,
             "a declared exit without a requester has no address to bind"
         );
+        Ok(())
     }
 
     /// The arm count the paused-time races below run over; the clutch is
