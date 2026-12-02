@@ -8,8 +8,6 @@ extern crate zingo_nym_proxy_ffi;
 
 #[cfg(target_os = "android")]
 use android_logger::{Config, FilterBuilder};
-#[cfg(target_os = "android")]
-use log::Level;
 
 use std::any::Any;
 use std::backtrace::Backtrace;
@@ -883,11 +881,13 @@ pub fn init_logging() -> Result<String, ZingolibError> {
         // this is only for Android
         #[cfg(target_os = "android")]
         android_logger::init_once(
-            Config::default().with_min_level(Level::Trace).with_filter(
-                FilterBuilder::new()
-                    .parse("debug,hello::crate=zingolib")
-                    .build(),
-            ),
+            Config::default()
+                .with_max_level(log::LevelFilter::Trace)
+                .with_filter(
+                    FilterBuilder::new()
+                        .parse("debug,hello::crate=zingolib")
+                        .build(),
+                ),
         );
         Ok("OK".to_string())
     })
