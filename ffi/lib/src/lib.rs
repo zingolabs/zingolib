@@ -1614,17 +1614,24 @@ mod sync_error_channel_tests {
         );
     }
 
+    type Launch = (fn() -> Result<String, ZingolibError>, &'static str);
+
+    const LAUNCHES: [Launch; 2] = [(run_sync, "run_sync"), (run_rescan, "run_rescan")];
+
     #[test]
-    fn run_sync_gives_offline_for_a_wallet_with_no_indexer() {
+    fn a_launch_gives_offline_for_a_wallet_with_no_indexer() {
         let _serial = lock_discipline_tests::serialized();
-        lock_discipline_tests::init_offline_wallet();
-        let outcome = run_sync();
-        reset_lightclient();
-        let error = outcome.expect_err("a wallet with no indexer cannot launch a sync");
-        assert!(
-            matches!(error, ZingolibError::Offline),
-            "a wallet with no indexer must give the Offline variant: {error}"
-        );
+        for (launch, ffi) in LAUNCHES {
+            lock_discipline_tests::init_offline_wallet();
+            let outcome = launch();
+            reset_lightclient();
+            let error =
+                outcome.expect_err("a wallet with no indexer cannot launch a sync or a rescan");
+            assert!(
+                matches!(error, ZingolibError::Offline),
+                "{ffi} must give the Offline variant for a wallet with no indexer: {error}"
+            );
+        }
     }
 
     #[test]
@@ -2534,6 +2541,7 @@ pub fn run_rescan() -> Result<String, ZingolibError> {
         RT.block_on(async move {
             match lightclient.rescan().await {
                 Ok(_) => Ok("Launching rescan...".to_string()),
+                Err(LightClientError::Offline) => Err(ZingolibError::Offline),
                 Err(e) => Err(Failure::Rescan.with(chain_text(&e))),
             }
         })
