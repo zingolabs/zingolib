@@ -38,10 +38,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   then that address paying the vault with the memo in an OP_RETURN. It sends
   outright and answers `{ txids }` in order, the vault payment last, the shape
   `confirm` answers with. When the deshield was transmitted and the OP_RETURN
-  step failed, it answers `ZingolibError::SendAfterDeshield` and the proposal
+  step failed, it answers a `SendAfterDeshield` failure and the proposal
   stays stored with the deshield's txid: `confirm` resumes it and answers the
   vault payment's txid alone, and proposing again is refused until then.
-- `ZingolibError::SendAfterDeshield(String)`, the answer above. Its text
+- `Failure::SendAfterDeshield`, the kind of the answer above. Its `detail`
   names the deshield's txid.
 - `reserve_refund_address()` reserves the wallet's next refund address and
   reports it in the shape of `create_new_transparent_address`, for a swap
@@ -74,8 +74,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `read_wallet_chain` returns the chain a wallet file was written for
   (`main`, `test` or `regtest`), so a consumer can compare it with the
   server's before opening the wallet.
-- `ZingolibError::WalletChainMismatch`: `init_from_bytes` returns it, in
-  place of `Init`, when the wallet bytes were written for another chain.
+- `Failure::WalletChainMismatch`: `init_from_bytes` returns a failure of
+  this kind, in place of `Init`, when the wallet bytes were written for
+  another chain.
 - `preview_send(send_json)`, `preview_send_all(address, memo)` and
   `preview_shield()` answer exactly what `send`, `send_all` and `shield`
   answer, without storing a proposal or pausing sync. They are the calls for
@@ -89,12 +90,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   three proposing calls now say so.
 
 ### Changed
-- **Breaking:** `ZingolibError` exposes its fields to Kotlin and Swift. Each
-  variant that held a `String` holds it in the field `detail`, which covers
-  `SendAfterDeshield` above. The method `text()` gives the whole text, such
-  as `Error: send: ...`, in Kotlin and in Swift.
-  - `message` in Kotlin was the whole text. It is `detail=...` for a variant
-    with `detail`, and the empty string for a variant with no field, such as
+- **Breaking:** `ZingolibError` exposes its fields to Kotlin and Swift. Every
+  variant that held a `String` is now the one variant `Failed`. `Failed` has
+  two fields. `failure` is a value of the new enum `Failure`, and it names
+  the kind of failure with the name the variant had, such as `Sync`, `Read`
+  or `InvalidInput`. `detail` is the `String`. A consumer that caught
+  `InvalidInput` catches `Failed` and reads `failure`. The variants that
+  held no `String`, such as `Offline`, are unchanged. The method `text()`
+  gives the whole text, such as `Error: send: ...`, in Kotlin and in Swift,
+  and that text is unchanged for every error.
+  - `message` in Kotlin was the whole text. It is `failure=..., detail=...`
+    for `Failed`, and the empty string for a variant with no field, such as
     `Offline`. `toString()` in Kotlin is the exception class and `message`.
   - In Swift, `localizedDescription`, string interpolation and
     `String(describing:)` give the case and its fields.
