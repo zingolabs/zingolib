@@ -1526,6 +1526,19 @@ mod sync_error_channel_tests {
     }
 
     #[test]
+    fn run_sync_gives_offline_for_a_wallet_with_no_indexer() {
+        let _serial = lock_discipline_tests::serialized();
+        lock_discipline_tests::init_offline_wallet();
+        let outcome = run_sync();
+        reset_lightclient();
+        let error = outcome.expect_err("a wallet with no indexer cannot launch a sync");
+        assert!(
+            matches!(error, ZingolibError::Offline),
+            "a wallet with no indexer must give the Offline variant: {error}"
+        );
+    }
+
+    #[test]
     fn run_sync_fails_typed_without_a_client() {
         assert_uninitialized(run_sync(), "run_sync");
     }
@@ -1631,6 +1644,11 @@ mod error_funnel_tests {
                 LightClientError::SyncNotRunning,
                 |e| matches!(e, ZingolibError::Sync(_)),
                 "Sync",
+            ),
+            (
+                LightClientError::SyncPanicked("the sync task panicked".to_string()),
+                |e| matches!(e, ZingolibError::Panic(_)),
+                "Panic",
             ),
             (
                 LightClientError::SendError(SendError::NoStoredProposal),
@@ -2326,7 +2344,7 @@ fn run_sync() -> Result<String, ZingolibError> {
                     Err(LightClientError::SyncModeError(SyncModeError::SyncAlreadyRunning)) => {
                         Ok("Sync task already running.".to_string())
                     }
-                    Err(e) => Err(ZingolibError::sync(&e)),
+                    Err(e) => Err(ffi_error(e)),
                 }
             })
         }
