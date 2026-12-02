@@ -166,6 +166,13 @@ pub(crate) fn subtree_root(completing_block_height: u64) -> protocol::SubtreeRoo
     }
 }
 
+pub(crate) fn compact_block(height: u64) -> protocol::CompactBlock {
+    protocol::CompactBlock {
+        height,
+        ..Default::default()
+    }
+}
+
 pub(crate) fn orchard_subtree_root(root_hash: MerkleHashOrchard) -> protocol::SubtreeRoot {
     protocol::SubtreeRoot {
         root_hash: root_hash.to_bytes().to_vec(),
@@ -504,6 +511,8 @@ pub(crate) struct MockIndexer {
     subtree_roots: SubtreeRootsScript,
     subtree_roots_requests: Arc<std::sync::Mutex<Vec<u32>>>,
     taddress_txids: TaddressTxidsScript,
+    block_range: Option<Vec<Result<protocol::CompactBlock, protocol::Status>>>,
+    block_range_nullifiers: Option<Vec<Result<protocol::CompactBlock, protocol::Status>>>,
 }
 
 impl MockIndexer {
@@ -542,6 +551,25 @@ impl MockIndexer {
         calls: Vec<Vec<Result<protocol::RawTransaction, protocol::Status>>>,
     ) -> Self {
         *self.taddress_txids.lock().expect("not poisoned") = calls.into_iter().collect();
+        self
+    }
+
+    /// Scripts the one reply `get_block_range` gives its only call.
+    pub(crate) fn with_block_range(
+        mut self,
+        blocks: Vec<Result<protocol::CompactBlock, protocol::Status>>,
+    ) -> Self {
+        self.block_range = Some(blocks);
+        self
+    }
+
+    /// Scripts the one reply `get_block_range_nullifiers` gives its only
+    /// call.
+    pub(crate) fn with_block_range_nullifiers(
+        mut self,
+        blocks: Vec<Result<protocol::CompactBlock, protocol::Status>>,
+    ) -> Self {
+        self.block_range_nullifiers = Some(blocks);
         self
     }
 }
@@ -618,7 +646,11 @@ impl Indexer for MockIndexer {
         _range: protocol::BlockRange,
         _timeout: Duration,
     ) -> Result<protocol::CompactBlocks, protocol::Status> {
-        unimplemented!("MockIndexer::get_block_range is not scripted by this test")
+        let blocks = self
+            .block_range
+            .take()
+            .expect("the test scripts get_block_range before calling it");
+        Ok(Box::pin(futures::stream::iter(blocks)))
     }
 
     #[allow(deprecated)]
@@ -627,7 +659,11 @@ impl Indexer for MockIndexer {
         _range: protocol::BlockRange,
         _timeout: Duration,
     ) -> Result<protocol::CompactBlocks, protocol::Status> {
-        unimplemented!("MockIndexer::get_block_range_nullifiers is not scripted by this test")
+        let blocks = self
+            .block_range_nullifiers
+            .take()
+            .expect("the test scripts get_block_range_nullifiers before calling it");
+        Ok(Box::pin(futures::stream::iter(blocks)))
     }
 
     async fn get_transaction(
