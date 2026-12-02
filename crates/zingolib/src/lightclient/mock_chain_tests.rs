@@ -4591,6 +4591,35 @@ mod session_indexer_offline {
             "the Session Indexer was contacted"
         );
     }
+
+    #[tokio::test]
+    async fn a_rejecting_session_indexer_gives_its_error_code() {
+        use crate::lightclient::error::{SendError, TransmissionError};
+
+        const VERIFY_REJECTED: i32 = -26;
+
+        let (net, mut recipient) = stage().await;
+        #[cfg(feature = "nym")]
+        recipient.set_transmit_policy(crate::mixnet::TransmitPolicy::Nakednet);
+        net.chain.write().await.answer_sends_with_error_code = Some(VERIFY_REJECTED);
+
+        let refused = send(&mut recipient)
+            .await
+            .expect_err("an indexer that answers every send with an error code accepts none");
+        assert!(
+            matches!(
+                &refused,
+                LightClientError::SendError(SendError::TransmissionError(
+                    TransmissionError::TransmissionFailed {
+                        reject: Some(rejection),
+                        ..
+                    }
+                )) if rejection.code == VERIFY_REJECTED
+            ),
+            "the failure carries the error code of the indexer: {refused:?}"
+        );
+        assert_eq!(net.chain.read().await.mempool_len(), 0);
+    }
 }
 
 /// The real mixnet wire, end to end through a loopback SOCKS5 relay.

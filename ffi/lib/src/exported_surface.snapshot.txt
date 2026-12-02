@@ -21,7 +21,7 @@
 #[derive(uniffi::Enum)] Failure = Panic | Save | Init | Sync | Rescan | Read | Send | Shield | SendAfterDeshield | InvalidInput | Wallet | Indexer | MigrationConsentStale | MigrationCadenceFixed | MigrationSplit | Migration | Mixnet | WalletChainMismatch
 #[derive(uniffi::Error)] ZingolibError = LightclientNotInitialized | LightclientLockPoisoned | Failed { failure: Failure, detail: String } | Transmission { detail: String, reject: Option<NodeReject> } | Offline | SideChannelPoisoned | MigrationNotInProgress | MigrationAlreadyInProgress
 impl ZingolibError::text(&self) -> String
-#[derive(uniffi::Record)] NodeReject { code: u8, reason: String }
+#[derive(uniffi::Record)] NodeReject { code: i32, reason: String }
 init_logging() -> Result<String, ZingolibError>
 init_new(connection: IndexerConnection, birthday: u32) -> Result<String, ZingolibError>
 init_from_seed(seed: String, birthday: u32, connection: IndexerConnection) -> Result<String, ZingolibError>

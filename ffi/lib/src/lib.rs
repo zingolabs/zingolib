@@ -132,7 +132,7 @@ impl std::fmt::Display for Failure {
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct NodeReject {
-    pub code: u8,
+    pub code: i32,
     pub reason: String,
 }
 
@@ -332,7 +332,7 @@ fn ffi_error(e: LightClientError) -> ZingolibError {
                     TransmissionError::TransmissionFailed { reject, .. } => {
                         reject.map(|reject| NodeReject {
                             code: reject.code,
-                            reason: reject.reason,
+                            reason: reject.message,
                         })
                     }
                     TransmissionError::IncorrectTransactionStatus(_)
@@ -1715,10 +1715,11 @@ mod read_error_channel_tests {
 mod error_funnel_tests {
     use super::*;
     use zcash_protocol::TxId;
-    use zingolib::lightclient::error::{MigrationError, NodeReject, TransmissionError};
+    use zingolib::lightclient::error::{MigrationError, TransmissionError};
+    use zingolib::netutils::SendRejection;
     use zingolib::wallet::error::WalletError;
 
-    fn failed_transmission(reject: Option<NodeReject>) -> LightClientError {
+    fn failed_transmission(reject: Option<SendRejection>) -> LightClientError {
         LightClientError::SendError(SendError::TransmissionError(
             TransmissionError::TransmissionFailed {
                 detail: "node said no".to_string(),
@@ -1828,17 +1829,17 @@ mod error_funnel_tests {
 
     #[test]
     fn a_transmission_the_node_rejected_carries_the_reject_code() {
-        const DUPLICATE: u8 = 18;
-        let reject = NodeReject {
-            code: DUPLICATE,
-            reason: "bad-txns-orchard-duplicate-nullifier".to_string(),
+        const VERIFY_ERROR: i32 = -25;
+        let rejection = SendRejection {
+            code: VERIFY_ERROR,
+            message: "failed to validate tx: bad-txns-inputs-missingorspent".to_string(),
         };
-        let mapped = ffi_error(failed_transmission(Some(reject.clone())));
+        let mapped = ffi_error(failed_transmission(Some(rejection.clone())));
         assert!(
             matches!(
                 &mapped,
                 ZingolibError::Transmission { reject: Some(crossed), .. }
-                    if crossed.code == reject.code && crossed.reason == reject.reason
+                    if crossed.code == rejection.code && crossed.reason == rejection.message
             ),
             "the reject must cross whole: {mapped:?}"
         );
