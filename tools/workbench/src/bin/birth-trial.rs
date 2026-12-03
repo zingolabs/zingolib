@@ -42,7 +42,7 @@ const SENTINEL_PORT: u16 = 53;
 
 /// How long one Sentinel round trip may take before the exit is judged to
 /// carry nothing, agreeing with `zl_netutils::time::SENTINEL_BUDGET`.
-const SENTINEL_BUDGET: Duration = Duration::from_millis(3_500);
+const SENTINEL_BUDGET: Duration = Duration::from_millis(2_500);
 
 /// The reply bytes a probe reads before it stops, agreeing with the
 /// production Sentinel's read.

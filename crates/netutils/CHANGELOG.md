@@ -69,6 +69,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the stage, the shortened Exit Node name and the cause chain.
 
 ### Changed
+- `time::SENTINEL_BUDGET` falls from 3500 milliseconds to 2500. The
+  `birth-trial` workbench tool measured thirty births against mainnet on
+  2026-12-02. Twenty-eight Sentinel round trips averaged 1024 milliseconds
+  with a standard deviation of 356, and the slowest took 2455. The budget
+  is the four-deviation figure of 2448 milliseconds, rounded up to a half
+  second. The new constants `time::OBSERVED_SENTINEL_MEAN`,
+  `time::OBSERVED_SENTINEL_DEVIATION` and `time::SENTINEL_DEVIATIONS`
+  record the measurement.
+- `time::OBSERVED_ANNOUNCEMENT_MEAN` is 5246 milliseconds, and
+  `time::OBSERVED_ANNOUNCEMENT_DEVIATION` is 409, from the same run over
+  twenty-nine announcements. `time::EXIT_ANNOUNCEMENT_GRACE` stays at 7
+  seconds, which is the four-deviation figure of 6882 milliseconds rounded
+  up to a whole second.
+- `time::SPEED_ACQUISITION_DEADLINE` falls from 105 seconds to 70. It
+  counts ten births, each one grace long, and no longer adds a Sentinel
+  budget to each.
 - BREAKING: `Indexer` has the associated type `TreeState`.
   `get_tree_state` and `get_latest_tree_state` return it in place of
   `lightwallet_protocol::TreeState`. An out-of-tree `Indexer` implementor
