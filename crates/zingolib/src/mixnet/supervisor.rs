@@ -387,7 +387,7 @@ impl MixnetProxy {
 ///   `socks5_addr` to `indexer`, the Session Indexer, each bounded by
 ///   [`MIXNET_ROUND_TRIP_BOUND`], because a listener that accepts TCP
 ///   proves nothing about the mixnet carrying data.
-async fn attach_readiness(
+pub(crate) async fn attach_readiness(
     socks5_addr: SocketAddr,
     indexer: http::Uri,
 ) -> Result<(), zl_netutils::diag::NetOpFailure> {

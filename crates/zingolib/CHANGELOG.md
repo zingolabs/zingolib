@@ -91,10 +91,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Standing Client's exit is no longer probed when its proof is one Nym
   epoch old. The Sentinel is probed only after a task through the exit
   fails.
-- Every client birth probes the Sentinel through its own exit. A birth no
-  longer trusts an exit that an earlier client proved. An exit that fails
-  is convicted for one Nym epoch. A birth draws a convicted exit only when
-  no other unissued exit is left.
+- A client birth no longer probes the Sentinel, and no birth trusts an exit
+  that an earlier client proved. The first task of a client proves its
+  exit. For the client that `enable_mixnet` births for the Session Indexer,
+  the first task is a health round trip to that indexer. For a price or
+  `fetch_over_mixnet` client, it is the lookup.
+- The Sentinel arbitrates a failed task. An answer charges the Destination
+  and leaves the exit unconvicted. Silence convicts the exit for one Nym
+  epoch. A failed price run or fetch no longer convicts its exit without
+  that probe. A birth draws a convicted exit only when no other unissued
+  exit is left.
 - Enabling Mixnet Mode proves two exits, not three. The spare exit is
   gone, so a session holds no idle mixnet client. A session whose
   directory answer holds two Exit Nodes can now enable Mixnet Mode. A role

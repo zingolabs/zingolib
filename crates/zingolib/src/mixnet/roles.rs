@@ -1,12 +1,8 @@
 //! The two proven exits a boot establishes, and the roles they carry.
 #![forbid(unsafe_code)]
 
-use futures::StreamExt as _;
-
 use crate::mixnet::acquire::{TransportAcquirable, TransportError};
 use crate::mixnet::pools::{Pools, ProvenBirth};
-
-pub(crate) const ROLE_EXIT_COUNT: usize = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Role {
@@ -23,9 +19,9 @@ pub(crate) struct RoleExits {
     pub(crate) indexer: ProvenBirth,
 }
 
-/// - Births `ROLE_EXIT_COUNT` Proven Clients concurrently over the network.
+/// - Births one client for each role concurrently over the network.
 /// - Records each role's Exit Node in `pools`.
-/// - Stops every client already proven when one birth refuses.
+/// - Stops the client that was born when the other birth refuses.
 pub(crate) async fn prove_role_exits<A>(
     pools: &Pools,
     acquirer: &A,
@@ -33,37 +29,20 @@ pub(crate) async fn prove_role_exits<A>(
 where
     A: TransportAcquirable + ?Sized,
 {
-    let mut acquisitions = (0..ROLE_EXIT_COUNT)
-        .map(|_| pools.acquire_proven(acquirer))
-        .collect::<futures::stream::FuturesUnordered<_>>();
-
-    let mut proven: Vec<ProvenBirth> = Vec::with_capacity(ROLE_EXIT_COUNT);
-    while let Some(outcome) = acquisitions.next().await {
-        match outcome {
-            Ok(birth) => proven.push(birth),
-            Err(refusal) => {
-                // One acquisition exhausting its births means the mixnet
-                // refused this session everything it asked for. Retire what
-                // already proved rather than leaving clients behind a refusal.
-                drop(acquisitions);
-                for birth in proven {
-                    birth.transport.stop().await;
-                }
-                return Err(refusal);
-            }
+    let births = tokio::join!(
+        pools.acquire_for(Role::PriceFetch, acquirer),
+        pools.acquire_for(Role::IndexerClient, acquirer),
+    );
+    match births {
+        (Ok(price), Ok(indexer)) => {
+            pools.assign_role(Role::PriceFetch, price.lease.node().clone());
+            pools.assign_role(Role::IndexerClient, indexer.lease.node().clone());
+            Ok(RoleExits { price, indexer })
         }
+        (Ok(born), Err(refusal)) | (Err(refusal), Ok(born)) => {
+            born.transport.stop().await;
+            Err(refusal)
+        }
+        (Err(refusal), Err(_)) => Err(refusal),
     }
-
-    let mut assigned = proven.into_iter();
-    let mut take = |role: Role| {
-        let birth = assigned
-            .next()
-            .expect("the race yielded ROLE_EXIT_COUNT births, one per role taken here");
-        pools.assign_role(role, birth.lease.node().clone());
-        birth
-    };
-    Ok(RoleExits {
-        price: take(Role::PriceFetch),
-        indexer: take(Role::IndexerClient),
-    })
 }

@@ -73,10 +73,10 @@ impl crate::mixnet::speed::SpeedPrioritized for PriceRun {
 
     fn mark_exit_failed(&self, failed: crate::mixnet::speed::Member) {
         tracing::warn!(
-            "price run: no price source responded through exit {}, marking it failed",
+            "price run: no price source responded through exit {}, asking the Sentinel",
             failed.node()
         );
-        crate::mixnet::fetch::close_convicted(&self.pools, failed);
+        crate::mixnet::fetch::close_arbitrated(self.pools.clone(), failed);
     }
 }
 
@@ -217,7 +217,10 @@ async fn adjudicate_standing_proof(
         publish_slot(&slot, &status);
         return;
     };
-    match pools.acquire_proven(acquirer.as_ref()).await {
+    match pools
+        .acquire_for(crate::mixnet::roles::Role::IndexerClient, acquirer.as_ref())
+        .await
+    {
         Ok(birth) => {
             let birth_channel = std::sync::Arc::clone(&birth.lifecycle);
             let client = standing_client_from_birth(birth);
@@ -297,7 +300,10 @@ async fn hand_off_standing_client<A>(
     // The replacement births on its own channel and nothing publishes until
     // it is installed, so a rotation is never visible as a bootstrap: the
     // incumbent is serving throughout.
-    let birth = match pools.acquire_proven(acquirer).await {
+    let birth = match pools
+        .acquire_for(crate::mixnet::roles::Role::IndexerClient, acquirer)
+        .await
+    {
         Ok(birth) => birth,
         Err(exhausted) => {
             // A rotation that cannot prove a replacement is a no-op. The
@@ -491,11 +497,13 @@ impl LightClient {
         &mut self,
         binary_path: &std::path::Path,
     ) -> Result<(), crate::mixnet::acquire::TransportError> {
-        self.enable_mixnet_from(std::sync::Arc::new(
-            crate::mixnet::acquire::Acquirer::Spawned(crate::mixnet::acquire::SpawnedBinary::at(
-                binary_path.to_path_buf(),
+        let first_task_indexer = self.connected_indexer_uri();
+        self.enable_mixnet_from(
+            std::sync::Arc::new(crate::mixnet::acquire::Acquirer::Spawned(
+                crate::mixnet::acquire::SpawnedBinary::at(binary_path.to_path_buf()),
             )),
-        ))
+            first_task_indexer,
+        )
         .await
     }
 
@@ -582,12 +590,15 @@ impl LightClient {
         let indexer = self
             .connected_indexer_uri()
             .ok_or(crate::mixnet::MixnetProxyError::NoSessionIndexer)?;
-        self.enable_mixnet_from(std::sync::Arc::new(
-            crate::mixnet::acquire::Acquirer::Hosted(crate::mixnet::acquire::HostedAcquirer {
-                provider: crate::mixnet::acquire::HostedProvider::owned_by(host),
-                indexer,
-            }),
-        ))
+        self.enable_mixnet_from(
+            std::sync::Arc::new(crate::mixnet::acquire::Acquirer::Hosted(
+                crate::mixnet::acquire::HostedAcquirer {
+                    provider: crate::mixnet::acquire::HostedProvider::owned_by(host),
+                    indexer,
+                },
+            )),
+            None,
+        )
         .await
     }
 
@@ -609,10 +620,12 @@ impl LightClient {
     async fn enable_mixnet_from(
         &mut self,
         acquirer: std::sync::Arc<crate::mixnet::acquire::Acquirer>,
+        first_task_indexer: Option<http::Uri>,
     ) -> Result<(), crate::mixnet::acquire::TransportError> {
         let policy_before = self.transmit_policy();
         self.set_transmit_policy(crate::mixnet::TransmitPolicy::Mixnet);
         self.vacate_mixnet_slot().await;
+        self.exit_pools.set_first_task_indexer(first_task_indexer);
         // The slot owner alone speaks on the session channel: one
         // Bootstrapping for the whole enable, the settled state after it,
         // and never a candidate's churn.
@@ -1652,15 +1665,7 @@ mod tests {
         /// boot assigns a role.
         const HARNESS_EXIT: &str = "exit-alpha";
 
-        /// Every exit this harness discovers. Boot proves one exit per
-        /// role, so a population smaller than
-        /// [`roles::ROLE_EXIT_COUNT`](crate::mixnet::roles::ROLE_EXIT_COUNT)
-        /// cannot fill the roles and the enable refuses.
-        const HARNESS_CENSUS: [&str; crate::mixnet::roles::ROLE_EXIT_COUNT] =
-            [HARNESS_EXIT, "exit-beta"];
-
-        /// The reply the harness Sentinel sends. Any byte proves the exit.
-        const SENTINEL_ANSWER: &[u8] = b"!";
+        const HARNESS_CENSUS: &[&str] = &[HARNESS_EXIT, "exit-beta"];
 
         /// Yields granted after a publication so a subscriber on another
         /// worker observes it before the watch channel coalesces.
@@ -1672,33 +1677,12 @@ mod tests {
         /// Falsified if any Ready reaches the session channel mid-enable.
         #[tokio::test(flavor = "multi_thread")]
         async fn the_enable_narrates_without_relaying_candidates() {
-            // Every birth probes the Sentinel, so the harness tunnel routes
-            // the Sentinel's address to a listener that answers one byte.
-            let sentinel = tokio::net::TcpListener::bind("127.0.0.1:0")
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await
                 .expect("an ephemeral loopback port binds");
-            let relay = crate::testutils::socks5_relay::Socks5Relay::launch().await;
-            relay.route(
-                &http::Uri::builder()
-                    .scheme("http")
-                    .authority(format!(
-                        "{}:{}",
-                        zl_netutils::sentinel::SENTINEL_HOST,
-                        zl_netutils::sentinel::SENTINEL_PORT
-                    ))
-                    .path_and_query("/")
-                    .build()
-                    .expect("the Sentinel's host and port form an authority"),
-                sentinel
-                    .local_addr()
-                    .expect("a bound listener has an address"),
-            );
-            let answers = tokio::spawn(async move {
-                while let Ok((mut probe, _)) = sentinel.accept().await {
-                    let _ = tokio::io::AsyncWriteExt::write_all(&mut probe, SENTINEL_ANSWER).await;
-                }
-            });
-            let addr = relay.addr();
+            let addr = listener
+                .local_addr()
+                .expect("a bound listener has an address");
             let mut client = LightClient::new_for_test(wallet()).await;
             let mut feed = client.subscribe_mixnet_status();
             let seen: Arc<Mutex<Vec<MixnetStatus>>> = Arc::default();
@@ -1716,8 +1700,8 @@ mod tests {
             started_rx.await.expect("the collector starts");
 
             client
-                .enable_mixnet_from(std::sync::Arc::new(
-                    crate::mixnet::acquire::Acquirer::Announcing(
+                .enable_mixnet_from(
+                    std::sync::Arc::new(crate::mixnet::acquire::Acquirer::Announcing(
                         crate::mixnet::acquire::AnnouncingAcquirer {
                             socks5_addr: addr,
                             census: HARNESS_CENSUS
@@ -1729,16 +1713,16 @@ mod tests {
                             // rotation must never replace it mid-test.
                             rotation: crate::mixnet::acquire::RotationVerdict::Never,
                         },
-                    ),
-                ))
+                    )),
+                    None,
+                )
                 .await
-                .expect("each birth's Sentinel probe is answered through the relay");
+                .expect("a birth with no first task settles once its transport is ready");
 
             for _ in 0..ANNOUNCEMENT_YIELDS {
                 tokio::task::yield_now().await;
             }
             collector.abort();
-            answers.abort();
             let seen = seen.lock().expect("collector mutex");
             assert!(
                 seen.iter().all(|status| status.mode != Indicator::Ready),
