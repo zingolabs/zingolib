@@ -120,4 +120,18 @@ mod tests {
             assert_eq!(trial.observe(observation), (next, step));
         }
     }
+
+    #[test]
+    fn a_healthy_task_never_asks_for_the_sentinel() {
+        let (_, step) = Trial::AwaitingTask.observe(Observation::TaskCompleted);
+        assert_eq!(step, Step::Stand);
+    }
+
+    #[test]
+    fn a_slow_task_that_completes_while_arbitrating_stands() {
+        let (arbitrating, probe) = Trial::AwaitingTask.observe(Observation::GraceElapsed);
+        assert_eq!(probe, Step::ProbeSentinel);
+        let (_, step) = arbitrating.observe(Observation::TaskCompleted);
+        assert_eq!(step, Step::Stand);
+    }
 }
