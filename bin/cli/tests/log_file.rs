@@ -230,11 +230,34 @@ async fn tracing_error_from_pepper_sync_goes_to_log_file() {
 #[cfg(feature = "nym")]
 const STUB_EXIT_NODE: &str = "stub-exit-node";
 
-/// How many Exit Nodes the stub directory advertises, an agreeing
-/// representation of `zingolib`'s `ROLE_EXIT_COUNT`, because a boot draws
-/// one exit per role and refuses outright when the directory offers fewer.
 #[cfg(feature = "nym")]
-const STUB_EXIT_COUNT: usize = 3;
+const STUB_EXIT_COUNT: usize = zingolib::mixnet::ROLE_EXIT_COUNT;
+
+#[cfg(feature = "nym")]
+const DISCOVER_FLAG: &str = "--discover";
+
+#[cfg(feature = "nym")]
+const UNDIALED_PORT: u16 = 0;
+
+#[cfg(feature = "nym")]
+#[test]
+fn the_stub_directory_advertises_one_distinct_exit_per_role() -> std::io::Result<()> {
+    use zingolib::mixnet;
+    use zl_netutils::exit;
+
+    let tmp = tempfile::tempdir()?;
+    let undialed = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, UNDIALED_PORT));
+    let stub_proxy = write_stub_proxy(tmp.path(), undialed);
+    let output = Command::new(stub_proxy).arg(DISCOVER_FLAG).output()?;
+    let advertised: std::collections::BTreeSet<exit::ExitNodeId> =
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| line.strip_prefix(zl_netutils::NYM_EXIT_LINE_PREFIX))
+            .filter_map(|identity| exit::ExitNodeId::parse(identity).ok())
+            .collect();
+    assert_eq!(advertised.len(), mixnet::ROLE_EXIT_COUNT);
+    Ok(())
+}
 
 /// The SOCKS5 protocol version byte.
 #[cfg(feature = "nym")]

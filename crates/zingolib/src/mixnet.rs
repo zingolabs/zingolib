@@ -24,6 +24,8 @@ pub mod probe;
 
 pub(crate) mod roles;
 
+pub use roles::ROLE_EXIT_COUNT;
+
 pub mod provision;
 
 pub mod route;
