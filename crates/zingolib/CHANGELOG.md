@@ -97,7 +97,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a transaction with such a reply. The wallet sends a transaction more
   than once, and `reject` is the latest refusal of any attempt. A send
   whose attempts all end in a gRPC status, a transport failure or a
-  timeout gives `None`. The error text is the same.
+  timeout gives `None`. The text of `detail` changes for a refusal by
+  reply: its cause reads `code -25: <message>`, where it read as a gRPC
+  status with the code `Unknown`. The text of every other failure is the
+  same. A caller reads `reject` and does not parse `detail`.
 - Indexer connections, the untunneled price fetch and the sync-server
   probe resolve host names over DNS-over-HTTPS and DNS-over-TLS through
   `netutils::dns`, where they asked the operating system's resolver. No

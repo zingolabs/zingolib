@@ -67,10 +67,6 @@ Each enum has two variants:
 - A method-specific gRPC variant wrapping `tonic::Status` — the server
   received the request but returned an error.
 
-`SendTransactionError` adds a third variant, `SendRejected(String)`, for
-transactions the server evaluated and rejected (not retryable with the
-same bytes).
-
 All error types are bounded by `std::error::Error`. Transparent method
 errors live in `error::transparent` (gated by `globally-public-transparent`).
 
@@ -191,7 +187,6 @@ Every proto RPC has a 1:1 trait method and a 1:1 error enum.
 
 All error enums share `GetClientError` (connection failure) as their first
 variant. Each has a method-specific second variant wrapping `tonic::Status`.
-`SendTransactionError` adds a third variant, `SendRejected(String)`.
 
 ## License
 
