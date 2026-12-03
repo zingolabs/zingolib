@@ -1681,9 +1681,9 @@ async fn network_command(
 /// One transmitted transaction's attestation as JSON: the route it
 /// traveled, the endpoint that accepted it, and the round-trip time.
 fn render_transmit_report(report: &zingolib::lightclient::send::TransmitReport) -> json::JsonValue {
-    use zingolib::lightclient::send::TransmitRoute;
+    use zingolib::lightclient::send::{IndexerTxid, TransmitRoute};
     let rtt_ms = u64::try_from(report.round_trip.as_millis()).unwrap_or(u64::MAX);
-    match &report.route {
+    let mut rendered = match &report.route {
         TransmitRoute::Nakednet { destination } => object! {
             "txid" => report.txid.to_string(),
             "over_mixnet" => false,
@@ -1700,7 +1700,25 @@ fn render_transmit_report(report: &zingolib::lightclient::send::TransmitReport) 
             "via_socks5" => via_socks5.clone(),
             "rtt_ms" => rtt_ms,
         },
+    };
+    match &report.indexer_txid {
+        IndexerTxid::Agrees => {}
+        IndexerTxid::Differs {
+            reported,
+            indexer_knows_transaction,
+        } => {
+            rendered["indexer_txid"] = reported.to_string().into();
+            rendered["indexer_knows_transaction"] = (*indexer_knows_transaction).into();
+        }
+        IndexerTxid::Unreadable {
+            reply,
+            indexer_knows_transaction,
+        } => {
+            rendered["indexer_txid_reply"] = reply.clone().into();
+            rendered["indexer_knows_transaction"] = (*indexer_knows_transaction).into();
+        }
     }
+    rendered
 }
 
 fn render_migration_phase(phase: &MigrationPhase) -> String {

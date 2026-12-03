@@ -101,6 +101,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reply: its cause reads `code -25: <message>`, where it read as a gRPC
   status with the code `Unknown`. The text of every other failure is the
   same. A caller reads `reject` and does not parse `detail`.
+- **Breaking:** an error from a send means that the transaction did not go
+  out. `TransmissionError::IncorrectTxidFromServer` is removed. A send that
+  the indexer accepts succeeds, whatever txid the reply names. The new
+  field `TransmitReport::indexer_txid` holds the new enum
+  `lightclient::send::IndexerTxid`. It is `Agrees`, `Differs` with the
+  txid that the indexer reported, or `Unreadable` with the reply. The last
+  two hold `indexer_knows_transaction`, the answer of the indexer when the
+  wallet asks for its own txid. The transaction stays `Transmitted`.
+- **Breaking:** `TransmissionError::TransmissionFailed` holds the field
+  `transmitted`, the reports of the transactions of the same send that
+  went out before the failure.
+- A send that stops before a transaction is sent marks every later
+  transaction of the send as failed. Before, a transaction that the wallet
+  did not find, or held in the wrong state, left the later transactions
+  as calculated.
+- The wallet does not send a transaction again after a final refusal. A
+  refusal is final when the reply holds the code `-22` or `-26`. The wallet
+  still asks the indexer whether it knows the transaction. A reply with
+  the code `-27` counts as a delivery. The wallet still sends again after
+  the code `-25`, because zebrad gives that code to every failure of
+  verification, and some of them pass on a later attempt.
 - Indexer connections, the untunneled price fetch and the sync-server
   probe resolve host names over DNS-over-HTTPS and DNS-over-TLS through
   `netutils::dns`, where they asked the operating system's resolver. No

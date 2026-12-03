@@ -19,7 +19,7 @@
 #[derive(uniffi::Record)] IndexerConnection { indexer: IndexerChoice, chain_hint: String, sync: SyncSettings }
 #[derive(uniffi::Record)] SyncSettings { performance_level: String, min_confirmations: u32 }
 #[derive(uniffi::Enum)] FailureKind = Panic | Save | Initialization | Sync | Rescan | Read | Send | Shield | SendAfterDeshield | InvalidInput | Wallet | Indexer | MigrationConsentStale | MigrationCadenceFixed | MigrationSplit | Migration | Mixnet | WalletChainMismatch
-#[derive(uniffi::Error)] ZingolibError = LightclientNotInitialized | LightclientLockPoisoned | Failed { failure: FailureKind, detail: String } | Transmission { detail: String, reject: Option<NodeReject> } | Offline | SideChannelPoisoned | MigrationNotInProgress | MigrationAlreadyInProgress
+#[derive(uniffi::Error)] ZingolibError = LightclientNotInitialized | LightclientLockPoisoned | Failed { failure: FailureKind, detail: String } | Transmission { detail: String, reject: Option<NodeReject>, transmitted: Vec<String> } | Offline | SideChannelPoisoned | MigrationNotInProgress | MigrationAlreadyInProgress
 impl ZingolibError::text(&self) -> String
 #[derive(uniffi::Record)] NodeReject { code: i32, reason: String }
 init_logging() -> Result<String, ZingolibError>

@@ -149,6 +149,7 @@ pub enum ZingolibError {
     Transmission {
         detail: String,
         reject: Option<NodeReject>,
+        transmitted: Vec<String>,
     },
     #[error("Error: offline: no indexer configured")]
     Offline,
@@ -325,19 +326,24 @@ fn ffi_error(e: LightClientError) -> ZingolibError {
             | SendError::OpReturnNotCalculable
             | SendError::OpReturnSourceAddressStale => FailureKind::Send.with(detail),
             SendError::TransmissionError(transmission) => match transmission {
-                TransmissionError::TransmissionFailed { reject, .. } => {
-                    ZingolibError::Transmission {
-                        detail,
-                        reject: reject.map(|reject| NodeReject {
-                            code: reject.code,
-                            reason: reject.message,
-                        }),
-                    }
-                }
+                TransmissionError::TransmissionFailed {
+                    reject,
+                    transmitted,
+                    ..
+                } => ZingolibError::Transmission {
+                    detail,
+                    reject: reject.map(|reject| NodeReject {
+                        code: reject.code,
+                        reason: reject.message,
+                    }),
+                    transmitted: transmitted
+                        .iter()
+                        .map(|report| report.txid.to_string())
+                        .collect(),
+                },
                 TransmissionError::IncorrectTransactionStatus(_) => {
                     FailureKind::Wallet.with(detail)
                 }
-                TransmissionError::IncorrectTxidFromServer(..) => FailureKind::Indexer.with(detail),
             },
             SendError::OpReturnAfterDeshield { .. } | SendError::OpReturnResumePending { .. } => {
                 FailureKind::SendAfterDeshield.with(detail)
@@ -1732,12 +1738,41 @@ mod error_funnel_tests {
     use zingolib::wallet::error::WalletError;
 
     fn failed_transmission(reject: Option<netutils::SendRejection>) -> LightClientError {
+        failed_after(reject, Vec::new())
+    }
+
+    fn failed_after(
+        reject: Option<netutils::SendRejection>,
+        transmitted: Vec<zingolib::lightclient::send::TransmitReport>,
+    ) -> LightClientError {
         LightClientError::SendError(SendError::TransmissionError(
             TransmissionError::TransmissionFailed {
                 detail: "node said no".to_string(),
                 reject,
+                transmitted,
             },
         ))
+    }
+
+    #[test]
+    fn a_failed_transmission_names_the_transactions_that_went_out() {
+        use zingolib::lightclient::send::{IndexerTxid, TransmitReport, TransmitRoute};
+
+        let went_out = TxId::from_bytes([7; 32]);
+        let report = TransmitReport {
+            txid: went_out,
+            route: TransmitRoute::Nakednet {
+                destination: "indexer.example".to_string(),
+            },
+            round_trip: Duration::ZERO,
+            indexer_txid: IndexerTxid::Agrees,
+        };
+        let ZingolibError::Transmission { transmitted, .. } =
+            ffi_error(failed_after(None, vec![report]))
+        else {
+            panic!("a failed transmission maps to no other variant");
+        };
+        assert_eq!(transmitted, vec![went_out.to_string()]);
     }
 
     /// (input, is-the-pinned-variant, the pinned variant's name).
@@ -1777,16 +1812,6 @@ mod error_funnel_tests {
                 )),
                 |e| failed_as(e, FailureKind::Wallet),
                 "Wallet",
-            ),
-            (
-                LightClientError::SendError(SendError::TransmissionError(
-                    TransmissionError::IncorrectTxidFromServer(
-                        TxId::from_bytes([0; 32]),
-                        TxId::from_bytes([1; 32]),
-                    ),
-                )),
-                |e| failed_as(e, FailureKind::Indexer),
-                "Indexer",
             ),
             (
                 LightClientError::FileError(std::io::Error::other("disk full")),

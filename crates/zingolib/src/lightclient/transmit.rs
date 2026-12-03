@@ -27,6 +27,11 @@ pub(crate) const MAX_QUEUED_PROBES: u8 = 30;
 
 use zl_netutils::time::TRANSMIT_RETRY_INTERVAL;
 
+pub(crate) const VALIDATOR_DESERIALIZATION_CODE: i32 = -22;
+pub(crate) const VALIDATOR_VERIFY_CODE: i32 = -25;
+pub(crate) const VALIDATOR_REJECTED_CODE: i32 = -26;
+pub(crate) const VALIDATOR_ALREADY_IN_CHAIN_CODE: i32 = -27;
+
 /// A shareable snapshot of the in-flight Transmission's latest progress line,
 /// or `None` when no transmission is running. A consumer holding a clone (the
 /// CLI's heartbeat, a UI) polls [`Self::latest`] while the transmitting call
@@ -155,8 +160,28 @@ pub(crate) enum RejectionClass {
     /// has not yet verified it, so success is held until the verdict is
     /// storage-backed.
     QueuedProbe,
+    Refused,
     /// Anything else: possibly transient, worth a bounded retry.
     Transient,
+}
+
+fn classify_code(code: i32) -> RejectionClass {
+    match code {
+        VALIDATOR_ALREADY_IN_CHAIN_CODE => RejectionClass::StorageBackedDuplicate,
+        VALIDATOR_DESERIALIZATION_CODE | VALIDATOR_REJECTED_CODE => RejectionClass::Refused,
+        _ => RejectionClass::Transient,
+    }
+}
+
+fn classify<F: SubmitFailure>(failure: &F) -> RejectionClass {
+    match classify_rejection(failure.rejection_text().unwrap_or_default()) {
+        RejectionClass::Transient => failure
+            .rejection()
+            .map_or(RejectionClass::Transient, |rejection| {
+                classify_code(rejection.code)
+            }),
+        verdict => verdict,
+    }
 }
 
 pub(crate) fn classify_rejection(message: &str) -> RejectionClass {
@@ -215,8 +240,9 @@ where
             rejection = Some(seen.clone());
         }
 
-        match classify_rejection(failure.rejection_text().unwrap_or_default()) {
+        match classify(&failure) {
             RejectionClass::StorageBackedDuplicate => return Ok(txid.to_string()),
+            RejectionClass::Refused => break failure,
             RejectionClass::QueuedProbe => {
                 if queued_probes >= MAX_QUEUED_PROBES {
                     break failure;
@@ -514,10 +540,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_refusal_outlives_a_later_failure_of_another_kind() {
-        use crate::testutils::mock_indexer;
-
         let refusal = zl_netutils::SendRejection {
-            code: mock_indexer::VALIDATOR_REJECTED_CODE,
+            code: VALIDATOR_VERIFY_CODE,
             message: "refused".to_string(),
         };
         let refused = TestFailure {
@@ -598,13 +622,112 @@ mod tests {
                 format!("RPC Error (code: {code}): {verdict}"),
             ));
             for failure in [reply, status] {
-                assert_eq!(
-                    classify_rejection(failure.rejection_text().unwrap_or_default()),
-                    expected,
-                    "{failure}"
-                );
+                assert_eq!(classify(&failure), expected, "{failure}");
             }
         }
+    }
+
+    fn refused_with(code: i32) -> TestFailure {
+        const VERDICT: &str = "bad-txns-sapling-spend-description-invalid";
+        TestFailure {
+            text: VERDICT.to_string(),
+            rejection: Some(zl_netutils::SendRejection {
+                code,
+                message: VERDICT.to_string(),
+            }),
+        }
+    }
+
+    #[test]
+    fn a_reply_classifies_by_its_code_when_its_text_names_no_duplicate() {
+        use crate::testutils::mock_indexer;
+
+        let table = [
+            (
+                VALIDATOR_ALREADY_IN_CHAIN_CODE,
+                RejectionClass::StorageBackedDuplicate,
+            ),
+            (VALIDATOR_DESERIALIZATION_CODE, RejectionClass::Refused),
+            (VALIDATOR_REJECTED_CODE, RejectionClass::Refused),
+            (VALIDATOR_VERIFY_CODE, RejectionClass::Transient),
+            (mock_indexer::VALIDATOR_MISC_CODE, RejectionClass::Transient),
+        ];
+        for (code, expected) in table {
+            assert_eq!(classify(&refused_with(code)), expected, "code {code}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reply_that_names_the_txid_of_the_wallet_agrees() {
+        use crate::lightclient::send::IndexerTxid;
+
+        let target = ScriptedTarget::new(Vec::new(), false);
+        let read = IndexerTxid::read(&target, &a_txid(), a_txid().to_string()).await;
+        assert_eq!(read, IndexerTxid::Agrees);
+        assert_eq!(target.knows_calls(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_reply_that_names_another_txid_differs_and_starts_a_delivery_check() {
+        use crate::lightclient::send::IndexerTxid;
+
+        let another = TxId::from_bytes([9; 32]);
+        for knows in [true, false] {
+            let target = ScriptedTarget::new(Vec::new(), knows);
+            let read = IndexerTxid::read(&target, &a_txid(), another.to_string()).await;
+            assert_eq!(
+                read,
+                IndexerTxid::Differs {
+                    reported: another,
+                    indexer_knows_transaction: knows,
+                }
+            );
+            assert_eq!(target.knows_calls(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reply_that_names_no_txid_is_unreadable_and_starts_a_delivery_check() {
+        use crate::lightclient::send::IndexerTxid;
+
+        const REPLY: &str = "accepted";
+        for knows in [true, false] {
+            let target = ScriptedTarget::new(Vec::new(), knows);
+            let read = IndexerTxid::read(&target, &a_txid(), REPLY.to_string()).await;
+            assert_eq!(
+                read,
+                IndexerTxid::Unreadable {
+                    reply: REPLY.to_string(),
+                    indexer_knows_transaction: knows,
+                }
+            );
+            assert_eq!(target.knows_calls(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_final_refusal_is_not_sent_again() {
+        let refused = refused_with(VALIDATOR_REJECTED_CODE);
+        let submits = vec![Err(refused.clone()); (MAX_RETRIES as usize) + 1];
+        let target = ScriptedTarget::scripted(submits, false);
+        let err = resilient_transmit(&target, b"tx", 1, &a_txid(), no_sleep, |_| ())
+            .await
+            .expect_err("the one submission is refused and the server does not know the txid");
+        assert_eq!(target.submit_calls(), 1);
+        assert_eq!(target.knows_calls(), 1);
+        assert_eq!(err.rejection, refused.rejection);
+        assert_eq!(err.failure, refused);
+    }
+
+    #[tokio::test]
+    async fn a_final_refusal_of_a_delivered_transaction_is_a_success() {
+        let submits = vec![Err(refused_with(VALIDATOR_REJECTED_CODE))];
+        let target = ScriptedTarget::scripted(submits, true);
+        let out = resilient_transmit(&target, b"tx", 1, &a_txid(), no_sleep, |_| ())
+            .await
+            .expect("the server knows the txid, so an earlier attempt was delivered");
+        assert_eq!(out, a_txid().to_string());
+        assert_eq!(target.submit_calls(), 1);
     }
 
     /// Falsifier for the progress narration: a transient failure followed by a

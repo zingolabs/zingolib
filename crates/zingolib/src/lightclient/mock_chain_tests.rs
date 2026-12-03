@@ -4614,6 +4614,39 @@ mod session_indexer_offline {
         );
         assert_eq!(net.chain.read().await.mempool_len(), 0);
     }
+
+    #[tokio::test]
+    async fn a_final_refusal_reaches_the_session_indexer_once() {
+        use crate::testutils::mock_indexer;
+
+        const ONE_SUBMISSION: u32 = 1;
+        let (net, mut recipient) = stage().await;
+        #[cfg(feature = "nym")]
+        recipient.set_transmit_policy(crate::mixnet::TransmitPolicy::Nakednet);
+        net.chain.write().await.answer_sends_with_error_code =
+            Some(mock_indexer::VALIDATOR_REJECTED_CODE);
+
+        send(&mut recipient)
+            .await
+            .expect_err("an indexer that answers every send with an error code accepts none");
+
+        assert_eq!(net.chain.read().await.rejected_sends, ONE_SUBMISSION);
+    }
+
+    #[tokio::test]
+    async fn an_accepted_send_reports_that_the_indexer_agrees() {
+        use crate::lightclient::send::IndexerTxid;
+
+        let (_net, mut recipient) = stage().await;
+        #[cfg(feature = "nym")]
+        recipient.set_transmit_policy(crate::mixnet::TransmitPolicy::Nakednet);
+
+        let reports = send(&mut recipient)
+            .await
+            .expect("the mock indexer accepts a valid transaction");
+
+        assert_eq!(reports.head.indexer_txid, IndexerTxid::Agrees);
+    }
 }
 
 /// The real mixnet wire, end to end through a loopback SOCKS5 relay.
