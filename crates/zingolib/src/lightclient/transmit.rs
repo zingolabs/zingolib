@@ -139,11 +139,11 @@ pub(crate) trait TransmitTarget {
     fn knows_transaction(&self, txid: &TxId) -> impl Future<Output = bool> + Send;
 }
 
-/// The transmission exhausted the resilience policy: retries or queued-probes
-/// ran out and the server does not know the transaction. Carries the last
-/// typed failure, whole.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct TransmitFailed<F>(pub F);
+pub(crate) struct TransmitFailed<F> {
+    pub(crate) failure: F,
+    pub(crate) rejection: Option<zl_netutils::SendRejection>,
+}
 
 /// How the resilience policy reads a submission failure message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -203,12 +203,17 @@ where
     let mut retry_count: u8 = 0;
     let mut queued_probes: u8 = 0;
 
+    let mut rejection: Option<zl_netutils::SendRejection> = None;
+
     report("submitting".to_string());
     let exhausted = loop {
         let failure = match target.submit(raw_tx, height).await {
             Ok(server_txid) => return Ok(server_txid),
             Err(failure) => failure,
         };
+        if let Some(seen) = failure.rejection() {
+            rejection = Some(seen.clone());
+        }
 
         match classify_rejection(failure.rejection_text().unwrap_or_default()) {
             RejectionClass::StorageBackedDuplicate => return Ok(txid.to_string()),
@@ -243,7 +248,10 @@ where
     if target.knows_transaction(txid).await {
         return Ok(txid.to_string());
     }
-    Err(TransmitFailed(exhausted))
+    Err(TransmitFailed {
+        failure: exhausted,
+        rejection,
+    })
 }
 
 #[cfg(test)]
@@ -255,21 +263,33 @@ mod tests {
     /// A scripted failure whose whole text is the server's verdict, so the
     /// policy classifies exactly what the script says.
     #[derive(Clone, Debug, PartialEq, Eq)]
-    struct TestFailure(String);
+    struct TestFailure {
+        text: String,
+        rejection: Option<zl_netutils::SendRejection>,
+    }
+
+    impl From<String> for TestFailure {
+        fn from(text: String) -> Self {
+            TestFailure {
+                text,
+                rejection: None,
+            }
+        }
+    }
 
     impl std::fmt::Display for TestFailure {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            write!(f, "{}", self.0)
+            write!(f, "{}", self.text)
         }
     }
 
     impl SubmitFailure for TestFailure {
         fn rejection_text(&self) -> Option<&str> {
-            Some(&self.0)
+            Some(&self.text)
         }
 
         fn rejection(&self) -> Option<&zl_netutils::SendRejection> {
-            None
+            self.rejection.as_ref()
         }
     }
 
@@ -277,7 +297,7 @@ mod tests {
     /// fixed delivery-check verdict, counting the calls it received. Atomics
     /// keep it `Sync` (the crate forbids unsafe) so its futures stay `Send`.
     struct ScriptedTarget {
-        submits: Vec<Result<String, String>>,
+        submits: Vec<Result<String, TestFailure>>,
         next: AtomicUsize,
         knows: bool,
         submit_calls: AtomicUsize,
@@ -286,6 +306,16 @@ mod tests {
 
     impl ScriptedTarget {
         fn new(submits: Vec<Result<String, String>>, knows: bool) -> Self {
+            Self::scripted(
+                submits
+                    .into_iter()
+                    .map(|submit| submit.map_err(TestFailure::from))
+                    .collect(),
+                knows,
+            )
+        }
+
+        fn scripted(submits: Vec<Result<String, TestFailure>>, knows: bool) -> Self {
             ScriptedTarget {
                 submits,
                 next: AtomicUsize::new(0),
@@ -318,8 +348,7 @@ mod tests {
                 .submits
                 .get(i)
                 .cloned()
-                .unwrap_or_else(|| Err("script exhausted".to_string()))
-                .map_err(TestFailure);
+                .unwrap_or_else(|| Err(TestFailure::from("script exhausted".to_string())));
             async move { result }
         }
 
@@ -403,7 +432,7 @@ mod tests {
         let err = resilient_transmit(&target, b"tx", 1, &a_txid(), no_sleep, |_| ())
             .await
             .expect_err("probes exhausted and the server does not know the txid");
-        assert!(err.0.0.contains("already queued for download"));
+        assert!(err.failure.text.contains("already queued for download"));
         // One initial submit plus MAX_QUEUED_PROBES probes.
         assert_eq!(target.submit_calls(), (MAX_QUEUED_PROBES as usize) + 1);
         assert_eq!(
@@ -479,8 +508,30 @@ mod tests {
         let err = resilient_transmit(&target, b"tx", 1, &a_txid(), no_sleep, |_| ())
             .await
             .expect_err("server does not know it, so it failed");
-        assert_eq!(err.0, TestFailure("timeout".to_string()));
+        assert_eq!(err.failure, TestFailure::from("timeout".to_string()));
         assert_eq!(target.knows_calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_refusal_outlives_a_later_failure_of_another_kind() {
+        use crate::testutils::mock_indexer;
+
+        let refusal = zl_netutils::SendRejection {
+            code: mock_indexer::VALIDATOR_REJECTED_CODE,
+            message: "refused".to_string(),
+        };
+        let refused = TestFailure {
+            text: refusal.message.clone(),
+            rejection: Some(refusal.clone()),
+        };
+        let mut submits = vec![Err(refused); MAX_RETRIES as usize];
+        submits.push(Err(TestFailure::from("timeout".to_string())));
+        let target = ScriptedTarget::scripted(submits, false);
+        let err = resilient_transmit(&target, b"tx", 1, &a_txid(), no_sleep, |_| ())
+            .await
+            .expect_err("every scripted submission fails and the server does not know the txid");
+        assert_eq!(err.failure, TestFailure::from("timeout".to_string()));
+        assert_eq!(err.rejection, Some(refusal));
     }
 
     /// Pins the classification table directly, so the seam that zaino#1392's
