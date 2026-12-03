@@ -254,7 +254,7 @@ async fn adjudicate_standing_proof(
         publish_slot(&slot, &status);
         return;
     };
-    match pools.acquire_proven(acquirer.as_ref()).await {
+    match pools.acquire_replacement(acquirer.as_ref()).await {
         Ok(birth) => {
             let birth_channel = std::sync::Arc::clone(&birth.lifecycle);
             let client = standing_client_from_birth(birth);
@@ -2335,8 +2335,11 @@ mod proof_acquisition {
     //! ProofAcquisition the moment the proof stops being epoch-fresh.
 
     use super::{adjudicate_standing_proof, standing_proof_watchdog};
+    use crate::mixnet::pools::exit_pool;
     use crate::mixnet::pools::exit_pool::Reservation;
-    use crate::mixnet::{Indicator, MixnetSlot, StandingClient};
+    use crate::mixnet::{
+        ExitNodeId, Indicator, MixnetProxy, MixnetSlot, StandingClient, acquire, pools, roles,
+    };
 
     fn slot_with(born_probed: bool, exit: &str) -> std::sync::Arc<std::sync::Mutex<MixnetSlot>> {
         let proxy = crate::mixnet::MixnetProxy::ready_for_slot_tests(
@@ -2443,5 +2446,81 @@ mod proof_acquisition {
             ),
             "the unprompted ProofAcquisition convicted the lapsed exit"
         );
+    }
+
+    const TWO_EXIT_CENSUS: [&str; roles::ROLE_EXIT_COUNT] = ["exit-one", "exit-two"];
+
+    const NO_YIELDS: usize = 0;
+
+    #[tokio::test]
+    async fn a_failover_in_a_fully_leased_census_binds_the_exit_of_the_held_conduit() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("the loopback interface grants an ephemeral port");
+        let addr = listener
+            .local_addr()
+            .expect("a bound listener has a local address");
+        let census: Vec<ExitNodeId> = TWO_EXIT_CENSUS
+            .iter()
+            .map(|identity| ExitNodeId::from(*identity))
+            .collect();
+        let exit_authority = pools::Pools::new();
+        exit_authority
+            .exits
+            .lock()
+            .expect("no thread panicked while it held the exit pool")
+            .seed(census.clone());
+        let standing_lease = exit_pool::ExitPool::draw_exit(&exit_authority.exits)
+            .expect("a seeded pool with no lease out issues one");
+        let held_lease = exit_pool::ExitPool::draw_exit(&exit_authority.exits)
+            .expect("a two-exit pool with one lease out issues the other");
+        let held_exit = held_lease.node().clone();
+        exit_authority.remember(
+            held_exit.clone(),
+            exit_pool::ExitNodeHealthVerdict::EpochProven,
+        );
+        let slot = std::sync::Arc::new(std::sync::Mutex::new(MixnetSlot::Attached(
+            StandingClient::new(
+                MixnetProxy::ready_for_slot_tests(addr, vec![standing_lease.node().clone()]),
+                Some(standing_lease),
+                true,
+            ),
+        )));
+        exit_authority.hold_conduit(
+            roles::Role::PriceFetch,
+            pools::ProvenBirth {
+                transport: MixnetProxy::ready_for_slot_tests(addr, vec![held_exit.clone()]),
+                lease: held_lease,
+                proof: pools::Proof::Inherited {
+                    proven_until: std::time::Instant::now(),
+                },
+                lifecycle: crate::mixnet::status_publisher(),
+            },
+        );
+        exit_authority.set_acquirer(std::sync::Arc::new(acquire::Acquirer::Announcing(
+            acquire::AnnouncingAcquirer {
+                socks5_addr: addr,
+                census,
+                yields: NO_YIELDS,
+                rotation: acquire::RotationVerdict::Never,
+            },
+        )));
+
+        adjudicate_standing_proof(
+            slot.clone(),
+            exit_authority.clone(),
+            crate::mixnet::status_publisher(),
+            zl_netutils::sentinel::ExitEvidence::Silent,
+        )
+        .await;
+
+        let installed_exit = match &*slot
+            .lock()
+            .expect("no thread panicked while it held the mixnet slot")
+        {
+            MixnetSlot::Attached(client) => client.exit_node().cloned(),
+            _ => None,
+        };
+        assert_eq!(installed_exit, Some(held_exit));
     }
 }
