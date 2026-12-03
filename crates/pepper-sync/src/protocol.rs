@@ -18,10 +18,11 @@ pub(crate) use zl_netutils::lightwallet_protocol::{
 };
 
 pub(crate) use tonic::{Code, Status, TimeoutExpired, transport};
+pub(crate) use zl_netutils::ReplyStream as Streaming;
 
-pub(crate) type CompactBlocks = tonic::codegen::BoxStream<CompactBlock>;
-pub(crate) type RawTransactions = tonic::codegen::BoxStream<RawTransaction>;
-pub(crate) type SubtreeRoots = tonic::codegen::BoxStream<SubtreeRoot>;
+pub(crate) type CompactBlocks = Streaming<CompactBlock>;
+pub(crate) type RawTransactions = Streaming<RawTransaction>;
+pub(crate) type SubtreeRoots = Streaming<SubtreeRoot>;
 
 pub(crate) const UNLIMITED_ENTRIES: u32 = 0;
 

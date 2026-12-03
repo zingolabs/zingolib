@@ -132,9 +132,9 @@ async fn server_roots(grpc_client: &mut GrpcIndexer, pool: ShieldedPool) -> Vec<
         )
         .await
         .expect("the indexer streams its subtree roots");
-    while let Some(root) = futures::StreamExt::next(&mut stream)
+    while let Some(root) = stream
+        .message()
         .await
-        .transpose()
         .expect("the subtree root stream delivers every root")
     {
         roots.push(root.root_hash);

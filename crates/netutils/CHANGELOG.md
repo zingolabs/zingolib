@@ -65,6 +65,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   three requests that a caller made as struct literals.
 
 ### Changed
+- BREAKING: each server-streaming method of `Indexer` and
+  `TransparentIndexer` returns `ReplyStream<T>` in place of
+  `tonic::Streaming<T>`. `ReplyStream` keeps `message()`, `Debug` and the
+  `Stream` implementation, so a caller changes no code. An implementor that
+  holds no connection builds its reply with `ReplyStream::scripted`. An
+  implementor that holds a `tonic::Streaming<T>` converts it with `From`.
 - BREAKING: `Indexer` has the associated type `TreeState`.
   `get_tree_state` and `get_latest_tree_state` return it in place of
   `lightwallet_protocol::TreeState`. An out-of-tree `Indexer` implementor

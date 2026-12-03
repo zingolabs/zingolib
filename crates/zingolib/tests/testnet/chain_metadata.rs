@@ -79,9 +79,9 @@ async fn served_outputs_match_chain_metadata_deltas() {
     let mut first_nonzero_ironwood_metadata: Option<u64> = None;
     let mut first_served_ironwood_action: Option<u64> = None;
 
-    while let Some(block) = futures::StreamExt::next(&mut stream)
+    while let Some(block) = stream
+        .message()
         .await
-        .transpose()
         .expect("the block stream delivers every block of the window")
     {
         let metadata = block.chain_metadata.unwrap_or_else(|| {

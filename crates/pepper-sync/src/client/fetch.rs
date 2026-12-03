@@ -249,3 +249,108 @@ where
 {
     client.get_mempool_stream().await
 }
+
+#[cfg(test)]
+mod tests {
+    use tokio::sync::oneshot;
+    use zcash_protocol::consensus::BlockHeight;
+
+    use crate::client::FetchRequest;
+    use crate::mocks::{self, MockIndexer};
+    use crate::protocol::BlockSpan;
+
+    use super::fetch_from_server;
+
+    fn block_span(start: u32, end: u32) -> BlockSpan {
+        BlockSpan::of(&(BlockHeight::from_u32(start)..BlockHeight::from_u32(end)))
+            .expect("start < end")
+    }
+
+    #[tokio::test]
+    async fn a_subtree_roots_request_streams_the_mock_indexers_scripted_roots() {
+        let mut client = MockIndexer::default()
+            .with_subtree_roots(vec![Ok(mocks::subtree_root(1)), Ok(mocks::subtree_root(2))]);
+        let (reply_sender, reply_receiver) = oneshot::channel();
+
+        fetch_from_server(
+            &mut client,
+            FetchRequest::SubtreeRoots(reply_sender, 0, 0, 0),
+        )
+        .await;
+
+        let mut stream = reply_receiver
+            .await
+            .expect("fetch_from_server always replies")
+            .expect("the mock indexer serves its scripted roots");
+        let mut heights = Vec::new();
+        while let Some(root) = futures::StreamExt::next(&mut stream)
+            .await
+            .transpose()
+            .expect("the scripted stream yields no error")
+        {
+            heights.push(root.completing_block_height);
+        }
+
+        assert_eq!(heights, vec![1, 2]);
+    }
+
+    #[tokio::test]
+    async fn a_compact_block_range_request_streams_the_mock_indexers_scripted_blocks() {
+        let mut client = MockIndexer::default().with_block_range(vec![
+            Ok(mocks::compact_block(1)),
+            Ok(mocks::compact_block(2)),
+        ]);
+        let (reply_sender, reply_receiver) = oneshot::channel();
+
+        fetch_from_server(
+            &mut client,
+            FetchRequest::CompactBlockRange(reply_sender, block_span(1, 3), false),
+        )
+        .await;
+
+        let mut stream = reply_receiver
+            .await
+            .expect("fetch_from_server always replies")
+            .expect("the mock indexer serves its scripted blocks");
+        let mut heights = Vec::new();
+        while let Some(block) = futures::StreamExt::next(&mut stream)
+            .await
+            .transpose()
+            .expect("the scripted stream yields no error")
+        {
+            heights.push(block.height);
+        }
+
+        assert_eq!(heights, vec![1, 2]);
+    }
+
+    #[tokio::test]
+    async fn a_nullifier_range_request_streams_the_mock_indexers_scripted_blocks() {
+        let mut client = MockIndexer::default().with_block_range_nullifiers(vec![
+            Ok(mocks::compact_block(3)),
+            Ok(mocks::compact_block(4)),
+        ]);
+        let (reply_sender, reply_receiver) = oneshot::channel();
+
+        fetch_from_server(
+            &mut client,
+            FetchRequest::NullifierRange(reply_sender, block_span(3, 5)),
+        )
+        .await;
+
+        let mut stream = reply_receiver
+            .await
+            .expect("fetch_from_server always replies")
+            .expect("the mock indexer serves its scripted blocks");
+        let mut heights = Vec::new();
+        while let Some(block) = futures::StreamExt::next(&mut stream)
+            .await
+            .transpose()
+            .expect("the scripted stream yields no error")
+        {
+            heights.push(block.height);
+        }
+
+        assert_eq!(heights, vec![3, 4]);
+    }
+}
