@@ -86,6 +86,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `zl-netutils` types of a send that failed.
   `netutils::Indexer::send_transaction` gives the first, and its variant
   `Rejected` holds the second.
+- `mixnet::ROLE_EXIT_COUNT`, the number of Exit Nodes a boot proves, one
+  for each role.
 
 ### Changed
 - Enabling Mixnet Mode proves two exits, not three. The spare exit is

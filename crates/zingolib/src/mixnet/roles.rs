@@ -6,7 +6,7 @@ use futures::StreamExt as _;
 use crate::mixnet::acquire::{TransportAcquirable, TransportError};
 use crate::mixnet::pools::{Pools, ProvenBirth};
 
-pub(crate) const ROLE_EXIT_COUNT: usize = 2;
+pub const ROLE_EXIT_COUNT: usize = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Role {

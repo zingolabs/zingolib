@@ -726,15 +726,9 @@ impl LightClient {
                 bootstrap_detail: None,
                 death: None,
             });
-        // Boot proves two exits at once and assigns each a role in the
-        // order it confirms. The IndexerClient's birth becomes the
-        // session's standing client; the other is held for the price
-        // fetch and stops when that job ends.
         match crate::mixnet::roles::prove_role_exits(&self.exit_pools, acquirer.as_ref()).await {
             Ok(role_exits) => {
                 let birth = role_exits.indexer;
-                // The unspent conduit goes to the exit authority, where the
-                // price fetch takes it without a birth.
                 self.exit_pools
                     .hold_conduit(crate::mixnet::roles::Role::PriceFetch, role_exits.price);
                 // The Standing Client's later transitions — above all
