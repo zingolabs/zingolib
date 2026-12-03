@@ -28,7 +28,7 @@ use crate::{
 
 use self::{
     compact_blocks::scan_compact_blocks,
-    transactions::{ScannedTransactions, scan_transactions},
+    transactions::{FETCH_MISSING_COVER_BLOCKS, ScannedTransactions, scan_transactions},
 };
 
 pub(crate) mod compact_blocks;
@@ -267,6 +267,7 @@ where
         &mut outpoints,
         transparent_inuse_addresses,
         Some(full_scan_floor),
+        !FETCH_MISSING_COVER_BLOCKS,
     )
     .await?;
 

@@ -133,6 +133,25 @@ pub(crate) fn spawn_tree_state_transaction_and_cover_fetcher(
     })
 }
 
+// Answers as a chain that ends at `spend_height`: tree state requests with empty note commitment trees,
+// transaction requests with `reply_to`, and cover block requests with the block at `spend_height` alone.
+pub(crate) fn spawn_spend_fetcher(
+    reply_to: impl FnMut(TxId) -> Option<TransactionReply> + Send + 'static,
+    spend_height: BlockHeight,
+) -> mpsc::UnboundedSender<client::FetchRequest> {
+    spawn_tree_state_transaction_and_cover_fetcher(
+        empty_trees,
+        reply_to,
+        spend_height.into(),
+        move |_block_span| {
+            vec![protocol::CompactBlock {
+                height: spend_height.into(),
+                ..Default::default()
+            }]
+        },
+    )
+}
+
 fn answer_chain_tip(
     chain_height: u32,
     fetch_request: client::FetchRequest,

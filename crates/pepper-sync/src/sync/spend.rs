@@ -17,7 +17,7 @@ use crate::{
     error::SyncError,
     scan::{
         DecryptedNoteData,
-        transactions::{ScannedTransactions, scan_transactions},
+        transactions::{FETCH_MISSING_COVER_BLOCKS, ScannedTransactions, scan_transactions},
     },
     wallet::{
         Ironwood, NoteInterface, NullifierMap, Orchard, OutputId, OutputInterface, Sapling,
@@ -206,6 +206,7 @@ where
         HashMap::new(), // no need to scan transparent bundles as all relevant txs will not be evaded during scanning
         // the scan task has already requested every transaction of the blocks above the full scan floor.
         None,
+        FETCH_MISSING_COVER_BLOCKS,
     )
     .await?;
 

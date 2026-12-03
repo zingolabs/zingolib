@@ -22,9 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - A scan requests a wallet transaction from the server together with every
   transaction of its cover window, in block order. A cover window is 10
-  blocks, from a height ending in 1 to the next height ending in 0. The
-  window ends where the scanned blocks end. For a transaction outside the
-  scanned blocks, the scan first requests the compact blocks of the window.
+  blocks, from a height ending in 1 to the next height ending in 0. For a
+  transaction found by scanning a range of blocks, the window ends where the
+  range ends. For a spending transaction located after the scan, the compact
+  blocks of the window that the scan did not hold are requested first.
   A scan also requests every transaction of each block mined during the sync
   session. At 0.7.0 a scan requested the wallet's transactions alone, which
   showed the server which transactions belong to the wallet.

@@ -4176,12 +4176,15 @@ mod test {
         fn spawn_fetcher(transaction: &TransactionRecord) -> mpsc::UnboundedSender<FetchRequest> {
             let mut data = Vec::new();
             transaction.transaction().write(&mut data).unwrap();
-            mocks::spawn_transaction_fetcher(move |_txid| {
-                Some(Ok(protocol::RawTransaction {
-                    data: data.clone(),
-                    height: u64::from(SPEND_HEIGHT),
-                }))
-            })
+            mocks::spawn_spend_fetcher(
+                move |_txid| {
+                    Some(Ok(protocol::RawTransaction {
+                        data: data.clone(),
+                        height: u64::from(SPEND_HEIGHT),
+                    }))
+                },
+                SPEND_HEIGHT,
+            )
         }
 
         fn get_coin_spending_txid(wallet: &MockWallet) -> Option<TxId> {
@@ -5222,19 +5225,7 @@ mod test {
                     })
                 })
             };
-            // the spend is located outside the scanned blocks, so the compact blocks of its cover window are
-            // requested. the window is served as the block of the spend alone.
-            mocks::spawn_tree_state_transaction_and_cover_fetcher(
-                mocks::empty_trees,
-                reply_when_a_spend_exists,
-                u32::from(SPEND_HEIGHT),
-                |_cover_window| {
-                    vec![protocol::CompactBlock {
-                        height: u64::from(SPEND_HEIGHT),
-                        ..Default::default()
-                    }]
-                },
-            )
+            mocks::spawn_spend_fetcher(reply_when_a_spend_exists, SPEND_HEIGHT)
         }
 
         /// The block at `SPEND_HEIGHT`, which holds the first orchard note commitment of the chain.
