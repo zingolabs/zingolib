@@ -1,10 +1,3 @@
-// AGENTS.md states the rule, and this module holds the gate: the
-// `complexity-gate` binary pins `rust-code-analysis-cli`, measures the
-// cognitive complexity of every function a branch touches before and after,
-// and rejects one that grows past the ceiling. A function nobody touched is
-// never measured, so pre-existing debt never blocks an unrelated change, and
-// a function that only improves is never rejected even if it stays above the
-// ceiling.
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -21,9 +14,6 @@ const BASE_FLAG: &str = "--base";
 const RUSTFLAGS: &str = "RUSTFLAGS";
 const NO_FLAGS: &str = "";
 
-/// clippy's own `cognitive_complexity` lint defaults to this threshold. A
-/// touched function may reach it, never cross it, and never get worse once
-/// already past it.
 const CEILING: f64 = 25.0;
 
 const PATH_FLAG: &str = "-p";
@@ -106,9 +96,6 @@ fn install() -> Result<(), Rejection> {
     Ok(())
 }
 
-/// One `rust-code-analysis-cli` space: a file (`kind: "unit"`), a function, a
-/// closure, or a container (`impl`, module, …). Only a named function leaf
-/// carries the cognitive-complexity sum this gate compares.
 #[derive(serde::Deserialize)]
 struct Space {
     name: String,
@@ -238,7 +225,22 @@ fn touched(name_status: &str) -> Result<Vec<Touched>, Rejection> {
     Ok(all)
 }
 
+/// - Runs `git ls-files --others --exclude-standard -z` in `root`.
+fn untracked(root: &Path) -> Result<Vec<Touched>, Rejection> {
+    let listed = crate::git_in(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+    Ok(listed
+        .split(FIELD_END)
+        .filter(|path| !path.is_empty())
+        .map(|path| Touched {
+            before: None,
+            after: Some(path.to_string()),
+            measured: path.to_string(),
+        })
+        .collect())
+}
+
 /// - Runs `git diff --name-status --find-renames -z` in `root` against `merge_base`.
+/// - Runs `git ls-files` in `root` through [`untracked`].
 fn changed_rust_files(root: &Path, merge_base: &str) -> Result<Vec<Touched>, Rejection> {
     let diff = crate::git_in(
         root,
@@ -246,14 +248,12 @@ fn changed_rust_files(root: &Path, merge_base: &str) -> Result<Vec<Touched>, Rej
     )?;
     Ok(touched(&diff)?
         .into_iter()
+        .chain(untracked(root)?)
         .filter(|file| file.measured.ends_with(RUST_SUFFIX))
         .filter(|file| !is_test_path(&file.measured))
         .collect())
 }
 
-/// Whether `path` matches one of [`crate::dupes_gate::EXCLUDE`]'s test-code
-/// patterns: test scaffolding carries its own, often deliberately dense,
-/// branching and is not the readability debt this gate targets.
 fn is_test_path(path: &str) -> bool {
     crate::dupes_gate::EXCLUDE
         .iter()
@@ -341,9 +341,6 @@ fn measured_regressions(
     Ok(regressions(&measure(before_dir)?, &measure(after_dir)?))
 }
 
-/// A process-wide counter: `cargo test` runs tests as threads of one process, so a
-/// temp-directory name keyed only on the process id would collide between concurrent
-/// `gate` calls.
 static SCRATCH_CALLS: AtomicU64 = AtomicU64::new(0);
 
 fn scratch_name(label: &str) -> String {
@@ -351,19 +348,25 @@ fn scratch_name(label: &str) -> String {
     format!("complexity-gate-{label}-{}-{call}", std::process::id())
 }
 
-/// - Resolves the merge base against `base`.
-/// - Diffs `.rs` files changed since the merge base, skipping test paths.
-/// - Measures every touched function's cognitive complexity before (at the merge base)
-///   and after (in the working tree).
+/// - Runs every child process that [`gate_in`] runs.
+/// - Creates and removes two scratch directories under the system temp directory.
 fn gate(root: &Path, base: &str) -> Result<(), Rejection> {
+    gate_in(root, base, &std::env::temp_dir())
+}
+
+/// - Runs `rust-code-analysis-cli --version` through [`pinned`].
+/// - Runs `git merge-base`, `git diff`, and `git ls-files` in `root`.
+/// - Creates two directories under `scratch`, fills them through
+///   [`measured_regressions`], and removes them.
+fn gate_in(root: &Path, base: &str, scratch: &Path) -> Result<(), Rejection> {
     pinned()?;
     let merge_base = crate::merge_base(root, base)?;
     let changed = changed_rust_files(root, &merge_base)?;
     if changed.is_empty() {
         return Ok(());
     }
-    let before_dir = std::env::temp_dir().join(scratch_name("before"));
-    let after_dir = std::env::temp_dir().join(scratch_name("after"));
+    let before_dir = scratch.join(scratch_name("before"));
+    let after_dir = scratch.join(scratch_name("after"));
     let outcome = measured_regressions(root, &merge_base, &changed, &before_dir, &after_dir);
     let _ = std::fs::remove_dir_all(&before_dir);
     let _ = std::fs::remove_dir_all(&after_dir);
@@ -375,7 +378,7 @@ fn gate(root: &Path, base: &str) -> Result<(), Rejection> {
     }
 }
 
-/// Prints how to call the gate and what each argument selects.
+/// - Writes the usage text to stdout.
 fn print_usage() {
     println!("usage: {BINARY} [{BASE_FLAG} <ref>] [{INSTALL_FLAG}]");
     println!();
@@ -431,9 +434,6 @@ mod tests {
         crate::read(&crate::repo_root()?.join(relative))
     }
 
-    /// A function with `depth` nested `if` statements. Measured locally
-    /// against the pinned tool: depth 6 sits at cognitive complexity 21
-    /// (under the ceiling), depth 7 at 28 (over it).
     fn nested_ifs(name: &str, depth: usize) -> String {
         let mut body = String::from("let mut total = x;\n");
         for level in 0..depth {
@@ -453,9 +453,8 @@ mod tests {
     const UNDER_CEILING: usize = 6;
     const OVER_CEILING: usize = 7;
 
-    /// Commits `before` as the merge base, then overwrites the working tree with
-    /// `after` without committing, so `gate(&dir, &base)` sees exactly the delta a
-    /// pull request branch would: `before` at the merge base, `after` live.
+    /// - Creates a scratch git repository and commits `before` in it.
+    /// - Overwrites the committed file with `after` in the working tree.
     fn delta(
         name: &str,
         before: &str,
@@ -676,6 +675,81 @@ mod tests {
         let (dir, base) = delta("unreadable", "pub fn probe() {}\n", "ignored\n")?;
         crate::write(&dir.join(SOURCE), NOT_UTF8_SOURCE)?;
         assert!(matches!(gate(&dir, &base), Err(Rejection::Unrunnable(_))));
+        Ok(())
+    }
+
+    const READABLE_SOURCE: &str = "pub fn probe() {}\n";
+    const ADDED_SOURCE: &str = "src/added.rs";
+    const ADDED_FILE_TEST: &str =
+        "complexity_gate::tests::an_added_file_under_the_ceiling_is_not_rejected";
+    const EXACT_FLAG: &str = "--exact";
+
+    #[test]
+    fn a_merge_base_file_that_cannot_be_read_stops_the_gate() -> Result<(), Vec<String>> {
+        let (dir, _) = delta("unreadable-base", READABLE_SOURCE, READABLE_SOURCE)?;
+        crate::write(&dir.join(SOURCE), NOT_UTF8_SOURCE)?;
+        crate::hermetic_git(&dir, &["commit", "-q", "-a", "-m", "unreadable"])?;
+        let base = crate::hermetic_git(&dir, &["rev-parse", "HEAD"])?;
+        crate::write(&dir.join(SOURCE), READABLE_SOURCE)?;
+        assert!(matches!(gate(&dir, &base), Err(Rejection::Unrunnable(_))));
+        Ok(())
+    }
+
+    #[test]
+    fn an_added_file_under_the_ceiling_is_not_rejected() -> Result<(), Vec<String>> {
+        let (dir, base) = delta("added-file", READABLE_SOURCE, READABLE_SOURCE)?;
+        crate::write(&dir.join(ADDED_SOURCE), nested_ifs("fresh", UNDER_CEILING))?;
+        crate::hermetic_git(&dir, &["add", ADDED_SOURCE])?;
+        assert_eq!(gate(&dir, &base), Ok(()));
+        Ok(())
+    }
+
+    #[test]
+    fn an_untracked_file_over_the_ceiling_is_rejected() -> Result<(), Vec<String>> {
+        let (dir, base) = delta("untracked-file", READABLE_SOURCE, READABLE_SOURCE)?;
+        crate::write(&dir.join(ADDED_SOURCE), nested_ifs("fresh", OVER_CEILING))?;
+        assert!(matches!(gate(&dir, &base), Err(Rejection::Regressions(_))));
+        Ok(())
+    }
+
+    #[test]
+    fn a_stopped_gate_leaves_no_scratch_directory() -> Result<(), Vec<String>> {
+        let (dir, base) = delta("stopped-gate", READABLE_SOURCE, READABLE_SOURCE)?;
+        crate::write(&dir.join(SOURCE), NOT_UTF8_SOURCE)?;
+        let scratch = crate::scratch_dir("complexity-gate-stopped-scratch")?;
+        assert!(matches!(
+            gate_in(&dir, &base, &scratch),
+            Err(Rejection::Unrunnable(_))
+        ));
+        let left = std::fs::read_dir(&*scratch)
+            .map_err(|error| vec![format!("{}: {error}", scratch.display())])?
+            .count();
+        assert_eq!(left, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn a_function_in_an_inline_test_module_is_measured() -> Result<(), Vec<String>> {
+        let after = format!(
+            "{READABLE_SOURCE}#[cfg(test)]\nmod tests {{\n{}}}\n",
+            nested_ifs("helper", OVER_CEILING)
+        );
+        let (dir, base) = delta("inline-test-module", READABLE_SOURCE, &after)?;
+        assert!(matches!(gate(&dir, &base), Err(Rejection::Regressions(_))));
+        Ok(())
+    }
+
+    #[test]
+    fn the_gate_writes_nothing_to_stderr_for_an_added_file() -> Result<(), Vec<String>> {
+        let test_binary = std::env::current_exe()
+            .map_err(|error| vec![format!("cannot locate the test binary: {error}")])?;
+        let inner = std::process::Command::new(test_binary)
+            .args([EXACT_FLAG, ADDED_FILE_TEST])
+            .stdout(std::process::Stdio::null())
+            .output()
+            .map_err(|error| vec![format!("cannot rerun the test binary: {error}")])?;
+        assert!(inner.status.success());
+        assert_eq!(inner.stderr, Vec::<u8>::new());
         Ok(())
     }
 
