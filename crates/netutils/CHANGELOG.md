@@ -99,6 +99,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in place of `Vec<String>`, and `NymProxy::exit_node` returns
   `&exit::ExitNodeId` in place of `&str`. Each identity renders as the
   address the string held.
+- BREAKING: `exit::NodeHealthIndex` holds convictions only. `convict` and
+  `convicted` replace `remember`, `epoch_proven`, `epoch_failed` and
+  `proven_until`, on `exit::ExitPool` too. A conviction lasts one
+  `time::NYM_EPOCH`.
+- BREAKING: `exit::ExitPool::draw_exit` draws uniformly from the Exit Nodes
+  that are neither issued nor convicted. It preferred proven nodes and
+  drew a failed node as a last resort. `exit::ExitPoolError::Exhausted`
+  gains the field `convicted` and covers a pool whose every unissued node
+  is convicted.
 - BREAKING: `provider::ProxyHosting::start_transport` and
   `provider::HostedProvider::start_transport` take one `&ExitNodeId` in
   place of a slice. A host binds the one Exit Node it is given.
@@ -121,6 +130,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `time::test::PLANNER_HEDGE`, which served the race.
 - BREAKING: `NymProxyError::AttemptsExhausted`.
   `NymProxyError::ExitNodeBind` replaces it.
+- BREAKING: `exit::ExitNodeHealthVerdict` and `exit::Observation`. No
+  record says that an Exit Node is proven.
 
 ### Fixed
 - Exit Node discovery admits only nodes that declare the exit role with a

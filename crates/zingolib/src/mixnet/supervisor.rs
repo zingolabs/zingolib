@@ -791,14 +791,14 @@ pub(crate) async fn acquire_ready_transport<A>(
     acquirer: &A,
     exit_node: &crate::mixnet::ExitNodeId,
     publisher: StatusPublisher,
-) -> Result<(MixnetProxy, Vec<crate::mixnet::ExitNodeId>), acquire::TransportError>
+) -> Result<(MixnetProxy, SocketAddr, Vec<crate::mixnet::ExitNodeId>), acquire::TransportError>
 where
     A: crate::mixnet::acquire::TransportAcquirable + ?Sized,
 {
     let mut receiver = publisher.subscribe();
     let proxy = acquirer.acquire(exit_node, publisher).await?;
     match await_ready_endpoint(&mut receiver, zl_netutils::time::NYM_LIFECYCLE_TIMEOUT).await {
-        Ok((_addr, exits)) => Ok((proxy, exits)),
+        Ok((socks5, exits)) => Ok((proxy, socks5, exits)),
         Err(cause) => {
             proxy.stop().await;
             Err(cause)

@@ -14,7 +14,6 @@ use zl_netutils::socks5_fetch::{HttpResponse, HttpResponseError, Socks5FetchErro
 
 use crate::mixnet::acquire::TransportError;
 use crate::mixnet::pools::Pools;
-use crate::mixnet::pools::exit_pool::ExitNodeHealthVerdict;
 use crate::mixnet::roles::Role;
 use crate::mixnet::speed::Member;
 
@@ -39,23 +38,18 @@ pub(crate) async fn acquire_fetch_client(
     Ok((member, addr))
 }
 
-/// Closes `member` without recording exit health.
-fn close_unrecorded(member: Member) {
+/// - Spawns a task that retires `member`.
+pub(crate) fn close_unrecorded(member: Member) {
     tokio::spawn(async move {
         member.retire().await;
     });
 }
 
-/// Records `health` for the exit of `member`, then closes `member`.
-pub(crate) fn close_with_health(pools: &Pools, member: Member, health: ExitNodeHealthVerdict) {
-    pools.remember(member.node().clone(), health);
+/// - Convicts the exit of `member` in `pools`.
+/// - Spawns a task that retires `member`.
+pub(crate) fn close_convicted(pools: &Pools, member: Member) {
+    pools.convict(member.node().clone());
     close_unrecorded(member);
-}
-
-/// Returns the exit health that a request result shows. A failure shows
-/// nothing.
-fn exit_health_after<T, E>(result: &Result<T, E>) -> Option<ExitNodeHealthVerdict> {
-    result.is_ok().then_some(ExitNodeHealthVerdict::EpochProven)
 }
 
 /// The result of a fetch over the mixnet.
@@ -156,10 +150,7 @@ pub(crate) async fn fetch_url(
     let via_socks5 = dial.socks5().to_string();
     let response = request_by_deadline(dial, url, deadline, timeout).await;
     if let Some((member, _)) = acquired {
-        match exit_health_after(&response) {
-            Some(health) => close_with_health(pools, member, health),
-            None => close_unrecorded(member),
-        }
+        close_unrecorded(member);
     }
     let response = response?;
     Ok(MixnetFetch {
@@ -173,23 +164,6 @@ pub(crate) async fn fetch_url(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_response_marks_the_exit_healthy_and_a_failure_records_nothing() {
-        let responded: Result<u16, ()> = Ok(404);
-        assert_eq!(
-            exit_health_after(&responded),
-            Some(ExitNodeHealthVerdict::EpochProven),
-            "an error status still traveled through the exit"
-        );
-
-        let failed: Result<u16, ()> = Err(());
-        assert_eq!(
-            exit_health_after(&failed),
-            None,
-            "one URL that does not respond is no evidence about the exit"
-        );
-    }
 
     #[test]
     fn a_body_over_the_limit_keeps_its_limit_across_the_conversion() {

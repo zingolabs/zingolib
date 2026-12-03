@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, Weak};
 
-use rand::seq::SliceRandom as _;
+use rand::seq::IndexedRandom as _;
 
 /// Exit Node identity, as announced.
 #[derive(
@@ -89,11 +89,13 @@ pub enum ExitPoolError {
     /// Population unknown.
     #[error("the exit pool has no population yet")]
     NotSeeded,
-    /// All reservations held.
-    #[error("every exit is held: {held} held, {population} known")]
+    /// Every exit is held or convicted.
+    #[error("no exit is drawable: {held} held, {convicted} convicted, {population} known")]
     Exhausted {
         /// Reservations issued.
         held: usize,
+        /// Unissued exits convicted within the epoch.
+        convicted: usize,
         /// Population size.
         population: usize,
     },
@@ -161,70 +163,22 @@ impl std::borrow::Borrow<ExitNodeId> for Reservation {
     }
 }
 
-/// Round-trip verdict, epoch-scoped.
 // TODO: implement sensitivity to, and policy around, Nym epochs: the
 // network's epoch boundaries are queryable, and the sliding one-hour
-// window from the observation instant is a stand-in for the real
+// window from the conviction instant is a stand-in for the real
 // rotation edge.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ExitNodeHealthVerdict {
-    /// Round trip completed.
-    EpochProven,
-    /// Refused, timed out, or silent.
-    Failed,
-}
-
-/// Latest verdict with its instant.
-#[derive(Clone, Copy, Debug)]
-pub struct Observation {
-    verdict: ExitNodeHealthVerdict,
-    at: std::time::Instant,
-}
-
-impl Observation {
-    /// Verdict earned at `at`.
-    pub fn earned(verdict: ExitNodeHealthVerdict, at: std::time::Instant) -> Self {
-        Observation { verdict, at }
-    }
-}
-
-/// Health record, keyed by node.
 #[derive(Default)]
-pub struct NodeHealthIndex(std::collections::HashMap<ExitNodeId, Observation>);
+pub struct NodeHealthIndex(std::collections::HashMap<ExitNodeId, std::time::Instant>);
 
 impl NodeHealthIndex {
-    /// Supersedes any earlier verdict.
-    pub fn remember(&mut self, exit: ExitNodeId, observation: Observation) {
-        self.0.insert(exit, observation);
+    /// - Supersedes any earlier conviction of `exit`.
+    pub fn convict(&mut self, exit: ExitNodeId, at: std::time::Instant) {
+        self.0.insert(exit, at);
     }
 
-    /// Proven within the epoch.
-    pub fn epoch_proven(&self, exit: &ExitNodeId, now: std::time::Instant) -> bool {
-        self.observed(exit, now, ExitNodeHealthVerdict::EpochProven)
-    }
-
-    /// Failed within the epoch.
-    pub fn epoch_failed(&self, exit: &ExitNodeId, now: std::time::Instant) -> bool {
-        self.observed(exit, now, ExitNodeHealthVerdict::Failed)
-    }
-
-    /// When the proof goes stale.
-    pub fn proven_until(&self, exit: &ExitNodeId) -> Option<std::time::Instant> {
-        self.0.get(exit).and_then(|seen| {
-            (seen.verdict == ExitNodeHealthVerdict::EpochProven)
-                .then(|| seen.at + crate::time::NYM_EPOCH)
-        })
-    }
-
-    fn observed(
-        &self,
-        exit: &ExitNodeId,
-        now: std::time::Instant,
-        verdict: ExitNodeHealthVerdict,
-    ) -> bool {
-        self.0.get(exit).is_some_and(|seen| {
-            seen.verdict == verdict
-                && now.saturating_duration_since(seen.at) < crate::time::NYM_EPOCH
+    pub fn convicted(&self, exit: &ExitNodeId, now: std::time::Instant) -> bool {
+        self.0.get(exit).is_some_and(|convicted_at| {
+            now.saturating_duration_since(*convicted_at) < crate::time::NYM_EPOCH
         })
     }
 }
@@ -248,74 +202,40 @@ impl ExitPool {
         !self.population.is_empty()
     }
 
-    /// Supersedes `exit`'s verdict.
-    pub fn remember(&mut self, exit: ExitNodeId, observation: Observation) {
-        self.health.remember(exit, observation);
+    /// - Supersedes any earlier conviction of `exit`.
+    pub fn convict(&mut self, exit: ExitNodeId, at: std::time::Instant) {
+        self.health.convict(exit, at);
     }
 
-    /// Proven within the epoch.
-    pub fn epoch_proven(&self, exit: &ExitNodeId, now: std::time::Instant) -> bool {
-        self.health.epoch_proven(exit, now)
+    pub fn convicted(&self, exit: &ExitNodeId, now: std::time::Instant) -> bool {
+        self.health.convicted(exit, now)
     }
 
-    /// When `exit`'s proof goes stale.
-    pub fn proven_until(&self, exit: &ExitNodeId) -> Option<std::time::Instant> {
-        self.health.proven_until(exit)
-    }
-
-    /// Failed within the epoch.
-    // Exercised by the ProofAcquisition contract tests; production reads
-    // failures only through the draw's own partition.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn epoch_failed(&self, exit: &ExitNodeId, now: std::time::Instant) -> bool {
-        self.health.epoch_failed(exit, now)
-    }
-
-    /// Draws one reservation: Proven, then unknown, then Failed.
+    /// - Takes the pool's lock.
+    /// - Issues one reservation, which no other draw returns until it drops.
     pub fn draw_exit(pool: &Arc<Mutex<ExitPool>>) -> Result<Reservation, ExitPoolError> {
         let now = std::time::Instant::now();
         let mut guarded = pool.lock().expect("exit pool mutex");
         if guarded.population.is_empty() {
             return Err(ExitPoolError::NotSeeded);
         }
-        // The candidates are collected before any issue, so the ledger is
-        // written while the population is no longer borrowed.
-        let drawable: Vec<ExitNodeId> = guarded
+        let unissued: Vec<&ExitNodeId> = guarded
             .population
             .iter()
             .filter(|node| !guarded.issued.contains(*node))
-            .cloned()
             .collect();
-        if drawable.is_empty() {
+        let drawable: Vec<&ExitNodeId> = unissued
+            .iter()
+            .copied()
+            .filter(|node| !guarded.health.convicted(node, now))
+            .collect();
+        let Some(node) = drawable.choose(&mut rand::rng()).copied().cloned() else {
             return Err(ExitPoolError::Exhausted {
                 held: guarded.issued.len(),
+                convicted: unissued.len(),
                 population: guarded.population.len(),
             });
-        }
-        let mut proven = Vec::new();
-        let mut unknown = Vec::new();
-        let mut failed = Vec::new();
-        for node in drawable {
-            if guarded.health.epoch_proven(&node, now) {
-                proven.push(node);
-            } else if guarded.health.epoch_failed(&node, now) {
-                failed.push(node);
-            } else {
-                unknown.push(node);
-            }
-        }
-        // Each preference tier is shuffled for real within itself, so the
-        // index orders tiers while chance still spreads load inside one:
-        // sampling a tier at its own size returns iteration order verbatim,
-        // which is why the shuffle is explicit.
-        let mut ordered: Vec<ExitNodeId> = Vec::new();
-        for mut tier in [proven, unknown, failed] {
-            tier.shuffle(&mut rand::rng());
-            ordered.extend(tier);
-        }
-        // One exit per birth: the preference order above decides what a
-        // birth uses, because nothing downstream can overrule it.
-        let node = ordered.into_iter().next().expect("drawable is non-empty");
+        };
         guarded.issued.insert(node.clone());
         Ok(Reservation {
             node,
@@ -398,7 +318,9 @@ mod tests {
             "the repeated identity reserves once"
         );
         match ExitPool::draw_exit(&pool).expect_err("nothing is left to issue") {
-            ExitPoolError::Exhausted { held, population } => {
+            ExitPoolError::Exhausted {
+                held, population, ..
+            } => {
                 assert_eq!(held, SOLE_EXIT, "the sole identity is held");
                 assert_eq!(
                     population, SOLE_EXIT,
@@ -407,6 +329,56 @@ mod tests {
             }
             other => panic!("an exhausted pool refuses as Exhausted, got {other:?}"),
         }
+    }
+
+    /// HYPOTHESIS: the draw is uniform over the exits that are neither
+    /// issued nor convicted, so a convicted exit is never drawn while its
+    /// conviction stands. Falsified if any draw binds the convicted exit.
+    #[test]
+    fn a_convicted_exit_is_never_drawn() {
+        let pool = seeded(TIER_SPREAD_POPULATION);
+        let convicted = ExitNodeId::from("exit-0");
+        pool.lock()
+            .expect("no test thread panicked while holding the pool")
+            .convict(convicted.clone(), std::time::Instant::now());
+        for _ in 0..TIER_SPREAD_DRAWS {
+            let lease = ExitPool::draw_exit(&pool).expect("eleven exits stay drawable");
+            assert_ne!(lease.node(), &convicted);
+        }
+    }
+
+    /// HYPOTHESIS: a pool whose every unissued exit is convicted refuses
+    /// typed and counts the convictions, so the refusal tells a pool that
+    /// is held from a pool that is condemned. Falsified if the draw issues
+    /// the convicted exit or reports no conviction.
+    #[test]
+    fn a_wholly_convicted_pool_refuses_and_counts_its_convictions() {
+        let pool = seeded(SOLE_EXIT);
+        pool.lock()
+            .expect("no test thread panicked while holding the pool")
+            .convict(ExitNodeId::from("exit-0"), std::time::Instant::now());
+        let refusal = ExitPool::draw_exit(&pool).expect_err("the sole exit is convicted");
+        assert!(matches!(
+            refusal,
+            ExitPoolError::Exhausted {
+                held: 0,
+                convicted: SOLE_EXIT,
+                population: SOLE_EXIT,
+            }
+        ));
+    }
+
+    /// HYPOTHESIS: a conviction lasts one Nym epoch from the instant it was
+    /// earned, so an exit convicted an epoch ago is drawable again.
+    /// Falsified if the lapsed conviction still reads as standing.
+    #[test]
+    fn a_conviction_lapses_after_one_epoch() {
+        let mut index = NodeHealthIndex::default();
+        let exit = ExitNodeId::from("exit-0");
+        let convicted_at = std::time::Instant::now();
+        index.convict(exit.clone(), convicted_at);
+        assert!(index.convicted(&exit, convicted_at));
+        assert!(!index.convicted(&exit, convicted_at + crate::time::NYM_EPOCH));
     }
 
     /// HYPOTHESIS: dropping a reservation recycles it, so an exhausted pool

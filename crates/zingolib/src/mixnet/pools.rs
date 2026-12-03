@@ -4,7 +4,7 @@
 /// Exit Pool, defined below the seam (ADR 0046).
 pub(crate) use zl_netutils::exit as exit_pool;
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use crate::mixnet::acquire;
 
@@ -173,16 +173,13 @@ impl Pools {
             .insert(role, exit);
     }
 
-    /// Keeps `verdict` as `exit`'s current observation, earned now.
-    pub(crate) fn remember(
-        &self,
-        exit: crate::mixnet::ExitNodeId,
-        verdict: exit_pool::ExitNodeHealthVerdict,
-    ) {
-        self.exits.lock().expect("exit pool mutex").remember(
-            exit,
-            exit_pool::Observation::earned(verdict, Instant::now()),
-        );
+    /// - Takes the exit pool's lock.
+    /// - Convicts `exit` for one Nym epoch from now.
+    pub(crate) fn convict(&self, exit: crate::mixnet::ExitNodeId) {
+        self.exits
+            .lock()
+            .expect("exit pool mutex")
+            .convict(exit, Instant::now());
     }
 
     /// Acquires one ready transport over a freshly drawn exit, publishing
@@ -192,7 +189,14 @@ impl Pools {
         &self,
         acquirer: &A,
         publisher: &crate::mixnet::driver::StatusPublisher,
-    ) -> Result<(crate::mixnet::MixnetProxy, exit_pool::Reservation), BindFailure>
+    ) -> Result<
+        (
+            crate::mixnet::MixnetProxy,
+            std::net::SocketAddr,
+            exit_pool::Reservation,
+        ),
+        BindFailure,
+    >
     where
         A: crate::mixnet::acquire::TransportAcquirable + ?Sized,
     {
@@ -201,7 +205,7 @@ impl Pools {
             .await
             .map_err(BindFailure::undrawn)?;
         let drawn = vec![lease.node().clone()];
-        let (transport, exits) = match crate::mixnet::supervisor::acquire_ready_transport(
+        let (transport, socks5, exits) = match crate::mixnet::supervisor::acquire_ready_transport(
             acquirer,
             lease.node(),
             std::sync::Arc::clone(publisher),
@@ -221,17 +225,13 @@ impl Pools {
                 drawn,
             });
         }
-        Ok((transport, lease))
+        Ok((transport, socks5, lease))
     }
 
-    /// Births one Proven Client, carrying a [`Proof::Inherited`] when the
-    /// bound exit's fresh observation is trusted and a [`Proof::Earned`]
-    /// when the Sentinel answered, condemning the exit and trying a
-    /// successor when it does not, and refusing typed when every birth
-    /// failed its proof. A bind-stage failure spends a birth too: the drawn
-    /// exit is convicted and a fresh one drawn, so one slow or dead exit is
-    /// absorbed by the budget instead of aborting the whole acquisition
-    /// with nothing learned.
+    /// - Starts up to `MAX_PROVING_BIRTHS` transports, one drawn exit each.
+    /// - Probes the Sentinel through each ready transport over the network.
+    /// - Convicts each exit that fails to bind or to answer, and stops its
+    ///   transport.
     pub(crate) async fn acquire_proven<A>(
         &self,
         acquirer: &A,
@@ -245,7 +245,7 @@ impl Pools {
         // decides what the session hears.
         let lifecycle = crate::mixnet::status_publisher();
         for _birth in 0..MAX_PROVING_BIRTHS {
-            let (transport, lease) = match self.acquire_bound(acquirer, &lifecycle).await {
+            let (transport, socks5, lease) = match self.acquire_bound(acquirer, &lifecycle).await {
                 Ok(bound) => bound,
                 Err(failure) if failure.retryable() => {
                     // The whole drawn Clutch produced no ready bound
@@ -255,56 +255,24 @@ impl Pools {
                     log::warn!("a birth failed at the bind stage: {}", failure.cause);
                     if failure.condemns_drawn() {
                         for node in failure.drawn {
-                            self.remember(node, exit_pool::ExitNodeHealthVerdict::Failed);
+                            self.convict(node);
                         }
                     }
                     continue;
                 }
                 Err(failure) => return Err(failure.cause),
             };
-            // A trusted exit's own observation carries the deadline: the
-            // birth inherits it rather than starting an epoch it never
-            // earned, so the watchdog fires when the original proof ages out.
-            let inherited = {
-                let exits = self.exits.lock().expect("exit pool mutex");
-                exits
-                    .epoch_proven(lease.node(), Instant::now())
-                    .then(|| exits.proven_until(lease.node()))
-                    .flatten()
-            };
-            if let Some(proven_until) = inherited {
-                return Ok(ProvenBirth {
-                    transport,
-                    lease,
-                    proof: Proof::Inherited { proven_until },
-                    lifecycle,
-                });
-            }
-            let Some(socks5) = transport.socks5_addr() else {
-                transport.stop().await;
-                return Err(acquire::TransportError::DiedBeforeUse);
-            };
             let evidence =
                 zl_netutils::sentinel::probe_sentinel(socks5, zl_netutils::time::SENTINEL_BUDGET)
                     .await;
-            if let zl_netutils::sentinel::ExitEvidence::Answered { millis } = evidence {
-                self.remember(
-                    lease.node().clone(),
-                    exit_pool::ExitNodeHealthVerdict::EpochProven,
-                );
+            if evidence.proves_the_exit() {
                 return Ok(ProvenBirth {
                     transport,
                     lease,
-                    proof: Proof::Earned {
-                        round_trip: Duration::from_millis(millis),
-                    },
                     lifecycle,
                 });
             }
-            self.remember(
-                lease.node().clone(),
-                exit_pool::ExitNodeHealthVerdict::Failed,
-            );
+            self.convict(lease.node().clone());
             transport.stop().await;
         }
         Err(acquire::TransportError::NoProvenExit {
@@ -356,35 +324,11 @@ impl BindFailure {
     }
 }
 
-/// One Proven Client's birth: the transport, its bound exit's lease, and
-/// whether the proof was earned by this birth's own Sentinel answer rather
-/// than trusted from a stale EpochProven observation.
-/// What a birth's proof rests on, which decides how long the client may be
-/// trusted before a fresh ProofAcquisition is due.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Proof {
-    /// The birth answered the Sentinel itself, so its exit is proven for a
-    /// whole epoch from now.
-    Earned {
-        /// How long the Sentinel's round trip took.
-        round_trip: Duration,
-    },
-    /// The birth trusted a fresh `EpochProven` observation an earlier client
-    /// earned, so it inherits that observation's expiry rather than starting
-    /// an epoch of its own.
-    Inherited {
-        /// When the inherited observation stops being epoch-fresh.
-        proven_until: Instant,
-    },
-}
-
 pub(crate) struct ProvenBirth {
     /// The ready transport.
     pub(crate) transport: crate::mixnet::MixnetProxy,
     /// The bound exit's lease.
     pub(crate) lease: exit_pool::Reservation,
-    /// What this birth's proof rests on.
-    pub(crate) proof: Proof,
     /// The birth's own status channel, carrying the condemned candidates'
     /// churn and the settled client's later transitions.
     pub(crate) lifecycle: crate::mixnet::driver::StatusPublisher,
@@ -514,7 +458,7 @@ mod bind_failure_absorption {
             let now = Instant::now();
             (0..acquirer.census)
                 .filter(|index| {
-                    exits.epoch_failed(
+                    exits.convicted(
                         &crate::mixnet::ExitNodeId::from(format!("exit-{index}").as_str()),
                         now,
                     )
