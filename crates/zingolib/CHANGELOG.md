@@ -82,6 +82,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `netutils::dns`, the `zl-netutils` resolver that answers over
   DNS-over-HTTPS and DNS-over-TLS alone, so a consumer's own lookups take the
   same path as the wallet's.
+- `netutils::SendTransactionError` and `netutils::SendRejection`, the
+  `zl-netutils` types of a send that failed.
+  `netutils::Indexer::send_transaction` gives the first, and its variant
+  `Rejected` holds the second.
 
 ### Changed
 - **Breaking:** `TransmissionError::TransmissionFailed` holds the fields

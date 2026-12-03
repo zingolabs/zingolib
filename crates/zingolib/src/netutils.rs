@@ -33,4 +33,4 @@ pub use zl_netutils::dns;
 // is the indexer's own verdict, so a consumer carries that verdict rather
 // than a rendering of it. A consumer holding a typed rejection cannot reach
 // it without this, because the funnel is a consumer's only path to the crate.
-pub use zl_netutils::{SendRejection, Status, TimeoutExpired};
+pub use zl_netutils::{SendRejection, SendTransactionError, Status, TimeoutExpired};
