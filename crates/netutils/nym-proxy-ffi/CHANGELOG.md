@@ -7,10 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `discover_exit_nodes` returns the identities of the Exit Nodes that the
+  Nym directory declares. A host passes one of them to
+  `MixnetProxyHandle::start`.
+
 ### Changed
-- `MixnetProxyHandle::start` binds the first Exit Node of the shuffled
-  directory answer, where it raced several. A bind that fails raises
-  `ProxyFfiError::Connect` after one attempt. The signature is unchanged.
+- **Breaking:** `MixnetProxyHandle::start` takes the Exit Node to bind as
+  its first argument, `exit_node`. It no longer queries the Nym directory
+  and no longer races several Exit Nodes. A bind that fails raises
+  `ProxyFfiError::Connect` after one attempt. A blank `exit_node` raises
+  the new `ProxyFfiError::BlankExitNode`.
+- **Breaking:** `ProxyFfiError` gains the variants `Directory` and
+  `BlankExitNode`.
 - **Breaking:** the package is `zingolib-nym-proxy-ffi`, renamed from
   `zingo-nym-proxy-ffi`. The `[lib]` table pins the library name
   `zingo_nym_proxy_ffi`, so the Android library `libzingo_nym_proxy_ffi.so`, the

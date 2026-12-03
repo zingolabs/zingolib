@@ -32,6 +32,7 @@ pub mod route;
 
 pub mod speed;
 
+pub(crate) mod first_task;
 pub(crate) mod pools;
 
 pub mod supervisor;

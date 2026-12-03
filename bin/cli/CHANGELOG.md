@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 
 ### Removed
+- The `network status` line `Mixnet Mode: previously proven this epoch`. A
+  session whose mixnet client is ready reads `Mixnet Mode: ready`.
 
 ### Fixed
 - `network on` binds the Session Indexer before it bootstraps the mixnet,

@@ -45,11 +45,21 @@ pub(crate) fn close_unrecorded(member: Member) {
     });
 }
 
-/// - Convicts the exit of `member` in `pools`.
-/// - Spawns a task that retires `member`.
-pub(crate) fn close_convicted(pools: &Pools, member: Member) {
-    pools.convict(member.node().clone());
-    close_unrecorded(member);
+/// - Spawns a task that probes the Sentinel through `member` over the
+///   network.
+/// - Convicts the exit of `member` in `pools` when the Sentinel is silent or
+///   `member` has no address.
+/// - Retires `member` in that task.
+pub(crate) fn close_arbitrated(pools: Arc<Pools>, member: Member) {
+    tokio::spawn(async move {
+        match member.addr() {
+            Some(socks5) => {
+                pools.arbitrate(socks5, member.node()).await;
+            }
+            None => pools.convict(member.node().clone()),
+        }
+        member.retire().await;
+    });
 }
 
 /// The result of a fetch over the mixnet.
@@ -150,7 +160,10 @@ pub(crate) async fn fetch_url(
     let via_socks5 = dial.socks5().to_string();
     let response = request_by_deadline(dial, url, deadline, timeout).await;
     if let Some((member, _)) = acquired {
-        close_unrecorded(member);
+        match &response {
+            Ok(_) => close_unrecorded(member),
+            Err(_) => close_arbitrated(pools.clone(), member),
+        }
     }
     let response = response?;
     Ok(MixnetFetch {

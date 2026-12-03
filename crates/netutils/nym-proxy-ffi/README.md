@@ -8,8 +8,9 @@ root workspace in `rust/` excludes it.
 ## Crates
 
 - `zingolib-nym-proxy-ffi` (`src/lib.rs`): wraps `NymProxy` from zingolib's
-  `zl-netutils`. `MixnetProxyHandle::start` joins the Nym network and
-  opens a local SOCKS5 listener. `socks5_endpoint` and `exit_node` report
+  `zl-netutils`. `discover_exit_nodes` lists the Exit Nodes that the Nym
+  directory declares. `MixnetProxyHandle::start` joins the Nym network
+  through the one Exit Node it is given and opens a local SOCKS5 listener. `socks5_endpoint` and `exit_node` report
   what it bound. `stop` tears it down. A listener monitor calls
   `ProxyDeathObserver::on_death` once if the listener is lost. Builds as
   `cdylib` for Android, `staticlib` for iOS, and `lib` for host tests.

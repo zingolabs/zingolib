@@ -69,6 +69,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the stage, the shortened Exit Node name and the cause chain.
 
 ### Changed
+- `time::SENTINEL_BUDGET` falls from 3500 milliseconds to 2555. The
+  `birth-trial` workbench tool measured 130 births against mainnet on
+  2026-12-02, in four runs. The 123 Sentinel round trips averaged 1043
+  milliseconds with a standard deviation of 378, and the slowest took
+  2455. The budget is the mean plus four deviations, with no rounding.
+  The new constants `time::OBSERVED_SENTINEL_MEAN`,
+  `time::OBSERVED_SENTINEL_DEVIATION` and `time::SENTINEL_DEVIATIONS`
+  record the measurement.
+- `time::OBSERVED_ANNOUNCEMENT_MEAN` is 5142 milliseconds, and
+  `time::OBSERVED_ANNOUNCEMENT_DEVIATION` is 516, from the same births
+  over 128 announcements. `time::EXIT_ANNOUNCEMENT_GRACE` rises from 7000
+  milliseconds to 7206, which is the mean plus four deviations, with no
+  rounding. The slowest announcement took 6805 milliseconds.
+- `time::SPEED_ACQUISITION_DEADLINE` falls from 105 seconds to 72.06. It
+  counts ten births, each one grace long, and no longer adds a Sentinel
+  budget to each.
 - BREAKING: `Indexer::send_transaction` gives the new
   `SendTransactionError`, where it gave `tonic::Status`. The variant
   `Rejected` holds a `SendRejection`. Its fields `code` and `message`
