@@ -82,6 +82,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `netutils::dns`, the `zl-netutils` resolver that answers over
   DNS-over-HTTPS and DNS-over-TLS alone, so a consumer's own lookups take the
   same path as the wallet's.
+- `netutils::SendTransactionError` and `netutils::SendRejection`, the
+  `zl-netutils` types of a send that failed.
+  `netutils::Indexer::send_transaction` gives the first, and its variant
+  `Rejected` holds the second.
 
 ### Changed
 - **Breaking:** `mixnet::Indicator::PreviouslyProvenThisEpoch` is removed,
@@ -102,6 +106,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `mixnet::acquire::ProxyHosting::start_transport` takes one
   `&ExitNodeId` in place of a slice. A host binds the one Exit Node it is
   given. The spawned `nym-proxy` child receives one `--exit` argument.
+- **Breaking:** `TransmissionError::TransmissionFailed` holds the fields
+  `detail` and `reject`, where it held one `String`. `reject` is a
+  `netutils::SendRejection`. Its fields `code` and `message` carry the
+  `error_code` and the `error_message` of the indexer's reply. `reject` is
+  `Some` when the indexer answers the send with a reply that holds a
+  nonzero `error_code`, on the nakednet and on the mixnet. zingod refuses
+  a transaction with such a reply. The wallet sends a transaction more
+  than once, and `reject` is the latest refusal of any attempt. A send
+  whose attempts all end in a gRPC status, a transport failure or a
+  timeout gives `None`. The text of `detail` changes for a refusal by
+  reply: its cause reads `code -25: <message>`, where it read as a gRPC
+  status with the code `Unknown`. The text of every other failure is the
+  same. A caller reads `reject` and does not parse `detail`.
 - Indexer connections, the untunneled price fetch and the sync-server
   probe resolve host names over DNS-over-HTTPS and DNS-over-TLS through
   `netutils::dns`, where they asked the operating system's resolver. No
