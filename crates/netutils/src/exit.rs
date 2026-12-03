@@ -89,13 +89,11 @@ pub enum ExitPoolError {
     /// Population unknown.
     #[error("the exit pool has no population yet")]
     NotSeeded,
-    /// Every exit is held or convicted.
-    #[error("no exit is drawable: {held} held, {convicted} convicted, {population} known")]
+    /// All reservations held.
+    #[error("every exit is held: {held} held, {population} known")]
     Exhausted {
         /// Reservations issued.
         held: usize,
-        /// Unissued exits convicted within the epoch.
-        convicted: usize,
         /// Population size.
         population: usize,
     },
@@ -224,15 +222,20 @@ impl ExitPool {
             .iter()
             .filter(|node| !guarded.issued.contains(*node))
             .collect();
-        let drawable: Vec<&ExitNodeId> = unissued
+        let unconvicted: Vec<&ExitNodeId> = unissued
             .iter()
             .copied()
             .filter(|node| !guarded.health.convicted(node, now))
             .collect();
+        // A convicted exit is drawn only when no unconvicted exit is left.
+        let drawable = if unconvicted.is_empty() {
+            unissued
+        } else {
+            unconvicted
+        };
         let Some(node) = drawable.choose(&mut rand::rng()).copied().cloned() else {
             return Err(ExitPoolError::Exhausted {
                 held: guarded.issued.len(),
-                convicted: unissued.len(),
                 population: guarded.population.len(),
             });
         };
@@ -318,9 +321,7 @@ mod tests {
             "the repeated identity reserves once"
         );
         match ExitPool::draw_exit(&pool).expect_err("nothing is left to issue") {
-            ExitPoolError::Exhausted {
-                held, population, ..
-            } => {
+            ExitPoolError::Exhausted { held, population } => {
                 assert_eq!(held, SOLE_EXIT, "the sole identity is held");
                 assert_eq!(
                     population, SOLE_EXIT,
@@ -332,10 +333,11 @@ mod tests {
     }
 
     /// HYPOTHESIS: the draw is uniform over the exits that are neither
-    /// issued nor convicted, so a convicted exit is never drawn while its
-    /// conviction stands. Falsified if any draw binds the convicted exit.
+    /// issued nor convicted, so a convicted exit is not drawn while an
+    /// unconvicted exit is left. Falsified if any draw binds the convicted
+    /// exit.
     #[test]
-    fn a_convicted_exit_is_never_drawn() {
+    fn a_convicted_exit_is_passed_over_while_others_remain() {
         let pool = seeded(TIER_SPREAD_POPULATION);
         let convicted = ExitNodeId::from("exit-0");
         pool.lock()
@@ -347,25 +349,18 @@ mod tests {
         }
     }
 
-    /// HYPOTHESIS: a pool whose every unissued exit is convicted refuses
-    /// typed and counts the convictions, so the refusal tells a pool that
-    /// is held from a pool that is condemned. Falsified if the draw issues
-    /// the convicted exit or reports no conviction.
+    /// HYPOTHESIS: the draw reaches a convicted exit only at exhaustion,
+    /// so a pool whose every unissued exit is convicted still issues one.
+    /// Falsified if the draw refuses while a convicted exit is unissued.
     #[test]
-    fn a_wholly_convicted_pool_refuses_and_counts_its_convictions() {
+    fn a_convicted_exit_is_drawn_only_at_exhaustion() {
         let pool = seeded(SOLE_EXIT);
+        let convicted = ExitNodeId::from("exit-0");
         pool.lock()
             .expect("no test thread panicked while holding the pool")
-            .convict(ExitNodeId::from("exit-0"), std::time::Instant::now());
-        let refusal = ExitPool::draw_exit(&pool).expect_err("the sole exit is convicted");
-        assert!(matches!(
-            refusal,
-            ExitPoolError::Exhausted {
-                held: 0,
-                convicted: SOLE_EXIT,
-                population: SOLE_EXIT,
-            }
-        ));
+            .convict(convicted.clone(), std::time::Instant::now());
+        let lease = ExitPool::draw_exit(&pool).expect("the convicted exit is the last one left");
+        assert_eq!(lease.node(), &convicted);
     }
 
     /// HYPOTHESIS: a conviction lasts one Nym epoch from the instant it was

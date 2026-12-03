@@ -86,9 +86,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Every client birth probes the Sentinel through its own exit. A birth no
   longer trusts an exit that an earlier client proved. An exit that fails
-  is convicted for one Nym epoch, and no birth draws a convicted exit.
-- **Breaking:** `mixnet::TransportError::ExitPoolExhausted` gains the field
-  `convicted` and covers a pool whose every unissued exit is convicted.
+  is convicted for one Nym epoch. A birth draws a convicted exit only when
+  no other unissued exit is left.
 - Enabling Mixnet Mode proves two exits, not three. The spare exit is
   gone, so a session holds no idle mixnet client. A session whose
   directory answer holds two Exit Nodes can now enable Mixnet Mode. A role
