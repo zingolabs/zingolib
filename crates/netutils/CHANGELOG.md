@@ -63,6 +63,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   connection; `GrpcIndexer::new` and `GrpcIndexer::new_lazy` keep `Encrypted`.
 - `request` module: `block_id`, `block_range` and `tx_filter` build the
   three requests that a caller made as struct literals.
+- `NymProxy::bind(exit_node)` connects a proxy to one Exit Node, bounded
+  by `time::PER_ATTEMPT_CONNECT_TIMEOUT`. A bind that fails returns
+  `NymProxyError::ExitNodeBind`, which carries one `diag::NetOpFailure`:
+  the stage, the shortened Exit Node name and the cause chain.
 
 ### Changed
 - BREAKING: `Indexer::send_transaction` gives the new
@@ -100,17 +104,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it.
 - `GrpcIndexer` now connects to IPv6 literal hosts (`https://[::1]:9067`).
 - BREAKING: `NymProxy::discover_exit_nodes` returns `Vec<exit::ExitNodeId>`
-  in place of `Vec<String>`. Each identity renders as the address the
-  string held.
+  in place of `Vec<String>`, and `NymProxy::exit_node` returns
+  `&exit::ExitNodeId` in place of `&str`. Each identity renders as the
+  address the string held.
+- BREAKING: `provider::ProxyHosting::start_transport` and
+  `provider::HostedProvider::start_transport` take one `&ExitNodeId` in
+  place of a slice. A host binds the one Exit Node it is given.
+- BREAKING: the `nym-proxy` binary takes exactly one `--exit <identity>`.
+  It refuses a spawn that names no exit, where it drew its own, and a
+  spawn that names two, where it raced them. `--discover` is unchanged. Its
+  status narration is the one line `binding the drawn exit`.
 
 ### Deprecated
 
 ### Removed
-- BREAKING: `NymProxy::start_with_exit_node` and
-  `NymProxy::start_with_config`. A proxy binds only an Exit Node that
-  discovery returned, and neither function checked that. Use
-  `NymProxy::start_over` with the identities `NymProxy::discover_exit_nodes`
-  returns.
+- BREAKING: every `NymProxy` constructor but `NymProxy::bind`:
+  `start`, `start_observed`, `start_over`, `start_over_observed`,
+  `start_with_exit_node` and `start_with_config`. A proxy binds one Exit
+  Node that its caller names, and it races nothing. Pass `NymProxy::bind`
+  an identity that `NymProxy::discover_exit_nodes` returned.
+- BREAKING: `NymProxy::reconnect` and `NymProxy::reconnect_observed`. A
+  caller that wants another Exit Node disconnects and binds a new proxy.
+- BREAKING: `BootstrapEvent`, the `arm_race` module, `time::HEDGE_INTERVAL`
+  and `time::test::PLANNER_HEDGE`, which served the race.
+- BREAKING: `NymProxyError::AttemptsExhausted`.
+  `NymProxyError::ExitNodeBind` replaces it.
 
 ### Fixed
 - Exit Node discovery admits only nodes that declare the exit role with a

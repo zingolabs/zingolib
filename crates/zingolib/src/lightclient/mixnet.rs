@@ -620,7 +620,7 @@ impl LightClient {
     ///
     ///     fn start_transport(
     ///         &self,
-    ///         _clutch: &[ExitNodeId],
+    ///         _exit_node: &ExitNodeId,
     ///     ) -> Result<HostedTransport, HostRefusal> {
     ///         Err(HostRefusal::Declined {
     ///             detail: "the platform is in low-power mode".to_string(),
@@ -1718,7 +1718,7 @@ mod tests {
 
             async fn acquire(
                 &self,
-                _clutch: &[ExitNodeId],
+                _exit_node: &ExitNodeId,
                 _publisher: crate::mixnet::driver::StatusPublisher,
             ) -> Result<crate::mixnet::MixnetProxy, crate::mixnet::acquire::TransportError>
             {

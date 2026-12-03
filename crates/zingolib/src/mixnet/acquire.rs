@@ -111,11 +111,11 @@ pub(crate) trait TransportAcquirable: Send + Sync + 'static {
         &self,
     ) -> impl Future<Output = Result<HashSet<crate::mixnet::ExitNodeId>, TransportError>> + Send;
 
-    /// Acquires one transport that races `clutch` under the one hedged
-    /// launch policy.
+    /// - Starts one transport bound to `exit_node`.
+    /// - Publishes the transport's lifecycle into `publisher`.
     fn acquire(
         &self,
-        clutch: &[crate::mixnet::ExitNodeId],
+        exit_node: &crate::mixnet::ExitNodeId,
         publisher: StatusPublisher,
     ) -> impl Future<Output = Result<MixnetProxy, TransportError>> + Send;
 
@@ -163,14 +163,14 @@ impl TransportAcquirable for AnnouncingAcquirer {
 
     async fn acquire(
         &self,
-        clutch: &[crate::mixnet::ExitNodeId],
+        exit_node: &crate::mixnet::ExitNodeId,
         publisher: StatusPublisher,
     ) -> Result<MixnetProxy, TransportError> {
         let addr = self.socks5_addr;
-        let clutch = clutch.to_vec();
+        let exits = vec![exit_node.clone()];
         let proxy = MixnetProxy::attach(
             addr,
-            &clutch,
+            &exits,
             crate::mixnet::test_indexer(),
             std::sync::Arc::clone(&publisher),
         )?;
@@ -179,7 +179,7 @@ impl TransportAcquirable for AnnouncingAcquirer {
         publisher.send_replace(crate::mixnet::MixnetStatus {
             mode: crate::mixnet::Indicator::Ready,
             socks5_addr: Some(addr),
-            exits: clutch,
+            exits,
             bootstrap_detail: None,
             death: None,
         });
@@ -206,14 +206,14 @@ impl TransportAcquirable for Acquirer {
 
     async fn acquire(
         &self,
-        clutch: &[crate::mixnet::ExitNodeId],
+        exit_node: &crate::mixnet::ExitNodeId,
         publisher: StatusPublisher,
     ) -> Result<MixnetProxy, TransportError> {
         match self {
-            Acquirer::Spawned(spawned) => spawned.acquire(clutch, publisher).await,
-            Acquirer::Hosted(hosted) => hosted.acquire(clutch, publisher).await,
+            Acquirer::Spawned(spawned) => spawned.acquire(exit_node, publisher).await,
+            Acquirer::Hosted(hosted) => hosted.acquire(exit_node, publisher).await,
             #[cfg(test)]
-            Acquirer::Announcing(announcing) => announcing.acquire(clutch, publisher).await,
+            Acquirer::Announcing(announcing) => announcing.acquire(exit_node, publisher).await,
         }
     }
 
@@ -251,12 +251,12 @@ impl TransportAcquirable for HostedAcquirer {
 
     async fn acquire(
         &self,
-        clutch: &[crate::mixnet::ExitNodeId],
+        exit_node: &crate::mixnet::ExitNodeId,
         publisher: StatusPublisher,
     ) -> Result<MixnetProxy, TransportError> {
         let provider = self.provider.clone();
-        let clutch = clutch.to_vec();
-        let hosted = tokio::task::spawn_blocking(move || provider.start_transport(&clutch))
+        let exit_node = exit_node.clone();
+        let hosted = tokio::task::spawn_blocking(move || provider.start_transport(&exit_node))
             .await
             .map_err(|join| TransportError::HostUnavailable(join.to_string()))?
             .map_err(TransportError::HostRefused)?;
@@ -293,10 +293,10 @@ impl TransportAcquirable for SpawnedBinary {
 
     async fn acquire(
         &self,
-        clutch: &[crate::mixnet::ExitNodeId],
+        exit_node: &crate::mixnet::ExitNodeId,
         publisher: StatusPublisher,
     ) -> Result<MixnetProxy, TransportError> {
-        MixnetProxy::spawn(&self.path, publisher, clutch).map_err(TransportError::from)
+        MixnetProxy::spawn(&self.path, publisher, exit_node).map_err(TransportError::from)
     }
 
     fn rotation_verdict(&self) -> RotationVerdict {
@@ -343,7 +343,7 @@ mod tests {
 
         fn start_transport(
             &self,
-            _clutch: &[crate::mixnet::ExitNodeId],
+            _exit_node: &crate::mixnet::ExitNodeId,
         ) -> Result<HostedTransport, HostRefusal> {
             self.transport.clone()
         }
@@ -419,7 +419,7 @@ mod tests {
             TransportError::HostRefused(_)
         ));
         let Err(refusal) = acquirer
-            .acquire(&["exit-a".into()], crate::mixnet::status_publisher())
+            .acquire(&"exit-a".into(), crate::mixnet::status_publisher())
             .await
         else {
             panic!("a declining host must not yield a transport");
@@ -439,7 +439,7 @@ mod tests {
             }),
         });
         let proxy = acquirer
-            .acquire(&["exit-a".into()], crate::mixnet::status_publisher())
+            .acquire(&"exit-a".into(), crate::mixnet::status_publisher())
             .await
             .expect("a typed endpoint always constructs the attached transport");
         proxy.stop().await;

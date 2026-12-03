@@ -91,7 +91,9 @@
   workbench binary `complexity-gate`
   (tools/workbench/src/complexity_gate.rs), which pins
   `rust-code-analysis-cli` and measures every function a branch touches
-  before (at the merge base) and after (in the working tree). Run it
+  before (at the merge base) and after (in the working tree). The gate
+  does not measure a test file, as the duplication gate names one. It does
+  measure a test module that sits inside a production file. Run it
   locally with `cargo run --manifest-path tools/workbench/Cargo.toml --bin
   complexity-gate -- [--base <ref>]`.
 - **A pull request merges into `dev` only when `dev` could be released the

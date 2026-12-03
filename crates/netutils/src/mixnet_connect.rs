@@ -5,9 +5,7 @@
 //! in a unit test, so any logic left inline there is untestable in CI's
 //! default build. This module holds small pure functions (input in, output
 //! out, entropy injected) and is deliberately NOT feature-gated, so these
-//! tests run in the default build without the nym-sdk stack. The connect
-//! escalation logic itself lives in the shared planner,
-//! [`crate::arm_race`].
+//! tests run in the default build without the nym-sdk stack.
 #![forbid(unsafe_code)]
 
 /// Fisher-Yates shuffle driven by a caller-supplied seed, so the permutation

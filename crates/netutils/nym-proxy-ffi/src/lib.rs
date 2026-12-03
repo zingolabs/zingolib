@@ -27,8 +27,8 @@ use std::{
 };
 
 use tokio::runtime::Runtime;
-use zl_netutils::NymProxy;
 use zl_netutils::time::{LISTENER_MONITOR_INTERVAL, LOOPBACK_DIAL_BOUND};
+use zl_netutils::{NymProxy, NymProxyError};
 
 #[cfg(target_os = "android")]
 mod debug_log;
@@ -458,6 +458,17 @@ fn endpoint_from_listener_addr(addr: SocketAddr) -> Socks5Endpoint {
     }
 }
 
+/// - Queries the Nym directory over the network.
+/// - Connects a mixnet client to the first Exit Node of the shuffled answer.
+async fn bind_first_discovered() -> Result<NymProxy, NymProxyError> {
+    let exit_node = NymProxy::discover_exit_nodes()
+        .await?
+        .into_iter()
+        .next()
+        .ok_or(NymProxyError::NoExitNode)?;
+    NymProxy::bind(exit_node).await
+}
+
 #[uniffi::export]
 impl MixnetProxyHandle {
     /// Bring up a mixnet proxy and return, once its SOCKS5 listener is up, a
@@ -486,7 +497,7 @@ impl MixnetProxyHandle {
                 reason: e.to_string(),
             })?;
         let proxy = runtime
-            .block_on(NymProxy::start())
+            .block_on(bind_first_discovered())
             .inspect_err(|e| tracing::error!(error = %e, "mixnet proxy start failed"))
             .map_err(|e| ProxyFfiError::Connect {
                 reason: e.to_string(),

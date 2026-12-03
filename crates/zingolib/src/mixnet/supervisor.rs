@@ -211,19 +211,16 @@ enum Transport {
 }
 
 impl MixnetProxy {
-    /// Spawns the `nym-proxy` binary at `binary_path` over `clutch`,
-    /// returning immediately with mode [`Indicator::Bootstrapping`]
-    /// published into `publisher` along with every later transition.
+    /// - Spawns the `nym-proxy` binary at `binary_path` as a child process
+    ///   bound to `exit_node`.
+    /// - Spawns the tasks that read the child's output.
+    /// - Publishes every lifecycle transition into `publisher`.
     pub(crate) fn spawn(
         binary_path: &Path,
         publisher: StatusPublisher,
-        clutch: &[crate::mixnet::ExitNodeId],
+        exit_node: &crate::mixnet::ExitNodeId,
     ) -> Result<Self, MixnetProxyError> {
-        let mut launch_args = Vec::new();
-        for exit in clutch {
-            launch_args.push("--exit".to_string());
-            launch_args.push(exit.as_str().to_string());
-        }
+        let launch_args = vec!["--exit".to_string(), exit_node.as_str().to_string()];
         let mut command = Command::new(binary_path);
         command.args(&launch_args);
         command
@@ -787,19 +784,19 @@ pub(crate) async fn await_ready_endpoint(
     }
 }
 
-/// Acquires one transport over `clutch`, publishing its lifecycle into
-/// `publisher`, and waits until it is ready, yielding the transport with the
-/// exits it announced as bound.
+/// - Starts one transport bound to `exit_node` and waits until it is ready.
+/// - Publishes the transport's lifecycle into `publisher`.
+/// - Stops the transport when it misses readiness.
 pub(crate) async fn acquire_ready_transport<A>(
     acquirer: &A,
-    clutch: &[crate::mixnet::ExitNodeId],
+    exit_node: &crate::mixnet::ExitNodeId,
     publisher: StatusPublisher,
 ) -> Result<(MixnetProxy, Vec<crate::mixnet::ExitNodeId>), acquire::TransportError>
 where
     A: crate::mixnet::acquire::TransportAcquirable + ?Sized,
 {
     let mut receiver = publisher.subscribe();
-    let proxy = acquirer.acquire(clutch, publisher).await?;
+    let proxy = acquirer.acquire(exit_node, publisher).await?;
     match await_ready_endpoint(&mut receiver, zl_netutils::time::NYM_LIFECYCLE_TIMEOUT).await {
         Ok((_addr, exits)) => Ok((proxy, exits)),
         Err(cause) => {

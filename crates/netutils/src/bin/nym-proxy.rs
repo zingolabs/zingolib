@@ -31,7 +31,7 @@
 use std::io::Write as _;
 use tokio::io::AsyncReadExt as _;
 use zl_netutils::{
-    NYM_EXIT_LINE_PREFIX, NYM_STATUS_LINE_PREFIX, NymProxy, SOCKS5_ADDR_LINE_PREFIX,
+    NYM_EXIT_LINE_PREFIX, NYM_STATUS_LINE_PREFIX, NymProxy, SOCKS5_ADDR_LINE_PREFIX, exit,
 };
 
 #[tokio::main]
@@ -60,23 +60,24 @@ enum ProxyExit {
 }
 
 async fn run() -> Result<(), ProxyExit> {
-    let arguments = parse_arguments(std::env::args().skip(1))?;
-
     // The parent's one window onto the exit directory: it cannot query the
     // Nym API itself, since the nym stack resolves only in this lockfile.
-    if arguments.discover {
-        for exit_node in NymProxy::discover_exit_nodes().await? {
-            emit(format!("{NYM_EXIT_LINE_PREFIX}{exit_node}"));
+    let exit_node = match parse_arguments(std::env::args().skip(1))? {
+        Arguments::Discover => {
+            for exit_node in NymProxy::discover_exit_nodes().await? {
+                emit(format!("{NYM_EXIT_LINE_PREFIX}{exit_node}"));
+            }
+            return Ok(());
         }
-        return Ok(());
-    }
+        Arguments::Bind(exit_node) => exit_node,
+    };
 
     // The stdin watchdog covers the bootstrap too: a parent that dies while
-    // this child is still drawing gateways must take the child with it, not
+    // this child is still binding its exit must take the child with it, not
     // leave an orphan to finish bootstrapping against a closed pipe.
     let proxy = tokio::select! {
         _ = wait_for_parent_exit() => return Ok(()),
-        outcome = bootstrap(arguments) => outcome?,
+        outcome = bootstrap(exit_node) => outcome?,
     };
 
     // Serve until either the parent goes away (stdin closes — the durable
@@ -90,18 +91,14 @@ async fn run() -> Result<(), ProxyExit> {
     Ok(())
 }
 
-/// Bootstrap the proxy over the parent-supplied clutch (or a self-drawn one
-/// for a standalone run), then announce the bound Exit Node and the SOCKS5
-/// address at bind time.
-async fn bootstrap(arguments: Arguments) -> Result<NymProxy, ProxyExit> {
+/// - Writes a status line, the bound Exit Node, and the SOCKS5 address to
+///   stdout.
+/// - Connects a mixnet client to `exit_node` over the network.
+async fn bootstrap(exit_node: exit::ExitNodeId) -> Result<NymProxy, ProxyExit> {
     // Narrate the bootstrap on stdout so the parent supervisor can surface
     // live progress (`nym status`) instead of an opaque wait.
-    let narrate = |line: String| emit(format!("{NYM_STATUS_LINE_PREFIX}{line}"));
-    let proxy = if arguments.clutch.is_empty() {
-        NymProxy::start().await?
-    } else {
-        NymProxy::start_over(arguments.clutch, narrate).await?
-    };
+    emit(format!("{NYM_STATUS_LINE_PREFIX}binding the drawn exit"));
+    let proxy = NymProxy::bind(exit_node).await?;
 
     emit(format!("{NYM_EXIT_LINE_PREFIX}{}", proxy.exit_node()));
     emit(format!("{SOCKS5_ADDR_LINE_PREFIX}{}", proxy.socks5_addr()));
@@ -117,23 +114,24 @@ fn emit(line: String) {
     let _ = stdout.flush();
 }
 
-/// The parent's spawn-time instructions, parsed from the argument grammar.
-#[derive(Debug)]
-struct Arguments {
-    /// The clutch of Exit Node Reservations the parent drew for this
-    /// acquisition; empty means draw one locally.
-    clutch: Vec<String>,
-    /// Whether to print the discovered Exit Nodes and exit instead of
-    /// bootstrapping, the parent's one window onto the directory.
-    discover: bool,
+#[derive(Debug, PartialEq, Eq)]
+enum Arguments {
+    Discover,
+    Bind(exit::ExitNodeId),
 }
 
 /// A refusal of the proxy binary's argument grammar.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
 enum ArgumentsError {
     /// `--exit` arrived without an Exit Node identity.
     #[error("--exit needs an Exit Node identity")]
     MissingExitIdentity,
+    #[error("--exit names a blank Exit Node identity")]
+    BlankExitIdentity(#[from] exit::BlankExitNodeId),
+    #[error("--exit names a second Exit Node, and a proxy binds one")]
+    SecondExit,
+    #[error("no --exit names the Exit Node to bind")]
+    NoExit,
     /// An argument outside the grammar.
     #[error("unknown argument: {argument}")]
     UnknownArgument {
@@ -142,18 +140,19 @@ enum ArgumentsError {
     },
 }
 
-/// Parse every `--exit <identity>` pair and the optional `--discover` flag
-/// from `args`, refusing unknown arguments.
 fn parse_arguments(mut args: impl Iterator<Item = String>) -> Result<Arguments, ArgumentsError> {
-    let mut clutch = Vec::new();
+    let mut exit_node = None;
     let mut discover = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--discover" => discover = true,
-            "--exit" => match args.next() {
-                Some(identity) => clutch.push(identity),
-                None => return Err(ArgumentsError::MissingExitIdentity),
-            },
+            "--exit" => {
+                let identity = args.next().ok_or(ArgumentsError::MissingExitIdentity)?;
+                let drawn = exit::ExitNodeId::parse(&identity)?;
+                if exit_node.replace(drawn).is_some() {
+                    return Err(ArgumentsError::SecondExit);
+                }
+            }
             other => {
                 return Err(ArgumentsError::UnknownArgument {
                     argument: other.to_string(),
@@ -161,7 +160,11 @@ fn parse_arguments(mut args: impl Iterator<Item = String>) -> Result<Arguments, 
             }
         }
     }
-    Ok(Arguments { clutch, discover })
+    match (discover, exit_node) {
+        (true, _) => Ok(Arguments::Discover),
+        (false, Some(exit_node)) => Ok(Arguments::Bind(exit_node)),
+        (false, None) => Err(ArgumentsError::NoExit),
+    }
 }
 
 /// Resolves when stdin reaches EOF, which happens when the parent closes its
@@ -184,9 +187,20 @@ async fn wait_for_parent_exit() {
 #[cfg(test)]
 mod tests {
     use super::parse_arguments;
+    use zl_netutils::exit::{BlankExitNodeId, ExitNodeId};
 
     fn parse(args: &[&str]) -> Result<super::Arguments, super::ArgumentsError> {
         parse_arguments(args.iter().map(ToString::to_string))
+    }
+
+    fn bind(identity: &str) -> Result<super::Arguments, super::ArgumentsError> {
+        Ok(super::Arguments::Bind(ExitNodeId::parse(identity)?))
+    }
+
+    fn unknown(argument: &str) -> Result<super::Arguments, super::ArgumentsError> {
+        Err(super::ArgumentsError::UnknownArgument {
+            argument: argument.to_string(),
+        })
     }
 
     /// HYPOTHESIS: each grammar refusal is a distinct typed variant, so a
@@ -194,14 +208,15 @@ mod tests {
     /// refusal loses its variant or its payload.
     #[test]
     fn refusals_are_typed_variants() {
-        assert!(matches!(
-            parse(&["--exit"]).unwrap_err(),
-            super::ArgumentsError::MissingExitIdentity
-        ));
-        assert!(matches!(
-            parse(&["--bogus"]).unwrap_err(),
-            super::ArgumentsError::UnknownArgument { argument } if argument == "--bogus"
-        ));
+        assert_eq!(
+            parse(&["--exit"]),
+            Err(super::ArgumentsError::MissingExitIdentity)
+        );
+        assert_eq!(
+            parse(&["--exit", " "]),
+            Err(super::ArgumentsError::BlankExitIdentity(BlankExitNodeId))
+        );
+        assert_eq!(parse(&["--bogus"]), unknown("--bogus"));
     }
 
     /// HYPOTHESIS: the retired `--responsiveness` flag refuses as an unknown
@@ -209,40 +224,33 @@ mod tests {
     /// than silently accepted.
     #[test]
     fn the_retired_class_flag_refuses_as_unknown() {
-        assert!(matches!(
-            parse(&["--responsiveness", "prioritise-speed"]).unwrap_err(),
-            super::ArgumentsError::UnknownArgument { argument }
-                if argument == "--responsiveness"
-        ));
-    }
-
-    /// HYPOTHESIS: the clutch grammar accepts repeated `--exit` pairs and
-    /// refuses anything else, so a malformed spawn fails loudly instead of
-    /// silently racing a short clutch.
-    #[test]
-    fn the_clutch_grammar_is_pairs_only() {
         assert_eq!(
-            parse(&[]).expect("no arguments, no clutch").clutch,
-            Vec::<String>::new()
-        );
-        assert_eq!(
-            parse(&["--exit", "id-a", "--exit", "id-b"])
-                .expect("two well-formed pairs")
-                .clutch,
-            vec!["id-a".to_string(), "id-b".to_string()]
-        );
-        assert!(parse(&["--exit"]).is_err(), "a dangling flag refuses");
-        assert!(
-            parse(&["--unknown"]).is_err(),
-            "an unknown argument refuses"
+            parse(&["--responsiveness", "prioritise-speed"]),
+            unknown("--responsiveness")
         );
     }
 
-    /// HYPOTHESIS: `--discover` is a standalone flag that composes with the
-    /// rest of the grammar, and is off unless named.
+    /// HYPOTHESIS: a proxy binds exactly one Exit Node, so the grammar
+    /// yields the one identity `--exit` names and refuses a spawn that
+    /// names none or names two. Falsified if either spawn parses.
     #[test]
-    fn the_discover_flag_is_off_unless_named() {
-        assert!(!parse(&[]).expect("bare invocation").discover);
-        assert!(parse(&["--discover"]).expect("the flag alone").discover);
+    fn the_grammar_names_exactly_one_exit() {
+        assert_eq!(parse(&["--exit", "id-a"]), bind("id-a"));
+        assert_eq!(parse(&[]), Err(super::ArgumentsError::NoExit));
+        assert_eq!(
+            parse(&["--exit", "id-a", "--exit", "id-b"]),
+            Err(super::ArgumentsError::SecondExit)
+        );
+    }
+
+    /// HYPOTHESIS: `--discover` selects the directory printout and binds
+    /// nothing, with or without an exit named beside it.
+    #[test]
+    fn the_discover_flag_selects_the_printout() {
+        assert_eq!(parse(&["--discover"]), Ok(super::Arguments::Discover));
+        assert_eq!(
+            parse(&["--discover", "--exit", "id-a"]),
+            Ok(super::Arguments::Discover)
+        );
     }
 }
