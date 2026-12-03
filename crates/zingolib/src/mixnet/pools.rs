@@ -7,6 +7,7 @@ pub(crate) use zl_netutils::exit as exit_pool;
 use std::time::{Duration, Instant};
 
 use crate::mixnet::acquire;
+use crate::mixnet::roles;
 
 /// How many proving births one acquisition may attempt before it refuses,
 /// bounded so a mixnet failing everywhere refuses in a stated time rather
@@ -311,6 +312,31 @@ impl Pools {
             probed: MAX_PROVING_BIRTHS,
             budget: zl_netutils::time::SENTINEL_BUDGET,
         })
+    }
+
+    /// - Births one Proven Client over the network.
+    /// - Stops the client held for the price fetch, and frees its Exit Node,
+    ///   when every Exit Node of the population is leased.
+    pub(crate) async fn acquire_replacement<A>(
+        &self,
+        acquirer: &A,
+    ) -> Result<ProvenBirth, acquire::TransportError>
+    where
+        A: crate::mixnet::acquire::TransportAcquirable + ?Sized,
+    {
+        let exhausted = match self.acquire_proven(acquirer).await {
+            Err(exhausted @ acquire::TransportError::ExitPoolExhausted { .. }) => exhausted,
+            outcome => return outcome,
+        };
+        let Some(held) = self.take_conduit(roles::Role::PriceFetch) else {
+            return Err(exhausted);
+        };
+        let ProvenBirth {
+            transport, lease, ..
+        } = held;
+        transport.stop().await;
+        drop(lease);
+        self.acquire_proven(acquirer).await
     }
 }
 

@@ -95,7 +95,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the price fetch stays held until a price fetch takes it. A session whose
   directory answer holds two Exit Nodes can now enable Mixnet Mode. A role
   whose exit fails takes one fresh birth, and that birth draws an Exit
-  Node that no client of the session holds.
+  Node that no client of the session holds. When the session's clients
+  hold every Exit Node, the failover of the IndexerClient role stops the
+  client held for the price fetch and binds the Exit Node it frees. The
+  next price fetch then takes a fresh birth.
 - **Breaking:** `mixnet::acquire::ProxyHosting::start_transport` takes one
   `&ExitNodeId` in place of a slice. A host binds the one Exit Node it is
   given. The spawned `nym-proxy` child receives one `--exit` argument.
