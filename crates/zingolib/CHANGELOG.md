@@ -96,6 +96,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   exit. For the client that `enable_mixnet` births for the Session Indexer,
   the first task is a health round trip to that indexer. For a price or
   `fetch_over_mixnet` client, it is the lookup.
+- The health round trip of a birth makes one attempt. The Sentinel is
+  probed when that attempt fails, or when it has run for
+  `EXIT_ANNOUNCEMENT_GRACE`. An attempt that completes while the Sentinel
+  is probed proves the exit. A Sentinel answer lets the birth stand at
+  once, and Sentinel silence convicts the exit at once.
 - The Sentinel arbitrates a failed task. An answer charges the Destination
   and leaves the exit unconvicted. Silence convicts the exit for one Nym
   epoch. A failed price run or fetch no longer convicts its exit without

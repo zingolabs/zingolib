@@ -7,6 +7,42 @@ pub(crate) use zl_netutils::exit as exit_pool;
 use std::time::Instant;
 
 use crate::mixnet::acquire;
+use crate::mixnet::first_task;
+
+/// - Opens one health round trip to `indexer` through `socks5` over the
+///   network.
+/// - Probes the Sentinel through `socks5` once that round trip fails or has
+///   run for `EXIT_ANNOUNCEMENT_GRACE`.
+async fn try_first_task(socks5: std::net::SocketAddr, indexer: &http::Uri) -> first_task::Step {
+    use futures::FutureExt as _;
+
+    let task = crate::mixnet::supervisor::health_round_trip(socks5, indexer).fuse();
+    let grace = tokio::time::sleep(zl_netutils::time::EXIT_ANNOUNCEMENT_GRACE).fuse();
+    let probe = futures::future::Fuse::terminated();
+    futures::pin_mut!(task, grace, probe);
+
+    let mut trial = first_task::Trial::AwaitingTask;
+    loop {
+        let observation = futures::select! {
+            outcome = task => match outcome {
+                Ok(()) => first_task::Observation::TaskCompleted,
+                Err(_) => first_task::Observation::TaskFailed,
+            },
+            () = grace => first_task::Observation::GraceElapsed,
+            evidence = probe => first_task::Observation::of_sentinel(evidence),
+        };
+        let (next, step) = trial.observe(observation);
+        trial = next;
+        match step {
+            first_task::Step::KeepWaiting => {}
+            first_task::Step::ProbeSentinel => probe.set(
+                zl_netutils::sentinel::probe_sentinel(socks5, zl_netutils::time::SENTINEL_BUDGET)
+                    .fuse(),
+            ),
+            first_task::Step::Stand | first_task::Step::Convict => return step,
+        }
+    }
+}
 
 /// How many proving births one acquisition may attempt before it refuses,
 /// bounded so a mixnet failing everywhere refuses in a stated time rather
@@ -301,15 +337,13 @@ impl Pools {
                 }
                 Err(failure) => return Err(failure.cause),
             };
-            let first_task_failed = match &first_task {
-                Some(indexer) => {
-                    crate::mixnet::supervisor::attach_readiness(socks5, indexer.clone())
-                        .await
-                        .is_err()
-                }
-                None => false,
+            let step = match &first_task {
+                Some(indexer) => try_first_task(socks5, indexer).await,
+                None => first_task::Step::Stand,
             };
-            if !first_task_failed || self.arbitrate(socks5, lease.node()).await.proves_the_exit() {
+            if step == first_task::Step::Convict {
+                self.convict(lease.node().clone());
+            } else {
                 return Ok(ProvenBirth {
                     transport,
                     lease,
@@ -519,7 +553,7 @@ mod bind_failure_absorption {
 }
 
 #[cfg(test)]
-mod first_task {
+mod first_task_births {
     use super::*;
     use crate::mixnet::ExitNodeId;
     use crate::mixnet::acquire::{AnnouncingAcquirer, RotationVerdict};
