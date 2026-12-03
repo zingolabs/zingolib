@@ -534,8 +534,6 @@ mod tests {
         assert_eq!(err.rejection, Some(refusal));
     }
 
-    /// Pins the classification table directly, so the seam that zaino#1392's
-    /// typed rejections will replace has its own contract tests.
     #[test]
     fn rejection_messages_classify_by_the_pinned_table() {
         let table = [

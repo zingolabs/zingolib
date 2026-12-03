@@ -174,7 +174,7 @@ impl NakednetTarget {
         zl_netutils::diag::NetOpFailure::from_error(
             zl_netutils::diag::NetOpStage::RemoteHttp,
             host,
-            &zl_netutils::Status::from(failure.clone()),
+            failure,
         )
     }
 }

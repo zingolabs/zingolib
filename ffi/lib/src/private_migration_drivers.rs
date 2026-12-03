@@ -14,7 +14,7 @@ use zingolib::lightclient::migrate;
 use zingolib::wallet::migration;
 use zingolib::wallet::migration::{parts, split};
 
-use super::Failure;
+use super::FailureKind;
 use super::ZingolibError;
 
 // Live progress of the in-flight execute batch, held outside the LIGHTCLIENT
@@ -219,7 +219,7 @@ impl PrivateMigrationDriver {
         per_bucket: Option<u32>,
     ) -> Result<String, ZingolibError> {
         let hash = hex_to_hash32(&plan_hash_hex)
-            .ok_or_else(|| Failure::InvalidInput.with("invalid plan hash"))?;
+            .ok_or_else(|| FailureKind::InvalidInput.with("invalid plan hash"))?;
         write_json_unarmed(async |lightclient| {
             lightclient
                 .start_ironwood_migration(
@@ -396,6 +396,9 @@ mod tests {
         let error = PrivateMigrationDriver::new()
             .start("zz".to_string(), None)
             .expect_err("two non-hex characters are not a consent hash");
-        assert!(crate::failed_as(&error, Failure::InvalidInput), "{error}");
+        assert!(
+            crate::failed_as(&error, FailureKind::InvalidInput),
+            "{error}"
+        );
     }
 }

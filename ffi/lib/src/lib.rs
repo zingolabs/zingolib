@@ -73,10 +73,10 @@ const INDEXER_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const PENDING_INDEXER_DIAL_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
-pub enum Failure {
+pub enum FailureKind {
     Panic,
     Save,
-    Init,
+    Initialization,
     Sync,
     Rescan,
     Read,
@@ -94,7 +94,7 @@ pub enum Failure {
     WalletChainMismatch,
 }
 
-impl Failure {
+impl FailureKind {
     fn with(self, detail: impl Into<String>) -> ZingolibError {
         ZingolibError::Failed {
             failure: self,
@@ -103,12 +103,12 @@ impl Failure {
     }
 }
 
-impl std::fmt::Display for Failure {
+impl std::fmt::Display for FailureKind {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
             Self::Panic => "panic",
             Self::Save => "saving wallet",
-            Self::Init => "initializing wallet",
+            Self::Initialization => "initializing wallet",
             Self::Sync => "sync",
             Self::Rescan => "rescan",
             Self::Read => "read",
@@ -141,7 +141,10 @@ pub enum ZingolibError {
     #[error("Error: Lightclient lock poisoned")]
     LightclientLockPoisoned,
     #[error("Error: {failure}: {detail}")]
-    Failed { failure: Failure, detail: String },
+    Failed {
+        failure: FailureKind,
+        detail: String,
+    },
     #[error("Error: transmission: {detail}")]
     Transmission {
         detail: String,
@@ -158,7 +161,7 @@ pub enum ZingolibError {
 }
 
 #[cfg(test)]
-fn failed_as(error: &ZingolibError, expected: Failure) -> bool {
+fn failed_as(error: &ZingolibError, expected: FailureKind) -> bool {
     matches!(error, ZingolibError::Failed { failure, .. } if *failure == expected)
 }
 
@@ -166,33 +169,28 @@ fn failed_as(error: &ZingolibError, expected: Failure) -> bool {
 mod failure_wire_tests {
     use super::*;
 
-    const EVERY_FAILURE: &[Failure] = &[
-        Failure::Panic,
-        Failure::Save,
-        Failure::Init,
-        Failure::Sync,
-        Failure::Rescan,
-        Failure::Read,
-        Failure::Send,
-        Failure::Shield,
-        Failure::SendAfterDeshield,
-        Failure::InvalidInput,
-        Failure::Wallet,
-        Failure::Indexer,
-        Failure::MigrationConsentStale,
-        Failure::MigrationCadenceFixed,
-        Failure::MigrationSplit,
-        Failure::Migration,
-        Failure::Mixnet,
-        Failure::WalletChainMismatch,
-    ];
+    const FIRST_WIRE_INDEX: i32 = 1;
+
+    fn every_failure_kind() -> Vec<FailureKind> {
+        (FIRST_WIRE_INDEX..)
+            .map_while(|index| {
+                let buffer = uniffi::RustBuffer::from_vec(index.to_be_bytes().to_vec());
+                <FailureKind as uniffi::Lift<UniFfiTag>>::try_lift(buffer).ok()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_wire_encoding_lists_the_kinds_from_the_first() {
+        assert_eq!(every_failure_kind().first(), Some(&FailureKind::Panic));
+    }
 
     #[test]
     fn every_failure_survives_the_wire_encoding() {
-        for failure in EVERY_FAILURE.iter().copied() {
-            let lowered = <Failure as uniffi::Lower<UniFfiTag>>::lower(failure);
-            let lifted = <Failure as uniffi::Lift<UniFfiTag>>::try_lift(lowered)
-                .expect("a buffer this crate lowered from a Failure lifts back to one");
+        for failure in every_failure_kind() {
+            let lowered = <FailureKind as uniffi::Lower<UniFfiTag>>::lower(failure);
+            let lifted = <FailureKind as uniffi::Lift<UniFfiTag>>::try_lift(lowered)
+                .expect("a buffer this crate lowered from a FailureKind lifts back to one");
             assert_eq!(lifted, failure);
         }
     }
@@ -200,13 +198,13 @@ mod failure_wire_tests {
     #[test]
     fn with_keeps_the_failure_and_the_detail() {
         const DETAIL: &str = "the indexer closed the stream";
-        for failure in EVERY_FAILURE.iter().copied() {
+        for failure in every_failure_kind() {
             let ZingolibError::Failed {
                 failure: kept,
                 detail,
             } = failure.with(DETAIL)
             else {
-                panic!("Failure::with builds no other variant");
+                panic!("FailureKind::with builds no other variant");
             };
             assert_eq!(kept, failure);
             assert_eq!(detail, DETAIL);
@@ -272,18 +270,20 @@ fn open_error(error: &LightClientError) -> ZingolibError {
         .filter_map(std::io::Error::get_ref)
         .any(|inner| inner.is::<zingolib::wallet::disk::ChainMismatch>());
     if mismatch {
-        Failure::WalletChainMismatch.with(chain_text(error))
+        FailureKind::WalletChainMismatch.with(chain_text(error))
     } else {
-        Failure::Init.with(chain_text(error))
+        FailureKind::Initialization.with(chain_text(error))
     }
 }
 
-fn chained<E: std::error::Error + 'static>(failure: Failure) -> impl FnOnce(E) -> ZingolibError {
+fn chained<E: std::error::Error + 'static>(
+    failure: FailureKind,
+) -> impl FnOnce(E) -> ZingolibError {
     move |error| failure.with(chain_text(&error))
 }
 
 fn in_context<E: std::error::Error + 'static>(
-    failure: Failure,
+    failure: FailureKind,
     context: impl std::fmt::Display,
 ) -> impl FnOnce(E) -> ZingolibError {
     move |error| failure.with(format!("{context}: {}", chain_text(&error)))
@@ -307,15 +307,15 @@ fn ffi_error(e: LightClientError) -> ZingolibError {
         LightClientError::SyncLaunchError
         | LightClientError::SyncNotRunning
         | LightClientError::SyncError(_)
-        | LightClientError::SyncModeError(_) => Failure::Sync.with(detail),
-        LightClientError::SyncPanicked(panic_message) => Failure::Panic.with(panic_message),
+        | LightClientError::SyncModeError(_) => FailureKind::Sync.with(detail),
+        LightClientError::SyncPanicked(panic_message) => FailureKind::Panic.with(panic_message),
         LightClientError::SendError(inner) => match inner {
             SendError::ProposeShieldError(_) | SendError::CalculateShieldError(_) => {
-                Failure::Shield.with(detail)
+                FailureKind::Shield.with(detail)
             }
             SendError::OpReturn(WalletError::ParseError(_))
             | SendError::OpReturn(WalletError::OpReturnRecipientNotTransparent) => {
-                Failure::InvalidInput.with(detail)
+                FailureKind::InvalidInput.with(detail)
             }
             SendError::ProposeSendError(_)
             | SendError::CalculateSendError(_)
@@ -323,7 +323,7 @@ fn ffi_error(e: LightClientError) -> ZingolibError {
             | SendError::NoStoredProposal
             | SendError::OpReturn(_)
             | SendError::OpReturnNotCalculable
-            | SendError::OpReturnSourceAddressStale => Failure::Send.with(detail),
+            | SendError::OpReturnSourceAddressStale => FailureKind::Send.with(detail),
             SendError::TransmissionError(transmission) => match transmission {
                 TransmissionError::TransmissionFailed { reject, .. } => {
                     ZingolibError::Transmission {
@@ -334,44 +334,46 @@ fn ffi_error(e: LightClientError) -> ZingolibError {
                         }),
                     }
                 }
-                TransmissionError::IncorrectTransactionStatus(_) => Failure::Wallet.with(detail),
-                TransmissionError::IncorrectTxidFromServer(..) => Failure::Indexer.with(detail),
+                TransmissionError::IncorrectTransactionStatus(_) => {
+                    FailureKind::Wallet.with(detail)
+                }
+                TransmissionError::IncorrectTxidFromServer(..) => FailureKind::Indexer.with(detail),
             },
             SendError::OpReturnAfterDeshield { .. } | SendError::OpReturnResumePending { .. } => {
-                Failure::SendAfterDeshield.with(detail)
+                FailureKind::SendAfterDeshield.with(detail)
             }
         },
         LightClientError::ClientError(_) | LightClientError::IndexerError(_) => {
-            Failure::Indexer.with(detail)
+            FailureKind::Indexer.with(detail)
         }
-        LightClientError::FileError(_) => Failure::Save.with(detail),
-        LightClientError::WalletError(_) => Failure::Wallet.with(detail),
+        LightClientError::FileError(_) => FailureKind::Save.with(detail),
+        LightClientError::WalletError(_) => FailureKind::Wallet.with(detail),
         LightClientError::Offline => ZingolibError::Offline,
-        LightClientError::PriceError(_) => Failure::Read.with(detail),
-        LightClientError::MixnetNotReady(_) => Failure::Mixnet.with(detail),
-        LightClientError::IneligibleProbeTarget(_) => Failure::Indexer.with(detail),
+        LightClientError::PriceError(_) => FailureKind::Read.with(detail),
+        LightClientError::MixnetNotReady(_) => FailureKind::Mixnet.with(detail),
+        LightClientError::IneligibleProbeTarget(_) => FailureKind::Indexer.with(detail),
         LightClientError::MixnetFetch(inner) => match inner {
             MixnetFetchError::Ineligible(_) | MixnetFetchError::ZeroTimeout => {
-                Failure::InvalidInput.with(detail)
+                FailureKind::InvalidInput.with(detail)
             }
             MixnetFetchError::DeadlineExceeded { .. }
             | MixnetFetchError::Transport(_)
             | MixnetFetchError::Request(_)
-            | MixnetFetchError::BodyTooLarge { .. } => Failure::Mixnet.with(detail),
+            | MixnetFetchError::BodyTooLarge { .. } => FailureKind::Mixnet.with(detail),
         },
         LightClientError::MigrationError(inner) => match inner {
             MigrationError::NoMigration => ZingolibError::MigrationNotInProgress,
             MigrationError::AlreadyInProgress => ZingolibError::MigrationAlreadyInProgress,
-            MigrationError::ConsentStale => Failure::MigrationConsentStale.with(detail),
-            MigrationError::CadenceFixed => Failure::MigrationCadenceFixed.with(detail),
+            MigrationError::ConsentStale => FailureKind::MigrationConsentStale.with(detail),
+            MigrationError::CadenceFixed => FailureKind::MigrationCadenceFixed.with(detail),
             MigrationError::ScheduledMigrationExists => ZingolibError::MigrationAlreadyInProgress,
             MigrationError::PreSignedUnavailable
             | MigrationError::NoteSplittingRequired
             | MigrationError::DifferentAccount
-            | MigrationError::IronwoodEraTooYoung { .. } => Failure::Migration.with(detail),
+            | MigrationError::IronwoodEraTooYoung { .. } => FailureKind::Migration.with(detail),
             MigrationError::SplitDidNotConverge(_)
             | MigrationError::SplitTransactionFailed(_)
-            | MigrationError::SplitConfirmationTimeout => Failure::MigrationSplit.with(detail),
+            | MigrationError::SplitConfirmationTimeout => FailureKind::MigrationSplit.with(detail),
         },
     }
 }
@@ -383,7 +385,7 @@ where
     install_panic_hook_once();
     match panic::catch_unwind(f) {
         Ok(res) => res,
-        Err(payload) => Err(Failure::Panic.with(format_panic_text(payload))),
+        Err(payload) => Err(FailureKind::Panic.with(format_panic_text(payload))),
     }
 }
 
@@ -778,7 +780,7 @@ fn indexer_choice(choice: IndexerChoice) -> Result<config::IndexerChoice, Zingol
         IndexerChoice::Default => config::IndexerChoice::Default,
         IndexerChoice::Named { uri } => config::IndexerChoice::Named(
             construct_indexer_uri(uri)
-                .map_err(in_context(Failure::InvalidInput, "invalid server uri"))?,
+                .map_err(in_context(FailureKind::InvalidInput, "invalid server uri"))?,
         ),
     })
 }
@@ -825,7 +827,7 @@ fn performance_level_name(level: PerformanceLevel) -> Result<&'static str, Zingo
         .iter()
         .find(|(listed, _)| *listed == level)
         .map(|(_, name)| *name)
-        .ok_or_else(|| Failure::Wallet.with(format!("performance level {level:?} has no name")))
+        .ok_or_else(|| FailureKind::Wallet.with(format!("performance level {level:?} has no name")))
 }
 
 fn performance_level(name: &str) -> Option<PerformanceLevel> {
@@ -872,10 +874,11 @@ fn chain_type_from_hint(hint: &str) -> Result<ChainType, ZingolibError> {
             // the historical all-at-height-1 default.
             Some(schedule) => {
                 ChainType::Regtest(parse_regtest_activation_heights(schedule).map_err(|e| {
-                    Failure::Init.with(format!("Invalid regtest activation heights: {e}"))
+                    FailureKind::Initialization
+                        .with(format!("Invalid regtest activation heights: {e}"))
                 })?)
             }
-            None => return Err(Failure::Init.with("Not a valid chain hint!")),
+            None => return Err(FailureKind::Initialization.with("Not a valid chain hint!")),
         },
     })
 }
@@ -888,28 +891,31 @@ fn build_connection_params(
     // Offline → no Indexer is dialed; the client starts offline
     // (zingolib/0001), and `require_indexer()` gates sync/send with
     // `Offline`. Default resolves to the chain's Default Indexer, and a chain
-    // without one (regtest) is a typed Init failure (zingolib/0063).
+    // without one (regtest) is a typed Initialization failure (zingolib/0063).
     let lightwalletd_uri = match connection.indexer {
         IndexerChoice::Offline => None,
         IndexerChoice::Default => {
             Some(config::default_indexer_for(&chain_type).ok_or_else(|| {
-                Failure::Init.with(config::NoDefaultIndexer { chain: chain_type }.to_string())
+                FailureKind::Initialization
+                    .with(config::NoDefaultIndexer { chain: chain_type }.to_string())
             })?)
         }
         IndexerChoice::Named { uri } => Some(construct_indexer_uri(uri).map_err(|e| {
-            Failure::Init.with(format!("Invalid lightwalletd uri: {}", chain_text(&e)))
+            FailureKind::Initialization
+                .with(format!("Invalid lightwalletd uri: {}", chain_text(&e)))
         })?),
     };
     let level = performance_level(&connection.sync.performance_level)
-        .ok_or_else(|| Failure::Init.with("Not a valid performance level!"))?;
+        .ok_or_else(|| FailureKind::Initialization.with("Not a valid performance level!"))?;
     let wallet_settings = WalletSettings {
         sync_config: SyncConfig {
             transparent_address_discovery: TransparentAddressDiscovery::default(),
             performance_level: level,
             shutdown_on_completion: false,
         },
-        min_confirmations: NonZeroU32::try_from(connection.sync.min_confirmations)
-            .map_err(|_| Failure::Init.with("min_confirmations must be greater than 0"))?,
+        min_confirmations: NonZeroU32::try_from(connection.sync.min_confirmations).map_err(
+            |_| FailureKind::Initialization.with("min_confirmations must be greater than 0"),
+        )?,
     };
 
     Ok(ConnectionParams {
@@ -933,7 +939,9 @@ fn build_client_config(
         Some(uri) => builder.set_indexer_uri(uri),
         None => builder,
     };
-    builder.build().map_err(chained(Failure::Init))
+    builder
+        .build()
+        .map_err(chained(FailureKind::Initialization))
 }
 
 /// The shared spine of the wallet-init FFI functions: tear down any live
@@ -954,7 +962,7 @@ fn init_lightclient(
         let config = build_client_config(&params, wallet_config)?;
         let lightclient = RT
             .block_on(LightClient::new(config, false))
-            .map_err(chained(Failure::Init))?;
+            .map_err(chained(FailureKind::Initialization))?;
         let _ = store_client(lightclient);
 
         finish()
@@ -1002,7 +1010,7 @@ pub fn init_new(connection: IndexerConnection, birthday: u32) -> Result<String, 
                             .await
                             .map_err(|e| chain_text(&e))
                     })
-                    .map_err(|detail| Failure::Init.with(detail))?
+                    .map_err(|detail| FailureKind::Initialization.with(detail))?
                     .height as u32
                 }
                 None => {
@@ -1102,7 +1110,8 @@ pub fn init_from_bytes(
         // with `Permission denied (os error 13)` on Android where `TMPDIR` is unset
         // and the app UID cannot write to `/tmp`.)
         let mut built: Option<(LightClient, ConnectionParams)> = None;
-        let mut last_error = Failure::Init.with("could not read the wallet with any chain");
+        let mut last_error =
+            FailureKind::Initialization.with("could not read the wallet with any chain");
         for hint in chain_hints {
             let params = match build_connection_params(IndexerConnection {
                 chain_hint: hint,
@@ -1185,7 +1194,7 @@ pub fn init_from_bytes(
 fn map_wallet_save(
     save_result: std::io::Result<Option<Vec<u8>>>,
 ) -> Result<Option<Vec<u8>>, ZingolibError> {
-    save_result.map_err(chained(Failure::Save))
+    save_result.map_err(chained(FailureKind::Save))
 }
 
 #[uniffi::export]
@@ -1207,7 +1216,7 @@ mod ffi_error_routing_tests {
             zingolib::mixnet::MixnetNotReady::Bootstrapping,
         ));
         assert!(
-            failed_as(&mapped, Failure::Mixnet),
+            failed_as(&mapped, FailureKind::Mixnet),
             "a refusal must carry the owned mixnet marker: {mapped:?}"
         );
         assert!(mapped.to_string().starts_with("Error: mixnet:"));
@@ -1224,7 +1233,7 @@ mod ffi_error_routing_tests {
         ] {
             let mapped = ffi_error(LightClientError::MixnetFetch(inner));
             assert!(
-                failed_as(&mapped, Failure::InvalidInput),
+                failed_as(&mapped, FailureKind::InvalidInput),
                 "the caller corrects its own argument: {mapped:?}"
             );
         }
@@ -1237,7 +1246,7 @@ mod ffi_error_routing_tests {
         ] {
             let mapped = ffi_error(LightClientError::MixnetFetch(inner));
             assert!(
-                failed_as(&mapped, Failure::Mixnet),
+                failed_as(&mapped, FailureKind::Mixnet),
                 "a fetch that ran and failed is a mixnet error: {mapped:?}"
             );
         }
@@ -1255,7 +1264,7 @@ mod ffi_error_routing_tests {
         ] {
             let mapped = ffi_error(LightClientError::SendError(SendError::OpReturn(inner)));
             assert!(
-                failed_as(&mapped, Failure::InvalidInput),
+                failed_as(&mapped, FailureKind::InvalidInput),
                 "a refused vault address is the caller's input, which the app never retries: {mapped:?}"
             );
             assert!(mapped.to_string().starts_with("Error: invalid input:"));
@@ -1301,7 +1310,7 @@ mod cause_chain_tests {
         ));
         let error = open_error(&mismatch);
         assert!(
-            matches!(&error, ZingolibError::Failed { failure: Failure::WalletChainMismatch, detail: text }
+            matches!(&error, ZingolibError::Failed { failure: FailureKind::WalletChainMismatch, detail: text }
                 if text.contains("wallet chain name mainnet doesn't match expected testnet")),
             "{error:?}"
         );
@@ -1310,7 +1319,7 @@ mod cause_chain_tests {
             std::io::ErrorKind::InvalidData,
             "invalid account id",
         ));
-        assert!(failed_as(&open_error(&other), Failure::Init));
+        assert!(failed_as(&open_error(&other), FailureKind::Initialization));
     }
 
     #[test]
@@ -1323,13 +1332,10 @@ mod cause_chain_tests {
         bytes.push(1);
         assert_eq!(read_wallet_chain(bytes).unwrap(), "test");
 
-        assert!(matches!(
-            read_wallet_chain(vec![1, 2, 3]),
-            Err(ZingolibError::Failed {
-                failure: Failure::Read,
-                ..
-            })
-        ));
+        assert!(
+            read_wallet_chain(vec![1, 2, 3])
+                .is_err_and(|error| failed_as(&error, FailureKind::Read))
+        );
     }
 
     #[test]
@@ -1425,7 +1431,7 @@ mod wallet_export_tests {
         let error = map_wallet_save(Err(std::io::Error::other("disk full")))
             .expect_err("a failed save must be typed, not prose in the data channel");
         assert!(
-            failed_as(&error, Failure::Save),
+            failed_as(&error, FailureKind::Save),
             "the failure must be the Save kind: {error}"
         );
     }
@@ -1510,12 +1516,12 @@ mod regtest_activation_heights_tests {
             Err(error) => error,
             Ok(_) => panic!("an unknown chain hint must be rejected"),
         };
-        assert!(failed_as(&error, Failure::Init));
+        assert!(failed_as(&error, FailureKind::Initialization));
     }
 }
 
 /// The init-path data/error channel contract (zingo-mobile#1151): domain
-/// failures travel on the error channel as the typed `Init` variant, never
+/// failures travel on the error channel as the typed `Initialization` failure, never
 /// as prose in the data channel. Every case here fails before any network
 /// dial, so the tests run host-side with no infrastructure.
 #[cfg(test)]
@@ -1531,8 +1537,8 @@ mod init_error_channel_tests {
         )
         .expect_err("an invalid lightwalletd uri must be typed, not prose in the data channel");
         assert!(
-            failed_as(&error, Failure::Init),
-            "the failure must be the Init kind: {error}"
+            failed_as(&error, FailureKind::Initialization),
+            "the failure must be the Initialization kind: {error}"
         );
     }
 
@@ -1545,8 +1551,8 @@ mod init_error_channel_tests {
         )
         .expect_err("an invalid performance level must be typed, not prose in the data channel");
         assert!(
-            failed_as(&error, Failure::Init),
-            "the failure must be the Init kind: {error}"
+            failed_as(&error, FailureKind::Initialization),
+            "the failure must be the Initialization kind: {error}"
         );
     }
 
@@ -1559,8 +1565,8 @@ mod init_error_channel_tests {
         )
         .expect_err("an invalid performance level must be typed, not prose in the data channel");
         assert!(
-            failed_as(&error, Failure::Init),
-            "the failure must be the Init kind: {error}"
+            failed_as(&error, FailureKind::Initialization),
+            "the failure must be the Initialization kind: {error}"
         );
     }
 
@@ -1586,8 +1592,8 @@ mod init_error_channel_tests {
         )
         .expect_err("unreadable wallet bytes must be typed, not prose in the data channel");
         assert!(
-            failed_as(&error, Failure::Init),
-            "the failure must be the Init kind: {error}"
+            failed_as(&error, FailureKind::Initialization),
+            "the failure must be the Initialization kind: {error}"
         );
         assert!(
             !error.to_string().contains("not-a-wallet"),
@@ -1703,7 +1709,7 @@ mod read_error_channel_tests {
         let error = get_latest_block_server("http://an invalid uri with spaces".to_string())
             .expect_err("an unparseable server uri must be typed, not prose in the data channel");
         assert!(
-            failed_as(&error, Failure::Read),
+            failed_as(&error, FailureKind::Read),
             "the failure must be the Read kind: {error}"
         );
     }
@@ -1742,22 +1748,22 @@ mod error_funnel_tests {
         let cases: Vec<FunnelCase> = vec![
             (
                 LightClientError::SyncLaunchError,
-                |e| failed_as(e, Failure::Sync),
+                |e| failed_as(e, FailureKind::Sync),
                 "Sync",
             ),
             (
                 LightClientError::SyncNotRunning,
-                |e| failed_as(e, Failure::Sync),
+                |e| failed_as(e, FailureKind::Sync),
                 "Sync",
             ),
             (
                 LightClientError::SyncPanicked("the sync task panicked".to_string()),
-                |e| failed_as(e, Failure::Panic),
+                |e| failed_as(e, FailureKind::Panic),
                 "Panic",
             ),
             (
                 LightClientError::SendError(SendError::NoStoredProposal),
-                |e| failed_as(e, Failure::Send),
+                |e| failed_as(e, FailureKind::Send),
                 "Send",
             ),
             (
@@ -1769,7 +1775,7 @@ mod error_funnel_tests {
                 LightClientError::SendError(SendError::TransmissionError(
                     TransmissionError::IncorrectTransactionStatus(TxId::from_bytes([0; 32])),
                 )),
-                |e| failed_as(e, Failure::Wallet),
+                |e| failed_as(e, FailureKind::Wallet),
                 "Wallet",
             ),
             (
@@ -1779,17 +1785,17 @@ mod error_funnel_tests {
                         TxId::from_bytes([1; 32]),
                     ),
                 )),
-                |e| failed_as(e, Failure::Indexer),
+                |e| failed_as(e, FailureKind::Indexer),
                 "Indexer",
             ),
             (
                 LightClientError::FileError(std::io::Error::other("disk full")),
-                |e| failed_as(e, Failure::Save),
+                |e| failed_as(e, FailureKind::Save),
                 "Save",
             ),
             (
                 LightClientError::WalletError(WalletError::MnemonicNotFound),
-                |e| failed_as(e, Failure::Wallet),
+                |e| failed_as(e, FailureKind::Wallet),
                 "Wallet",
             ),
             (
@@ -1809,34 +1815,34 @@ mod error_funnel_tests {
             ),
             (
                 LightClientError::MigrationError(MigrationError::ConsentStale),
-                |e| failed_as(e, Failure::MigrationConsentStale),
+                |e| failed_as(e, FailureKind::MigrationConsentStale),
                 "MigrationConsentStale",
             ),
             (
                 LightClientError::MigrationError(MigrationError::CadenceFixed),
-                |e| failed_as(e, Failure::MigrationCadenceFixed),
+                |e| failed_as(e, FailureKind::MigrationCadenceFixed),
                 "MigrationCadenceFixed",
             ),
             (
                 LightClientError::MigrationError(MigrationError::PreSignedUnavailable),
-                |e| failed_as(e, Failure::Migration),
+                |e| failed_as(e, FailureKind::Migration),
                 "Migration",
             ),
             (
                 LightClientError::MigrationError(MigrationError::SplitDidNotConverge(3)),
-                |e| failed_as(e, Failure::MigrationSplit),
+                |e| failed_as(e, FailureKind::MigrationSplit),
                 "MigrationSplit",
             ),
             (
                 LightClientError::MigrationError(MigrationError::SplitTransactionFailed(
                     TxId::from_bytes([0u8; 32]),
                 )),
-                |e| failed_as(e, Failure::MigrationSplit),
+                |e| failed_as(e, FailureKind::MigrationSplit),
                 "MigrationSplit",
             ),
             (
                 LightClientError::MigrationError(MigrationError::SplitConfirmationTimeout),
-                |e| failed_as(e, Failure::MigrationSplit),
+                |e| failed_as(e, FailureKind::MigrationSplit),
                 "MigrationSplit",
             ),
         ];
@@ -1918,7 +1924,7 @@ mod parse_and_stub_error_channel_tests {
         let error = parse_address(String::new())
             .expect_err("an empty address must be typed, not prose in the data channel");
         assert!(
-            failed_as(&error, Failure::InvalidInput),
+            failed_as(&error, FailureKind::InvalidInput),
             "the failure must be the InvalidInput kind: {error}"
         );
     }
@@ -1928,7 +1934,7 @@ mod parse_and_stub_error_channel_tests {
         let error = parse_ufvk(String::new())
             .expect_err("an empty viewkey must be typed, not prose in the data channel");
         assert!(
-            failed_as(&error, Failure::InvalidInput),
+            failed_as(&error, FailureKind::InvalidInput),
             "the failure must be the InvalidInput kind: {error}"
         );
     }
@@ -1941,7 +1947,7 @@ mod parse_and_stub_error_channel_tests {
         ] {
             let error = result.expect_err("an unimplemented endpoint must fail typed");
             assert!(
-                failed_as(&error, Failure::Wallet),
+                failed_as(&error, FailureKind::Wallet),
                 "{ffi} must fail with the Wallet kind: {error}"
             );
         }
@@ -1961,17 +1967,17 @@ pub fn get_zennies_for_zingo_donation_address() -> Result<String, ZingolibError>
 #[uniffi::export]
 pub fn get_latest_block_server(serveruri: String) -> Result<String, ZingolibError> {
     with_panic_guard(|| {
-        let lightwalletd_uri: http::Uri = serveruri
-            .parse()
-            .map_err(|e| Failure::Read.with(format!("failed to parse uri. {}", chain_text(&e))))?;
+        let lightwalletd_uri: http::Uri = serveruri.parse().map_err(|e| {
+            FailureKind::Read.with(format!("failed to parse uri. {}", chain_text(&e)))
+        })?;
         RT.block_on(async move {
             let mut indexer = GrpcIndexer::new(lightwalletd_uri)
                 .await
-                .map_err(chained(Failure::Read))?;
+                .map_err(chained(FailureKind::Read))?;
             let block_id = indexer
                 .get_latest_block(INDEXER_REQUEST_TIMEOUT)
                 .await
-                .map_err(chained(Failure::Read))?;
+                .map_err(chained(FailureKind::Read))?;
             Ok(block_id.height.to_string())
         })
     })
@@ -2171,9 +2177,9 @@ impl Report for Probe {
 #[uniffi::export]
 pub fn probe_server(server_uri: String) -> Result<String, ZingolibError> {
     with_panic_guard(|| {
-        let uri = construct_indexer_uri(server_uri).map_err(chained(Failure::InvalidInput))?;
+        let uri = construct_indexer_uri(server_uri).map_err(chained(FailureKind::InvalidInput))?;
         if uri.host().is_none_or(str::is_empty) {
-            return Err(Failure::InvalidInput.with("the server address has no host"));
+            return Err(FailureKind::InvalidInput.with("the server address has no host"));
         }
         RT.block_on(Probe::of(uri)).report()
     })
@@ -2284,13 +2290,8 @@ mod probe_server_tests {
     fn an_address_without_a_host_is_invalid_input() {
         for server in ["", "http://"] {
             assert!(
-                matches!(
-                    probe_server(server.to_string()),
-                    Err(ZingolibError::Failed {
-                        failure: Failure::InvalidInput,
-                        ..
-                    })
-                ),
+                probe_server(server.to_string())
+                    .is_err_and(|error| failed_as(&error, FailureKind::InvalidInput)),
                 "{server:?} has no host"
             );
         }
@@ -2386,7 +2387,7 @@ pub fn get_latest_block_wallet() -> Result<String, ZingolibError> {
 #[uniffi::export]
 pub fn get_value_transfers() -> Result<String, ZingolibError> {
     let value_transfers = with_wallet(|wallet| RT.block_on(wallet.value_transfers(true)))?
-        .map_err(chained(Failure::Read))?;
+        .map_err(chained(FailureKind::Read))?;
     Ok(json::JsonValue::from(value_transfers).pretty(2))
 }
 
@@ -2395,7 +2396,7 @@ pub fn poll_sync() -> Result<String, ZingolibError> {
     with_initialized_lightclient(|lightclient| match lightclient.poll_sync() {
         PollReport::NoHandle => Ok("Sync task has not been launched.".to_string()),
         PollReport::NotReady => Ok("Sync task is not complete.".to_string()),
-        PollReport::Panicked(text) => Err(Failure::Panic.with(text)),
+        PollReport::Panicked(text) => Err(FailureKind::Panic.with(text)),
         PollReport::Ready(result) => match result {
             Ok(sync_result) => {
                 // A bucket boundary's tree state is witnessable only while its
@@ -2410,7 +2411,7 @@ pub fn poll_sync() -> Result<String, ZingolibError> {
                 }
                 .pretty(2))
             }
-            Err(e) => Err(Failure::Sync.with(chain_text(&e))),
+            Err(e) => Err(FailureKind::Sync.with(chain_text(&e))),
         },
     })
 }
@@ -2465,7 +2466,7 @@ fn run_sync() -> Result<String, ZingolibError> {
             // instead of `expect` — panicking would poison LIGHTCLIENT.
             match lightclient.resume_sync() {
                 Ok(_) => Ok("Resuming sync task...".to_string()),
-                Err(e) => Err(Failure::Sync.with(chain_text(&e))),
+                Err(e) => Err(FailureKind::Sync.with(chain_text(&e))),
             }
         } else {
             RT.block_on(async {
@@ -2491,7 +2492,7 @@ fn run_sync() -> Result<String, ZingolibError> {
 pub fn pause_sync() -> Result<String, ZingolibError> {
     with_initialized_lightclient(|lightclient| match lightclient.pause_sync() {
         Ok(_) => Ok("Pausing sync task...".to_string()),
-        Err(e) => Err(Failure::Sync.with(chain_text(&e))),
+        Err(e) => Err(FailureKind::Sync.with(chain_text(&e))),
     })
 }
 
@@ -2503,7 +2504,7 @@ pub fn stop_sync() -> Result<String, ZingolibError> {
     with_initialized_lightclient_read(|lightclient| match lightclient.stop_sync() {
         Ok(_) => Ok("Stopping sync task...".to_string()),
         Err(SyncModeError::SyncNotRunning) => Ok("Sync already stopped.".to_string()),
-        Err(e) => Err(Failure::Sync.with(chain_text(&e))),
+        Err(e) => Err(FailureKind::Sync.with(chain_text(&e))),
     })
 }
 
@@ -2545,7 +2546,7 @@ fn status_sync() -> Result<String, ZingolibError> {
                 Ok(status) => {
                     Ok(json::JsonValue::from(sync_progress::SyncProgress::from(status)).pretty(2))
                 }
-                Err(e) => Err(Failure::Sync.with(chain_text(&e))),
+                Err(e) => Err(FailureKind::Sync.with(chain_text(&e))),
             }
         })
     })
@@ -2558,7 +2559,7 @@ pub fn run_rescan() -> Result<String, ZingolibError> {
             match lightclient.rescan().await {
                 Ok(_) => Ok("Launching rescan...".to_string()),
                 Err(LightClientError::Offline) => Err(ZingolibError::Offline),
-                Err(e) => Err(Failure::Rescan.with(chain_text(&e))),
+                Err(e) => Err(FailureKind::Rescan.with(chain_text(&e))),
             }
         })
     })
@@ -2632,7 +2633,7 @@ impl Report for Seed {
     fn report(self) -> Result<String, ZingolibError> {
         match self {
             Self::LoadedFromKey => {
-                Err(Failure::Read.with("get seed. no mnemonic found. wallet loaded from key."))
+                Err(FailureKind::Read.with("get seed. no mnemonic found. wallet loaded from key."))
             }
             Self::Recoverable {
                 recovery_info,
@@ -2648,8 +2649,10 @@ impl Report for Seed {
                         serde_json::Value::String(chain_name_short(chain).to_string()),
                     );
                 }
-                serde_json::to_string_pretty(&val)
-                    .map_err(in_context(Failure::Read, "get seed. failed to serialize"))
+                serde_json::to_string_pretty(&val).map_err(in_context(
+                    FailureKind::Read,
+                    "get seed. failed to serialize",
+                ))
             }
         }
     }
@@ -2706,7 +2709,7 @@ impl Report for ViewingKey {
                 }
                 Ok(val.pretty(2))
             }
-            Self::Unavailable(unavailable) => Err(Failure::Read.with(chain_text(&unavailable))),
+            Self::Unavailable(unavailable) => Err(FailureKind::Read.with(chain_text(&unavailable))),
         }
     }
 }
@@ -2716,8 +2719,8 @@ wallet_report!(pub fn get_ufvk() => report_wallet(ViewingKey::of));
 /// The chain a wallet file was written for: `main`, `test` or `regtest`.
 #[uniffi::export]
 pub fn read_wallet_chain(wallet_bytes: Vec<u8>) -> Result<String, ZingolibError> {
-    let chain =
-        zingolib::wallet::LightWallet::read_chain(&wallet_bytes).map_err(chained(Failure::Read))?;
+    let chain = zingolib::wallet::LightWallet::read_chain(&wallet_bytes)
+        .map_err(chained(FailureKind::Read))?;
     Ok(match chain {
         ChainType::Mainnet => "main",
         ChainType::Testnet => "test",
@@ -2731,8 +2734,8 @@ pub fn read_wallet_chain(wallet_bytes: Vec<u8>) -> Result<String, ZingolibError>
 #[uniffi::export]
 pub fn read_wallet_recovery_info(wallet_bytes: Vec<u8>) -> Result<String, ZingolibError> {
     let salvaged = zingolib::wallet::LightWallet::read_recovery_info(wallet_bytes.as_slice())
-        .map_err(chained(Failure::Read))?;
-    serde_json::to_string(&salvaged).map_err(chained(Failure::Read))
+        .map_err(chained(FailureKind::Read))?;
+    serde_json::to_string(&salvaged).map_err(chained(FailureKind::Read))
 }
 
 /// Confirms the bytes parse as a complete wallet under one of the supported
@@ -2757,7 +2760,7 @@ pub fn validate_wallet_bytes(wallet_bytes: Vec<u8>) -> Result<(), ZingolibError>
             }
         }
     }
-    Err(Failure::Read.with(deepest.1))
+    Err(FailureKind::Read.with(deepest.1))
 }
 
 /// The salvage contract: a wallet file cut anywhere past its stable prefix
@@ -2800,13 +2803,10 @@ mod wallet_salvage_tests {
     #[test]
     fn garbage_fails_on_the_read_channel() {
         for garbage in [vec![0x20; 47], vec![0x28; 40]] {
-            assert!(matches!(
-                read_wallet_recovery_info(garbage),
-                Err(ZingolibError::Failed {
-                    failure: Failure::Read,
-                    ..
-                })
-            ));
+            assert!(
+                read_wallet_recovery_info(garbage)
+                    .is_err_and(|error| failed_as(&error, FailureKind::Read))
+            );
         }
     }
 
@@ -2814,13 +2814,10 @@ mod wallet_salvage_tests {
     fn a_cut_inside_the_prefix_fails_on_the_read_channel() {
         let mut bytes = stable_prefix();
         bytes.truncate(20);
-        assert!(matches!(
-            read_wallet_recovery_info(bytes),
-            Err(ZingolibError::Failed {
-                failure: Failure::Read,
-                ..
-            })
-        ));
+        assert!(
+            read_wallet_recovery_info(bytes)
+                .is_err_and(|error| failed_as(&error, FailureKind::Read))
+        );
     }
 }
 
@@ -2853,13 +2850,8 @@ mod wallet_validation_tests {
 
         for cut in [0, 8, bytes.len() / 2, bytes.len() - 1] {
             assert!(
-                matches!(
-                    validate_wallet_bytes(bytes[..cut].to_vec()),
-                    Err(ZingolibError::Failed {
-                        failure: Failure::Read,
-                        ..
-                    })
-                ),
+                validate_wallet_bytes(bytes[..cut].to_vec())
+                    .is_err_and(|error| failed_as(&error, FailureKind::Read)),
                 "the wallet cut to {cut} of {} bytes must fail validation",
                 bytes.len()
             );
@@ -2872,13 +2864,9 @@ mod wallet_validation_tests {
     fn bytes_that_pass_the_header_heuristic_still_fail_validation() {
         let mut bytes = 42u64.to_le_bytes().to_vec();
         bytes.extend([0x07; 400]);
-        assert!(matches!(
-            validate_wallet_bytes(bytes),
-            Err(ZingolibError::Failed {
-                failure: Failure::Read,
-                ..
-            })
-        ));
+        assert!(
+            validate_wallet_bytes(bytes).is_err_and(|error| failed_as(&error, FailureKind::Read))
+        );
     }
 }
 
@@ -2895,7 +2883,7 @@ pub fn change_server(choice: IndexerChoice) -> Result<String, ZingolibError> {
                 .await
                 .map_err(|e| match e {
                     lightclient::ChooseIndexerError::NoDefaultIndexer(no_default) => {
-                        Failure::InvalidInput.with(no_default.to_string())
+                        FailureKind::InvalidInput.with(no_default.to_string())
                     }
                     lightclient::ChooseIndexerError::Connect(connect) => ffi_error(connect.into()),
                 })?;
@@ -2951,7 +2939,7 @@ impl Report for keys::WalletKind {
 #[uniffi::export]
 pub fn wallet_kind() -> Result<String, ZingolibError> {
     with_wallet(|wallet| wallet.kind())?
-        .map_err(chained(Failure::Read))?
+        .map_err(chained(FailureKind::Read))?
         .report()
 }
 
@@ -2959,7 +2947,7 @@ pub fn wallet_kind() -> Result<String, ZingolibError> {
 pub fn parse_address(address: String) -> Result<String, ZingolibError> {
     with_panic_guard(|| {
         if address.is_empty() {
-            Err(Failure::InvalidInput.with("the address is empty"))
+            Err(FailureKind::InvalidInput.with("the address is empty"))
         } else {
             fn make_decoded_chain_pair(
                 address: &str,
@@ -3042,7 +3030,7 @@ pub fn parse_address(address: String) -> Result<String, ZingolibError> {
 pub fn parse_ufvk(ufvk: String) -> Result<String, ZingolibError> {
     with_panic_guard(|| {
         if ufvk.is_empty() {
-            Err(Failure::InvalidInput.with("the ufvk is empty"))
+            Err(FailureKind::InvalidInput.with("the ufvk is empty"))
         } else {
             Ok(json::stringify_pretty(
                 match Ufvk::decode(&ufvk) {
@@ -3103,7 +3091,7 @@ pub fn get_messages(address: String) -> Result<String, ZingolibError> {
                 .await
             {
                 Ok(value_transfers) => Ok(json::JsonValue::from(value_transfers).pretty(2)),
-                Err(e) => Err(Failure::Read.with(chain_text(&e))),
+                Err(e) => Err(FailureKind::Read.with(chain_text(&e))),
             }
         })
     })
@@ -3115,7 +3103,7 @@ pub fn get_balance() -> Result<String, ZingolibError> {
         RT.block_on(async move {
             match lightclient.account_balance(AccountId::ZERO).await {
                 Ok(bal) => Ok(json::JsonValue::from(bal).pretty(2)),
-                Err(e) => Err(Failure::Read.with(chain_text(&e))),
+                Err(e) => Err(FailureKind::Read.with(chain_text(&e))),
             }
         })
     })
@@ -3127,7 +3115,7 @@ pub fn get_total_memobytes_to_address() -> Result<String, ZingolibError> {
         RT.block_on(async move {
             match lightclient.do_total_memobytes_to_address().await {
                 Ok(total_memo_bytes) => Ok(json::JsonValue::from(total_memo_bytes).pretty(2)),
-                Err(e) => Err(Failure::Read.with(chain_text(&e))),
+                Err(e) => Err(FailureKind::Read.with(chain_text(&e))),
             }
         })
     })
@@ -3139,7 +3127,7 @@ pub fn get_total_value_to_address() -> Result<String, ZingolibError> {
         RT.block_on(async move {
             match lightclient.do_total_value_to_address().await {
                 Ok(total_values) => Ok(json::JsonValue::from(total_values).pretty(2)),
-                Err(e) => Err(Failure::Read.with(chain_text(&e))),
+                Err(e) => Err(FailureKind::Read.with(chain_text(&e))),
             }
         })
     })
@@ -3151,7 +3139,7 @@ pub fn get_total_spends_to_address() -> Result<String, ZingolibError> {
         RT.block_on(async move {
             match lightclient.do_total_spends_to_address().await {
                 Ok(total_spends) => Ok(json::JsonValue::from(total_spends).pretty(2)),
-                Err(e) => Err(Failure::Read.with(chain_text(&e))),
+                Err(e) => Err(FailureKind::Read.with(chain_text(&e))),
             }
         })
     })
@@ -3181,7 +3169,7 @@ pub fn mixnet_fetch(url: String, timeout_ms: u64) -> Result<String, ZingolibErro
     let fetch = with_initialized_lightclient_read(|lightclient| {
         let url = url
             .parse::<http::Uri>()
-            .map_err(|error| Failure::InvalidInput.with(format!("url: {error}")))?;
+            .map_err(|error| FailureKind::InvalidInput.with(format!("url: {error}")))?;
         RT.block_on(async move {
             lightclient
                 .fetch_over_mixnet(url, std::time::Duration::from_millis(timeout_ms))
@@ -3222,8 +3210,8 @@ impl Report for Removal {
     fn report(self) -> Result<String, ZingolibError> {
         match self {
             Self::Removed => Ok("Successfully removed transaction.".to_string()),
-            Self::InvalidTxid(invalid) => Err(Failure::InvalidInput.with(chain_text(&invalid))),
-            Self::Refused(refusal) => Err(Failure::Wallet.with(chain_text(&refusal))),
+            Self::InvalidTxid(invalid) => Err(FailureKind::InvalidInput.with(chain_text(&invalid))),
+            Self::Refused(refusal) => Err(FailureKind::Wallet.with(chain_text(&refusal))),
         }
     }
 }
@@ -3243,8 +3231,10 @@ wallet_report!(pub fn remove_transaction(txid: String) => report_wallet_mut_with
 #[uniffi::export]
 pub fn get_spendable_balance_with_address(address: String) -> Result<String, ZingolibError> {
     with_initialized_lightclient_read(|lightclient| {
-        let address = address_from_str(&address)
-            .map_err(in_context(Failure::InvalidInput, "unknown address format"))?;
+        let address = address_from_str(&address).map_err(in_context(
+            FailureKind::InvalidInput,
+            "unknown address format",
+        ))?;
         RT.block_on(async move {
             let bal = match lightclient.max_send_value(address, AccountId::ZERO).await {
                 Ok(bal) => bal,
@@ -3261,7 +3251,7 @@ pub fn get_spendable_balance_with_address(address: String) -> Result<String, Zin
 #[uniffi::export]
 pub fn get_spendable_balance_total() -> Result<String, ZingolibError> {
     let balance = with_wallet(|wallet| wallet.shielded_spendable_balance(AccountId::ZERO, false))?
-        .map_err(chained(Failure::Read))?;
+        .map_err(chained(FailureKind::Read))?;
     Ok(object! {
         "spendable_balance" => balance.into_u64(),
     }
@@ -3269,7 +3259,7 @@ pub fn get_spendable_balance_total() -> Result<String, ZingolibError> {
 }
 
 fn unimplemented_option() -> Result<String, ZingolibError> {
-    with_panic_guard(|| Err(Failure::Wallet.with("unimplemented")))
+    with_panic_guard(|| Err(FailureKind::Wallet.with("unimplemented")))
 }
 
 #[uniffi::export]
@@ -3346,7 +3336,7 @@ impl Report for NewUnifiedAddress {
                 "encoded_address" => encoded_address,
             }
             .pretty(2)),
-            Self::Refused(refusal) => Err(Failure::Wallet.with(chain_text(&refusal))),
+            Self::Refused(refusal) => Err(FailureKind::Wallet.with(chain_text(&refusal))),
         }
     }
 }
@@ -3437,7 +3427,7 @@ impl Report for NewTransparentAddress {
                 "encoded_address" => encoded_address,
             }
             .pretty(2)),
-            Self::Refused(refusal) => Err(Failure::Wallet.with(chain_text(&refusal))),
+            Self::Refused(refusal) => Err(FailureKind::Wallet.with(chain_text(&refusal))),
         }
     }
 }
@@ -3493,7 +3483,7 @@ fn ownership_report(
 ) -> Result<String, ZingolibError> {
     let ownership = match ownership {
         Err(unreadable) => {
-            return Err(Failure::Wallet.with(chain_text(&unreadable)));
+            return Err(FailureKind::Wallet.with(chain_text(&unreadable)));
         }
         Ok(None) => json::object! { "is_wallet_address" => false },
         Ok(Some(WalletAddressRef::Unified {
@@ -3593,9 +3583,10 @@ pub fn set_config_wallet_to_test() -> Result<String, ZingolibError> {
 pub fn set_config_wallet_to_prod(settings: SyncSettings) -> Result<String, ZingolibError> {
     with_initialized_lightclient(|lightclient| {
         let level = performance_level(&settings.performance_level)
-            .ok_or_else(|| Failure::InvalidInput.with("not a valid performance level"))?;
-        let min_confirmations = NonZeroU32::try_from(settings.min_confirmations)
-            .map_err(|_| Failure::InvalidInput.with("min_confirmations must be greater than 0"))?;
+            .ok_or_else(|| FailureKind::InvalidInput.with("not a valid performance level"))?;
+        let min_confirmations = NonZeroU32::try_from(settings.min_confirmations).map_err(|_| {
+            FailureKind::InvalidInput.with("min_confirmations must be greater than 0")
+        })?;
         RT.block_on(async move {
             let mut wallet = lightclient.wallet().write().await;
             wallet.wallet_settings.min_confirmations = min_confirmations;
@@ -3695,31 +3686,33 @@ fn proposal_destination_pools<FeeRuleT, NoteRef>(
 /// The request `send` and `preview_send` take: a JSON list of
 /// `{ address, amount, memo? }` receivers.
 fn send_request_from_json(send_json: &str) -> Result<TransactionRequest, ZingolibError> {
-    let json_args = json::parse(send_json)
-        .map_err(in_context(Failure::InvalidInput, "it is not a valid JSON"))?;
+    let json_args = json::parse(send_json).map_err(in_context(
+        FailureKind::InvalidInput,
+        "it is not a valid JSON",
+    ))?;
 
     let mut receivers = Receivers::new();
     for j in json_args.members() {
         let recipient_address = match j["address"].as_str() {
             Some(addr) => ZcashAddress::try_from_encoded(addr)
-                .map_err(in_context(Failure::InvalidInput, "invalid address"))?,
+                .map_err(in_context(FailureKind::InvalidInput, "invalid address"))?,
             None => {
-                return Err(Failure::InvalidInput.with("missing address"));
+                return Err(FailureKind::InvalidInput.with("missing address"));
             }
         };
 
         let amount = match j["amount"].as_u64() {
             Some(a) => Zatoshis::from_u64(a)
-                .map_err(in_context(Failure::InvalidInput, "invalid amount"))?,
+                .map_err(in_context(FailureKind::InvalidInput, "invalid amount"))?,
             None => {
-                return Err(Failure::InvalidInput.with("missing amount"));
+                return Err(FailureKind::InvalidInput.with("missing amount"));
             }
         };
 
         let memo = match j["memo"].as_str() {
             Some(m) => Some(
                 interpret_memo_string(m.to_string())
-                    .map_err(|e| Failure::InvalidInput.with(format!("invalid memo: {e}")))?,
+                    .map_err(|e| FailureKind::InvalidInput.with(format!("invalid memo: {e}")))?,
             ),
             None => None,
         };
@@ -3732,7 +3725,7 @@ fn send_request_from_json(send_json: &str) -> Result<TransactionRequest, Zingoli
     }
 
     transaction_request_from_receivers(receivers)
-        .map_err(in_context(Failure::InvalidInput, "request error"))
+        .map_err(in_context(FailureKind::InvalidInput, "request error"))
 }
 
 /// The arguments `send_all` and `preview_send_all` take: the recipient, and
@@ -3742,13 +3735,13 @@ fn send_all_request(
     memo: String,
 ) -> Result<(ZcashAddress, Option<MemoBytes>), ZingolibError> {
     let address = ZcashAddress::try_from_encoded(&address)
-        .map_err(in_context(Failure::InvalidInput, "invalid address"))?;
+        .map_err(in_context(FailureKind::InvalidInput, "invalid address"))?;
     let memo = if memo.is_empty() {
         None
     } else {
         Some(
             interpret_memo_string(memo)
-                .map_err(|e| Failure::InvalidInput.with(format!("invalid memo: {e}")))?,
+                .map_err(|e| FailureKind::InvalidInput.with(format!("invalid memo: {e}")))?,
         )
     };
     Ok((address, memo))
@@ -3760,7 +3753,7 @@ fn send_answer(
     proposed: Result<ProportionalFeeProposal, ProposeSendError>,
 ) -> Result<String, ZingolibError> {
     let proposal = proposed.map_err(|e| ffi_error(SendError::from(e).into()))?;
-    let fee = total_fee(&proposal).map_err(chained(Failure::Send))?;
+    let fee = total_fee(&proposal).map_err(chained(FailureKind::Send))?;
     Ok(object! {
         "fee" => fee.into_u64(),
         "source_pools" => proposal_source_pools(&proposal),
@@ -3775,7 +3768,7 @@ fn send_all_answer(
     proposed: Result<ProportionalFeeProposal, ProposeSendError>,
 ) -> Result<String, ZingolibError> {
     let proposal = proposed.map_err(|e| ffi_error(SendError::from(e).into()))?;
-    let fee = total_fee(&proposal).map_err(chained(Failure::Send))?;
+    let fee = total_fee(&proposal).map_err(chained(FailureKind::Send))?;
     let amount = proposal_recipient_amount(&proposal);
     Ok(object! {
         "amount" => amount.into_u64(),
@@ -3793,7 +3786,7 @@ fn shield_answer(
 ) -> Result<String, ZingolibError> {
     let proposal = proposed.map_err(|e| ffi_error(SendError::from(e).into()))?;
     if proposal.steps().len() != 1 {
-        return Err(Failure::InvalidInput
+        return Err(FailureKind::InvalidInput
             .with("shielding transactions should not have multiple proposal steps"));
     }
     let step = proposal.steps().first();
@@ -3803,7 +3796,7 @@ fn shield_answer(
         .iter()
         .try_fold(Zatoshis::ZERO, |acc, c| acc + c.value())
         .ok_or_else(|| {
-            Failure::InvalidInput.with("shield amount outside valid range of zatoshis")
+            FailureKind::InvalidInput.with("shield amount outside valid range of zatoshis")
         })?;
     let fee = step.balance().fee_required();
     Ok(object! {
@@ -3950,11 +3943,11 @@ pub fn send_swap_deposit(
     with_initialized_lightclient(|lightclient| {
         RT.block_on(async move {
             let amount = Zatoshis::from_u64(amount)
-                .map_err(in_context(Failure::InvalidInput, "invalid amount"))?;
+                .map_err(in_context(FailureKind::InvalidInput, "invalid amount"))?;
             let memo = hex::decode(&memo_hex)
-                .map_err(in_context(Failure::InvalidInput, "invalid memo hex"))?;
+                .map_err(in_context(FailureKind::InvalidInput, "invalid memo hex"))?;
             let memo = wallet::transparent::OpReturnData::new(memo)
-                .map_err(in_context(Failure::InvalidInput, "invalid memo"))?;
+                .map_err(in_context(FailureKind::InvalidInput, "invalid memo"))?;
             lightclient
                 .propose_send_with_op_return(&vault_address, amount, memo, AccountId::ZERO)
                 .await
@@ -4353,14 +4346,14 @@ fn mixnet_indicator_json(lightclient: &LightClient) -> String {
 pub fn attach_mixnet(socks5_addr: String, exit_node: String) -> Result<String, ZingolibError> {
     with_initialized_lightclient(|lightclient| {
         let exit = zingolib::mixnet::ExitNodeId::parse(&exit_node).map_err(in_context(
-            Failure::Mixnet,
+            FailureKind::Mixnet,
             "the shim reported no exit node",
         ))?;
         RT.block_on(async move {
             lightclient
                 .attach_mixnet(&socks5_addr, &[exit])
                 .await
-                .map_err(chained(Failure::Mixnet))?;
+                .map_err(chained(FailureKind::Mixnet))?;
             Ok(mixnet_indicator_json(lightclient))
         })
     })
@@ -4376,7 +4369,7 @@ pub fn enable_mixnet(proxy_path: String) -> Result<String, ZingolibError> {
             lightclient
                 .enable_mixnet(std::path::Path::new(&proxy_path))
                 .await
-                .map_err(chained(Failure::Mixnet))?;
+                .map_err(chained(FailureKind::Mixnet))?;
             Ok(mixnet_indicator_json(lightclient))
         })
     })

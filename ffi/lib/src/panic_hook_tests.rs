@@ -13,7 +13,7 @@ fn a_guarded_panic_reports_its_message_and_location() {
         Ok(())
     });
     let Err(ZingolibError::Failed {
-        failure: Failure::Panic,
+        failure: FailureKind::Panic,
         detail: text,
     }) = outcome
     else {
