@@ -89,6 +89,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   three proposing calls now say so.
 
 ### Changed
+- **Breaking:** `ZingolibError` exposes its fields to Kotlin and Swift. Each
+  variant that held a `String` holds it in the field `detail`, which covers
+  `SendAfterDeshield` above. The method `text()` gives the whole text, such
+  as `Error: send: ...`, in Kotlin and in Swift.
+  - `message` in Kotlin was the whole text. It is `detail=...` for a variant
+    with `detail`, and the empty string for a variant with no field, such as
+    `Offline`. `toString()` in Kotlin is the exception class and `message`.
+  - In Swift, `localizedDescription`, string interpolation and
+    `String(describing:)` give the case and its fields.
 - **Breaking:** the package is `zingolib-ffi`, renamed from `zingo`, and its
   proxy feature is `zingolib-nym-proxy-ffi`, renamed from `zingo-nym-proxy-ffi`.
   The `[lib]` table pins the library name `zingo`, so the built libraries
@@ -191,6 +200,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dedicated migration transmission endpoint to set.
 
 ### Fixed
+- `run_sync` gives `Offline` for a wallet with no indexer, and `Panic` when
+  the sync task panics at launch. `run_sync` gave `Sync` for both, so a
+  handler for `Offline` or `Panic` never ran.
 - An error message no longer repeats a cause that an outer error prints
   before other text of its own. It already did not repeat a cause printed at
   the end of the outer text.
