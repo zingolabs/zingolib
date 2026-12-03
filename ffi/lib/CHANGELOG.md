@@ -97,8 +97,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or `InvalidInput`. `detail` is the `String`. A consumer that caught
   `InvalidInput` catches `Failed` and reads `failure`. The variants that
   held no `String`, such as `Offline`, are unchanged. The method `text()`
-  gives the whole text, such as `Error: send: ...`, in Kotlin and in Swift,
-  and that text is unchanged for every error.
+  gives the whole text, such as `Error: send: ...`, in Kotlin and in Swift.
+  That text is unchanged for every error except a failed transmission. The
+  next entry gives the new text of a failed transmission.
   - `message` in Kotlin was the whole text. It is `failure=..., detail=...`
     for `Failed`, and the empty string for a variant with no field, such as
     `Offline`. `toString()` in Kotlin is the exception class and `message`.
@@ -106,7 +107,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `String(describing:)` give the case and its fields.
 - **Breaking:** a failed transmission gives
   `ZingolibError::Transmission { detail, reject }`, where it gave `Failed`
-  with the `failure` `Send`. `reject` is a `NodeReject { code, reason }` when
+  with the `failure` `Send`. Its `text()` is `Error: transmission: ...`,
+  where it was `Error: send: ...`. A consumer that matched the prefix
+  `Error: send:` to find a failed transmission catches the variant
+  `Transmission`. `reject` is a `NodeReject { code, reason }` when
   the indexer answers the send with a reply that holds a nonzero
   `error_code`. zingod refuses a transaction with such a reply. `code` is
   that `error_code`, which zingod fills with the JSON-RPC code of the node,
