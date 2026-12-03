@@ -9,6 +9,8 @@ pub mod config;
 pub mod connectivity;
 pub mod data;
 pub mod destination;
+#[cfg(feature = "uri-encapsulated-payments")]
+pub mod encapsulated_payment;
 pub mod lightclient;
 pub mod netutils;
 #[cfg(feature = "perspective")]

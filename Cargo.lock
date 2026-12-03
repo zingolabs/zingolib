@@ -11055,6 +11055,7 @@ dependencies = [
 name = "zingolib"
 version = "8.0.0"
 dependencies = [
+ "base64 0.22.1",
  "bech32",
  "bip0039 0.14.0",
  "blake2b_simd",
@@ -11086,6 +11087,7 @@ dependencies = [
  "tokio-stream",
  "tracing",
  "tracing-subscriber",
+ "unicode-segmentation",
  "zaino-proto 0.2.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "zcash_address",
  "zcash_client_backend",
