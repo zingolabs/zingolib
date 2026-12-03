@@ -1,4 +1,3 @@
-//! The two proven exits a boot establishes, and the roles they carry.
 #![forbid(unsafe_code)]
 
 use futures::StreamExt as _;

@@ -242,14 +242,17 @@ const UNDIALED_PORT: u16 = 0;
 #[cfg(feature = "nym")]
 #[test]
 fn the_stub_directory_advertises_one_distinct_exit_per_role() -> std::io::Result<()> {
+    use std::{collections, net};
+
     use zingolib::mixnet;
     use zl_netutils::exit;
 
     let tmp = tempfile::tempdir()?;
-    let undialed = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, UNDIALED_PORT));
+    let undialed = net::SocketAddr::from((net::Ipv4Addr::LOCALHOST, UNDIALED_PORT));
     let stub_proxy = write_stub_proxy(tmp.path(), undialed);
     let output = Command::new(stub_proxy).arg(DISCOVER_FLAG).output()?;
-    let advertised: std::collections::BTreeSet<exit::ExitNodeId> =
+    assert!(output.status.success());
+    let advertised: collections::BTreeSet<exit::ExitNodeId> =
         String::from_utf8_lossy(&output.stdout)
             .lines()
             .filter_map(|line| line.strip_prefix(zl_netutils::NYM_EXIT_LINE_PREFIX))
