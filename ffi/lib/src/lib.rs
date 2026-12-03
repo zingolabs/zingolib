@@ -324,18 +324,18 @@ fn ffi_error(e: LightClientError) -> ZingolibError {
             | SendError::OpReturn(_)
             | SendError::OpReturnNotCalculable
             | SendError::OpReturnSourceAddressStale => Failure::Send.with(detail),
-            SendError::TransmissionError(transmission) => ZingolibError::Transmission {
-                detail,
-                reject: match transmission {
-                    TransmissionError::TransmissionFailed { reject, .. } => {
-                        reject.map(|reject| NodeReject {
+            SendError::TransmissionError(transmission) => match transmission {
+                TransmissionError::TransmissionFailed { reject, .. } => {
+                    ZingolibError::Transmission {
+                        detail,
+                        reject: reject.map(|reject| NodeReject {
                             code: reject.code,
                             reason: reject.message,
-                        })
+                        }),
                     }
-                    TransmissionError::IncorrectTransactionStatus(_)
-                    | TransmissionError::IncorrectTxidFromServer(..) => None,
-                },
+                }
+                TransmissionError::IncorrectTransactionStatus(_) => Failure::Wallet.with(detail),
+                TransmissionError::IncorrectTxidFromServer(..) => Failure::Indexer.with(detail),
             },
             SendError::OpReturnAfterDeshield { .. } | SendError::OpReturnResumePending { .. } => {
                 Failure::SendAfterDeshield.with(detail)
@@ -1764,6 +1764,23 @@ mod error_funnel_tests {
                 failed_transmission(None),
                 |e| matches!(e, ZingolibError::Transmission { reject: None, .. }),
                 "Transmission",
+            ),
+            (
+                LightClientError::SendError(SendError::TransmissionError(
+                    TransmissionError::IncorrectTransactionStatus(TxId::from_bytes([0; 32])),
+                )),
+                |e| failed_as(e, Failure::Wallet),
+                "Wallet",
+            ),
+            (
+                LightClientError::SendError(SendError::TransmissionError(
+                    TransmissionError::IncorrectTxidFromServer(
+                        TxId::from_bytes([0; 32]),
+                        TxId::from_bytes([1; 32]),
+                    ),
+                )),
+                |e| failed_as(e, Failure::Indexer),
+                "Indexer",
             ),
             (
                 LightClientError::FileError(std::io::Error::other("disk full")),

@@ -118,6 +118,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   transaction more than once, and `reject` is the latest refusal of any
   attempt. A send whose attempts all end in a gRPC status, a transport
   failure or a timeout gives a `Transmission` with no `reject`.
+  Two errors of the transmit step are not a `Transmission`. A transaction
+  that the wallet holds in the wrong state gives `Failed` with the
+  `failure` `Wallet`, and the wallet sent nothing. A txid from the indexer
+  that differs from the txid of the wallet gives `Failed` with the
+  `failure` `Indexer`. The indexer accepted that transaction, so a
+  consumer must not send it again.
 - **Breaking:** the package is `zingolib-ffi`, renamed from `zingo`, and its
   proxy feature is `zingolib-nym-proxy-ffi`, renamed from `zingo-nym-proxy-ffi`.
   The `[lib]` table pins the library name `zingo`, so the built libraries
