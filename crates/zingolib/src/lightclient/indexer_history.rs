@@ -80,8 +80,7 @@ pub enum FailureKind {
 
 impl FailureKind {
     /// Classify a failure message into its category. Substring matches,
-    /// like [`classify_rejection`], because the servers surface failures
-    /// untyped (zingolabs/zaino#1392). The message itself is then discarded.
+    /// like [`classify_rejection`]. The message itself is then discarded.
     ///
     /// [`classify_rejection`]: crate::lightclient::transmit
     pub(crate) fn classify(detail: &str) -> Self {
