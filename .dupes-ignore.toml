@@ -313,7 +313,3 @@ reason = "FFI export pair send_all/preview_send_all: the same call under the wri
 [[ignore]]
 fingerprint = "951708b4f685840f"
 reason = "FFI export pair shield/preview_shield: the same call under the write lock storing and under the read lock previewing (zingolib#3104)"
-
-[[ignore]]
-fingerprint = "94a8beddca01d24e"
-reason = "ZingolibError constructors: ten methods that each wrap the text in one variant's `detail` field, because a variant with a named field is not a function; a follow-up proposes a product type that removes them"
