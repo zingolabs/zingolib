@@ -90,10 +90,6 @@ pub use globally_public::TransparentIndexer;
 // unit tests run in the default build without the nym-sdk stack.
 mod mixnet_connect;
 
-// Deliberately ungated and public: the pure racing planner shared by the
-// mixnet bootstrap here and zingolib's send escalation (ADR 0011).
-pub mod arm_race;
-
 // Deliberately ungated: Exit Node identity and health are data, so gating
 // them would make the featureless build harder to reason about (ADR 0046).
 pub mod exit;
@@ -105,7 +101,7 @@ pub mod provider;
 #[cfg(feature = "nym")]
 mod nym_proxy;
 #[cfg(feature = "nym")]
-pub use nym_proxy::{BootstrapEvent, NymProxy};
+pub use nym_proxy::NymProxy;
 
 #[cfg(feature = "socks5-fetch")]
 pub mod socks5_fetch;

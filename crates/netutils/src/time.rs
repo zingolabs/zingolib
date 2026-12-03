@@ -61,12 +61,6 @@ pub const PER_ATTEMPT_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// unbounded for the same reason as the connect attempts.
 pub const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// How long the hedged bootstrap stays quiet before launching another
-/// Exit Node pull in parallel. A responsive Exit Node typically connects in
-/// well under ten seconds, so an attempt this old is worth hedging against
-/// without yet giving up on it.
-pub const HEDGE_INTERVAL: Duration = Duration::from_secs(5);
-
 /// The mean exit-announcement latency the `birth-trial` workbench tool
 /// measured over thirty pinned births against mainnet on 2026-08-18.
 pub const OBSERVED_ANNOUNCEMENT_MEAN: Duration = Duration::from_millis(4_637);
@@ -335,11 +329,6 @@ pub mod test {
 
     /// The simulated duration of a transmission in the CLI heartbeat tests.
     pub const SIMULATED_TRANSMIT: Duration = Duration::from_secs(5);
-
-    /// The hedge interval the pure racing planner's paused-time tests use;
-    /// deliberately independent of the production [`super::HEDGE_INTERVAL`]
-    /// so planner tests never retune with production.
-    pub const PLANNER_HEDGE: Duration = Duration::from_secs(5);
 
     /// A stage bound short enough to prove staged-probe timeouts on paused
     /// time.

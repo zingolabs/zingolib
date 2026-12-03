@@ -88,6 +88,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Rejected` holds the second.
 
 ### Changed
+- **Breaking:** `mixnet::acquire::ProxyHosting::start_transport` takes one
+  `&ExitNodeId` in place of a slice. A host binds the one Exit Node it is
+  given. The spawned `nym-proxy` child receives one `--exit` argument.
 - **Breaking:** `TransmissionError::TransmissionFailed` holds the fields
   `detail` and `reject`, where it held one `String`. `reject` is a
   `netutils::SendRejection`. Its fields `code` and `message` carry the

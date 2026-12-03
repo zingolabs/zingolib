@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- `MixnetProxyHandle::start` binds the first Exit Node of the shuffled
+  directory answer, where it raced several. A bind that fails raises
+  `ProxyFfiError::Connect` after one attempt. The signature is unchanged.
 - **Breaking:** the package is `zingolib-nym-proxy-ffi`, renamed from
   `zingo-nym-proxy-ffi`. The `[lib]` table pins the library name
   `zingo_nym_proxy_ffi`, so the Android library `libzingo_nym_proxy_ffi.so`, the

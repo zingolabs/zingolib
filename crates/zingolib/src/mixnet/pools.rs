@@ -200,21 +200,16 @@ impl Pools {
             .draw_exit(acquirer)
             .await
             .map_err(BindFailure::undrawn)?;
-        let nodes = vec![lease.node().clone()];
+        let drawn = vec![lease.node().clone()];
         let (transport, exits) = match crate::mixnet::supervisor::acquire_ready_transport(
             acquirer,
-            &nodes,
+            lease.node(),
             std::sync::Arc::clone(publisher),
         )
         .await
         {
             Ok(bound) => bound,
-            Err(cause) => {
-                return Err(BindFailure {
-                    cause,
-                    drawn: nodes,
-                });
-            }
+            Err(cause) => return Err(BindFailure { cause, drawn }),
         };
         // The birth drew one exit, so a report naming any other is a
         // defective host or child: refuse typed, stop the transport, and let
@@ -223,7 +218,7 @@ impl Pools {
             transport.stop().await;
             return Err(BindFailure {
                 cause: acquire::TransportError::ExitOutsideClutch { reported: exits },
-                drawn: nodes,
+                drawn,
             });
         }
         Ok((transport, lease))
@@ -471,7 +466,7 @@ mod bind_failure_absorption {
 
         async fn acquire(
             &self,
-            _clutch: &[crate::mixnet::ExitNodeId],
+            _exit_node: &crate::mixnet::ExitNodeId,
             _publisher: crate::mixnet::driver::StatusPublisher,
         ) -> Result<crate::mixnet::MixnetProxy, acquire::TransportError> {
             self.acquisitions.fetch_add(1, Ordering::AcqRel);
