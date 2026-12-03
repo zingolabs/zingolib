@@ -27,8 +27,9 @@ use std::{
 };
 
 use tokio::runtime::Runtime;
+use zl_netutils::NymProxy;
+use zl_netutils::exit;
 use zl_netutils::time::{LISTENER_MONITOR_INTERVAL, LOOPBACK_DIAL_BOUND};
-use zl_netutils::{NymProxy, NymProxyError};
 
 #[cfg(target_os = "android")]
 mod debug_log;
@@ -65,6 +66,10 @@ pub enum ProxyFfiError {
         /// The underlying NymProxy failure.
         reason: String,
     },
+    #[error("could not query the Nym directory: {reason}")]
+    Directory { reason: String },
+    #[error("the Exit Node identity is blank")]
+    BlankExitNode,
 }
 
 /// Why a running proxy was lost, named as the liveness probe observed it.
@@ -458,29 +463,42 @@ fn endpoint_from_listener_addr(addr: SocketAddr) -> Socks5Endpoint {
     }
 }
 
+/// - Builds a tokio runtime for the call.
 /// - Queries the Nym directory over the network.
-/// - Connects a mixnet client to the first Exit Node of the shuffled answer.
-async fn bind_first_discovered() -> Result<NymProxy, NymProxyError> {
-    let exit_node = NymProxy::discover_exit_nodes()
-        .await?
+#[uniffi::export]
+pub fn discover_exit_nodes() -> Result<Vec<String>, ProxyFfiError> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| ProxyFfiError::Runtime {
+            reason: e.to_string(),
+        })?;
+    let exit_nodes = runtime
+        .block_on(NymProxy::discover_exit_nodes())
+        .map_err(|e| ProxyFfiError::Directory {
+            reason: e.to_string(),
+        })?;
+    Ok(exit_nodes
         .into_iter()
-        .next()
-        .ok_or(NymProxyError::NoExitNode)?;
-    NymProxy::bind(exit_node).await
+        .map(|exit_node| exit_node.to_string())
+        .collect())
 }
 
 #[uniffi::export]
 impl MixnetProxyHandle {
-    /// Bring up a mixnet proxy and return, once its SOCKS5 listener is up, a
-    /// handle whose [`Self::socks5_endpoint`] the app hands to the wallet's
-    /// `attach_mixnet`, with a listener monitor that reports through
-    /// `observer`, at most once, if the proxy is lost.
+    /// - Builds a tokio runtime that the handle owns.
+    /// - Connects a mixnet client to `exit_node` over the network.
+    /// - Opens a local SOCKS5 listener.
+    /// - Spawns a listener monitor that calls `observer` at most once.
     #[uniffi::constructor]
     pub fn start(
+        exit_node: String,
         observer: Option<Box<dyn ProxyDeathObserver>>,
     ) -> Result<std::sync::Arc<Self>, ProxyFfiError> {
         #[cfg(target_os = "android")]
         debug_log::init();
+        let exit_node =
+            exit::ExitNodeId::parse(&exit_node).map_err(|_| ProxyFfiError::BlankExitNode)?;
         await_teardowns_in_flight();
         // Read after the fence, so a teardown that leaked during the wait
         // counts against the cap.
@@ -497,7 +515,7 @@ impl MixnetProxyHandle {
                 reason: e.to_string(),
             })?;
         let proxy = runtime
-            .block_on(bind_first_discovered())
+            .block_on(NymProxy::bind(exit_node))
             .inspect_err(|e| tracing::error!(error = %e, "mixnet proxy start failed"))
             .map_err(|e| ProxyFfiError::Connect {
                 reason: e.to_string(),
@@ -1267,7 +1285,7 @@ mod tests {
     #[test]
     fn start_refuses_once_leaks_reach_the_cap() {
         LEAKED_TEARDOWNS.fetch_add(MAX_LEAKED_TEARDOWNS, atomic::Ordering::SeqCst);
-        let refused = MixnetProxyHandle::start(None);
+        let refused = MixnetProxyHandle::start("exit-alpha".to_string(), None);
         // Restore the process-global counter so this test cannot cap any
         // test that runs after it in the same process.
         LEAKED_TEARDOWNS.fetch_sub(MAX_LEAKED_TEARDOWNS, atomic::Ordering::SeqCst);
@@ -1275,6 +1293,12 @@ mod tests {
             matches!(refused, Err(ProxyFfiError::Runtime { .. })),
             "a capped process must refuse a new proxy"
         );
+    }
+
+    #[test]
+    fn start_refuses_a_blank_exit_node() {
+        let refused = MixnetProxyHandle::start("  ".to_string(), None);
+        assert!(matches!(refused, Err(ProxyFfiError::BlankExitNode)));
     }
 
     /// Tests that an in-flight disconnect is visible to start's fence, so a
