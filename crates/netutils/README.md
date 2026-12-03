@@ -25,26 +25,35 @@ an additional dependency.
 ## Usage
 
 ```rust
+use std::time::Duration;
+
 use zl_netutils::{GrpcIndexer, Indexer};
 
-let uri: http::Uri = "https://zec.global:443".parse()?;
-let indexer = GrpcIndexer::new(uri)?;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
-let info = indexer.get_info().await?;
-let tip  = indexer.get_latest_block().await?;
+let uri: http::Uri = "https://zec.global:443".parse()?;
+let mut indexer = GrpcIndexer::new(uri).await?;
+
+let info = indexer.get_lightd_info(REQUEST_TIMEOUT).await?;
+let tip = indexer.get_latest_block(REQUEST_TIMEOUT).await?;
 ```
 
-`GrpcIndexer::new` validates the URI (scheme must be `http` or `https`,
-authority must be present) and pre-builds the TLS endpoint. It returns
-`Result<Self, GetClientError>` -- there is no invalid-state representation.
+`GrpcIndexer::new` validates the URI and connects. The scheme must be `http`
+or `https`, and the authority must be present. It returns
+`Result<Self, GetClientError>`, so a `GrpcIndexer` always holds a channel.
+`GrpcIndexer::new_lazy` validates the URI and connects on the first request.
+`new_with_resolver` and `new_lazy_with_resolver` take a `dns::Resolver`.
 
-## Backwards compatibility
+Every method takes a `Duration` as its timeout, except the two that open a
+stream with no natural end: `get_mempool_stream` and
+`get_taddress_balance_stream`.
 
-Code that needs a raw `CompactTxStreamerClient<Channel>` (e.g. pepper-sync)
-can still obtain one:
+## The generated client
+
+Code that needs a raw `CompactTxStreamerClient<Channel>` can obtain one:
 
 ```rust
-let client = indexer.get_client().await?;
+let client = indexer.get_nakednet_client().await;
 ```
 
 ## Feature gates
@@ -55,54 +64,29 @@ All features are **off by default**.
 |---|---|
 | `globally-public-transparent` | `TransparentIndexer` sub-trait: t-address balance, transaction history, and UTXO queries. Requires `tokio-stream`. |
 | `ping-very-insecure` | `Indexer::ping()` method. Name mirrors the server-side `--ping-very-insecure` CLI flag. Testing only. |
+| `socks5-transmit` | `Socks5Indexer`, which sends a transaction through a local SOCKS5 port. |
+| `socks5-fetch` | `socks5_fetch`, one HTTP request through a local SOCKS5 port. |
+| `nym` | `NymProxy` and the Nym mixnet client. Its dependencies resolve in this crate's own lockfile. |
+| `diag-serde` | Serialization of the `diag` types. |
+| `testutils` | `time::test`, the temporal parameters that tests own. |
 
 ## Error handling
 
-Every trait method has a dedicated error enum (defined in `src/error.rs`).
-Each enum has two variants:
+A connection that cannot be made gives `GetClientError`. `InvalidScheme`,
+`InvalidAuthority` and `NoIndexerUri` are deterministic. `Transport` may be
+transient.
 
-- `GetClientError(GetClientError)` — the connection was never established.
-  `InvalidScheme` and `InvalidAuthority` are deterministic; `Transport`
-  may be transient and retryable.
-- A method-specific gRPC variant wrapping `tonic::Status` — the server
-  received the request but returned an error.
+Every method of `Indexer` and of `TransparentIndexer` gives `tonic::Status`
+as its error, with one exception. `send_transaction` gives
+`SendTransactionError`, which has two variants:
 
-`SendTransactionError` adds a third variant, `SendRejected(String)`, for
-transactions the server evaluated and rejected (not retryable with the
-same bytes).
+- `Rejected(SendRejection)`: the indexer answered the send with a reply
+  that holds a nonzero `error_code`. `SendRejection` has the fields `code`
+  and `message`, which carry the `error_code` and the `error_message`.
+- `Rpc(tonic::Status)`: the call ended in a gRPC status.
 
-All error types are bounded by `std::error::Error`. Transparent method
-errors live in `error::transparent` (gated by `globally-public-transparent`).
-
-Every error enum has a doc-test proving the contract: `From<GetClientError>`
-produces the connection variant, `From<tonic::Status>` produces the
-method-specific variant. Feature-gated doc-tests use `#[cfg]` so
-`cargo test --doc` passes with or without features, and assertions
-execute when the feature is enabled.
-
-| Error type | Used by |
-|---|---|
-| `GetClientError` | `GrpcIndexer::new`, `get_client`, embedded in every method error |
-| `GetInfoError` | `get_info` |
-| `GetLatestBlockError` | `get_latest_block` |
-| `SendTransactionError` | `send_transaction` |
-| `GetTreeStateError` | `get_tree_state` |
-| `GetBlockError` | `get_block` |
-| `GetBlockNullifiersError` | `get_block_nullifiers` |
-| `GetBlockRangeError` | `get_block_range` |
-| `GetBlockRangeNullifiersError` | `get_block_range_nullifiers` |
-| `GetTransactionError` | `get_transaction` |
-| `GetMempoolTxError` | `get_mempool_tx` |
-| `GetMempoolStreamError` | `get_mempool_stream` |
-| `GetLatestTreeStateError` | `get_latest_tree_state` |
-| `GetSubtreeRootsError` | `get_subtree_roots` |
-| `PingError` | `ping` |
-| `GetTaddressTxidsError` | `get_taddress_txids` |
-| `GetTaddressTransactionsError` | `get_taddress_transactions` |
-| `GetTaddressBalanceError` | `get_taddress_balance` |
-| `GetTaddressBalanceStreamError` | `get_taddress_balance_stream` |
-| `GetAddressUtxosError` | `get_address_utxos` |
-| `GetAddressUtxosStreamError` | `get_address_utxos_stream` |
+A call that passes its timeout gives a `tonic::Status` that holds
+`TimeoutExpired` in its chain of sources.
 
 ## Building docs
 
@@ -115,83 +99,54 @@ RUSTDOCFLAGS="-D warnings" cargo doc --all-features --document-private-items
 
 ## TLS
 
-HTTPS connections use rustls with webpki root certificates (via tonic's
-`tls-webpki-roots` feature). No system OpenSSL installation is required.
+HTTPS connections use rustls with the webpki root certificates of the
+`webpki-roots` crate. No system OpenSSL installation is required. A
+connection is plaintext only for an `http://` URI, and never as a fallback.
 
 ## gRPC endpoint audit
 
-Every `CompactTxStreamer` RPC from `walletrpc/service.proto` is covered.
-The table below shows the mapping between proto RPCs and trait methods.
+The table shows each `CompactTxStreamer` RPC of `walletrpc/service.proto`
+that the traits cover, and the method that calls it. The first fifteen
+methods belong to `Indexer`, and the last six belong to `TransparentIndexer`.
 
-### Exact matches (13)
-
-| Proto RPC | Trait method | Input | Output |
+| # | Proto RPC | Trait method | Output |
 |---|---|---|---|
-| `GetTreeState(BlockID)` | `get_tree_state(BlockId)` | `BlockId` | `TreeState` |
-| `GetBlock(BlockID)` | `get_block(BlockId)` | `BlockId` | `CompactBlock` |
-| `GetBlockNullifiers(BlockID)` | `get_block_nullifiers(BlockId)` | `BlockId` | `CompactBlock` |
-| `GetBlockRange(BlockRange)` | `get_block_range(BlockRange)` | `BlockRange` | `Streaming<CompactBlock>` |
-| `GetBlockRangeNullifiers(BlockRange)` | `get_block_range_nullifiers(BlockRange)` | `BlockRange` | `Streaming<CompactBlock>` |
-| `GetTransaction(TxFilter)` | `get_transaction(TxFilter)` | `TxFilter` | `RawTransaction` |
-| `GetTaddressTxids(TABF)` | `get_taddress_txids(TABF)` | `TABF` | `Streaming<RawTransaction>` |
-| `GetTaddressTransactions(TABF)` | `get_taddress_transactions(TABF)` | `TABF` | `Streaming<RawTransaction>` |
-| `GetTaddressBalance(AddressList)` | `get_taddress_balance(AddressList)` | `AddressList` | `Balance` |
-| `GetMempoolTx(GetMempoolTxRequest)` | `get_mempool_tx(GetMempoolTxRequest)` | `GetMempoolTxRequest` | `Streaming<CompactTx>` |
-| `GetSubtreeRoots(GetSubtreeRootsArg)` | `get_subtree_roots(GetSubtreeRootsArg)` | `GetSubtreeRootsArg` | `Streaming<SubtreeRoot>` |
-| `GetAddressUtxos(GetAddressUtxosArg)` | `get_address_utxos(GetAddressUtxosArg)` | `GetAddressUtxosArg` | `GetAddressUtxosReplyList` |
-| `GetAddressUtxosStream(GetAddressUtxosArg)` | `get_address_utxos_stream(GetAddressUtxosArg)` | `GetAddressUtxosArg` | `Streaming<GetAddressUtxosReply>` |
-| `Ping(Duration)` | `ping(ProtoDuration)` | `ProtoDuration` | `PingResponse` |
+| 1 | `GetLightdInfo(Empty)` | `get_lightd_info` | `LightdInfo` |
+| 2 | `GetStandardFee(Empty)` | `get_standard_fee` | `StandardFee` |
+| 3 | `GetLatestBlock(ChainSpec)` | `get_latest_block` | `BlockId` |
+| 4 | `SendTransaction(RawTransaction)` | `send_transaction` | `String` |
+| 5 | `GetTreeState(BlockID)` | `get_tree_state` | `Self::TreeState` |
+| 6 | `GetBlock(BlockID)` | `get_block` | `CompactBlock` |
+| 7 | `GetBlockNullifiers(BlockID)` | `get_block_nullifiers` | `CompactBlock` |
+| 8 | `GetBlockRange(BlockRange)` | `get_block_range` | `Streaming<CompactBlock>` |
+| 9 | `GetBlockRangeNullifiers(BlockRange)` | `get_block_range_nullifiers` | `Streaming<CompactBlock>` |
+| 10 | `GetTransaction(TxFilter)` | `get_transaction` | `RawTransaction` |
+| 11 | `GetMempoolTx(GetMempoolTxRequest)` | `get_mempool_tx` | `Streaming<CompactTx>` |
+| 12 | `GetMempoolStream(Empty)` | `get_mempool_stream` | `Streaming<RawTransaction>` |
+| 13 | `GetLatestTreeState(Empty)` | `get_latest_tree_state` | `Self::TreeState` |
+| 14 | `GetSubtreeRoots(GetSubtreeRootsArg)` | `get_subtree_roots` | `Streaming<SubtreeRoot>` |
+| 15 | `Ping(Duration)` | `ping` | `PingResponse` |
+| 16 | `GetTaddressTxids(TABF)` | `get_taddress_txids` | `Streaming<RawTransaction>` |
+| 17 | `GetTaddressTransactions(TABF)` | `get_taddress_transactions` | `Streaming<RawTransaction>` |
+| 18 | `GetTaddressBalance(AddressList)` | `get_taddress_balance` | `Balance` |
+| 19 | `GetTaddressBalanceStream(stream Address)` | `get_taddress_balance_stream` | `Balance` |
+| 20 | `GetAddressUtxos(GetAddressUtxosArg)` | `get_address_utxos` | `GetAddressUtxosReplyList` |
+| 21 | `GetAddressUtxosStream(GetAddressUtxosArg)` | `get_address_utxos_stream` | `Streaming<GetAddressUtxosReply>` |
 
-### Intentional divergences (7)
+`TABF` is `TransparentAddressBlockFilter`. Three methods are deprecated:
+`get_block_nullifiers`, `get_block_range_nullifiers` and
+`get_taddress_txids`.
 
-| Proto RPC | Trait method | What diverges | Why |
-|---|---|---|---|
-| `GetLightdInfo(Empty)` | `get_info()` | Hides `Empty` arg | Ergonomic -- unit request type adds no information |
-| `GetLatestBlock(ChainSpec)` | `get_latest_block()` | Hides `ChainSpec` arg | Same reason |
-| `GetMempoolStream(Empty)` | `get_mempool_stream()` | Hides `Empty` arg | Same reason |
-| `GetLatestTreeState(Empty)` | `get_latest_tree_state()` | Hides `Empty` arg | Same reason |
-| `SendTransaction(RawTransaction)` | `send_transaction(Box<[u8]>)` | Abstracts input and output | Takes raw bytes, returns txid string -- decouples callers from proto |
-| `GetTaddressBalanceStream(stream Address)` | `get_taddress_balance_stream(Vec<Address>)` | `Vec` instead of client stream | Impl converts to stream internally; simpler call-site API |
-| `Ping(Duration)` | `ping(ProtoDuration)` | Type alias | Avoids collision with `std::time::Duration` |
+### Where a method differs from its RPC
 
-### Compile-time enforcement
-
-The `proto_agreement` test module (`src/proto_agreement.rs`) contains 20
-dead-code async functions that reference both the generated
-`CompactTxStreamerClient` method and the corresponding trait method with
-explicit type annotations. If either side drifts from the proto, the
-module fails to compile.
-
-### Full RPC / method / error audit
-
-Every proto RPC has a 1:1 trait method and a 1:1 error enum.
-
-| # | Proto RPC | Trait method | Error enum |
-|---|---|---|---|
-| 1 | `GetLightdInfo(Empty)` | `get_info` | `GetInfoError` |
-| 2 | `GetLatestBlock(ChainSpec)` | `get_latest_block` | `GetLatestBlockError` |
-| 3 | `SendTransaction(RawTransaction)` | `send_transaction` | `SendTransactionError` |
-| 4 | `GetTreeState(BlockID)` | `get_tree_state` | `GetTreeStateError` |
-| 5 | `GetBlock(BlockID)` | `get_block` | `GetBlockError` |
-| 6 | `GetBlockNullifiers(BlockID)` | `get_block_nullifiers` | `GetBlockNullifiersError` |
-| 7 | `GetBlockRange(BlockRange)` | `get_block_range` | `GetBlockRangeError` |
-| 8 | `GetBlockRangeNullifiers(BlockRange)` | `get_block_range_nullifiers` | `GetBlockRangeNullifiersError` |
-| 9 | `GetTransaction(TxFilter)` | `get_transaction` | `GetTransactionError` |
-| 10 | `GetMempoolTx(GetMempoolTxRequest)` | `get_mempool_tx` | `GetMempoolTxError` |
-| 11 | `GetMempoolStream(Empty)` | `get_mempool_stream` | `GetMempoolStreamError` |
-| 12 | `GetLatestTreeState(Empty)` | `get_latest_tree_state` | `GetLatestTreeStateError` |
-| 13 | `GetSubtreeRoots(GetSubtreeRootsArg)` | `get_subtree_roots` | `GetSubtreeRootsError` |
-| 14 | `Ping(Duration)` | `ping` | `PingError` |
-| 15 | `GetTaddressTxids(TABF)` | `get_taddress_txids` | `GetTaddressTxidsError` |
-| 16 | `GetTaddressTransactions(TABF)` | `get_taddress_transactions` | `GetTaddressTransactionsError` |
-| 17 | `GetTaddressBalance(AddressList)` | `get_taddress_balance` | `GetTaddressBalanceError` |
-| 18 | `GetTaddressBalanceStream(stream Address)` | `get_taddress_balance_stream` | `GetTaddressBalanceStreamError` |
-| 19 | `GetAddressUtxos(GetAddressUtxosArg)` | `get_address_utxos` | `GetAddressUtxosError` |
-| 20 | `GetAddressUtxosStream(GetAddressUtxosArg)` | `get_address_utxos_stream` | `GetAddressUtxosStreamError` |
-
-All error enums share `GetClientError` (connection failure) as their first
-variant. Each has a method-specific second variant wrapping `tonic::Status`.
-`SendTransactionError` adds a third variant, `SendRejected(String)`.
+| Trait method | What differs | Why |
+|---|---|---|
+| `get_lightd_info`, `get_standard_fee`, `get_mempool_stream`, `get_latest_tree_state` | The method hides the `Empty` argument. | A unit request adds no information. |
+| `get_latest_block` | The method hides the `ChainSpec` argument. | The same reason. |
+| `send_transaction` | The method gives the txid as a `String`, or a `SendTransactionError`. | The caller does not read the `SendResponse`. |
+| `get_tree_state`, `get_latest_tree_state` | The output is the associated type `TreeState`. | The implementor chooses the vocabulary of its tree state. |
+| `get_taddress_balance_stream` | The method takes a `Vec<Address>`. | The implementor makes the client stream. |
+| `ping` | The argument is `ProtoDuration`. | The name does not collide with `std::time::Duration`. |
 
 ## License
 

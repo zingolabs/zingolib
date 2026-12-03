@@ -1069,8 +1069,8 @@ async fn from_t_z_o_tz_to_zo_tzo_to_orchard() {
 /// failing whenever a slow validator response crosses the wallet's
 /// send timeout). The first submission is accepted into the mock
 /// mempool but its response is lost. The wallet's retry then receives
-/// the validator's duplicate rejection, verbatim as zingod surfaces it
-/// (zingolabs/zaino#1392). That rejection is proof of successful
+/// the validator's duplicate rejection, verbatim as zingod surfaces it.
+/// That rejection is proof of successful
 /// transmission: the send must return Ok, the transaction must not be
 /// marked Failed, and it must confirm with ordinary balance
 /// arithmetic.
@@ -3333,7 +3333,7 @@ mod strict_chain {
 
     use crate::lightclient::LightClient;
     use crate::testutils::chain_generics::fixtures;
-    use crate::testutils::mock_indexer::{Fault, LostSendDestination, Rpc};
+    use crate::testutils::mock_indexer::{self, Fault, LostSendDestination, Rpc};
 
     use super::*;
 
@@ -3552,7 +3552,6 @@ mod strict_chain {
     const RETRIES_BEFORE_DELIVERY_CHECK: usize = 4;
     const ONE_INPUT_SEND_FEE: u64 = 10_000;
     const QUEUED_REJECTIONS: usize = 40;
-    const ZAINO_EXPIRED_MESSAGE: &str = "unhandled rpc-specific zaino_fetch::jsonrpsee::response::SendTransactionError error: RPC Error (code: -26): transaction has expired";
 
     fn expected_after_one_send() -> u64 {
         FUNDING - PAYMENT - ONE_INPUT_SEND_FEE
@@ -3974,24 +3973,19 @@ mod strict_chain {
         let mut net = MockNet::launch().await;
         let mut sender = funded_sender(&mut net).await;
         let calculated = calculated_send(&mut sender).await;
-        {
-            let mut chain = net.chain.write().await;
-            for _ in 0..QUEUED_REJECTIONS {
-                chain.faults.inject(
-                    Rpc::SendTransaction,
-                    Fault::Fail(Code::Internal, ZAINO_EXPIRED_MESSAGE.to_string()),
-                );
-            }
-        }
+        net.chain.write().await.answer_sends_with_error_code =
+            Some(mock_indexer::VALIDATOR_VERIFY_CODE);
 
         sender
             .transmit_calculated(calculated.clone())
             .await
             .unwrap_err();
-        let attempts =
-            QUEUED_REJECTIONS - net.chain.read().await.faults.pending(Rpc::SendTransaction);
-        assert!(attempts > 0);
-        assert_eq!(attempts % RETRIES_BEFORE_DELIVERY_CHECK, 0);
+        let attempts = usize::try_from(net.chain.read().await.rejected_sends);
+        assert!(attempts.is_ok_and(|attempts| attempts > 0));
+        assert_eq!(
+            attempts.map(|attempts| attempts % RETRIES_BEFORE_DELIVERY_CHECK),
+            Ok(0)
+        );
         assert!(matches!(
             status_of(&sender, &calculated[0]).await,
             ConfirmationStatus::Failed(_)
@@ -4591,6 +4585,35 @@ mod session_indexer_offline {
             "the Session Indexer was contacted"
         );
     }
+
+    #[tokio::test]
+    async fn a_rejecting_session_indexer_gives_its_error_code() {
+        use crate::lightclient::error::{SendError, TransmissionError};
+        use crate::testutils::mock_indexer;
+
+        let (net, mut recipient) = stage().await;
+        #[cfg(feature = "nym")]
+        recipient.set_transmit_policy(crate::mixnet::TransmitPolicy::Nakednet);
+        net.chain.write().await.answer_sends_with_error_code =
+            Some(mock_indexer::VALIDATOR_REJECTED_CODE);
+
+        let refused = send(&mut recipient)
+            .await
+            .expect_err("an indexer that answers every send with an error code accepts none");
+        assert!(
+            matches!(
+                &refused,
+                LightClientError::SendError(SendError::TransmissionError(
+                    TransmissionError::TransmissionFailed {
+                        reject: Some(rejection),
+                        ..
+                    }
+                )) if rejection.code == mock_indexer::VALIDATOR_REJECTED_CODE
+            ),
+            "the failure carries the error code of the indexer: {refused:?}"
+        );
+        assert_eq!(net.chain.read().await.mempool_len(), 0);
+    }
 }
 
 /// The real mixnet wire, end to end through a loopback SOCKS5 relay.
@@ -4604,7 +4627,7 @@ mod mixnet_wire_offline {
         MigrationWire, RoutedTransmissionClient,
     };
     use crate::lightclient::send::{TransmitReport, TransmitRoute};
-    use crate::testutils::mock_indexer::Rules;
+    use crate::testutils::mock_indexer::{self, Rules};
     use crate::testutils::socks5_relay::{Socks5Relay, destination_of};
     use crate::wallet::migration::transmission::{
         PartTransmissionError, TransmissionClient as _, TransmissionRoute,
@@ -4802,7 +4825,6 @@ mod mixnet_wire_offline {
 
     #[tokio::test]
     async fn a_migration_part_crosses_the_tunnel() {
-        const REJECTION_CODE: i32 = -26;
         const REJECTOR_URI: &str = "https://localhost:8443";
 
         let (relay, accepting, suppressing) = relayed().await;
@@ -4810,7 +4832,8 @@ mod mixnet_wire_offline {
         for net in [&accepting, &suppressing, &rejecting] {
             net.chain.write().await.rules = Rules::LAX;
         }
-        rejecting.chain.write().await.answer_sends_with_error_code = Some(REJECTION_CODE);
+        rejecting.chain.write().await.answer_sends_with_error_code =
+            Some(mock_indexer::VALIDATOR_REJECTED_CODE);
         relay.route(&uri(REJECTOR_URI), rejecting.addr());
         let part = accepting
             .funding_transaction(vec![(
