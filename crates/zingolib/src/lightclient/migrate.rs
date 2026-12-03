@@ -4518,6 +4518,7 @@ mod tests {
         use zcash_protocol::consensus::BlockHeight;
 
         use super::*;
+        use crate::lightclient::error;
         use crate::wallet::error::WalletError;
 
         const SEED: &str = zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED;
@@ -4548,7 +4549,12 @@ mod tests {
 
             let planned = wallet.plan_ironwood_migration_now(AccountId::ZERO);
             assert!(
-                matches!(planned, Err(WalletError::SyncIncomplete)),
+                matches!(
+                    planned,
+                    Err(error::LightClientError::WalletError(
+                        WalletError::SyncIncomplete
+                    ))
+                ),
                 "a stalled sync must not read as an empty wallet, got {planned:?}"
             );
         }

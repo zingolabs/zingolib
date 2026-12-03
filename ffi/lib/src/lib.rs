@@ -372,8 +372,8 @@ fn ffi_error(e: LightClientError) -> ZingolibError {
             | MigrationError::DifferentAccount
             | MigrationError::IronwoodEraTooYoung { .. } => FailureKind::Migration.with(detail),
             MigrationError::SplitDidNotConverge(_)
-            | MigrationError::SplitTransactionFailed(_)
-            | MigrationError::SplitConfirmationTimeout => FailureKind::MigrationSplit.with(detail),
+            | MigrationError::TransactionFailed(_)
+            | MigrationError::ConfirmationTimeout => FailureKind::MigrationSplit.with(detail),
         },
     }
 }
@@ -1834,14 +1834,14 @@ mod error_funnel_tests {
                 "MigrationSplit",
             ),
             (
-                LightClientError::MigrationError(MigrationError::SplitTransactionFailed(
+                LightClientError::MigrationError(MigrationError::TransactionFailed(
                     TxId::from_bytes([0u8; 32]),
                 )),
                 |e| failed_as(e, FailureKind::MigrationSplit),
                 "MigrationSplit",
             ),
             (
-                LightClientError::MigrationError(MigrationError::SplitConfirmationTimeout),
+                LightClientError::MigrationError(MigrationError::ConfirmationTimeout),
                 |e| failed_as(e, FailureKind::MigrationSplit),
                 "MigrationSplit",
             ),
