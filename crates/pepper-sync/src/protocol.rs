@@ -17,7 +17,8 @@ pub(crate) use zl_netutils::lightwallet_protocol::{
     ChainMetadata, CompactSaplingSpend, CompactTxIn, TxOut,
 };
 
-pub(crate) use tonic::{Code, Status, Streaming, TimeoutExpired, transport};
+pub(crate) use tonic::{Code, Status, TimeoutExpired, transport};
+pub(crate) use zl_netutils::ReplyStream as Streaming;
 
 pub(crate) type CompactBlocks = Streaming<CompactBlock>;
 pub(crate) type RawTransactions = Streaming<RawTransaction>;

@@ -6387,6 +6387,7 @@ dependencies = [
  "crossbeam-channel",
  "futures",
  "hex",
+ "http-body 1.1.0",
  "incrementalmerkletree",
  "memuse",
  "orchard",
