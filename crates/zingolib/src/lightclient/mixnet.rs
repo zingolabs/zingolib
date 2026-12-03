@@ -8,6 +8,7 @@
 
 use super::error::LightClientError;
 use super::{LightClient, MixnetPriceFetch};
+use crate::mixnet::roles;
 
 /// Sends one request to each price source and completes on the first quote.
 #[cfg(feature = "nym")]
@@ -641,7 +642,7 @@ impl LightClient {
             Ok(role_exits) => {
                 let birth = role_exits.indexer;
                 self.exit_pools
-                    .hold_conduit(crate::mixnet::roles::Role::PriceFetch, role_exits.price);
+                    .hold_conduit(roles::Role::PriceFetch, role_exits.price);
                 // The Standing Client's later transitions — above all
                 // Died — must still reach the session's subscribers.
                 forward_client_transitions(&birth.lifecycle, &self.mixnet_status);
