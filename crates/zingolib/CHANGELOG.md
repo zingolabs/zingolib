@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- The crate re-exports `pepper_sync::sync::SyncResult` beside `SyncStatus`,
+  so a consumer can name the result that `LightClient::poll_sync` returns.
 - `testnet` feature, off by default. It turns on `nym` and builds the
   testnet cells of `tests/testnet.rs`, which moved here from the
   `libtonode-tests` crate. The cells dial the public testnet, spend from
