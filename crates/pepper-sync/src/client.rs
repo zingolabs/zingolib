@@ -480,6 +480,7 @@ mod tests {
 
     use tokio::sync::mpsc;
     use zcash_primitives::block;
+    use zcash_primitives::transaction::{TransactionData, TxVersion};
     use zcash_protocol::{PoolType, ShieldedPool, local_consensus::LocalNetwork};
 
     use super::*;
@@ -505,6 +506,49 @@ mod tests {
 
         assert_eq!(first.ok(), Some(Some(protocol::CompactBlock::default())));
         assert_eq!(end.ok(), Some(None));
+    }
+
+    #[tokio::test]
+    async fn next_stream_item_yields_each_item_then_a_clean_end() {
+        let mut stream = protocol::Streaming::scripted(vec![Ok(1), Ok(2)]);
+        assert_eq!(
+            next_stream_item(&mut stream, "unused").await.ok(),
+            Some(Some(1))
+        );
+        assert_eq!(
+            next_stream_item(&mut stream, "unused").await.ok(),
+            Some(Some(2))
+        );
+        assert_eq!(
+            next_stream_item(&mut stream, "unused").await.ok(),
+            Some(None)
+        );
+    }
+
+    #[tokio::test]
+    async fn next_stream_item_propagates_the_streams_own_error_without_waiting() {
+        let mut stream = protocol::Streaming::scripted(vec![Err::<i32, _>(
+            protocol::Status::internal("server dropped"),
+        )]);
+        let error = next_stream_item(&mut stream, "unused")
+            .await
+            .expect_err("the stream's own error propagates as-is");
+        assert_eq!(error.code(), protocol::Code::Internal);
+    }
+
+    const TIMEOUT_MESSAGE: &str = "custom timeout message";
+
+    #[tokio::test]
+    async fn next_stream_item_times_out_on_a_stream_that_never_yields() {
+        let mut stream = mocks::stalled_subtree_roots().await;
+        tokio::time::pause();
+
+        let error = next_stream_item(&mut stream, TIMEOUT_MESSAGE)
+            .await
+            .expect_err("a stalled stream times out instead of hanging");
+
+        assert_eq!(error.code(), protocol::Code::DeadlineExceeded);
+        assert_eq!(error.message(), TIMEOUT_MESSAGE);
     }
 
     const SAPLING_ACTIVATION: u32 = 100;
@@ -563,6 +607,103 @@ mod tests {
                 ));
             }
         }
+    }
+
+    /// A retryable stream error must resume from the index the stream
+    /// reached, not restart from the beginning, and for an unbounded
+    /// request a stream that ends cleanly must not be trusted until a
+    /// further, empty resume pass confirms it (the end could otherwise be
+    /// a stream cut mid-flight rather than the server's last root).
+    #[tokio::test(start_paused = true)]
+    async fn a_retryable_stream_error_resumes_from_the_last_fetched_index() {
+        let client = mocks::MockIndexer::default().with_subtree_roots_calls(vec![
+            vec![
+                Ok(mocks::subtree_root(0)),
+                Ok(mocks::subtree_root(1)),
+                Err(protocol::Status::deadline_exceeded("stream stalled")),
+            ],
+            vec![Ok(mocks::subtree_root(2))],
+            vec![],
+        ]);
+        let requests = client.subtree_roots_requests();
+        let fetch_request_sender = mocks::spawn_fetch_task(client);
+
+        let roots = get_subtree_roots(fetch_request_sender, 0, 0, 0)
+            .await
+            .expect("the retry and the confirming empty pass both succeed");
+
+        assert_eq!(
+            roots
+                .into_iter()
+                .map(|root| root.completing_block_height)
+                .collect::<Vec<_>>(),
+            vec![0, 1, 2]
+        );
+        assert_eq!(
+            *requests.lock().expect("not poisoned"),
+            vec![0, 2, 3],
+            "the second call resumes at the index the first reached, and the third confirms the end"
+        );
+    }
+
+    fn raw_transaction_at(height: BlockHeight) -> protocol::RawTransaction {
+        let branch_id = consensus::BranchId::for_height(&NETWORK, height);
+        let transaction = TransactionData::from_parts(
+            TxVersion::V4,
+            branch_id,
+            0,
+            height,
+            None,
+            None,
+            None,
+            None,
+        )
+        .freeze()
+        .expect("a transaction with no bundles is valid");
+        let mut data = Vec::new();
+        transaction
+            .write(&mut data)
+            .expect("writing to a Vec cannot fail");
+        protocol::RawTransaction {
+            data,
+            height: u64::from(height),
+        }
+    }
+
+    /// A retryable stream error must discard every transaction the failed
+    /// pass already streamed and restart from scratch, unlike
+    /// `get_subtree_roots`'s indexed resume: a transparent address's
+    /// transaction stream carries no cursor to resume from.
+    #[tokio::test(start_paused = true)]
+    async fn a_retryable_stream_error_discards_the_failed_passs_transactions() {
+        let first_pass_height = BlockHeight::from_u32(150);
+        let second_pass_height = BlockHeight::from_u32(151);
+        let client = mocks::MockIndexer::default().with_taddress_txids_calls(vec![
+            vec![
+                Ok(raw_transaction_at(first_pass_height)),
+                Err(protocol::Status::deadline_exceeded("stream stalled")),
+            ],
+            vec![Ok(raw_transaction_at(second_pass_height))],
+        ]);
+        let fetch_request_sender = mocks::spawn_fetch_task(client);
+
+        let transactions = get_transparent_address_transactions(
+            fetch_request_sender,
+            &NETWORK,
+            "t1-anything".to_string(),
+            first_pass_height..BlockHeight::from_u32(152),
+        )
+        .await
+        .expect("the retry succeeds on its second pass");
+
+        assert_eq!(
+            transactions
+                .into_iter()
+                .map(|(height, _transaction)| height)
+                .collect::<Vec<_>>(),
+            vec![second_pass_height],
+            "the retry must discard the first pass's transaction, not keep it alongside the second pass's"
+        );
     }
 
     const MALFORMED_HASH_HEX: &str = "zz";
