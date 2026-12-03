@@ -107,10 +107,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 - BREAKING: `NymProxy::start_with_exit_node` and
-  `NymProxy::start_with_config`. A proxy binds only an Exit Node that
-  discovery returned, and neither function checked that. Use
-  `NymProxy::start_over` with the identities `NymProxy::discover_exit_nodes`
-  returns.
+  `NymProxy::start_with_config`. Use `NymProxy::start_over`, which takes
+  `Vec<String>`: convert each identity `NymProxy::discover_exit_nodes`
+  returns with `String::from`. `start_over` binds a random local port, so a
+  caller can no longer choose the SOCKS5 bind port.
 
 ### Fixed
 - Exit Node discovery admits only nodes that declare the exit role with a
