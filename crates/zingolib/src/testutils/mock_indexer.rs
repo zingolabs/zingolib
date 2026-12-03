@@ -2178,10 +2178,7 @@ impl CompactTxStreamer for MockIndexerService {
             }));
         }
         // The validator rejects resubmitted bytes rather than
-        // re-accepting them, with a phase-specific message; reproduce
-        // both rejections verbatim as zingod relays them, a gRPC OK
-        // reply carrying the validator's code and message, so client
-        // handling is exercised against the replies it really receives.
+        // re-accepting them, with a phase-specific message.
         if chain.mempool.contains(&bytes) {
             return Ok(Response::new(refusal(
                 VALIDATOR_MISC_CODE,

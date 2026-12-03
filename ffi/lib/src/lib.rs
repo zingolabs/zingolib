@@ -1723,10 +1723,9 @@ mod error_funnel_tests {
     use super::*;
     use zcash_protocol::TxId;
     use zingolib::lightclient::error::{MigrationError, TransmissionError};
-    use zingolib::netutils::SendRejection;
     use zingolib::wallet::error::WalletError;
 
-    fn failed_transmission(reject: Option<SendRejection>) -> LightClientError {
+    fn failed_transmission(reject: Option<netutils::SendRejection>) -> LightClientError {
         LightClientError::SendError(SendError::TransmissionError(
             TransmissionError::TransmissionFailed {
                 detail: "node said no".to_string(),
@@ -1837,7 +1836,7 @@ mod error_funnel_tests {
     #[test]
     fn a_transmission_the_node_rejected_carries_the_reject_code() {
         const VERIFY_ERROR: i32 = -25;
-        let rejection = SendRejection {
+        let rejection = netutils::SendRejection {
             code: VERIFY_ERROR,
             message: "failed to validate tx: bad-txns-inputs-missingorspent".to_string(),
         };
