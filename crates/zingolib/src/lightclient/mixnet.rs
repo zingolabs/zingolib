@@ -726,22 +726,17 @@ impl LightClient {
                 bootstrap_detail: None,
                 death: None,
             });
-        // Boot proves three exits at once and assigns each a role in the
-        // order it confirms (ADR 0045, narrowed by ADR 0063). The
-        // IndexerClient's birth becomes the session's standing client; the
-        // other two are held for the jobs boot gives them and stop when
-        // those jobs end.
+        // Boot proves two exits at once and assigns each a role in the
+        // order it confirms. The IndexerClient's birth becomes the
+        // session's standing client; the other is held for the price
+        // fetch and stops when that job ends.
         match crate::mixnet::roles::prove_role_exits(&self.exit_pools, acquirer.as_ref()).await {
             Ok(role_exits) => {
                 let birth = role_exits.indexer;
-                // The two unspent conduits go to the exit authority, where
-                // the job each role names takes its own without a birth.
-                for (role, conduit) in [
-                    (crate::mixnet::roles::Role::PriceFetch, role_exits.price),
-                    (crate::mixnet::roles::Role::Spare, role_exits.spare),
-                ] {
-                    self.exit_pools.hold_conduit(role, conduit);
-                }
+                // The unspent conduit goes to the exit authority, where the
+                // price fetch takes it without a birth.
+                self.exit_pools
+                    .hold_conduit(crate::mixnet::roles::Role::PriceFetch, role_exits.price);
                 // The Standing Client's later transitions — above all
                 // Died — must still reach the session's subscribers.
                 forward_client_transitions(&birth.lifecycle, &self.mixnet_status);
@@ -1850,7 +1845,7 @@ mod tests {
         /// [`roles::ROLE_EXIT_COUNT`](crate::mixnet::roles::ROLE_EXIT_COUNT)
         /// cannot fill the roles and the enable refuses.
         const HARNESS_CENSUS: [&str; crate::mixnet::roles::ROLE_EXIT_COUNT] =
-            [HARNESS_EXIT, "exit-beta", "exit-gamma"];
+            [HARNESS_EXIT, "exit-beta"];
 
         /// Yields granted after a publication so a subscriber on another
         /// worker observes it before the watch channel coalesces.

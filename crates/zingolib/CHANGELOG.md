@@ -84,6 +84,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   same path as the wallet's.
 
 ### Changed
+- Enabling Mixnet Mode proves two exits, not three. The spare exit is
+  gone, so a session holds no idle mixnet client. A session whose
+  directory answer holds two Exit Nodes can now enable Mixnet Mode. A role
+  whose exit fails costs one fresh birth.
 - **Breaking:** `mixnet::acquire::ProxyHosting::start_transport` takes one
   `&ExitNodeId` in place of a slice. A host binds the one Exit Node it is
   given. The spawned `nym-proxy` child receives one `--exit` argument.

@@ -1,4 +1,4 @@
-//! The three proven exits a boot establishes, and the roles they carry.
+//! The two proven exits a boot establishes, and the roles they carry.
 #![forbid(unsafe_code)]
 
 use futures::StreamExt as _;
@@ -6,42 +6,26 @@ use futures::StreamExt as _;
 use crate::mixnet::acquire::{TransportAcquirable, TransportError};
 use crate::mixnet::pools::{Pools, ProvenBirth};
 
-/// How many exits a boot proves before it opens a prompt: one for each
-/// role, plus the spare that lets a failing role cost no birth.
-pub(crate) const ROLE_EXIT_COUNT: usize = 3;
+pub(crate) const ROLE_EXIT_COUNT: usize = 2;
 
-/// The job one Exit Node holds for a Nym epoch, assigned in the order the
-/// exits prove themselves (ADR 0045, narrowed to three by ADR 0063).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Role {
     /// Fetches the price.
     PriceFetch,
     /// Carries Transmissions, and the only role whose client persists.
     IndexerClient,
-    /// Held proven and unassigned, taken up when a role's exit fails.
-    Spare,
 }
 
-/// The three proven births a boot establishes, each already bound to the
-/// exit that carries its role.
 pub(crate) struct RoleExits {
     /// The first exit to prove itself, whose client fetches the price.
     pub(crate) price: ProvenBirth,
     /// The second, whose client persists to carry Transmissions.
     pub(crate) indexer: ProvenBirth,
-    /// The third, held proven against a role's exit failing.
-    pub(crate) spare: ProvenBirth,
 }
 
-/// Proves [`ROLE_EXIT_COUNT`] exits by racing that many acquisitions,
-/// assigning each a [`Role`] in the order it confirms, and recording the
-/// role-to-exit binding that outlives every client.
-///
-/// The acquisitions race, so the wall clock is the slowest of the three to
-/// confirm rather than their sum, and each already retries within its own
-/// birth budget. An acquisition that exhausts that budget refuses the whole
-/// boot: an online session that cannot prove three exits cannot fill its
-/// roles.
+/// - Births `ROLE_EXIT_COUNT` Proven Clients concurrently over the network.
+/// - Records each role's Exit Node in `pools`.
+/// - Stops every client already proven when one birth refuses.
 pub(crate) async fn prove_role_exits<A>(
     pools: &Pools,
     acquirer: &A,
@@ -81,6 +65,5 @@ where
     Ok(RoleExits {
         price: take(Role::PriceFetch),
         indexer: take(Role::IndexerClient),
-        spare: take(Role::Spare),
     })
 }
