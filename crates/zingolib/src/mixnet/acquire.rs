@@ -29,13 +29,11 @@ pub enum TransportError {
     /// The Exit Pool has not yet learned the exit population.
     #[error("the exit pool has no population yet")]
     ExitPoolNotSeeded,
-    /// Every Exit Node is held or convicted.
-    #[error("no exit is drawable: {held} held, {convicted} convicted, {population} known")]
+    /// Every Exit Node Reservation is issued to some holder.
+    #[error("every exit is held: {held} held, {population} known")]
     ExitPoolExhausted {
         /// Reservations currently issued to some holder.
         held: usize,
-        /// Unissued Exit Nodes convicted within the epoch.
-        convicted: usize,
         /// The whole discovered population.
         population: usize,
     },
@@ -97,15 +95,9 @@ impl From<ExitPoolError> for TransportError {
     fn from(refusal: ExitPoolError) -> Self {
         match refusal {
             ExitPoolError::NotSeeded => TransportError::ExitPoolNotSeeded,
-            ExitPoolError::Exhausted {
-                held,
-                convicted,
-                population,
-            } => TransportError::ExitPoolExhausted {
-                held,
-                convicted,
-                population,
-            },
+            ExitPoolError::Exhausted { held, population } => {
+                TransportError::ExitPoolExhausted { held, population }
+            }
         }
     }
 }

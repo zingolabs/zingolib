@@ -103,11 +103,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `convicted` replace `remember`, `epoch_proven`, `epoch_failed` and
   `proven_until`, on `exit::ExitPool` too. A conviction lasts one
   `time::NYM_EPOCH`.
-- BREAKING: `exit::ExitPool::draw_exit` draws uniformly from the Exit Nodes
-  that are neither issued nor convicted. It preferred proven nodes and
-  drew a failed node as a last resort. `exit::ExitPoolError::Exhausted`
-  gains the field `convicted` and covers a pool whose every unissued node
-  is convicted.
+- `exit::ExitPool::draw_exit` draws uniformly from the Exit Nodes that are
+  neither issued nor convicted, where it preferred proven nodes. It draws
+  a convicted node only when no other unissued node is left.
 - BREAKING: `provider::ProxyHosting::start_transport` and
   `provider::HostedProvider::start_transport` take one `&ExitNodeId` in
   place of a slice. A host binds the one Exit Node it is given.
