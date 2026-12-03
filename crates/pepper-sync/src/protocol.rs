@@ -35,7 +35,7 @@ const ALL_POOL_TYPES: [PoolType; 4] = [
 ];
 const EVERY_POOL_BY_DEFAULT: [PoolType; 0] = [];
 
-const EXCLUSIVE_END: u32 = 1;
+pub(crate) const EXCLUSIVE_END: u32 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlockSpan {

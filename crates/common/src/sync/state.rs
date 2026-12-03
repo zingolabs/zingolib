@@ -38,8 +38,8 @@ impl SyncStateOps for SyncState {
         &self.initial_sync_state
     }
 
-    fn transparent_scan_floor(&self) -> Option<BlockHeight> {
-        self.transparent_scan_floor
+    fn full_scan_floor(&self) -> Option<BlockHeight> {
+        self.full_scan_floor
     }
 
     /// - Replaces the initial sync state of the session.
@@ -47,9 +47,9 @@ impl SyncStateOps for SyncState {
         self.initial_sync_state = initial_sync_state;
     }
 
-    /// - Sets the transparent scan floor to `height`.
-    fn set_transparent_scan_floor(&mut self, height: BlockHeight) {
-        self.transparent_scan_floor = Some(height);
+    /// - Sets the full scan floor to `height`.
+    fn set_full_scan_floor(&mut self, height: BlockHeight) {
+        self.full_scan_floor = Some(height);
     }
 
     /// - Removes every held scan target that `keep` rejects.
@@ -551,9 +551,9 @@ impl SyncStateOps for SyncState {
         ))
     }
 
-    /// Lowers the transparent scan floor to `height` if `height` is below the current floor.
-    fn lower_transparent_scan_floor(&mut self, height: BlockHeight) {
-        if let Some(floor) = self.transparent_scan_floor.as_mut() {
+    /// Lowers the full scan floor to `height` if `height` is below the current floor.
+    fn lower_full_scan_floor(&mut self, height: BlockHeight) {
+        if let Some(floor) = self.full_scan_floor.as_mut() {
             *floor = (*floor).min(height);
         }
     }
@@ -1507,18 +1507,18 @@ mod tests {
         );
     }
 
-    /// A re-org lowers the transparent scan floor to the height the wallet was truncated to. A truncation above the
+    /// A re-org lowers the full scan floor to the height the wallet was truncated to. A truncation above the
     /// floor leaves it where it is, as transparent address discovery has only covered the blocks at or below it.
     #[test]
-    fn lower_transparent_scan_floor() {
+    fn lower_full_scan_floor() {
         let mut sync_state = SyncState::new();
-        sync_state.transparent_scan_floor = Some(100.into());
+        sync_state.full_scan_floor = Some(100.into());
 
-        sync_state.lower_transparent_scan_floor(110.into());
-        assert_eq!(sync_state.transparent_scan_floor, Some(100.into()));
+        sync_state.lower_full_scan_floor(110.into());
+        assert_eq!(sync_state.full_scan_floor, Some(100.into()));
 
-        sync_state.lower_transparent_scan_floor(90.into());
-        assert_eq!(sync_state.transparent_scan_floor, Some(90.into()));
+        sync_state.lower_full_scan_floor(90.into());
+        assert_eq!(sync_state.full_scan_floor, Some(90.into()));
     }
 
     /// Reopening splits the range straddling the height and returns every

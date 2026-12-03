@@ -157,7 +157,7 @@ where
         mut scan_targets,
         mut transparent_inuse_addresses,
         transparent_gap_addresses,
-        transparent_scan_floor,
+        full_scan_floor,
         chain_height,
         highest_scanned_height,
     } = scan_task;
@@ -233,7 +233,7 @@ where
             transparent_inuse_addresses_clone,
             transparent_gap_addresses,
             transparent_gap_limit,
-            transparent_scan_floor,
+            full_scan_floor,
             &checkpoint_heights,
         )
     })
@@ -266,6 +266,7 @@ where
         &wallet_blocks,
         &mut outpoints,
         transparent_inuse_addresses,
+        Some(full_scan_floor),
     )
     .await?;
 

@@ -20,6 +20,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `SyncState::set_shard_ranges_for_test`.
 
 ### Changed
+- A scan requests a wallet transaction from the server together with every
+  transaction of its cover window, in block order. A cover window is 10
+  blocks, from a height ending in 1 to the next height ending in 0. The
+  window ends where the scanned blocks end. For a transaction outside the
+  scanned blocks, the scan first requests the compact blocks of the window.
+  A scan also requests every transaction of each block mined during the sync
+  session. At 0.7.0 a scan requested the wallet's transactions alone, which
+  showed the server which transactions belong to the wallet.
 - **Breaking:** `wallet::WalletTransaction` is renamed to
   `wallet::TransactionRecord`. The type holds the wallet's record of a
   transaction, whose status can be calculated, transmitted, in the mempool,

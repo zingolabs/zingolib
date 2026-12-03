@@ -51,7 +51,7 @@ pub(super) fn scan_compact_blocks<P>(
     transparent_inuse_addresses: HashMap<String, TransparentAddressId>,
     mut transparent_gap_addresses: HashMap<String, TransparentAddressId>,
     transparent_gap_limit: u32,
-    transparent_scan_floor: BlockHeight,
+    full_scan_floor: BlockHeight,
     checkpoint_heights: &BTreeSet<BlockHeight>,
 ) -> Result<ScanData, ScanError>
 where
@@ -208,7 +208,7 @@ where
     // floor so only the transparent data of blocks above the floor is scanned.
     // compact blocks are in height order, verified by the continuity check.
     let transparent_scan_blocks = &compact_blocks[compact_blocks
-        .partition_point(|block| block::get_compact_height(block) <= transparent_scan_floor)..];
+        .partition_point(|block| block::get_compact_height(block) <= full_scan_floor)..];
 
     // collect the transparent inputs for spend detection
     let mut outpoints = BTreeMap::new();
@@ -1165,7 +1165,7 @@ mod tests {
         compact_block: protocol::CompactBlock,
         inuse_addresses: &HashMap<String, TransparentAddressId>,
         gap_addresses: &HashMap<String, TransparentAddressId>,
-        transparent_scan_floor: BlockHeight,
+        full_scan_floor: BlockHeight,
     ) -> ScanData {
         scan_compact_blocks(
             vec![compact_block],
@@ -1176,7 +1176,7 @@ mod tests {
             inuse_addresses.clone(),
             gap_addresses.clone(),
             GAP_LIMIT,
-            transparent_scan_floor,
+            full_scan_floor,
             &BTreeSet::new(),
         )
         .unwrap()
@@ -1271,10 +1271,10 @@ mod tests {
         );
     }
 
-    /// Only the transparent inputs of blocks above the transparent scan floor are collected, as transparent address
+    /// Only the transparent inputs of blocks above the full scan floor are collected, as transparent address
     /// discovery has already located all relevant transactions at or below the floor.
     #[test]
-    fn outpoints_only_collected_above_transparent_scan_floor() {
+    fn outpoints_only_collected_above_full_scan_floor() {
         fn block_spending_outpoint(
             height: u64,
             hash: u8,
@@ -1318,11 +1318,11 @@ mod tests {
         );
     }
 
-    /// Transparent outputs of blocks at or below the transparent scan floor are not checked against the in-use and
+    /// Transparent outputs of blocks at or below the full scan floor are not checked against the in-use and
     /// gap addresses, as transparent address discovery has already located all relevant transactions at or below the
     /// floor. The same blocks are scanned above the floor to show the outputs would otherwise be found.
     #[test]
-    fn transparent_outputs_only_scanned_above_transparent_scan_floor() {
+    fn transparent_outputs_only_scanned_above_full_scan_floor() {
         let ufvk = transparent_test_ufvk();
         let inuse_addresses = external_addresses(&ufvk, [0]);
         let gap_addresses = external_addresses(&ufvk, 1..=3);

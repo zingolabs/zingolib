@@ -331,7 +331,7 @@ fn scan_tasks_are_split_above_their_first_block() {
 }
 
 #[test]
-fn transparent_data_is_only_requested_for_ranges_above_transparent_scan_floor() {
+fn transparent_data_is_only_requested_for_ranges_above_full_scan_floor() {
     let floor = BlockHeight::from_u32(1_000);
     for (block_range, include_transparent) in [
         // below the floor

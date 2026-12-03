@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use tokio::sync::mpsc;
 
@@ -40,10 +40,13 @@ use crate::{
     client::{self, FetchRequest},
     error::{ScanError, ServerError, status_is_network_weather},
     keys::{self, KeyId, transparent::TransparentAddressId},
+    protocol,
+    utils::{block, transaction::get_compact_txid},
     wallet::{
         IronwoodNote, NoteInterface, NullifierMap, OrchardNote, OutgoingIronwoodNote, OutgoingNote,
-        OutgoingNoteInterface, OutgoingOrchardNote, OutgoingSaplingNote, OutputId, SaplingNote,
-        ScanTarget, ScanTargetOrigin, TransactionRecord, TransparentCoin, WalletBlock, WalletNote,
+        OutgoingNoteInterface, OutgoingOrchardNote, OutgoingSaplingNote, OutputId, PoolActivation,
+        SaplingNote, ScanTarget, ScanTargetOrigin, TransactionRecord, TransparentCoin, WalletBlock,
+        WalletNote,
     },
 };
 
@@ -93,6 +96,95 @@ pub(crate) struct ScannedTransactions {
     pub(crate) dropped_targets: BTreeSet<ScanTarget>,
 }
 
+const COVER_WINDOW_BLOCKS: u32 = 10;
+const COVER_WINDOW_FIRST_BLOCK: u32 = 1;
+
+struct CoverBlock {
+    time: u32,
+    txids: Vec<TxId>,
+}
+
+// cover windows are aligned to the chain so that every wallet requests the same transactions for a window: the
+// first block of a window is at a height ending in `COVER_WINDOW_FIRST_BLOCK`.
+fn cover_window_start(block_height: BlockHeight) -> BlockHeight {
+    block_height
+        - u32::from(block_height).saturating_sub(COVER_WINDOW_FIRST_BLOCK) % COVER_WINDOW_BLOCKS
+}
+
+// the transactions requested to cover the wallet's own, in block order: every transaction of each block above the
+// full scan floor, of each scanned block in a cover window and of each fetched block.
+// the server streamed the scanned blocks to this wallet and knows a scanned target is among them, so a window is
+// not extended past the blocks that were scanned.
+fn cover_txids(
+    cover_windows: &BTreeSet<BlockHeight>,
+    scanned_blocks: &BTreeMap<BlockHeight, WalletBlock>,
+    fetched_blocks: &BTreeMap<BlockHeight, CoverBlock>,
+    full_scan_floor: Option<BlockHeight>,
+) -> Vec<TxId> {
+    let mut cover_blocks = fetched_blocks
+        .iter()
+        .map(|(block_height, block)| (*block_height, block.txids.as_slice()))
+        .collect::<BTreeMap<_, _>>();
+    cover_blocks.extend(
+        scanned_blocks
+            .iter()
+            .filter(|(block_height, _)| {
+                full_scan_floor.is_some_and(|floor| **block_height > floor)
+                    || cover_windows.contains(&cover_window_start(**block_height))
+            })
+            .map(|(block_height, block)| (*block_height, block.txids())),
+    );
+
+    cover_blocks.into_values().flatten().copied().collect()
+}
+
+/// - Requests the chain height from the server where `window_starts` holds a window.
+/// - Requests the compact blocks of each window from the server.
+async fn fetch_cover_blocks(
+    fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
+    consensus_parameters: &impl consensus::Parameters,
+    window_starts: BTreeSet<BlockHeight>,
+) -> Result<BTreeMap<BlockHeight, CoverBlock>, ServerError> {
+    let mut cover_blocks = BTreeMap::new();
+    if window_starts.is_empty() {
+        return Ok(cover_blocks);
+    }
+
+    let chain_height = client::get_chain_height(fetch_request_sender.clone()).await?;
+    let sapling_activation = PoolActivation::of(consensus_parameters, ShieldedPool::Sapling);
+    for window_start in window_starts {
+        let first_block =
+            sapling_activation.map_or(window_start, |activation| activation.max_with(window_start));
+        let end_block =
+            (window_start + COVER_WINDOW_BLOCKS).min(chain_height + protocol::EXCLUSIVE_END);
+        let Some(block_span) = protocol::BlockSpan::of(&(first_block..end_block)) else {
+            continue;
+        };
+
+        cover_blocks.extend(
+            client::get_cover_blocks(fetch_request_sender.clone(), block_span)
+                .await?
+                .iter()
+                .map(|compact_block| {
+                    (
+                        block::get_compact_height(compact_block),
+                        CoverBlock {
+                            time: compact_block.time,
+                            txids: compact_block.vtx.iter().map(get_compact_txid).collect(),
+                        },
+                    )
+                }),
+        );
+    }
+
+    Ok(cover_blocks)
+}
+
+/// - Requests from the server every transaction of each block of `scanned_blocks` above `full_scan_floor`.
+/// - Requests from the server every transaction of the cover window of each scan target, from `scanned_blocks`
+///   where they hold the block of the target. The compact blocks of any other window are requested first.
+/// - Requests from the server the block of a transaction the server reports at a height outside these blocks.
+/// - Inserts the inputs of each scanned transaction into `outpoint_map`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn scan_transactions(
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
@@ -100,25 +192,72 @@ pub(crate) async fn scan_transactions(
     ufvks: &HashMap<AccountId, UnifiedFullViewingKey>,
     scan_targets: BTreeSet<ScanTarget>,
     decrypted_note_data: DecryptedNoteData,
-    wallet_blocks: &BTreeMap<BlockHeight, WalletBlock>,
+    scanned_blocks: &BTreeMap<BlockHeight, WalletBlock>,
     outpoint_map: &mut BTreeMap<OutputId, ScanTarget>,
     transparent_inuse_addresses: HashMap<String, TransparentAddressId>,
+    full_scan_floor: Option<BlockHeight>,
 ) -> Result<ScannedTransactions, ScanError> {
     let mut transactions = HashMap::with_capacity(scan_targets.len());
     let mut dropped_targets = BTreeSet::new();
+
+    let targets = scan_targets.iter().filter_map(|scan_target| {
+        scan_target
+            .txid()
+            .map(|txid| (scan_target.block_height(), txid))
+    });
+    let target_txids = targets
+        .clone()
+        .map(|(_, txid)| txid)
+        .collect::<HashSet<_>>();
+    let cover_windows = targets
+        .clone()
+        .map(|(block_height, _)| cover_window_start(block_height))
+        .collect::<BTreeSet<_>>();
+    let fetched_blocks = fetch_cover_blocks(
+        fetch_request_sender.clone(),
+        consensus_parameters,
+        targets
+            .filter(|(block_height, _)| !scanned_blocks.contains_key(block_height))
+            .map(|(block_height, _)| cover_window_start(block_height))
+            .collect(),
+    )
+    .await?;
+
+    let mut target_replies = HashMap::with_capacity(target_txids.len());
+    for txid in cover_txids(
+        &cover_windows,
+        scanned_blocks,
+        &fetched_blocks,
+        full_scan_floor,
+    ) {
+        let reply = client::get_raw_transaction(fetch_request_sender.clone(), txid).await;
+        if target_txids.contains(&txid) {
+            target_replies.insert(txid, reply);
+            continue;
+        }
+        match reply {
+            Ok(_) => {}
+            // the wallet has no use for a cover transaction, so one the server does not serve is passed over.
+            Err(ServerError::RequestFailed(status)) if !status_is_network_weather(&status) => {}
+            Err(e) => {
+                return Err(e.into());
+            }
+        }
+    }
 
     for scan_target in scan_targets {
         let Some(txid) = scan_target.txid() else {
             continue;
         };
 
-        let (transaction, block_height) = match client::get_transaction_and_block_height(
-            fetch_request_sender.clone(),
-            consensus_parameters,
-            txid,
-        )
-        .await
-        {
+        // a target the compact blocks do not list is requested on its own.
+        let reply = match target_replies.remove(&txid) {
+            Some(reply) => reply,
+            None => client::get_raw_transaction(fetch_request_sender.clone(), txid).await,
+        };
+        let (transaction, block_height) = match reply.and_then(|raw_transaction| {
+            client::parse_raw_transaction(consensus_parameters, &raw_transaction)
+        }) {
             Ok(fetched) => fetched,
             // the server answered that it does not serve the transaction. a consumer's target may name a txid
             // that never existed, or one a re-org removed, and is dropped rather than failing every scan of its
@@ -156,15 +295,17 @@ pub(crate) async fn scan_transactions(
             });
         }
 
-        let wallet_block = if let Some(wallet_block) = wallet_blocks.get(&block_height) {
-            wallet_block.clone()
-        } else {
-            crate::wallet::wallet_block_from_compact_block(
-                consensus_parameters,
-                fetch_request_sender.clone(),
-                &client::get_compact_block(fetch_request_sender.clone(), block_height).await?,
-            )
-            .await?
+        let datetime = match scanned_blocks
+            .get(&block_height)
+            .map(WalletBlock::time)
+            .or_else(|| fetched_blocks.get(&block_height).map(|block| block.time))
+        {
+            Some(datetime) => datetime,
+            None => {
+                client::get_compact_block(fetch_request_sender.clone(), block_height)
+                    .await?
+                    .time
+            }
         };
 
         let confirmation_status = ConfirmationStatus::Confirmed(block_height);
@@ -178,7 +319,7 @@ pub(crate) async fn scan_transactions(
             &mut NullifierMap::new(),
             outpoint_map,
             &transparent_inuse_addresses,
-            wallet_block.time(),
+            datetime,
         )?;
         transactions.insert(txid, wallet_transaction);
     }
@@ -712,10 +853,12 @@ fn collect_outpoints<A: TransparentAuthorization>(
 
 #[cfg(test)]
 mod tests {
-    use zcash_protocol::consensus::MAIN_NETWORK;
+    use std::ops::RangeInclusive;
+
+    use zcash_protocol::local_consensus::LocalNetwork;
 
     use super::*;
-    use crate::{mocks, protocol};
+    use crate::mocks;
 
     // A fetcher that answers every transaction request with `status`.
     fn fetcher_answering(status: protocol::Status) -> mpsc::UnboundedSender<FetchRequest> {
@@ -734,17 +877,229 @@ mod tests {
         scan_target: ScanTarget,
         status: protocol::Status,
     ) -> Result<ScannedTransactions, ScanError> {
-        scan_transactions(
+        scan_target_among(
             fetcher_answering(status),
-            &MAIN_NETWORK,
+            scan_target,
+            &BTreeMap::from([(
+                scan_target.block_height(),
+                mocks::wallet_block(
+                    scan_target.block_height(),
+                    scan_target.txid().into_iter().collect(),
+                ),
+            )]),
+        )
+        .await
+    }
+
+    async fn scan_target_among(
+        fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
+        scan_target: ScanTarget,
+        scanned_blocks: &BTreeMap<BlockHeight, WalletBlock>,
+    ) -> Result<ScannedTransactions, ScanError> {
+        scan_transactions(
+            fetch_request_sender,
+            &NETWORK,
             &HashMap::new(),
             BTreeSet::from([scan_target]),
             DecryptedNoteData::new(),
-            &BTreeMap::new(),
+            scanned_blocks,
             &mut BTreeMap::new(),
             HashMap::new(),
+            None,
         )
         .await
+    }
+
+    const SAPLING_ACTIVATION: u32 = 1;
+    const NETWORK: LocalNetwork = mocks::activated_at(SAPLING_ACTIVATION);
+    const TXID_BYTES: usize = 32;
+    const WINDOW_FIRST_HEIGHT: u8 = 21;
+    const TARGET_HEIGHT: u8 = 23;
+    const WINDOW_LAST_HEIGHT: u8 = 30;
+    const LOWEST_SCANNED_HEIGHT: u8 = 11;
+    const HIGHEST_SCANNED_HEIGHT: u8 = 40;
+
+    fn height(block_height: u8) -> BlockHeight {
+        BlockHeight::from_u32(block_height.into())
+    }
+
+    // Each block of these tests holds one transaction, whose txid is derived from the block height.
+    fn txids(block_heights: RangeInclusive<u8>) -> Vec<TxId> {
+        block_heights
+            .map(|block_height| TxId::from_bytes([block_height; TXID_BYTES]))
+            .collect()
+    }
+
+    fn scanned_blocks(block_heights: RangeInclusive<u8>) -> BTreeMap<BlockHeight, WalletBlock> {
+        block_heights
+            .map(|block_height| {
+                (
+                    height(block_height),
+                    mocks::wallet_block(height(block_height), txids(block_height..=block_height)),
+                )
+            })
+            .collect()
+    }
+
+    fn fetched_blocks(block_heights: RangeInclusive<u8>) -> BTreeMap<BlockHeight, CoverBlock> {
+        block_heights
+            .map(|block_height| {
+                (
+                    height(block_height),
+                    CoverBlock {
+                        time: 0,
+                        txids: txids(block_height..=block_height),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    fn target_window() -> BTreeSet<BlockHeight> {
+        BTreeSet::from([cover_window_start(height(TARGET_HEIGHT))])
+    }
+
+    #[test]
+    fn a_cover_window_starts_at_a_height_ending_in_one_and_ends_at_the_next_ending_in_zero() {
+        for block_height in WINDOW_FIRST_HEIGHT..=WINDOW_LAST_HEIGHT {
+            assert_eq!(
+                cover_window_start(height(block_height)),
+                height(WINDOW_FIRST_HEIGHT)
+            );
+        }
+        assert_eq!(
+            cover_window_start(height(WINDOW_LAST_HEIGHT + 1)),
+            height(WINDOW_LAST_HEIGHT + 1)
+        );
+    }
+
+    #[test]
+    fn a_scanned_target_is_covered_by_every_transaction_of_its_window() {
+        assert_eq!(
+            cover_txids(
+                &target_window(),
+                &scanned_blocks(LOWEST_SCANNED_HEIGHT..=HIGHEST_SCANNED_HEIGHT),
+                &BTreeMap::new(),
+                None,
+            ),
+            txids(WINDOW_FIRST_HEIGHT..=WINDOW_LAST_HEIGHT)
+        );
+    }
+
+    #[test]
+    fn a_cover_window_ends_where_the_scanned_blocks_end() {
+        let scanned_heights = WINDOW_FIRST_HEIGHT + 1..=WINDOW_LAST_HEIGHT - 1;
+
+        assert_eq!(
+            cover_txids(
+                &target_window(),
+                &scanned_blocks(scanned_heights.clone()),
+                &BTreeMap::new(),
+                None,
+            ),
+            txids(scanned_heights)
+        );
+    }
+
+    #[test]
+    fn every_transaction_above_the_full_scan_floor_is_covered_with_no_target() {
+        assert_eq!(
+            cover_txids(
+                &BTreeSet::new(),
+                &scanned_blocks(LOWEST_SCANNED_HEIGHT..=HIGHEST_SCANNED_HEIGHT),
+                &BTreeMap::new(),
+                Some(height(WINDOW_LAST_HEIGHT)),
+            ),
+            txids(WINDOW_LAST_HEIGHT + 1..=HIGHEST_SCANNED_HEIGHT)
+        );
+    }
+
+    #[test]
+    fn fetched_blocks_are_covered_in_block_order_with_the_scanned_blocks_of_the_window() {
+        assert_eq!(
+            cover_txids(
+                &target_window(),
+                &scanned_blocks(TARGET_HEIGHT + 1..=HIGHEST_SCANNED_HEIGHT),
+                &fetched_blocks(WINDOW_FIRST_HEIGHT..=TARGET_HEIGHT),
+                None,
+            ),
+            txids(WINDOW_FIRST_HEIGHT..=WINDOW_LAST_HEIGHT)
+        );
+    }
+
+    #[tokio::test]
+    async fn the_transactions_of_a_cover_window_are_each_requested_once_in_block_order() {
+        let (requested_txid_sender, requested_txids) = std::sync::mpsc::channel();
+        let fetch_request_sender = mocks::spawn_transaction_fetcher(move |txid| {
+            let _ignore_error = requested_txid_sender.send(txid);
+            Some(Err(protocol::Status::not_found("no such transaction")))
+        });
+        let target_txid = TxId::from_bytes([TARGET_HEIGHT; TXID_BYTES]);
+
+        assert!(matches!(
+            scan_target_among(
+                fetch_request_sender,
+                ScanTarget::internal(height(TARGET_HEIGHT), target_txid),
+                &scanned_blocks(LOWEST_SCANNED_HEIGHT..=HIGHEST_SCANNED_HEIGHT),
+            )
+            .await,
+            Err(ScanError::TransactionNotServed { txid, .. }) if txid == target_txid
+        ));
+        assert_eq!(
+            requested_txids.try_iter().collect::<Vec<_>>(),
+            txids(WINDOW_FIRST_HEIGHT..=WINDOW_LAST_HEIGHT)
+        );
+    }
+
+    // The chain ends inside the window, so the blocks of the window up to the chain height are requested.
+    #[tokio::test]
+    async fn the_cover_window_of_a_target_outside_the_scanned_blocks_is_fetched_and_requested() {
+        const CHAIN_HEIGHT: u8 = TARGET_HEIGHT + 2;
+
+        let (requested_txid_sender, requested_txids) = std::sync::mpsc::channel();
+        let (requested_window_sender, requested_windows) = std::sync::mpsc::channel();
+        let fetch_request_sender = mocks::spawn_tree_state_transaction_and_cover_fetcher(
+            mocks::empty_trees,
+            move |txid| {
+                let _ignore_error = requested_txid_sender.send(txid);
+                Some(Err(protocol::Status::not_found("no such transaction")))
+            },
+            CHAIN_HEIGHT.into(),
+            move |cover_window| {
+                let _ignore_error = requested_window_sender.send(cover_window);
+                (WINDOW_FIRST_HEIGHT..=CHAIN_HEIGHT)
+                    .map(|block_height| protocol::CompactBlock {
+                        height: block_height.into(),
+                        vtx: vec![protocol::CompactTx {
+                            txid: vec![block_height; TXID_BYTES],
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    })
+                    .collect()
+            },
+        );
+        let target_txid = TxId::from_bytes([TARGET_HEIGHT; TXID_BYTES]);
+
+        assert!(matches!(
+            scan_target_among(
+                fetch_request_sender,
+                ScanTarget::internal(height(TARGET_HEIGHT), target_txid),
+                &BTreeMap::new(),
+            )
+            .await,
+            Err(ScanError::TransactionNotServed { txid, .. }) if txid == target_txid
+        ));
+        assert_eq!(
+            requested_windows.try_iter().collect::<Vec<_>>(),
+            protocol::BlockSpan::of(&(height(WINDOW_FIRST_HEIGHT)..height(CHAIN_HEIGHT + 1)))
+                .into_iter()
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            requested_txids.try_iter().collect::<Vec<_>>(),
+            txids(WINDOW_FIRST_HEIGHT..=CHAIN_HEIGHT)
+        );
     }
 
     #[tokio::test]

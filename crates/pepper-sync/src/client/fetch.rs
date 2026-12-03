@@ -128,6 +128,10 @@ where
                 .await;
             let _ignore_error = sender.send(block_stream);
         }
+        FetchRequest::CoverBlocks(sender, block_span) => {
+            tracing::debug!("Fetching cover blocks. {:?}", &block_span);
+            let _ignore_error = sender.send(cover_blocks(client, block_span).await);
+        }
         FetchRequest::NullifierRange(sender, block_range) => {
             tracing::debug!("Fetching nullifiers. {:?}", &block_range);
             #[allow(deprecated)]
@@ -218,6 +222,32 @@ where
     C: Clone + Indexer + TransparentIndexer + Sync + Send + 'static,
 {
     client.get_latest_block(UNARY_RPC_TIMEOUT).await
+}
+
+/// - Requests the compact blocks of `block_span` from the server, with the data of every pool.
+async fn cover_blocks<C>(
+    client: &mut C,
+    block_span: protocol::BlockSpan,
+) -> Result<Vec<protocol::CompactBlock>, protocol::Status>
+where
+    C: Indexer,
+{
+    const EVERY_POOL: bool = true;
+
+    let mut block_stream = client
+        .get_block_range(
+            protocol::block_range(block_span, protocol::pool_types(EVERY_POOL)),
+            FINITE_STREAM_TIMEOUT,
+        )
+        .await?;
+    let mut compact_blocks = Vec::new();
+    while let Some(compact_block) =
+        super::next_stream_item(&mut block_stream, "cover block stream timed out").await?
+    {
+        compact_blocks.push(compact_block);
+    }
+
+    Ok(compact_blocks)
 }
 
 #[instrument(skip(client), name = "fetch::get_tree_state", err, level = "info")]
