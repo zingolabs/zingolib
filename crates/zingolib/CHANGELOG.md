@@ -84,6 +84,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   same path as the wallet's.
 
 ### Changed
+- **Breaking:** `mixnet::acquire::ProxyHosting::start_transport` takes one
+  `&ExitNodeId` in place of a slice. A host binds the one Exit Node it is
+  given. The spawned `nym-proxy` child receives one `--exit` argument.
 - Indexer connections, the untunneled price fetch and the sync-server
   probe resolve host names over DNS-over-HTTPS and DNS-over-TLS through
   `netutils::dns`, where they asked the operating system's resolver. No
