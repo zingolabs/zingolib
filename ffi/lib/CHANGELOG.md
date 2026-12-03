@@ -107,10 +107,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** a failed transmission gives
   `ZingolibError::Transmission { detail, reject }`, where it gave `Failed`
   with the `failure` `Send`. `reject` is a `NodeReject { code, reason }` when
-  the indexer received the transaction and refused it. `code` is the
-  `error_code` of the indexer, which zingod fills with the JSON-RPC code of
-  the node, such as `-25`. `reason` is its `error_message`. `reject` is
-  absent for every other failure.
+  the indexer answers the send with a reply that holds a nonzero
+  `error_code`. zingod refuses a transaction with such a reply. `code` is
+  that `error_code`, which zingod fills with the JSON-RPC code of the node,
+  such as `-25`. `reason` is the `error_message`. A refusal sent as a gRPC
+  status, a transport failure and a timeout each give a `Transmission`
+  with no `reject`.
 - **Breaking:** the package is `zingolib-ffi`, renamed from `zingo`, and its
   proxy feature is `zingolib-nym-proxy-ffi`, renamed from `zingo-nym-proxy-ffi`.
   The `[lib]` table pins the library name `zingo`, so the built libraries

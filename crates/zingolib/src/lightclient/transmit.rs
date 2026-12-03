@@ -159,10 +159,6 @@ pub(crate) enum RejectionClass {
     Transient,
 }
 
-/// Classify a server/transport failure message for the resilience policy.
-/// Substring matches because zingod surfaces the rejections untyped
-/// (zingolabs/zaino#1392). When that lands, typed checks replace this
-/// classifier and the policy loop is untouched.
 pub(crate) fn classify_rejection(message: &str) -> RejectionClass {
     if message.contains("transaction already exists in mempool")
         || message.contains("transaction already in block chain")
@@ -527,6 +523,39 @@ mod tests {
             ),
             RejectionClass::StorageBackedDuplicate
         );
+    }
+
+    #[test]
+    fn a_verdict_classifies_the_same_in_a_reply_and_in_a_status() {
+        use crate::testutils::mock_indexer;
+
+        let verdicts = [
+            (
+                "transaction already exists in mempool",
+                RejectionClass::StorageBackedDuplicate,
+            ),
+            (
+                "transaction dropped because it is already queued for download",
+                RejectionClass::QueuedProbe,
+            ),
+        ];
+        for (verdict, expected) in verdicts {
+            let code = mock_indexer::VALIDATOR_MISC_CODE;
+            let reply = zl_netutils::SendTransactionError::Rejected(zl_netutils::SendRejection {
+                code,
+                message: verdict.to_string(),
+            });
+            let status = zl_netutils::SendTransactionError::Rpc(zl_netutils::Status::internal(
+                format!("RPC Error (code: {code}): {verdict}"),
+            ));
+            for failure in [reply, status] {
+                assert_eq!(
+                    classify_rejection(failure.rejection_text().unwrap_or_default()),
+                    expected,
+                    "{failure}"
+                );
+            }
+        }
     }
 
     /// Falsifier for the progress narration: a transient failure followed by a

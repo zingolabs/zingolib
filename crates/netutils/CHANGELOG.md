@@ -67,10 +67,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - BREAKING: `Indexer::send_transaction` gives the new
   `SendTransactionError`, where it gave `tonic::Status`. The variant
-  `Rejected` holds the `SendRejection` of the indexer: its `error_code`
-  and its `error_message`. The variant `Rpc` holds the `tonic::Status` of
-  a call that ended with no response. `tonic::Status::from` gives the
-  status that the method gave before.
+  `Rejected` holds a `SendRejection`. Its fields `code` and `message`
+  carry the `error_code` and the `error_message` of a reply that refuses
+  the transaction. The variant `Rpc` holds the `tonic::Status` of a call
+  that ended in a gRPC status. A refusal that an indexer sends as a gRPC
+  status is an `Rpc`. `tonic::Status::from` gives the status that the
+  method gave before.
 - BREAKING: `Indexer` has the associated type `TreeState`.
   `get_tree_state` and `get_latest_tree_state` return it in place of
   `lightwallet_protocol::TreeState`. An out-of-tree `Indexer` implementor

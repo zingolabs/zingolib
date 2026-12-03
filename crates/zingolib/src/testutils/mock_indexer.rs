@@ -86,9 +86,11 @@ type OrchardTree = CommitmentTree<MerkleHashOrchard, 32>;
 const MIN_MEMPOOL_FEE_RATE_ZAT_PER_KB: u64 = 100;
 const BYTES_PER_KB: u64 = 1000;
 const BLOCK_UNPAID_ACTION_LIMIT: usize = 50;
-const VALIDATOR_MISC_CODE: i32 = -1;
+pub(crate) const VALIDATOR_MISC_CODE: i32 = -1;
 const VALIDATOR_DESERIALIZATION_CODE: i32 = -22;
-const VALIDATOR_VERIFY_CODE: i32 = -25;
+pub(crate) const VALIDATOR_VERIFY_CODE: i32 = -25;
+#[cfg(test)]
+pub(crate) const VALIDATOR_REJECTED_CODE: i32 = -26;
 const STREAM_EOF_MESSAGE: &str = "Unexpected EOF decoding stream.";
 const MEMPOOL_RAW_TRANSACTION_HEIGHT: u64 = 0;
 const BLOCK_TIME_BASE: u32 = 1_700_000_000;
@@ -2176,10 +2178,7 @@ impl CompactTxStreamer for MockIndexerService {
             }));
         }
         // The validator rejects resubmitted bytes rather than
-        // re-accepting them, with a phase-specific message; reproduce
-        // both rejections verbatim as zingod relays them, a gRPC OK
-        // reply carrying the validator's code and message, so client
-        // handling is exercised against the replies it really receives.
+        // re-accepting them, with a phase-specific message.
         if chain.mempool.contains(&bytes) {
             return Ok(Response::new(refusal(
                 VALIDATOR_MISC_CODE,
