@@ -163,7 +163,7 @@ impl NymProxy {
         on_event(BootstrapEvent::DiscoveryFinished {
             candidate_count: discovered.len(),
         });
-        Ok(discovered)
+        Ok(discovered.into_iter().map(String::from).collect())
     }
 
     /// Start over exactly `clutch`, the Exit Node Reservations the parent
@@ -291,26 +291,15 @@ impl NymProxy {
     /// callers that assign exits themselves (the pool discovery's
     /// uniform sampling without replacement, ADR 0029) instead of racing
     /// [`Self::start`]'s hedged draw.
-    pub async fn discover_exit_nodes() -> Result<Vec<String>, NymProxyError> {
+    pub async fn discover_exit_nodes() -> Result<Vec<exit::ExitNodeId>, NymProxyError> {
         Self::discover_exit_nodes_at(DEFAULT_NYM_API_URL).await
-    }
-
-    /// Start with a specific Exit Node address.
-    ///
-    /// Use this to pin a specific Nym network requester instead of
-    /// auto-discovering one. The `exit_node_address` is a Nym `Recipient`
-    /// address in base58 format (`<client_id>.<client_enc>@<gateway_id>`).
-    /// Listens on a random available localhost port.
-    pub async fn start_with_exit_node(exit_node_address: &str) -> Result<Self, NymProxyError> {
-        let port = Self::find_available_port()?;
-        Self::start_with_config(exit_node_address, port).await
     }
 
     /// Start with a specific Exit Node and custom local bind port.
     ///
     /// Useful when running multiple Nym proxies or when a specific port is
     /// required.
-    pub async fn start_with_config(
+    async fn start_with_config(
         exit_node_address: &str,
         bind_port: u16,
     ) -> Result<Self, NymProxyError> {
@@ -452,7 +441,9 @@ impl NymProxy {
     /// ([`seeded_shuffle`] on [`time_entropy_seed`], see its docs for why
     /// this is deliberately not cryptographic randomness). Callers should try
     /// multiple entries since individual gateways may be offline.
-    async fn discover_exit_nodes_at(nym_api_url: &str) -> Result<Vec<String>, NymProxyError> {
+    async fn discover_exit_nodes_at(
+        nym_api_url: &str,
+    ) -> Result<Vec<exit::ExitNodeId>, NymProxyError> {
         use nym_validator_client::nym_api::NymApiClientExt as _;
 
         let api_client = nym_http_api_client::Client::builder(nym_api_url)
@@ -471,11 +462,8 @@ impl NymProxy {
                 })?
                 .map_err(|e| NymProxyError::DiscoveryApi(e.to_string()))?;
 
-        let mut exit_nodes: Vec<String> = described_nodes
-            .iter()
-            .filter_map(declared_exit)
-            .map(String::from)
-            .collect();
+        let mut exit_nodes: Vec<exit::ExitNodeId> =
+            described_nodes.iter().filter_map(declared_exit).collect();
 
         if exit_nodes.is_empty() {
             return Err(NymProxyError::NoExitNode);

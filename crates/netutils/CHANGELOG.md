@@ -91,10 +91,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   holds the live client alone; the URI lives in the `NetworkAccess` beside
   it.
 - `GrpcIndexer` now connects to IPv6 literal hosts (`https://[::1]:9067`).
+- BREAKING: `NymProxy::discover_exit_nodes` returns `Vec<exit::ExitNodeId>`
+  in place of `Vec<String>`. Each identity renders as the address the
+  string held.
 
 ### Deprecated
 
 ### Removed
+- BREAKING: `NymProxy::start_with_exit_node` and
+  `NymProxy::start_with_config`. A proxy binds only an Exit Node that
+  discovery returned, and neither function checked that. Use
+  `NymProxy::start_over` with the identities `NymProxy::discover_exit_nodes`
+  returns.
 
 ### Fixed
 - Exit Node discovery admits only nodes that declare the exit role with a
