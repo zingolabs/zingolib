@@ -10,17 +10,24 @@ use crate::wallet::{
 use incrementalmerkletree::{Hashable as _, Level, Marking, Position, Retention};
 use orchard::tree::MerkleHashOrchard;
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::convert::Infallible;
+use std::future;
+use std::net::Ipv4Addr;
 use std::ops::Range;
 use std::sync::{
     Arc,
     atomic::{self, AtomicUsize},
 };
+use std::task;
 use std::time::Duration;
 use tokio::sync::mpsc;
+use tonic::codegen::http;
+use tonic::transport;
 use zcash_protocol::{ShieldedPool, TxId, consensus::BlockHeight};
 use zl_common::chain;
 use zl_netutils::lightwallet_protocol::{
-    Address, AddressList, Balance, GetAddressUtxosReplyList, GetMempoolTxRequest, StandardFee,
+    Address, AddressList, Balance, CompactTxStreamerClient, GetAddressUtxosReplyList,
+    GetMempoolTxRequest, StandardFee,
 };
 use zl_netutils::request;
 use zl_netutils::wire::Vocabulary as _;
@@ -162,6 +169,13 @@ pub(crate) fn spawn_request_counter() -> (
 pub(crate) fn subtree_root(completing_block_height: u64) -> protocol::SubtreeRoot {
     protocol::SubtreeRoot {
         completing_block_height,
+        ..Default::default()
+    }
+}
+
+pub(crate) fn compact_block(height: u64) -> protocol::CompactBlock {
+    protocol::CompactBlock {
+        height,
         ..Default::default()
     }
 }
@@ -504,6 +518,8 @@ pub(crate) struct MockIndexer {
     subtree_roots: SubtreeRootsScript,
     subtree_roots_requests: Arc<std::sync::Mutex<Vec<u32>>>,
     taddress_txids: TaddressTxidsScript,
+    block_range: Option<Vec<Result<protocol::CompactBlock, protocol::Status>>>,
+    block_range_nullifiers: Option<Vec<Result<protocol::CompactBlock, protocol::Status>>>,
 }
 
 impl MockIndexer {
@@ -544,6 +560,25 @@ impl MockIndexer {
         *self.taddress_txids.lock().expect("not poisoned") = calls.into_iter().collect();
         self
     }
+
+    /// Scripts the one reply `get_block_range` gives its only call.
+    pub(crate) fn with_block_range(
+        mut self,
+        blocks: Vec<Result<protocol::CompactBlock, protocol::Status>>,
+    ) -> Self {
+        self.block_range = Some(blocks);
+        self
+    }
+
+    /// Scripts the one reply `get_block_range_nullifiers` gives its only
+    /// call.
+    pub(crate) fn with_block_range_nullifiers(
+        mut self,
+        blocks: Vec<Result<protocol::CompactBlock, protocol::Status>>,
+    ) -> Self {
+        self.block_range_nullifiers = Some(blocks);
+        self
+    }
 }
 
 /// Spawns the real fetcher task ([`client::fetch::fetch`]) over `client`, so
@@ -554,6 +589,81 @@ pub(crate) fn spawn_fetch_task(client: MockIndexer) -> mpsc::UnboundedSender<cli
     let (fetch_request_sender, fetch_request_receiver) = mpsc::unbounded_channel();
     tokio::spawn(client::fetch::fetch(fetch_request_receiver, client));
     fetch_request_sender
+}
+
+const INDEXER_GRPC_SERVICE: &str = "cash.z.wallet.sdk.rpc.CompactTxStreamer";
+const GRPC_CONTENT_TYPE: &str = "application/grpc";
+
+struct NeverEndingBody;
+
+impl tonic::codegen::Body for NeverEndingBody {
+    type Data = tonic::codegen::Bytes;
+    type Error = protocol::Status;
+
+    fn poll_frame(
+        self: std::pin::Pin<&mut Self>,
+        _context: &mut task::Context<'_>,
+    ) -> task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        task::Poll::Pending
+    }
+}
+
+#[derive(Clone)]
+struct StalledIndexerService;
+
+impl tonic::server::NamedService for StalledIndexerService {
+    const NAME: &'static str = INDEXER_GRPC_SERVICE;
+}
+
+impl tonic::codegen::Service<http::Request<tonic::body::Body>> for StalledIndexerService {
+    type Response = http::Response<tonic::body::Body>;
+    type Error = Infallible;
+    type Future = future::Ready<Result<Self::Response, Self::Error>>;
+
+    fn poll_ready(
+        &mut self,
+        _context: &mut task::Context<'_>,
+    ) -> task::Poll<Result<(), Self::Error>> {
+        task::Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, _request: http::Request<tonic::body::Body>) -> Self::Future {
+        let mut response = http::Response::new(tonic::body::Body::new(NeverEndingBody));
+        response.headers_mut().insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static(GRPC_CONTENT_TYPE),
+        );
+        future::ready(Ok(response))
+    }
+}
+
+/// - Binds an ephemeral port on the loopback address.
+/// - Spawns a task that serves gRPC on that port until the runtime ends.
+/// - Opens one connection to that port.
+pub(crate) async fn stalled_subtree_roots() -> protocol::SubtreeRoots {
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .expect("the loopback address has a free ephemeral port");
+    let port = listener
+        .local_addr()
+        .expect("a bound listener has a local address")
+        .port();
+    tokio::spawn(
+        transport::Server::builder()
+            .add_service(StalledIndexerService)
+            .serve_with_incoming(transport::server::TcpIncoming::from(listener)),
+    );
+    let channel =
+        transport::Endpoint::from_shared(format!("http://{}:{port}", Ipv4Addr::LOCALHOST))
+            .expect("a loopback address and a port form a valid URI")
+            .connect()
+            .await
+            .expect("the listener bound above accepts the connection");
+    let reply = CompactTxStreamerClient::new(channel)
+        .get_subtree_roots(protocol::GetSubtreeRootsArg::default())
+        .await
+        .expect("the stalled service answers every call with response headers");
+    protocol::Streaming::from(reply.into_inner())
 }
 
 impl Indexer for MockIndexer {
@@ -618,7 +728,11 @@ impl Indexer for MockIndexer {
         _range: protocol::BlockRange,
         _timeout: Duration,
     ) -> Result<protocol::CompactBlocks, protocol::Status> {
-        unimplemented!("MockIndexer::get_block_range is not scripted by this test")
+        let blocks = self
+            .block_range
+            .take()
+            .expect("the test scripts get_block_range before calling it");
+        Ok(protocol::Streaming::scripted(blocks))
     }
 
     #[allow(deprecated)]
@@ -627,7 +741,11 @@ impl Indexer for MockIndexer {
         _range: protocol::BlockRange,
         _timeout: Duration,
     ) -> Result<protocol::CompactBlocks, protocol::Status> {
-        unimplemented!("MockIndexer::get_block_range_nullifiers is not scripted by this test")
+        let blocks = self
+            .block_range_nullifiers
+            .take()
+            .expect("the test scripts get_block_range_nullifiers before calling it");
+        Ok(protocol::Streaming::scripted(blocks))
     }
 
     async fn get_transaction(

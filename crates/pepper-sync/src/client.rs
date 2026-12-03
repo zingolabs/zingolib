@@ -508,6 +508,49 @@ mod tests {
         assert_eq!(end.ok(), Some(None));
     }
 
+    #[tokio::test]
+    async fn next_stream_item_yields_each_item_then_a_clean_end() {
+        let mut stream = protocol::Streaming::scripted(vec![Ok(1), Ok(2)]);
+        assert_eq!(
+            next_stream_item(&mut stream, "unused").await.ok(),
+            Some(Some(1))
+        );
+        assert_eq!(
+            next_stream_item(&mut stream, "unused").await.ok(),
+            Some(Some(2))
+        );
+        assert_eq!(
+            next_stream_item(&mut stream, "unused").await.ok(),
+            Some(None)
+        );
+    }
+
+    #[tokio::test]
+    async fn next_stream_item_propagates_the_streams_own_error_without_waiting() {
+        let mut stream = protocol::Streaming::scripted(vec![Err::<i32, _>(
+            protocol::Status::internal("server dropped"),
+        )]);
+        let error = next_stream_item(&mut stream, "unused")
+            .await
+            .expect_err("the stream's own error propagates as-is");
+        assert_eq!(error.code(), protocol::Code::Internal);
+    }
+
+    const TIMEOUT_MESSAGE: &str = "custom timeout message";
+
+    #[tokio::test]
+    async fn next_stream_item_times_out_on_a_stream_that_never_yields() {
+        let mut stream = mocks::stalled_subtree_roots().await;
+        tokio::time::pause();
+
+        let error = next_stream_item(&mut stream, TIMEOUT_MESSAGE)
+            .await
+            .expect_err("a stalled stream times out instead of hanging");
+
+        assert_eq!(error.code(), protocol::Code::DeadlineExceeded);
+        assert_eq!(error.message(), TIMEOUT_MESSAGE);
+    }
+
     const SAPLING_ACTIVATION: u32 = 100;
     const ORCHARD_ACTIVATION: u32 = 200;
     const IRONWOOD_ACTIVATION: u32 = 300;
