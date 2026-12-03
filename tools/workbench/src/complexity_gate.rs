@@ -130,38 +130,28 @@ struct Cognitive {
 }
 
 type Key = (String, String);
-type Complexities = BTreeMap<Key, f64>;
+type Complexities = BTreeMap<Key, Vec<f64>>;
 
-/// Collects every named-function leaf under `space` into `out`, keyed by
-/// `(file, function name)`. A closure (`name: "<anonymous>"`) is skipped: it
-/// has no stable name to match between the before and after measurement.
-fn leaves(file: &str, space: &Space, out: &mut Vec<(Key, f64)>) {
+const SPACE_SEPARATOR: &str = "::";
+
+fn leaves<'space>(
+    file: &str,
+    enclosing: &[&'space str],
+    space: &'space Space,
+    out: &mut Complexities,
+) {
+    let mut path = enclosing.to_vec();
+    path.push(&space.name);
     if space.kind == FUNCTION_KIND && space.name != ANONYMOUS {
         if let Some(metrics) = &space.metrics {
-            out.push((
-                (file.to_string(), space.name.clone()),
-                metrics.cognitive.sum,
-            ));
+            out.entry((file.to_string(), path.join(SPACE_SEPARATOR)))
+                .or_default()
+                .push(metrics.cognitive.sum);
         }
     }
     for child in &space.spaces {
-        leaves(file, child, out);
+        leaves(file, &path, child, out);
     }
-}
-
-/// Drops every `(file, function name)` that names more than one function in
-/// the same file (overloaded inherent methods across `impl` blocks, for
-/// example): the gate has no way to tell which one before matches which one
-/// after, so it checks neither rather than guessing.
-fn unambiguous(entries: Vec<(Key, f64)>) -> Complexities {
-    let mut counts: BTreeMap<Key, usize> = BTreeMap::new();
-    for (key, _) in &entries {
-        *counts.entry(key.clone()).or_insert(0) += 1;
-    }
-    entries
-        .into_iter()
-        .filter(|(key, _)| counts[key] == 1)
-        .collect()
 }
 
 /// - Runs `rust-code-analysis-cli -p <src> -m -O json` as a child process in `.`, with
@@ -177,8 +167,12 @@ fn measure(src: &Path) -> Result<Complexities, Rejection> {
             finished.status
         )));
     }
-    let mut entries = Vec::new();
-    for line in finished.stdout.lines() {
+    parsed(&finished.stdout, src)
+}
+
+fn parsed(stdout: &str, src: &Path) -> Result<Complexities, Rejection> {
+    let mut complexities = Complexities::new();
+    for line in stdout.lines() {
         if line.trim().is_empty() {
             continue;
         }
@@ -186,24 +180,74 @@ fn measure(src: &Path) -> Result<Complexities, Rejection> {
             .map_err(|error| Rejection::ToolFailed(format!("{TOOL} output: {error}")))?;
         let relative = Path::new(&file.name)
             .strip_prefix(src)
-            .map(|path| path.to_string_lossy().to_string())
-            .unwrap_or(file.name);
+            .map_err(|_| {
+                Rejection::ToolFailed(format!(
+                    "{TOOL} measured {}, which is not under {}",
+                    file.name,
+                    src.display()
+                ))
+            })?
+            .to_string_lossy()
+            .to_string();
         for child in &file.spaces {
-            leaves(&relative, child, &mut entries);
+            leaves(&relative, &[], child, &mut complexities);
         }
     }
-    Ok(unambiguous(entries))
+    for values in complexities.values_mut() {
+        values.sort_by(|left, right| right.total_cmp(left));
+    }
+    Ok(complexities)
 }
 
-/// - Runs `git diff --name-only` in `root` against `merge_base`.
-fn changed_rust_files(root: &Path, merge_base: &str) -> Result<Vec<String>, Rejection> {
-    let diff = crate::git_in(root, &["diff", "--name-only", merge_base])?;
-    Ok(diff
-        .lines()
-        .map(str::trim)
-        .filter(|file| file.ends_with(RUST_SUFFIX))
-        .filter(|file| !is_test_path(file))
-        .map(str::to_string)
+#[derive(Debug, PartialEq)]
+struct Touched {
+    before: Option<String>,
+    after: Option<String>,
+    measured: String,
+}
+
+const FIELD_END: char = '\0';
+const ADDED: &str = "A";
+const DELETED: &str = "D";
+const RENAMED: char = 'R';
+const COPIED: char = 'C';
+
+fn touched(name_status: &str) -> Result<Vec<Touched>, Rejection> {
+    let mut fields = name_status
+        .split(FIELD_END)
+        .filter(|field| !field.is_empty());
+    let mut all = Vec::new();
+    while let Some(status) = fields.next() {
+        let mut path = || {
+            fields.next().map(str::to_string).ok_or_else(|| {
+                Rejection::ToolFailed(format!("git diff status {status} names no path"))
+            })
+        };
+        let before = if status.starts_with([RENAMED, COPIED]) {
+            Some(path()?)
+        } else {
+            None
+        };
+        let measured = path()?;
+        all.push(Touched {
+            before: before.or_else(|| (status != ADDED).then(|| measured.clone())),
+            after: (status != DELETED).then(|| measured.clone()),
+            measured,
+        });
+    }
+    Ok(all)
+}
+
+/// - Runs `git diff --name-status --find-renames -z` in `root` against `merge_base`.
+fn changed_rust_files(root: &Path, merge_base: &str) -> Result<Vec<Touched>, Rejection> {
+    let diff = crate::git_in(
+        root,
+        &["diff", "--name-status", "--find-renames", "-z", merge_base],
+    )?;
+    Ok(touched(&diff)?
+        .into_iter()
+        .filter(|file| file.measured.ends_with(RUST_SUFFIX))
+        .filter(|file| !is_test_path(&file.measured))
         .collect())
 }
 
@@ -216,66 +260,85 @@ fn is_test_path(path: &str) -> bool {
         .any(|pattern| path.contains(pattern))
 }
 
-/// - Runs `git show <merge_base>:<relative>` in `root` for each of `changed`, skipping a
-///   file that did not exist at `merge_base`.
-/// - Writes each file it finds under `dest` at its own relative path.
+/// - Creates the parent directory of `file`.
+/// - Writes `contents` to `file`.
+fn store(file: &Path, contents: String) -> Result<(), Rejection> {
+    crate::create_parent(file)?;
+    crate::write(file, contents)?;
+    Ok(())
+}
+
+/// - Runs `git show <merge_base>:<path>` in `root` for each of `changed` that existed at
+///   `merge_base`, under the path it had there.
+/// - Writes each file under `dest` at the path the working tree gives it.
 fn before_snapshot(
     root: &Path,
     merge_base: &str,
-    changed: &[String],
+    changed: &[Touched],
     dest: &Path,
 ) -> Result<(), Rejection> {
     crate::fresh_dir(dest)?;
-    for relative in changed {
-        let spec = format!("{merge_base}:{relative}");
-        if let Ok(contents) = crate::git_in(root, &["show", &spec]) {
-            let file = dest.join(relative);
-            crate::create_parent(&file)?;
-            crate::write(&file, contents)?;
+    for file in changed {
+        if let Some(path) = &file.before {
+            let spec = format!("{merge_base}:{path}");
+            let contents = crate::git_in(root, &["show", &spec])?;
+            store(&dest.join(&file.measured), contents)?;
         }
     }
     Ok(())
 }
 
-/// - Reads each of `changed` from the working tree under `root`, skipping a file the
-///   branch deleted.
-/// - Writes each file it finds under `dest` at its own relative path.
-fn after_snapshot(root: &Path, changed: &[String], dest: &Path) -> Result<(), Rejection> {
+/// - Reads each of `changed` that the working tree under `root` still holds.
+/// - Writes each file under `dest` at its own relative path.
+fn after_snapshot(root: &Path, changed: &[Touched], dest: &Path) -> Result<(), Rejection> {
     crate::fresh_dir(dest)?;
-    for relative in changed {
-        if let Ok(contents) = crate::read(&root.join(relative)) {
-            let file = dest.join(relative);
-            crate::create_parent(&file)?;
-            crate::write(&file, contents)?;
+    for file in changed {
+        if let Some(path) = &file.after {
+            let contents = crate::read(&root.join(path))?;
+            store(&dest.join(&file.measured), contents)?;
         }
     }
     Ok(())
 }
 
-/// A touched function that grew past the ceiling, or a touched function new
-/// to the branch that is already past it. A function that shrank, that held
-/// steady, or that stayed under the ceiling never appears here.
 fn regressions(before: &Complexities, after: &Complexities) -> Vec<String> {
     let mut lines = Vec::new();
-    for (key, &new_value) in after {
+    for (key, new_values) in after {
         let (file, name) = key;
-        match before.get(key) {
-            Some(&old_value) if new_value > old_value && new_value > CEILING => {
-                lines.push(format!(
-                    "{file}:{name} cognitive complexity {old_value:.0} -> {new_value:.0} \
-                     (ceiling {CEILING:.0})"
-                ));
+        let old_values = before.get(key).map(Vec::as_slice).unwrap_or_default();
+        for (rank, &new_value) in new_values.iter().enumerate() {
+            match old_values.get(rank) {
+                Some(&old_value) if new_value > old_value && new_value > CEILING => {
+                    lines.push(format!(
+                        "{file}:{name} cognitive complexity {old_value:.0} -> {new_value:.0} \
+                         (ceiling {CEILING:.0})"
+                    ));
+                }
+                None if new_value > CEILING => {
+                    lines.push(format!(
+                        "{file}:{name} is new at cognitive complexity {new_value:.0} \
+                         (ceiling {CEILING:.0})"
+                    ));
+                }
+                _ => {}
             }
-            None if new_value > CEILING => {
-                lines.push(format!(
-                    "{file}:{name} is new at cognitive complexity {new_value:.0} \
-                     (ceiling {CEILING:.0})"
-                ));
-            }
-            _ => {}
         }
     }
     lines
+}
+
+/// - Writes both snapshots under `before_dir` and `after_dir`.
+/// - Runs the pinned tool over each snapshot through [`measure`].
+fn measured_regressions(
+    root: &Path,
+    merge_base: &str,
+    changed: &[Touched],
+    before_dir: &Path,
+    after_dir: &Path,
+) -> Result<Vec<String>, Rejection> {
+    before_snapshot(root, merge_base, changed, before_dir)?;
+    after_snapshot(root, changed, after_dir)?;
+    Ok(regressions(&measure(before_dir)?, &measure(after_dir)?))
 }
 
 /// A process-wide counter: `cargo test` runs tests as threads of one process, so a
@@ -301,13 +364,10 @@ fn gate(root: &Path, base: &str) -> Result<(), Rejection> {
     }
     let before_dir = std::env::temp_dir().join(scratch_name("before"));
     let after_dir = std::env::temp_dir().join(scratch_name("after"));
-    before_snapshot(root, &merge_base, &changed, &before_dir)?;
-    after_snapshot(root, &changed, &after_dir)?;
-    let before_metrics = measure(&before_dir);
-    let after_metrics = measure(&after_dir);
+    let outcome = measured_regressions(root, &merge_base, &changed, &before_dir, &after_dir);
     let _ = std::fs::remove_dir_all(&before_dir);
     let _ = std::fs::remove_dir_all(&after_dir);
-    let violations = regressions(&before_metrics?, &after_metrics?);
+    let violations = outcome?;
     if violations.is_empty() {
         Ok(())
     } else {
@@ -511,20 +571,111 @@ mod tests {
         Ok(())
     }
 
+    const MOVED_SOURCE: &str = "src/moved.rs";
+    const SMALL: usize = 1;
+    const FOREIGN_UNIT: &str = r#"{"name":"/elsewhere/src/lib.rs","kind":"unit","spaces":[]}"#;
+    const MEASURED_DIR: &str = "/measured";
+    const NOT_UTF8_SOURCE: &[u8] = b"// \xff\npub fn probe() {}\n";
+
+    fn in_impl(owner: &str, function: &str) -> String {
+        format!("pub struct {owner};\nimpl {owner} {{\n{function}}}\n")
+    }
+
+    fn in_module(function: &str) -> String {
+        format!("mod other {{\n{function}}}\n")
+    }
+
     #[test]
-    fn an_ambiguous_duplicate_name_is_never_compared() -> Result<(), Vec<String>> {
+    fn a_renamed_file_that_holds_old_debt_is_not_rejected() -> Result<(), Vec<String>> {
+        let legacy = nested_ifs("legacy", OVER_CEILING);
+        let (dir, base) = delta("renamed-file", &legacy, &legacy)?;
+        crate::hermetic_git(&dir, &["mv", SOURCE, MOVED_SOURCE])?;
+        assert_eq!(gate(&dir, &base), Ok(()));
+        Ok(())
+    }
+
+    #[test]
+    fn a_function_that_grows_in_a_renamed_file_is_rejected() -> Result<(), Vec<String>> {
+        let (dir, base) = delta(
+            "renamed-and-grown",
+            &nested_ifs("probe", OVER_CEILING),
+            &nested_ifs("probe", OVER_CEILING),
+        )?;
+        crate::hermetic_git(&dir, &["mv", SOURCE, MOVED_SOURCE])?;
+        crate::write(
+            &dir.join(MOVED_SOURCE),
+            nested_ifs("probe", OVER_CEILING + 1),
+        )?;
+        assert!(matches!(gate(&dir, &base), Err(Rejection::Regressions(_))));
+        Ok(())
+    }
+
+    #[test]
+    fn an_untouched_method_is_not_rejected_when_its_namesake_is_removed() -> Result<(), Vec<String>>
+    {
+        let kept = in_impl("A", &nested_ifs("new", OVER_CEILING));
+        let before = format!("{kept}{}", in_impl("B", &nested_ifs("new", SMALL)));
+        let (dir, base) = delta("namesake-removed", &before, &kept)?;
+        assert_eq!(gate(&dir, &base), Ok(()));
+        Ok(())
+    }
+
+    #[test]
+    fn a_method_that_grows_beside_a_namesake_is_rejected() -> Result<(), Vec<String>> {
+        let namesake = in_impl("B", &nested_ifs("probe", SMALL));
         let before = format!(
-            "{}\nmod other {{\n    {}\n}}\n",
-            nested_ifs("probe", UNDER_CEILING),
-            nested_ifs("probe", UNDER_CEILING)
+            "{}{namesake}",
+            in_impl("A", &nested_ifs("probe", UNDER_CEILING))
         );
         let after = format!(
-            "{}\nmod other {{\n    {}\n}}\n",
-            nested_ifs("probe", OVER_CEILING),
-            nested_ifs("probe", OVER_CEILING)
+            "{}{namesake}",
+            in_impl("A", &nested_ifs("probe", OVER_CEILING))
         );
-        let (dir, base) = delta("ambiguous", &before, &after)?;
+        let (dir, base) = delta("namesake-grows", &before, &after)?;
+        assert!(matches!(gate(&dir, &base), Err(Rejection::Regressions(_))));
+        Ok(())
+    }
+
+    #[test]
+    fn a_duplicate_name_that_grows_past_the_ceiling_is_rejected() -> Result<(), Vec<String>> {
+        let namesake = in_module(&nested_ifs("probe", UNDER_CEILING));
+        let before = format!("{}{namesake}", nested_ifs("probe", UNDER_CEILING));
+        let after = format!("{}{namesake}", nested_ifs("probe", OVER_CEILING));
+        let (dir, base) = delta("duplicate-grows", &before, &after)?;
+        assert!(matches!(gate(&dir, &base), Err(Rejection::Regressions(_))));
+        Ok(())
+    }
+
+    #[test]
+    fn duplicate_names_that_trade_places_are_not_rejected() -> Result<(), Vec<String>> {
+        let before = format!(
+            "{}{}",
+            nested_ifs("probe", OVER_CEILING),
+            in_module(&nested_ifs("probe", SMALL))
+        );
+        let after = format!(
+            "{}{}",
+            nested_ifs("probe", SMALL),
+            in_module(&nested_ifs("probe", OVER_CEILING))
+        );
+        let (dir, base) = delta("duplicates-trade", &before, &after)?;
         assert_eq!(gate(&dir, &base), Ok(()));
+        Ok(())
+    }
+
+    #[test]
+    fn a_unit_outside_the_measured_directory_fails_the_tool() {
+        assert!(matches!(
+            parsed(FOREIGN_UNIT, Path::new(MEASURED_DIR)),
+            Err(Rejection::ToolFailed(_))
+        ));
+    }
+
+    #[test]
+    fn a_changed_file_that_cannot_be_read_stops_the_gate() -> Result<(), Vec<String>> {
+        let (dir, base) = delta("unreadable", "pub fn probe() {}\n", "ignored\n")?;
+        crate::write(&dir.join(SOURCE), NOT_UTF8_SOURCE)?;
+        assert!(matches!(gate(&dir, &base), Err(Rejection::Unrunnable(_))));
         Ok(())
     }
 
