@@ -107,7 +107,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - In Swift, `localizedDescription`, string interpolation and
     `String(describing:)` give the case and its fields.
 - **Breaking:** a failed transmission gives
-  `ZingolibError::Transmission { detail, reject }`, where it gave `Failed`
+  `ZingolibError::Transmission { detail, reject, transmitted }`, where it
+  gave `Failed`
   with the `failure` `Send`. Its `text()` is `Error: transmission: ...`,
   where it was `Error: send: ...`. A consumer that matched the prefix
   `Error: send:` to find a failed transmission catches the variant
@@ -126,9 +127,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Two errors of the transmit step are not a `Transmission`. A transaction
   that the wallet holds in the wrong state gives `Failed` with the
   `failure` `Wallet`, and the wallet sent nothing. A txid from the indexer
-  that differs from the txid of the wallet gives `Failed` with the
-  `failure` `Indexer`. The indexer accepted that transaction, so a
-  consumer must not send it again.
+  that differs from the txid of the wallet is not an error: the indexer
+  accepted the transaction, and the send succeeds.
+  `transmitted` holds the txids of the transactions of the same send that
+  went out before the failure. A consumer must not send those again.
+  The wallet does not send a transaction again after a final refusal,
+  which is a reply with the code `-22`, `-25` or `-26`. The exception is
+  the verdict on an input that the validator has not seen yet.
 - **Breaking:** the package is `zingolib-ffi`, renamed from `zingo`, and its
   proxy feature is `zingolib-nym-proxy-ffi`, renamed from `zingo-nym-proxy-ffi`.
   The `[lib]` table pins the library name `zingo`, so the built libraries

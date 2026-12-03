@@ -3974,12 +3974,12 @@ mod strict_chain {
         let mut sender = funded_sender(&mut net).await;
         let calculated = calculated_send(&mut sender).await;
         net.chain.write().await.answer_sends_with_error_code =
-            Some(mock_indexer::VALIDATOR_VERIFY_CODE);
+            Some(mock_indexer::VALIDATOR_MISC_CODE);
 
         sender
             .transmit_calculated(calculated.clone())
             .await
-            .unwrap_err();
+            .expect_err("the mock refuses every submission");
         let attempts = usize::try_from(net.chain.read().await.rejected_sends);
         assert!(attempts.is_ok_and(|attempts| attempts > 0));
         assert_eq!(
@@ -4613,6 +4613,56 @@ mod session_indexer_offline {
             "the failure carries the error code of the indexer: {refused:?}"
         );
         assert_eq!(net.chain.read().await.mempool_len(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_final_refusal_reaches_the_session_indexer_once() {
+        use crate::testutils::mock_indexer;
+
+        const ONE_SUBMISSION: u32 = 1;
+        let (net, mut recipient) = stage().await;
+        #[cfg(feature = "nym")]
+        recipient.set_transmit_policy(crate::mixnet::TransmitPolicy::Nakednet);
+        net.chain.write().await.answer_sends_with_error_code =
+            Some(mock_indexer::VALIDATOR_REJECTED_CODE);
+
+        send(&mut recipient)
+            .await
+            .expect_err("an indexer that answers every send with an error code accepts none");
+
+        assert_eq!(net.chain.read().await.rejected_sends, ONE_SUBMISSION);
+    }
+
+    #[tokio::test]
+    async fn a_send_refused_while_its_parent_spreads_is_delivered() {
+        const REFUSALS: u8 = 1;
+        let (net, mut recipient) = stage().await;
+        #[cfg(feature = "nym")]
+        recipient.set_transmit_policy(crate::mixnet::TransmitPolicy::Nakednet);
+        net.chain.write().await.sends_refused_while_a_parent_spreads = REFUSALS;
+
+        let reports = send(&mut recipient)
+            .await
+            .expect("zingod admits the transaction once its parent has spread");
+
+        let chain = net.chain.read().await;
+        assert_eq!(chain.rejected_sends, u32::from(REFUSALS));
+        assert_eq!(chain.mempool_len(), reports.len());
+    }
+
+    #[tokio::test]
+    async fn an_accepted_send_reports_that_the_indexer_agrees() {
+        use crate::lightclient::send::IndexerTxid;
+
+        let (_net, mut recipient) = stage().await;
+        #[cfg(feature = "nym")]
+        recipient.set_transmit_policy(crate::mixnet::TransmitPolicy::Nakednet);
+
+        let reports = send(&mut recipient)
+            .await
+            .expect("the mock indexer accepts a valid transaction");
+
+        assert_eq!(reports.head.indexer_txid, IndexerTxid::Agrees);
     }
 }
 

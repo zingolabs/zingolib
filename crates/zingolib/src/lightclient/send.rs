@@ -81,6 +81,40 @@ pub struct TransmitReport {
     /// Wall-clock time from dispatching the transmission to its delivery
     /// confirmation, retries included.
     pub round_trip: std::time::Duration,
+    pub indexer_txid: IndexerTxid,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IndexerTxid {
+    Agrees,
+    Differs {
+        reported: TxId,
+        indexer_knows_transaction: bool,
+    },
+    Unreadable {
+        reply: String,
+        indexer_knows_transaction: bool,
+    },
+}
+
+impl IndexerTxid {
+    /// - Asks the target whether it knows the txid, when the reply does not name it.
+    pub(crate) async fn read<T>(target: &T, txid: &TxId, reply: String) -> Self
+    where
+        T: TransmitTarget + Sync,
+    {
+        match crate::utils::conversion::txid_from_hex_encoded_str(&reply) {
+            Ok(reported) if reported == *txid => IndexerTxid::Agrees,
+            Ok(reported) => IndexerTxid::Differs {
+                reported,
+                indexer_knows_transaction: target.knows_transaction(txid).await,
+            },
+            Err(_) => IndexerTxid::Unreadable {
+                reply,
+                indexer_knows_transaction: target.knows_transaction(txid).await,
+            },
+        }
+    }
 }
 
 #[cfg(feature = "nym")]
@@ -318,7 +352,7 @@ async fn transmit_one_transaction(
     height: u64,
     txid: &TxId,
     context: &TransmitContext<'_>,
-) -> Result<(String, TransmitRoute), TransmitError> {
+) -> Result<(IndexerTxid, TransmitRoute), TransmitError> {
     match target {
         SessionTarget::Nakednet(target) => {
             transmit_to(
@@ -361,7 +395,7 @@ async fn transmit_to<T, F>(
     height: u64,
     txid: &TxId,
     context: &TransmitContext<'_>,
-) -> Result<(String, TransmitRoute), TransmitError>
+) -> Result<(IndexerTxid, TransmitRoute), TransmitError>
 where
     T: TransmitTarget + Sync,
     F: Fn(&T::Failure, &crate::destination::Host) -> zl_netutils::diag::NetOpFailure,
@@ -394,7 +428,10 @@ where
             .map(|failure| fault_domain(&failure.stage)),
     );
     match outcome {
-        Ok(server_txid) => Ok((server_txid, wire.route_to(host))),
+        Ok(reply) => Ok((
+            IndexerTxid::read(target, txid, reply).await,
+            wire.route_to(host),
+        )),
         Err(failure) => Err(TransmitError {
             host: host.to_string(),
             failure,
@@ -899,30 +936,31 @@ impl LightClient {
         let mut wallet = self.wallet().write().await;
         for (index, txid) in calculated_txids.iter().enumerate() {
             progress.set(format!("transaction {} of {total}: preparing", index + 1));
-            let calculated_transaction = wallet
-                .wallet_transactions
-                .get(txid)
-                .ok_or(WalletError::TransactionNotFound(*txid))?;
+            let Some(calculated_transaction) = wallet.wallet_transactions.get(txid) else {
+                fail_unsent(&mut wallet, &calculated_txids, index + 1);
+                return Err(WalletError::TransactionNotFound(*txid).into());
+            };
             let height = calculated_transaction.status().get_height();
-
-            if !matches!(
+            let is_calculated = matches!(
                 calculated_transaction.status(),
                 ConfirmationStatus::Calculated(_)
-            ) {
+            );
+            let mut transaction_bytes = vec![];
+            let written = calculated_transaction
+                .transaction()
+                .write(&mut transaction_bytes);
+
+            if !is_calculated {
+                fail_unsent(&mut wallet, &calculated_txids, index + 1);
                 return Err(SendError::TransmissionError(
                     TransmissionError::IncorrectTransactionStatus(*txid),
                 )
                 .into());
             }
-
-            let mut transaction_bytes = vec![];
-            calculated_transaction
-                .transaction()
-                .write(&mut transaction_bytes)
-                .map_err(|e| {
-                    fail_unsent(&mut wallet, &calculated_txids, index);
-                    WalletError::TransactionWrite(e)
-                })?;
+            written.map_err(|e| {
+                fail_unsent(&mut wallet, &calculated_txids, index);
+                WalletError::TransactionWrite(e)
+            })?;
 
             let dispatched = std::time::Instant::now();
             let transmit_context = TransmitContext {
@@ -940,7 +978,7 @@ impl LightClient {
                 &transmit_context,
             )
             .await;
-            let (txid_from_server, route) = match transmit_outcome {
+            let (indexer_txid, route) = match transmit_outcome {
                 Ok(server_txid_and_route) => {
                     // A delivered mixnet transmission is a completed round
                     // trip through the Standing Client, promoting stale
@@ -966,6 +1004,7 @@ impl LightClient {
                         TransmissionError::TransmissionFailed {
                             detail: failure.to_string(),
                             reject: failure.reject,
+                            transmitted: reports,
                         },
                     )
                     .into());
@@ -975,7 +1014,7 @@ impl LightClient {
             wallet
                 .wallet_transactions
                 .get_mut(txid)
-                .ok_or(WalletError::TransactionNotFound(*txid))?
+                .expect("this loop holds the wallet write lock since it read this transaction")
                 .update_status(
                     ConfirmationStatus::Transmitted(height),
                     crate::utils::now(),
@@ -983,20 +1022,6 @@ impl LightClient {
                 );
             wallet.save_required = true;
 
-            let txid_from_server =
-                crate::utils::conversion::txid_from_hex_encoded_str(txid_from_server.as_str())
-                    .map_err(WalletError::ConversionFailed)?;
-            if txid_from_server != *txid {
-                return Err(SendError::TransmissionError(
-                    TransmissionError::IncorrectTxidFromServer(*txid, txid_from_server),
-                )
-                .into());
-            }
-
-            // Published after the transaction is confirmed transmitted and its
-            // server txid verified. Each is a no-op unless its owner armed the
-            // side channel (an immediate migration or a note-splitting round),
-            // and the two are mutually exclusive in practice.
             self.immediate_migration_progress.set_sent(index as u32 + 1);
             self.split_progress.set_sent(index as u32 + 1);
 
@@ -1004,6 +1029,7 @@ impl LightClient {
                 txid: *txid,
                 route,
                 round_trip: dispatched.elapsed(),
+                indexer_txid,
             });
         }
 

@@ -207,13 +207,9 @@ pub enum TransmissionError {
     TransmissionFailed {
         detail: String,
         reject: Option<zl_netutils::SendRejection>,
+        transmitted: Vec<crate::lightclient::send::TransmitReport>,
     },
     /// Transaction to transmit does not have `Calculated` status: {0}
     #[error("Transaction to transmit does not have `Calculated` status: {0}")]
     IncorrectTransactionStatus(TxId),
-    /// Txid reported by server does not match calculated txid.
-    #[error(
-        "Server error: txid reported by the server does not match calculated txid.\ncalculated txid:\n{0}\ntxid from server: {1}"
-    )]
-    IncorrectTxidFromServer(TxId, TxId),
 }

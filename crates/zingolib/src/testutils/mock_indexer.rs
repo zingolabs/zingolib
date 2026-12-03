@@ -87,10 +87,11 @@ const MIN_MEMPOOL_FEE_RATE_ZAT_PER_KB: u64 = 100;
 const BYTES_PER_KB: u64 = 1000;
 const BLOCK_UNPAID_ACTION_LIMIT: usize = 50;
 pub(crate) const VALIDATOR_MISC_CODE: i32 = -1;
-const VALIDATOR_DESERIALIZATION_CODE: i32 = -22;
-pub(crate) const VALIDATOR_VERIFY_CODE: i32 = -25;
 #[cfg(test)]
-pub(crate) const VALIDATOR_REJECTED_CODE: i32 = -26;
+pub(crate) use crate::lightclient::transmit::VALIDATOR_REJECTED_CODE;
+pub(crate) use crate::lightclient::transmit::{
+    VALIDATOR_DESERIALIZATION_CODE, VALIDATOR_VERIFY_CODE,
+};
 const STREAM_EOF_MESSAGE: &str = "Unexpected EOF decoding stream.";
 const MEMPOOL_RAW_TRANSACTION_HEIGHT: u64 = 0;
 const BLOCK_TIME_BASE: u32 = 1_700_000_000;
@@ -597,6 +598,7 @@ pub struct MockChain {
     pub reject_all_sends: bool,
     /// Standing fault: every `send_transaction` is answered with this error code.
     pub answer_sends_with_error_code: Option<i32>,
+    pub sends_refused_while_a_parent_spreads: u8,
     /// How many submissions the standing faults refused.
     pub rejected_sends: u32,
     /// One entry per `GetTaddressTxids` request served: the address, the
@@ -1041,6 +1043,7 @@ impl MockChain {
             queued_rejections_before_promotion: 0,
             reject_all_sends: false,
             answer_sends_with_error_code: None,
+            sends_refused_while_a_parent_spreads: 0,
             rejected_sends: 0,
             taddr_request_log: Vec::new(),
             transaction_request_log: Vec::new(),
@@ -2176,6 +2179,14 @@ impl CompactTxStreamer for MockIndexerService {
                 error_code,
                 error_message: "mock fault: this Destination rejects the transaction".to_string(),
             }));
+        }
+        if chain.sends_refused_while_a_parent_spreads > 0 {
+            chain.sends_refused_while_a_parent_spreads -= 1;
+            chain.rejected_sends += 1;
+            return Ok(Response::new(refusal(
+                VALIDATOR_VERIFY_CODE,
+                crate::lightclient::transmit::INPUT_NOT_YET_SEEN_VERDICT,
+            )));
         }
         // The validator rejects resubmitted bytes rather than
         // re-accepting them, with a phase-specific message.
