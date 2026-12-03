@@ -132,7 +132,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `transmitted` holds the txids of the transactions of the same send that
   went out before the failure. A consumer must not send those again.
   The wallet does not send a transaction again after a final refusal,
-  which is a reply with the code `-22` or `-26`.
+  which is a reply with the code `-22`, `-25` or `-26`. The exception is
+  the verdict on an input that the validator has not seen yet.
 - **Breaking:** the package is `zingolib-ffi`, renamed from `zingo`, and its
   proxy feature is `zingolib-nym-proxy-ffi`, renamed from `zingo-nym-proxy-ffi`.
   The `[lib]` table pins the library name `zingo`, so the built libraries

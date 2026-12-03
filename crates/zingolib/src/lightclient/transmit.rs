@@ -31,6 +31,8 @@ pub(crate) const VALIDATOR_DESERIALIZATION_CODE: i32 = -22;
 pub(crate) const VALIDATOR_VERIFY_CODE: i32 = -25;
 pub(crate) const VALIDATOR_REJECTED_CODE: i32 = -26;
 pub(crate) const VALIDATOR_ALREADY_IN_CHAIN_CODE: i32 = -27;
+pub(crate) const INPUT_NOT_YET_SEEN_VERDICT: &str =
+    "could not find transparent input UTXO in the best chain or mempool";
 
 /// A shareable snapshot of the in-flight Transmission's latest progress line,
 /// or `None` when no transmission is running. A consumer holding a clone (the
@@ -161,6 +163,7 @@ pub(crate) enum RejectionClass {
     /// storage-backed.
     QueuedProbe,
     Refused,
+    ParentNotYetSeen,
     /// Anything else: possibly transient, worth a bounded retry.
     Transient,
 }
@@ -168,7 +171,9 @@ pub(crate) enum RejectionClass {
 fn classify_code(code: i32) -> RejectionClass {
     match code {
         VALIDATOR_ALREADY_IN_CHAIN_CODE => RejectionClass::StorageBackedDuplicate,
-        VALIDATOR_DESERIALIZATION_CODE | VALIDATOR_REJECTED_CODE => RejectionClass::Refused,
+        VALIDATOR_DESERIALIZATION_CODE | VALIDATOR_VERIFY_CODE | VALIDATOR_REJECTED_CODE => {
+            RejectionClass::Refused
+        }
         _ => RejectionClass::Transient,
     }
 }
@@ -192,6 +197,14 @@ pub(crate) fn classify_rejection(message: &str) -> RejectionClass {
     }
     if message.contains("already queued for download") {
         return RejectionClass::QueuedProbe;
+    }
+    if message.contains(INPUT_NOT_YET_SEEN_VERDICT) {
+        return RejectionClass::ParentNotYetSeen;
+    }
+    if message.contains("will be rejected from the mempool")
+        || message.contains("transaction is non-standard")
+    {
+        return RejectionClass::Refused;
     }
     RejectionClass::Transient
 }
@@ -253,7 +266,7 @@ where
                 ));
                 sleep(TRANSMIT_RETRY_INTERVAL).await;
             }
-            RejectionClass::Transient => {
+            RejectionClass::ParentNotYetSeen | RejectionClass::Transient => {
                 if retry_count >= MAX_RETRIES {
                     break failure;
                 }
@@ -540,8 +553,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_refusal_outlives_a_later_failure_of_another_kind() {
+        use crate::testutils::mock_indexer;
+
         let refusal = zl_netutils::SendRejection {
-            code: VALIDATOR_VERIFY_CODE,
+            code: mock_indexer::VALIDATOR_MISC_CODE,
             message: "refused".to_string(),
         };
         let refused = TestFailure {
@@ -611,6 +626,12 @@ mod tests {
                 "transaction dropped because it is already queued for download",
                 RejectionClass::QueuedProbe,
             ),
+            (
+                "transaction will be rejected from the mempool until the next chain tip block",
+                RejectionClass::Refused,
+            ),
+            ("transaction is non-standard", RejectionClass::Refused),
+            (INPUT_NOT_YET_SEEN_VERDICT, RejectionClass::ParentNotYetSeen),
         ];
         for (verdict, expected) in verdicts {
             let code = mock_indexer::VALIDATOR_MISC_CODE;
@@ -649,7 +670,7 @@ mod tests {
             ),
             (VALIDATOR_DESERIALIZATION_CODE, RejectionClass::Refused),
             (VALIDATOR_REJECTED_CODE, RejectionClass::Refused),
-            (VALIDATOR_VERIFY_CODE, RejectionClass::Transient),
+            (VALIDATOR_VERIFY_CODE, RejectionClass::Refused),
             (mock_indexer::VALIDATOR_MISC_CODE, RejectionClass::Transient),
         ];
         for (code, expected) in table {
@@ -703,6 +724,24 @@ mod tests {
             );
             assert_eq!(target.knows_calls(), 1);
         }
+    }
+
+    #[tokio::test]
+    async fn a_child_refused_while_its_parent_spreads_is_sent_again() {
+        let parent_not_yet_seen = TestFailure {
+            text: INPUT_NOT_YET_SEEN_VERDICT.to_string(),
+            rejection: Some(zl_netutils::SendRejection {
+                code: VALIDATOR_VERIFY_CODE,
+                message: INPUT_NOT_YET_SEEN_VERDICT.to_string(),
+            }),
+        };
+        let submits = vec![Err(parent_not_yet_seen), Ok("server-txid".to_string())];
+        let target = ScriptedTarget::scripted(submits, false);
+        let out = resilient_transmit(&target, b"tx", 1, &a_txid(), no_sleep, |_| ())
+            .await
+            .expect("the second submission is accepted once the parent has spread");
+        assert_eq!(out, "server-txid");
+        assert_eq!(target.submit_calls(), 2);
     }
 
     #[tokio::test]

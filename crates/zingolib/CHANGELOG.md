@@ -116,12 +116,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   transaction of the send as failed. Before, a transaction that the wallet
   did not find, or held in the wrong state, left the later transactions
   as calculated.
-- The wallet does not send a transaction again after a final refusal. A
-  refusal is final when the reply holds the code `-22` or `-26`. The wallet
-  still asks the indexer whether it knows the transaction. A reply with
-  the code `-27` counts as a delivery. The wallet still sends again after
-  the code `-25`, because zebrad gives that code to every failure of
-  verification, and some of them pass on a later attempt.
+- The wallet does not send a transaction again after a final refusal.
+  zingod 1.2.0 answers with a reply only when the refusal is a verdict on
+  the transaction. A refusal is final when the reply holds the code `-22`,
+  `-25` or `-26`, or the text `will be rejected from the mempool` or
+  `transaction is non-standard`. The wallet still asks the indexer whether
+  it knows the transaction. A reply with the code `-27` counts as a
+  delivery. One verdict with the code `-25` is not final: `could not find
+  transparent input UTXO in the best chain or mempool`. The validator gives
+  it to a transaction whose parent has not reached its mempool, and the
+  wallet sends that transaction again.
 - Indexer connections, the untunneled price fetch and the sync-server
   probe resolve host names over DNS-over-HTTPS and DNS-over-TLS through
   `netutils::dns`, where they asked the operating system's resolver. No
