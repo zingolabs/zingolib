@@ -86,8 +86,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `zl-netutils` types of a send that failed.
   `netutils::Indexer::send_transaction` gives the first, and its variant
   `Rejected` holds the second.
+- `mixnet::ROLE_EXIT_COUNT`, the number of Exit Nodes a boot proves, one
+  for each role.
 
 ### Changed
+- Enabling Mixnet Mode proves two Exit Nodes, one for each role. The
+  spare client that boot proved and held is removed. The client proven for
+  the price fetch stays held until a price fetch takes it. A session whose
+  directory answer holds two Exit Nodes can now enable Mixnet Mode. A role
+  whose exit fails takes one fresh birth, and that birth draws an Exit
+  Node that no client of the session holds.
 - **Breaking:** `mixnet::acquire::ProxyHosting::start_transport` takes one
   `&ExitNodeId` in place of a slice. A host binds the one Exit Node it is
   given. The spawned `nym-proxy` child receives one `--exit` argument.
