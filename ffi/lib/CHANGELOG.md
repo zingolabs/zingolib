@@ -110,9 +110,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the indexer answers the send with a reply that holds a nonzero
   `error_code`. zingod refuses a transaction with such a reply. `code` is
   that `error_code`, which zingod fills with the JSON-RPC code of the node,
-  such as `-25`. `reason` is the `error_message`. A refusal sent as a gRPC
-  status, a transport failure and a timeout each give a `Transmission`
-  with no `reject`.
+  such as `-25`. `reason` is the `error_message`. The wallet sends a
+  transaction more than once, and `reject` is the latest refusal of any
+  attempt. A send whose attempts all end in a gRPC status, a transport
+  failure or a timeout gives a `Transmission` with no `reject`.
 - **Breaking:** the package is `zingolib-ffi`, renamed from `zingo`, and its
   proxy feature is `zingolib-nym-proxy-ffi`, renamed from `zingo-nym-proxy-ffi`.
   The `[lib]` table pins the library name `zingo`, so the built libraries

@@ -90,9 +90,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `error_code` and the `error_message` of the indexer's reply. `reject` is
   `Some` when the indexer answers the send with a reply that holds a
   nonzero `error_code`, on the nakednet and on the mixnet. zingod refuses
-  a transaction with such a reply. A refusal sent as a gRPC status, a
-  transport failure and a timeout each give `None`. The error text is the
-  same.
+  a transaction with such a reply. The wallet sends a transaction more
+  than once, and `reject` is the latest refusal of any attempt. A send
+  whose attempts all end in a gRPC status, a transport failure or a
+  timeout gives `None`. The error text is the same.
 - Indexer connections, the untunneled price fetch and the sync-server
   probe resolve host names over DNS-over-HTTPS and DNS-over-TLS through
   `netutils::dns`, where they asked the operating system's resolver. No

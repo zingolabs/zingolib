@@ -23,8 +23,8 @@ use crate::lightclient::indexer_history::{
     fault_domain, now_unix_secs,
 };
 use crate::lightclient::transmit::{
-    SubmitFailure as _, TransmitFailed, TransmitProgressHandle, TransmitProgressScope,
-    TransmitTarget, resilient_transmit,
+    TransmitFailed, TransmitProgressHandle, TransmitProgressScope, TransmitTarget,
+    resilient_transmit,
 };
 
 /// Records one finished send attempt against `host` into the cross-session
@@ -378,10 +378,9 @@ where
     .await
     {
         Ok(server_txid) => (Ok(server_txid), None),
-        Err(TransmitFailed(failure)) => (
-            Err(describe_failure(&failure, host)),
-            failure.rejection().cloned(),
-        ),
+        Err(TransmitFailed { failure, rejection }) => {
+            (Err(describe_failure(&failure, host)), rejection)
+        }
     };
     record_send_attempt(
         context.history,
