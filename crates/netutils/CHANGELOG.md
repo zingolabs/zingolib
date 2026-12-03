@@ -97,6 +97,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 ### Fixed
+- Exit Node discovery admits only nodes that declare the exit role with a
+  network requester. Every node publishes a network requester address, so
+  discovery formerly admitted nodes that declare only mixing or entry, and
+  those nodes carry no exit traffic.
 - `GrpcIndexer` no longer resumes TLS sessions to prevent server from
   fingerprinting across a wifi->cellular ip switch
 

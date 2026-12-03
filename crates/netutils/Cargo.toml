@@ -156,4 +156,5 @@ rustls-pemfile.workspace = true
 tokio = { workspace = true, features = ["test-util", "macros", "rt-multi-thread"] }
 http-body-util.workspace = true
 x509-parser.workspace = true
+serde_json.workspace = true
 
