@@ -116,10 +116,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `error_code`. zingod and lightwalletd refuse a transaction with such a
   reply. `code` is that `error_code`, which zingod fills with the JSON-RPC
   code of the node, such as `-25`. `reason` is the `error_message`. The
-  wallet sends a
-  transaction more than once, and `reject` is the latest refusal of any
-  attempt. A send whose attempts all end in a gRPC status, a transport
-  failure or a timeout gives a `Transmission` with no `reject`.
+  wallet sends a transaction more than once, and `reject` is the latest
+  refusal of any attempt. A send whose attempts all end in a gRPC status,
+  a transport failure or a timeout gives a `Transmission` with no `reject`.
+  The text of `detail` changes for a refusal by reply: its cause reads
+  `code -25: <message>`, where it read as a gRPC status with the code
+  `Unknown`. A consumer reads `reject.code` and `reject.reason` and does
+  not parse `detail`.
   Two errors of the transmit step are not a `Transmission`. A transaction
   that the wallet holds in the wrong state gives `Failed` with the
   `failure` `Wallet`, and the wallet sent nothing. A txid from the indexer
