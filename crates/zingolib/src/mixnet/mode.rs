@@ -10,7 +10,6 @@ pub enum Indicator {
     SwitchedOff,
     Bootstrapping,
     Ready,
-    PreviouslyProvenThisEpoch,
     Died,
 }
 
@@ -19,23 +18,16 @@ impl Indicator {
     /// wire round-trip tests iterate this array, so a new state that is not
     /// added here fails the exhaustiveness test rather than shipping
     /// untested.
-    pub const ALL: [Indicator; 6] = [
+    pub const ALL: [Indicator; 5] = [
         Indicator::Unattached,
         Indicator::SwitchedOff,
         Indicator::Bootstrapping,
         Indicator::Ready,
-        Indicator::PreviouslyProvenThisEpoch,
         Indicator::Died,
     ];
 
-    /// Whether a mixnet-only surface may proceed over the mixnet right
-    /// now: true for earned [`Indicator::Ready`] and for stale-proven
-    /// [`Indicator::PreviouslyProvenThisEpoch`], which routes the same.
     pub fn is_ready(self) -> bool {
-        matches!(
-            self,
-            Indicator::Ready | Indicator::PreviouslyProvenThisEpoch
-        )
+        matches!(self, Indicator::Ready)
     }
 
     /// Whether this mode is the recovery affordance's target: true exactly
@@ -67,7 +59,6 @@ impl Indicator {
             Indicator::SwitchedOff => "switched_off",
             Indicator::Bootstrapping => "bootstrapping",
             Indicator::Ready => "ready",
-            Indicator::PreviouslyProvenThisEpoch => "previously_proven_this_epoch",
             Indicator::Died => "died",
         }
     }
@@ -143,21 +134,12 @@ pub(crate) struct StandingClient {
     /// mobile-attached endpoint, whose exit the host drew outside this
     /// session's Exit Pool.
     exit_reservation: Option<crate::mixnet::pools::exit_pool::Reservation>,
-    /// Whether this client's birth answered the Sentinel itself; a
-    /// trusting birth stands on a stale EpochProven observation instead.
-    born_probed: bool,
-    /// Whether a round trip of this client's own has confirmed the exit,
-    /// which promotes stale proof to earned.
-    confirmed: std::sync::atomic::AtomicBool,
     /// Whether the exit was convicted under this client, the state the
     /// failover's replacement birth runs in.
     condemned: std::sync::atomic::AtomicBool,
     /// Whether the failover exhausted every birth, the unconsented loss
     /// that latches Died until an explicit re-enable.
     forsaken: std::sync::Mutex<Option<DeathReport>>,
-    /// The instant this client's proof stops being epoch-fresh, when a new
-    /// ProofAcquisition is due.
-    proof_deadline: std::sync::Mutex<std::time::Instant>,
     /// The one conduit every surface routes through, minted when the
     /// transport first announces its address and shared by clone from
     /// there, so a rotation supersedes what the whole session is using.
@@ -165,24 +147,15 @@ pub(crate) struct StandingClient {
 }
 
 impl StandingClient {
-    /// A Standing Client over `proxy`, holding `exit_reservation` for its
-    /// life, with `born_probed` recording whether its birth answered the
-    /// Sentinel or trusted a stale EpochProven observation.
     pub(crate) fn new(
         proxy: MixnetProxy,
         exit_reservation: Option<crate::mixnet::pools::exit_pool::Reservation>,
-        born_probed: bool,
     ) -> Self {
         StandingClient {
             proxy,
             exit_reservation,
-            born_probed,
-            confirmed: std::sync::atomic::AtomicBool::new(false),
             condemned: std::sync::atomic::AtomicBool::new(false),
             forsaken: std::sync::Mutex::new(None),
-            proof_deadline: std::sync::Mutex::new(
-                std::time::Instant::now() + zl_netutils::time::NYM_EPOCH,
-            ),
             conduit: std::sync::Mutex::new(None),
         }
     }
@@ -237,37 +210,11 @@ impl StandingClient {
             .or_else(|| self.proxy.death_report())
     }
 
-    /// The instant this client's proof stops being epoch-fresh.
-    pub(crate) fn proof_deadline(&self) -> std::time::Instant {
-        *self.proof_deadline.lock().expect("proof deadline mutex")
-    }
-
-    /// Moves the proof deadline to `deadline`, after a fresh proof.
-    pub(crate) fn set_proof_deadline(&self, deadline: std::time::Instant) {
-        *self.proof_deadline.lock().expect("proof deadline mutex") = deadline;
-    }
-
     /// The bound exit's identity, when this session's Exit Pool issued it.
     pub(crate) fn exit_node(&self) -> Option<&crate::mixnet::ExitNodeId> {
         self.exit_reservation
             .as_ref()
             .map(crate::mixnet::pools::exit_pool::Reservation::node)
-    }
-
-    /// Whether this client still stands on stale, unconfirmed proof.
-    pub(crate) fn stale_unconfirmed(&self) -> bool {
-        !self.born_probed && !self.confirmed.load(std::sync::atomic::Ordering::Acquire)
-    }
-
-    /// Records a completed round trip of this client's own — resetting the
-    /// proof deadline one epoch out — and returns whether this call was the
-    /// promoting one.
-    pub(crate) fn note_round_trip(&self) -> bool {
-        self.set_proof_deadline(std::time::Instant::now() + zl_netutils::time::NYM_EPOCH);
-        !self
-            .confirmed
-            .swap(true, std::sync::atomic::Ordering::AcqRel)
-            && !self.born_probed
     }
 
     /// Stops the transport; dropping self recycles the reservation after.
@@ -306,12 +253,7 @@ impl StandingClient {
 }
 
 impl MixnetSlot {
-    /// The Mixnet Mode this slot is in: the slot's own state when no
-    /// Standing Client is attached, otherwise the client's lifecycle state
-    /// refined by its proof — forsaken latches Died, a condemned exit dips
-    /// to Bootstrapping while the failover births a replacement, and stale
-    /// unconfirmed proof is typed [`Indicator::PreviouslyProvenThisEpoch`]
-    /// rather than earned Ready.
+    /// - Takes the attached client's forsaken lock.
     pub(crate) fn mode(&self) -> Indicator {
         match self {
             MixnetSlot::Unattached => Indicator::Unattached,
@@ -323,12 +265,7 @@ impl MixnetSlot {
                 if client.is_condemned() {
                     return Indicator::Bootstrapping;
                 }
-                match client.proxy().mode() {
-                    Indicator::Ready if client.stale_unconfirmed() => {
-                        Indicator::PreviouslyProvenThisEpoch
-                    }
-                    lifecycle => lifecycle,
-                }
+                client.proxy().mode()
             }
             #[cfg(any(test, feature = "testutils"))]
             MixnetSlot::AttachedForTests { .. } => Indicator::Ready,
@@ -396,15 +333,11 @@ mod wire_contract {
 
     /// The ratified tokens, pinned literally so a rename in `as_str` cannot
     /// pass silently: this list is the wire contract of ADR 0024.
-    const RATIFIED_TOKENS: [(Indicator, &str); 6] = [
+    const RATIFIED_TOKENS: [(Indicator, &str); 5] = [
         (Indicator::Unattached, "unattached"),
         (Indicator::SwitchedOff, "switched_off"),
         (Indicator::Bootstrapping, "bootstrapping"),
         (Indicator::Ready, "ready"),
-        (
-            Indicator::PreviouslyProvenThisEpoch,
-            "previously_proven_this_epoch",
-        ),
         (Indicator::Died, "died"),
     ];
 
@@ -442,24 +375,14 @@ mod wire_contract {
         assert!(serde_json::from_str::<Indicator>("\"off\"").is_err());
     }
 
-    /// HYPOTHESIS: a status in stale-proven mode carries its address and
-    /// exits across the wire whole, because the mode routes exactly as
-    /// Ready. Falsified if the guard rejects the evidence.
+    /// HYPOTHESIS: the retired stale-proof token names no state, so a
+    /// consumer that still sends it is refused rather than read as Ready.
+    /// Falsified if either parser accepts the token.
     #[test]
-    fn a_stale_proven_status_round_trips_with_its_evidence() {
-        let status = crate::mixnet::MixnetStatus {
-            mode: Indicator::PreviouslyProvenThisEpoch,
-            socks5_addr: Some("127.0.0.1:1080".parse().expect("the test address parses")),
-            exits: vec![crate::mixnet::ExitNodeId::from("exit-alpha")],
-            bootstrap_detail: None,
-            death: None,
-        };
-        let json = serde_json::to_string(&status).expect("serialization is infallible");
-        let back: crate::mixnet::MixnetStatus =
-            serde_json::from_str(&json).expect("a published status parses back");
-        assert_eq!(back.mode, Indicator::PreviouslyProvenThisEpoch);
-        assert_eq!(back.socks5_addr, status.socks5_addr);
-        assert_eq!(back.exits, status.exits);
+    fn the_retired_stale_proof_token_is_rejected() {
+        const RETIRED_TOKEN: &str = "previously_proven_this_epoch";
+        assert!(Indicator::from_str(RETIRED_TOKEN).is_err());
+        assert!(serde_json::from_value::<Indicator>(serde_json::json!(RETIRED_TOKEN)).is_err());
     }
 
     /// HYPOTHESIS: whatever raw fields a slot holds, the evidenced
@@ -498,7 +421,6 @@ mod wire_contract {
                 | Indicator::SwitchedOff
                 | Indicator::Bootstrapping
                 | Indicator::Ready
-                | Indicator::PreviouslyProvenThisEpoch
                 | Indicator::Died => {}
             }
         }
@@ -506,50 +428,19 @@ mod wire_contract {
 }
 
 #[cfg(test)]
-mod stale_proof {
+mod readiness {
     use super::{Indicator, MixnetSlot, StandingClient};
 
-    /// HYPOTHESIS: a Standing Client born on stale proof reports
-    /// PreviouslyProvenThisEpoch until a round trip of its own confirms
-    /// the exit, and Ready after — falsified if stale proof masquerades
-    /// as earned Ready, the trust hazard of a trusting birth.
+    /// HYPOTHESIS: a Standing Client over a ready transport reports Ready
+    /// from its first instant, because no birth stands on another client's
+    /// proof. Falsified if the slot reports any other mode.
     #[tokio::test]
-    async fn stale_proof_is_typed_until_a_round_trip_confirms_it() {
-        let proxy = crate::mixnet::MixnetProxy::ready_for_slot_tests(
-            "127.0.0.1:1080".parse().expect("the test address parses"),
-            vec![crate::mixnet::ExitNodeId::from("exit-stale-proven")],
-        );
-        let slot = MixnetSlot::Attached(StandingClient::new(proxy, None, false));
-
-        assert_eq!(
-            slot.mode(),
-            Indicator::PreviouslyProvenThisEpoch,
-            "stale proof must not masquerade as earned Ready"
-        );
-
-        if let MixnetSlot::Attached(client) = &slot {
-            assert!(
-                client.note_round_trip(),
-                "the first confirmed round trip is the promoting one"
-            );
-        }
-        assert_eq!(
-            slot.mode(),
-            Indicator::Ready,
-            "a confirmed round trip promotes stale proof to earned"
-        );
-    }
-
-    /// HYPOTHESIS: a Standing Client whose birth answered the Sentinel
-    /// reports earned Ready from its first instant — falsified if a probed
-    /// birth is typed stale.
-    #[tokio::test]
-    async fn a_probed_birth_is_ready_from_its_first_instant() {
+    async fn a_client_over_a_ready_transport_is_ready() {
         let proxy = crate::mixnet::MixnetProxy::ready_for_slot_tests(
             "127.0.0.1:1080".parse().expect("the test address parses"),
             vec![crate::mixnet::ExitNodeId::from("exit-earned")],
         );
-        let slot = MixnetSlot::Attached(StandingClient::new(proxy, None, true));
+        let slot = MixnetSlot::Attached(StandingClient::new(proxy, None));
         assert_eq!(slot.mode(), Indicator::Ready);
     }
 }
@@ -568,7 +459,7 @@ mod hand_off {
             "127.0.0.1:1080".parse().expect("the test address parses"),
             vec![crate::mixnet::ExitNodeId::from("exit-handed-off")],
         );
-        StandingClient::new(proxy, None, true)
+        StandingClient::new(proxy, None)
     }
 
     /// HYPOTHESIS: a client mints one conduit and hands the same one to
@@ -645,12 +536,12 @@ mod hand_off {
 mod demotion {
     use super::{Indicator, MixnetSlot, StandingClient};
 
-    fn attached(born_probed: bool) -> MixnetSlot {
+    fn attached() -> MixnetSlot {
         let proxy = crate::mixnet::MixnetProxy::ready_for_slot_tests(
             "127.0.0.1:1080".parse().expect("the test address parses"),
             vec![crate::mixnet::ExitNodeId::from("exit-under-trial")],
         );
-        MixnetSlot::Attached(StandingClient::new(proxy, None, born_probed))
+        MixnetSlot::Attached(StandingClient::new(proxy, None))
     }
 
     /// HYPOTHESIS: convicting the exit under a live client dips the mode to
@@ -659,7 +550,7 @@ mod demotion {
     /// loss. Falsified if a condemned client still claims readiness.
     #[tokio::test]
     async fn a_condemned_client_dips_to_bootstrapping() {
-        let slot = attached(true);
+        let slot = attached();
         assert_eq!(slot.mode(), Indicator::Ready);
         if let MixnetSlot::Attached(client) = &slot {
             assert!(client.condemn(), "the first conviction reports itself");
@@ -677,7 +568,7 @@ mod demotion {
     /// Falsified if exhaustion reads as anything softer.
     #[tokio::test]
     async fn an_exhausted_failover_latches_died() {
-        let slot = attached(true);
+        let slot = attached();
         if let MixnetSlot::Attached(client) = &slot {
             client.condemn();
             client.forsake(zl_netutils::diag::NetOpFailure::message(

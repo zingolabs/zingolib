@@ -4238,11 +4238,7 @@ pub fn cancel_ironwood_migration() -> Result<String, ZingolibError> {
 fn mixnet_indicator_string(indicator: zingolib::mixnet::Indicator) -> &'static str {
     match indicator {
         zingolib::mixnet::Indicator::Bootstrapping => "bootstrapping",
-        // A Standing Client born on an EpochProven observation routes exactly
-        // as Ready, so the app must not hold its surfaces shut waiting for a
-        // round trip the library already treats as unnecessary.
-        zingolib::mixnet::Indicator::Ready
-        | zingolib::mixnet::Indicator::PreviouslyProvenThisEpoch => "ready",
+        zingolib::mixnet::Indicator::Ready => "ready",
         // The deliberate switch-off is the one state the app must NOT recover
         // from: it is the user's own act (going Offline), so it earns its own
         // string and reads as a resting mode rather than as trouble.
@@ -4328,13 +4324,11 @@ mod mixnet_indicator_wire_tests {
     }
 
     #[test]
-    fn a_proven_transport_routes_exactly_as_ready() {
-        for indicator in [
-            zingolib::mixnet::Indicator::Ready,
-            zingolib::mixnet::Indicator::PreviouslyProvenThisEpoch,
-        ] {
-            assert_eq!(mixnet_indicator_string(indicator), "ready");
-        }
+    fn a_ready_transport_reads_as_ready() {
+        assert_eq!(
+            mixnet_indicator_string(zingolib::mixnet::Indicator::Ready),
+            "ready"
+        );
     }
 }
 

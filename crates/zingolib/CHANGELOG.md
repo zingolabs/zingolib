@@ -84,6 +84,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   same path as the wallet's.
 
 ### Changed
+- **Breaking:** `mixnet::Indicator::PreviouslyProvenThisEpoch` is removed,
+  with its wire token `previously_proven_this_epoch`. `Indicator::ALL`
+  holds five states. A client whose transport is ready reads
+  `Indicator::Ready`, and a parser refuses the retired token.
+- The Standing Client's exit is no longer probed when its proof is one Nym
+  epoch old. The Sentinel is probed only after a task through the exit
+  fails.
 - Every client birth probes the Sentinel through its own exit. A birth no
   longer trusts an exit that an earlier client proved. An exit that fails
   is convicted for one Nym epoch, and no birth draws a convicted exit.
