@@ -1,6 +1,8 @@
 //! Queue and prioritise fetch requests to fetch data from the server
 
-use tokio::sync::mpsc::UnboundedReceiver;
+use std::sync::Arc;
+
+use tokio::sync::{Semaphore, mpsc::UnboundedReceiver};
 
 use tracing::instrument;
 use zcash_protocol::consensus::BlockHeight;
@@ -10,6 +12,10 @@ use zl_netutils::{Indexer, TransparentIndexer};
 use crate::{client::FetchRequest, protocol};
 
 use zl_netutils::time::{FINITE_STREAM_TIMEOUT, UNARY_RPC_TIMEOUT};
+
+// transaction requests are sent to the server without waiting for the reply to the one before, so that the
+// transactions of a cover window cost one round trip. this is the most that await a reply at a time.
+const MAX_TRANSACTION_REQUESTS_IN_FLIGHT: usize = 16;
 
 /// Receives [`self::FetchRequest`]'s via an [`tokio::sync::mpsc::UnboundedReceiver`] for queueing,
 /// prioritisation and fetching from the server.
@@ -29,6 +35,7 @@ pub(crate) async fn fetch<C>(
         + 'static,
 {
     let mut fetch_request_queue: Vec<FetchRequest> = Vec::new();
+    let transaction_requests = Arc::new(Semaphore::new(MAX_TRANSACTION_REQUESTS_IN_FLIGHT));
 
     loop {
         // `fetcher` returns `Ok` here when all requests have successfully been fetched and the
@@ -40,7 +47,7 @@ pub(crate) async fn fetch<C>(
         let fetch_request = select_fetch_request(&mut fetch_request_queue);
 
         if let Some(request) = fetch_request {
-            fetch_from_server(&mut client, request).await;
+            fetch_from_server(&mut client, &transaction_requests, request).await;
         }
     }
 }
@@ -90,9 +97,13 @@ fn select_fetch_request(fetch_request_queue: &mut Vec<FetchRequest>) -> Option<F
     }
 }
 
-//
-async fn fetch_from_server<C>(client: &mut C, fetch_request: FetchRequest)
-where
+/// - Spawns a task for a transaction request, which sends the request to the server and the reply to the
+///   requester. Waits to spawn it while [`MAX_TRANSACTION_REQUESTS_IN_FLIGHT`] of these tasks are running.
+async fn fetch_from_server<C>(
+    client: &mut C,
+    transaction_requests: &Arc<Semaphore>,
+    fetch_request: FetchRequest,
+) where
     C: Clone
         + Indexer<TreeState = chain::TreeStateReply>
         + TransparentIndexer
@@ -160,10 +171,16 @@ where
         }
         FetchRequest::Transaction(sender, txid) => {
             tracing::debug!("Fetching transaction. {:?}", txid);
-            let transaction = client
-                .get_transaction(protocol::tx_filter(txid), UNARY_RPC_TIMEOUT)
-                .await;
-            let _ignore_error = sender.send(transaction);
+            // the semaphore is never closed, so a permit is always acquired.
+            let permit = Arc::clone(transaction_requests).acquire_owned().await.ok();
+            let mut client = client.clone();
+            tokio::spawn(async move {
+                let transaction = client
+                    .get_transaction(protocol::tx_filter(txid), UNARY_RPC_TIMEOUT)
+                    .await;
+                let _ignore_error = sender.send(transaction);
+                drop(permit);
+            });
         }
         FetchRequest::UtxoMetadata(sender, (addresses, start_height)) => {
             tracing::debug!(
