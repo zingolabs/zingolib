@@ -59,11 +59,6 @@ pub enum FetchRequest {
         protocol::BlockSpan,
         bool,
     ),
-    /// Gets the compact blocks of a cover window from the server, with the data of every pool.
-    CoverBlocks(
-        oneshot::Sender<Result<Vec<protocol::CompactBlock>, protocol::Status>>,
-        protocol::BlockSpan,
-    ),
     /// Gets the specified range of nullifiers from the server (end exclusive).
     NullifierRange(
         oneshot::Sender<Result<protocol::CompactBlocks, protocol::Status>>,
@@ -202,22 +197,6 @@ pub(crate) async fn get_compact_block_range(
         .map_err(ServerError::RequestFailed)?;
 
     Ok(block_stream)
-}
-
-/// - Sends a cover blocks request to the fetcher.
-pub(crate) async fn get_cover_blocks(
-    fetch_request_sender: UnboundedSender<FetchRequest>,
-    block_span: protocol::BlockSpan,
-) -> Result<Vec<protocol::CompactBlock>, ServerError> {
-    let (reply_sender, reply_receiver) = oneshot::channel();
-    fetch_request_sender
-        .send(FetchRequest::CoverBlocks(reply_sender, block_span))
-        .map_err(|_| ServerError::FetcherDropped)?;
-
-    reply_receiver
-        .await
-        .map_err(|_| ServerError::FetcherDropped)?
-        .map_err(ServerError::RequestFailed)
 }
 
 /// Gets the specified range of nullifiers from the server (end exclusive).

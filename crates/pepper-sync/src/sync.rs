@@ -4083,12 +4083,12 @@ mod test {
     /// a coin in full to an external recipient is therefore known to the wallet only as the pending record created
     /// when it was sent.
     mod transparent_spend_without_change {
-        use crate::engine::{ScanTargetOps, TransparentCoinOps, WalletBlockOps, WalletBlockParts};
+        use crate::engine::{ScanTargetOps, TransparentCoinOps};
         use std::collections::{BTreeMap, HashMap};
 
         use crate::protocol;
         use tokio::sync::mpsc;
-        use zcash_primitives::{block::BlockHash, transaction::TxId};
+        use zcash_primitives::transaction::TxId;
         use zcash_protocol::{consensus::BlockHeight, value::Zatoshis};
         use zcash_transparent::{address::Script, keys::NonHardenedChildIndex};
         use zl_common::status::ConfirmationStatus;
@@ -4101,7 +4101,7 @@ mod test {
             sync::spend,
             wallet::{
                 OutputId, OutputInterface as _, ScanTarget, TransactionRecord, TransparentCoin,
-                TreeBounds, WalletBlock,
+                WalletBlock,
                 traits::{SyncOutPoints, SyncTransactions},
             },
         };
@@ -4151,40 +4151,23 @@ mod test {
                 .create_mock_wallet()
         }
 
+        /// The blocks of the cover window of the spend, so that no block is fetched to cover it.
         fn scanned_blocks() -> BTreeMap<BlockHeight, WalletBlock> {
-            BTreeMap::from([(
-                SPEND_HEIGHT,
-                WalletBlock::from_parts(WalletBlockParts {
-                    block_height: SPEND_HEIGHT,
-                    block_hash: BlockHash([0; 32]),
-                    prev_hash: BlockHash([0; 32]),
-                    time: 0,
-                    txids: Vec::new(),
-                    tree_bounds: TreeBounds {
-                        sapling_initial_tree_size: 0,
-                        sapling_final_tree_size: 0,
-                        orchard_initial_tree_size: 0,
-                        orchard_final_tree_size: 0,
-                        ironwood_initial_tree_size: 0,
-                        ironwood_final_tree_size: 0,
-                    },
-                }),
-            )])
+            crate::scan::transactions::cover_window(SPEND_HEIGHT)
+                .map(|block_height| (block_height, mocks::wallet_block(block_height, Vec::new())))
+                .collect()
         }
 
         /// Answers transaction requests with `transaction` mined at `SPEND_HEIGHT`.
         fn spawn_fetcher(transaction: &TransactionRecord) -> mpsc::UnboundedSender<FetchRequest> {
             let mut data = Vec::new();
             transaction.transaction().write(&mut data).unwrap();
-            mocks::spawn_spend_fetcher(
-                move |_txid| {
-                    Some(Ok(protocol::RawTransaction {
-                        data: data.clone(),
-                        height: u64::from(SPEND_HEIGHT),
-                    }))
-                },
-                SPEND_HEIGHT,
-            )
+            mocks::spawn_transaction_fetcher(move |_txid| {
+                Some(Ok(protocol::RawTransaction {
+                    data: data.clone(),
+                    height: u64::from(SPEND_HEIGHT),
+                }))
+            })
         }
 
         fn get_coin_spending_txid(wallet: &MockWallet) -> Option<TxId> {
@@ -5225,7 +5208,10 @@ mod test {
                     })
                 })
             };
-            mocks::spawn_spend_fetcher(reply_when_a_spend_exists, SPEND_HEIGHT)
+            mocks::spawn_tree_state_and_transaction_fetcher(
+                mocks::empty_trees,
+                reply_when_a_spend_exists,
+            )
         }
 
         /// The block at `SPEND_HEIGHT`, which holds the first orchard note commitment of the chain.
@@ -5245,6 +5231,22 @@ mod test {
                     ironwood_final_tree_size: 0,
                 },
             })
+        }
+
+        /// The blocks of the cover window of the spend below `SPEND_HEIGHT`. A wallet that holds them fetches no
+        /// block to cover the spend.
+        fn blocks_below_the_spend_in_its_window() -> BTreeMap<BlockHeight, WalletBlock> {
+            crate::scan::transactions::cover_window(SPEND_HEIGHT)
+                .filter(|block_height| *block_height < SPEND_HEIGHT)
+                .map(|block_height| (block_height, mocks::wallet_block(block_height, Vec::new())))
+                .collect()
+        }
+
+        fn blocks_of_the_spend_window() -> BTreeMap<BlockHeight, WalletBlock> {
+            blocks_below_the_spend_in_its_window()
+                .into_iter()
+                .chain([(SPEND_HEIGHT, block_at_spend_height())])
+                .collect()
         }
 
         /// The scan ranges of a wallet scanned up to `SPEND_HEIGHT`, with the block at `SPEND_HEIGHT` in the given
@@ -5273,6 +5275,7 @@ mod test {
                 .birthday(BlockHeight::from_u32(BIRTHDAY))
                 .sync_state(SyncState::new_for_test(scan_ranges(spend_height_priority)))
                 .wallet_transactions(HashMap::from([(FUNDING_TXID, funding_transaction(None))]))
+                .wallet_blocks(blocks_below_the_spend_in_its_window())
         }
 
         /// The block at `FUNDING_HEIGHT`, which adds no note commitments.
@@ -5317,7 +5320,7 @@ mod test {
                     ScanPriority::Scanning,
                 )))
                 .nullifier_map(mapped_spend(spending_txid))
-                .wallet_blocks(BTreeMap::from([(SPEND_HEIGHT, block_at_spend_height())]))
+                .wallet_blocks(blocks_of_the_spend_window())
                 .create_mock_wallet()
         }
 
@@ -5554,7 +5557,7 @@ mod test {
             let spending_transaction = spending_transaction();
             let spending_txid = spending_transaction.txid();
             let mut wallet = wallet_builder(ScanPriority::RefetchingNullifiers)
-                .wallet_blocks(BTreeMap::from([(SPEND_HEIGHT, block_at_spend_height())]))
+                .wallet_blocks(blocks_of_the_spend_window())
                 .create_mock_wallet();
             let scan_results = ScanResults {
                 nullifiers: mapped_spend(spending_txid),
@@ -5595,7 +5598,7 @@ mod test {
         #[tokio::test]
         async fn failed_request_for_refetched_nullifiers_leaves_the_wallet_as_it_was() {
             let mut wallet = wallet_builder(ScanPriority::RefetchingNullifiers)
-                .wallet_blocks(BTreeMap::from([(SPEND_HEIGHT, block_at_spend_height())]))
+                .wallet_blocks(blocks_of_the_spend_window())
                 .create_mock_wallet();
             let scan_results = ScanResults {
                 nullifiers: mapped_spend(spending_transaction().txid()),

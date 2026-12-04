@@ -137,58 +137,89 @@ fn cover_txids(
     cover_blocks.into_values().flatten().copied().collect()
 }
 
+pub(crate) fn cover_window(
+    block_height: BlockHeight,
+) -> impl DoubleEndedIterator<Item = BlockHeight> {
+    let window_start = cover_window_start(block_height);
+
+    block_heights(window_start, window_start + COVER_WINDOW_BLOCKS)
+}
+
+fn block_heights(
+    first_block: BlockHeight,
+    end_block: BlockHeight,
+) -> impl DoubleEndedIterator<Item = BlockHeight> {
+    (u32::from(first_block)..u32::from(end_block)).map(BlockHeight::from_u32)
+}
+
+// the blocks of the cover window starting at `window_start` that are on the chain and missing from
+// `scanned_blocks`, as the span from the first to the last of them.
+fn missing_cover_span(
+    window_start: BlockHeight,
+    scanned_blocks: &BTreeMap<BlockHeight, WalletBlock>,
+    sapling_activation: Option<PoolActivation>,
+    chain_height: BlockHeight,
+) -> Option<protocol::BlockSpan> {
+    let mut missing_blocks = block_heights(
+        sapling_activation.map_or(window_start, |activation| activation.max_with(window_start)),
+        (window_start + COVER_WINDOW_BLOCKS).min(chain_height + protocol::EXCLUSIVE_END),
+    )
+    .filter(|block_height| !scanned_blocks.contains_key(block_height));
+    let first_missing = missing_blocks.next()?;
+    let last_missing = missing_blocks.next_back().unwrap_or(first_missing);
+
+    protocol::BlockSpan::of(&(first_missing..last_missing + protocol::EXCLUSIVE_END))
+}
+
 /// - Requests the chain height from the server where a cover window holds a block missing from `scanned_blocks`.
-/// - Requests from the server the compact blocks of each cover window, from its first to its last missing block.
+/// - Requests from the server the compact blocks of each cover window, from its first to its last missing block,
+///   with the data of every pool.
 async fn fetch_missing_cover_blocks(
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
     consensus_parameters: &impl consensus::Parameters,
     cover_windows: &BTreeSet<BlockHeight>,
     scanned_blocks: &BTreeMap<BlockHeight, WalletBlock>,
 ) -> Result<BTreeMap<BlockHeight, CoverBlock>, ServerError> {
-    let missing_blocks = |first_block: BlockHeight, end_block: BlockHeight| {
-        (u32::from(first_block)..u32::from(end_block))
-            .map(BlockHeight::from_u32)
-            .filter(|block_height| !scanned_blocks.contains_key(block_height))
-    };
+    const INCLUDE_TRANSPARENT: bool = true;
+
     let mut cover_blocks = BTreeMap::new();
-    if cover_windows.iter().all(|window_start| {
-        missing_blocks(*window_start, *window_start + COVER_WINDOW_BLOCKS)
-            .next()
-            .is_none()
-    }) {
+    if cover_windows
+        .iter()
+        .flat_map(|window_start| cover_window(*window_start))
+        .all(|block_height| scanned_blocks.contains_key(&block_height))
+    {
         return Ok(cover_blocks);
     }
 
     let chain_height = client::get_chain_height(fetch_request_sender.clone()).await?;
     let sapling_activation = PoolActivation::of(consensus_parameters, ShieldedPool::Sapling);
     for window_start in cover_windows {
-        let mut missing_blocks = missing_blocks(
-            sapling_activation.map_or(*window_start, |activation| {
-                activation.max_with(*window_start)
-            }),
-            (*window_start + COVER_WINDOW_BLOCKS).min(chain_height + protocol::EXCLUSIVE_END),
-        );
-        let Some(block_span) = missing_blocks.next().and_then(|first_missing| {
-            let last_missing = missing_blocks.next_back().unwrap_or(first_missing);
-            protocol::BlockSpan::of(&(first_missing..last_missing + protocol::EXCLUSIVE_END))
-        }) else {
+        let Some(block_span) = missing_cover_span(
+            *window_start,
+            scanned_blocks,
+            sapling_activation,
+            chain_height,
+        ) else {
             continue;
         };
 
-        cover_blocks.extend(
-            client::get_cover_blocks(fetch_request_sender.clone(), block_span)
-                .await?
-                .iter()
-                .map(|compact_block| {
-                    (
-                        block::get_compact_height(compact_block),
-                        CoverBlock {
-                            time: compact_block.time,
-                            txids: compact_block.vtx.iter().map(get_compact_txid).collect(),
-                        },
-                    )
-                }),
-        );
+        let mut compact_blocks = client::get_compact_block_range(
+            fetch_request_sender.clone(),
+            block_span,
+            INCLUDE_TRANSPARENT,
+        )
+        .await?;
+        while let Some(compact_block) =
+            client::next_stream_item(&mut compact_blocks, "cover block stream timed out").await?
+        {
+            cover_blocks.insert(
+                block::get_compact_height(&compact_block),
+                CoverBlock {
+                    time: compact_block.time,
+                    txids: compact_block.vtx.iter().map(get_compact_txid).collect(),
+                },
+            );
+        }
     }
 
     Ok(cover_blocks)
@@ -1083,58 +1114,20 @@ mod tests {
         requested_txids.try_iter().collect()
     }
 
-    // Scans the target among `scanned_blocks` with the missing cover blocks fetched, against a server that serves
-    // no transaction and a chain that ends at `chain_height`. Returns the block spans and the txids requested from
-    // the server.
-    async fn requests_fetching_missing_cover_blocks(
-        scanned_blocks: &BTreeMap<BlockHeight, WalletBlock>,
+    fn missing_span(
+        scanned_heights: RangeInclusive<u8>,
         chain_height: u8,
-    ) -> (Vec<protocol::BlockSpan>, Vec<TxId>) {
-        let (requested_txid_sender, requested_txids) = std::sync::mpsc::channel();
-        let (requested_span_sender, requested_spans) = std::sync::mpsc::channel();
-        let fetch_request_sender = mocks::spawn_tree_state_transaction_and_cover_fetcher(
-            mocks::empty_trees,
-            move |txid| {
-                let _ignore_error = requested_txid_sender.send(txid);
-                Some(Err(protocol::Status::not_found("no such transaction")))
-            },
-            chain_height.into(),
-            move |block_span| {
-                let _ignore_error = requested_span_sender.send(block_span);
-                (WINDOW_FIRST_HEIGHT..=chain_height.min(WINDOW_LAST_HEIGHT))
-                    .map(|block_height| protocol::CompactBlock {
-                        height: block_height.into(),
-                        vtx: vec![protocol::CompactTx {
-                            txid: vec![block_height; TXID_BYTES],
-                            ..Default::default()
-                        }],
-                        ..Default::default()
-                    })
-                    .collect()
-            },
-        );
-
-        assert!(matches!(
-            scan_target_among(
-                fetch_request_sender,
-                target(),
-                scanned_blocks,
-                FETCH_MISSING_COVER_BLOCKS,
-            )
-            .await,
-            Err(ScanError::TransactionNotServed { txid, .. }) if Some(txid) == target().txid()
-        ));
-
-        (
-            requested_spans.try_iter().collect(),
-            requested_txids.try_iter().collect(),
+    ) -> Option<protocol::BlockSpan> {
+        missing_cover_span(
+            height(WINDOW_FIRST_HEIGHT),
+            &scanned_blocks(scanned_heights),
+            PoolActivation::of(&NETWORK, ShieldedPool::Sapling),
+            height(chain_height),
         )
     }
 
-    fn block_span(block_heights: RangeInclusive<u8>) -> Vec<protocol::BlockSpan> {
+    fn block_span(block_heights: RangeInclusive<u8>) -> Option<protocol::BlockSpan> {
         protocol::BlockSpan::of(&(height(*block_heights.start())..height(*block_heights.end() + 1)))
-            .into_iter()
-            .collect()
     }
 
     #[tokio::test]
@@ -1158,46 +1151,38 @@ mod tests {
         );
     }
 
-    // The chain ends inside the window, so the blocks of the window up to the chain height are fetched.
-    #[tokio::test]
-    async fn the_cover_window_of_a_spend_outside_the_scanned_blocks_is_fetched() {
+    // The chain ends inside the window, so the blocks of the window up to the chain height are missing.
+    #[test]
+    fn the_missing_blocks_of_a_cover_window_end_at_the_chain_height() {
         const CHAIN_HEIGHT: u8 = TARGET_HEIGHT + 2;
 
         assert_eq!(
-            requests_fetching_missing_cover_blocks(&BTreeMap::new(), CHAIN_HEIGHT).await,
-            (
-                block_span(WINDOW_FIRST_HEIGHT..=CHAIN_HEIGHT),
-                txids(WINDOW_FIRST_HEIGHT..=CHAIN_HEIGHT)
-            )
-        );
-    }
-
-    #[tokio::test]
-    async fn the_missing_blocks_of_the_cover_window_of_a_spend_are_fetched() {
-        assert_eq!(
-            requests_fetching_missing_cover_blocks(
-                &scanned_blocks(TARGET_HEIGHT..=HIGHEST_SCANNED_HEIGHT),
-                HIGHEST_SCANNED_HEIGHT
-            )
-            .await,
-            (
-                block_span(WINDOW_FIRST_HEIGHT..=TARGET_HEIGHT - 1),
-                txids(WINDOW_FIRST_HEIGHT..=WINDOW_LAST_HEIGHT)
-            )
-        );
-    }
-
-    #[tokio::test]
-    async fn no_block_is_fetched_for_a_cover_window_scanned_to_the_chain_height() {
-        const CHAIN_HEIGHT: u8 = TARGET_HEIGHT + 2;
-
-        assert_eq!(
-            requests_fetching_missing_cover_blocks(
-                &scanned_blocks(WINDOW_FIRST_HEIGHT..=CHAIN_HEIGHT),
+            missing_span(
+                HIGHEST_SCANNED_HEIGHT..=HIGHEST_SCANNED_HEIGHT,
                 CHAIN_HEIGHT
-            )
-            .await,
-            (Vec::new(), txids(WINDOW_FIRST_HEIGHT..=CHAIN_HEIGHT))
+            ),
+            block_span(WINDOW_FIRST_HEIGHT..=CHAIN_HEIGHT)
+        );
+    }
+
+    #[test]
+    fn the_scanned_blocks_of_a_cover_window_are_not_missing() {
+        assert_eq!(
+            missing_span(
+                TARGET_HEIGHT..=HIGHEST_SCANNED_HEIGHT,
+                HIGHEST_SCANNED_HEIGHT
+            ),
+            block_span(WINDOW_FIRST_HEIGHT..=TARGET_HEIGHT - 1)
+        );
+    }
+
+    #[test]
+    fn a_cover_window_scanned_to_the_chain_height_misses_no_block() {
+        const CHAIN_HEIGHT: u8 = TARGET_HEIGHT + 2;
+
+        assert_eq!(
+            missing_span(WINDOW_FIRST_HEIGHT..=CHAIN_HEIGHT, CHAIN_HEIGHT),
+            None
         );
     }
 

@@ -113,62 +113,26 @@ pub(crate) fn spawn_transaction_fetcher(
     spawn_fetcher(move |fetch_request| answer_transaction(&mut reply_to, fetch_request))
 }
 
-pub(crate) fn spawn_tree_state_transaction_and_cover_fetcher(
+pub(crate) fn spawn_tree_state_and_transaction_fetcher(
     tree_state_at: impl Fn(BlockHeight) -> protocol::TreeState + Send + 'static,
     mut reply_to: impl FnMut(TxId) -> Option<TransactionReply> + Send + 'static,
-    chain_height: u32,
-    cover_blocks_of: impl Fn(protocol::BlockSpan) -> Vec<protocol::CompactBlock> + Send + 'static,
 ) -> mpsc::UnboundedSender<client::FetchRequest> {
     spawn_fetcher(move |fetch_request| {
         answer_tree_state(&tree_state_at, fetch_request)
             .or_else(|fetch_request| answer_transaction(&mut reply_to, fetch_request))
-            .or_else(|fetch_request| answer_chain_tip(chain_height, fetch_request))
-            .or_else(|fetch_request| match fetch_request {
-                client::FetchRequest::CoverBlocks(reply_sender, block_span) => {
-                    let _ignore_error = reply_sender.send(Ok(cover_blocks_of(block_span)));
-                    Ok(())
-                }
-                other => Err(other),
-            })
     })
-}
-
-// Answers as a chain that ends at `spend_height`: tree state requests with empty note commitment trees,
-// transaction requests with `reply_to`, and cover block requests with the block at `spend_height` alone.
-pub(crate) fn spawn_spend_fetcher(
-    reply_to: impl FnMut(TxId) -> Option<TransactionReply> + Send + 'static,
-    spend_height: BlockHeight,
-) -> mpsc::UnboundedSender<client::FetchRequest> {
-    spawn_tree_state_transaction_and_cover_fetcher(
-        empty_trees,
-        reply_to,
-        spend_height.into(),
-        move |_block_span| {
-            vec![protocol::CompactBlock {
-                height: spend_height.into(),
-                ..Default::default()
-            }]
-        },
-    )
-}
-
-fn answer_chain_tip(
-    chain_height: u32,
-    fetch_request: client::FetchRequest,
-) -> Result<(), client::FetchRequest> {
-    match fetch_request {
-        client::FetchRequest::ChainTip(reply_sender) => {
-            let _ignore_error = reply_sender.send(Ok(request::block_id(u64::from(chain_height))));
-            Ok(())
-        }
-        other => Err(other),
-    }
 }
 
 pub(crate) fn spawn_chain_tip_fetcher(
     chain_height: u32,
 ) -> mpsc::UnboundedSender<client::FetchRequest> {
-    spawn_fetcher(move |fetch_request| answer_chain_tip(chain_height, fetch_request))
+    spawn_fetcher(move |fetch_request| match fetch_request {
+        client::FetchRequest::ChainTip(reply_sender) => {
+            let _ignore_error = reply_sender.send(Ok(request::block_id(u64::from(chain_height))));
+            Ok(())
+        }
+        other => Err(other),
+    })
 }
 
 /// A local network with every upgrade active from `height`.

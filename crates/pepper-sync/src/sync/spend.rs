@@ -17,7 +17,9 @@ use crate::{
     error::SyncError,
     scan::{
         DecryptedNoteData,
-        transactions::{FETCH_MISSING_COVER_BLOCKS, ScannedTransactions, scan_transactions},
+        transactions::{
+            FETCH_MISSING_COVER_BLOCKS, ScannedTransactions, cover_window, scan_transactions,
+        },
     },
     wallet::{
         Ironwood, NoteInterface, NullifierMap, Orchard, OutputId, OutputInterface, Sapling,
@@ -188,6 +190,19 @@ where
                 .is_some_and(|txid| !confirmed_wallet_txids.contains(&txid))
         })
         .collect::<BTreeSet<_>>();
+    // the blocks of the cover windows of the spends that were scanned or that the wallet holds. the server is asked
+    // for the rest.
+    let cover_blocks = spending_scan_targets
+        .iter()
+        .flat_map(|scan_target| cover_window(scan_target.block_height()))
+        .filter_map(|block_height| {
+            scanned_blocks
+                .get(&block_height)
+                .cloned()
+                .or_else(|| wallet.get_wallet_block(block_height).ok())
+                .map(|block| (block_height, block))
+        })
+        .collect::<BTreeMap<_, _>>();
 
     let mut outpoint_map = BTreeMap::new(); // dummy outpoint map
     // spend targets are discovered by the sync engine, so a transaction the server does not serve is an error
@@ -201,7 +216,7 @@ where
         ufvks,
         spending_scan_targets,
         DecryptedNoteData::new(),
-        scanned_blocks,
+        &cover_blocks,
         &mut outpoint_map,
         HashMap::new(), // no need to scan transparent bundles as all relevant txs will not be evaded during scanning
         // the scan task has already requested every transaction of the blocks above the full scan floor.
