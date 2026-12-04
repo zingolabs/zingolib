@@ -399,6 +399,7 @@ impl LightClient {
     /// transmit policy is not this method's to touch.
     pub(super) async fn vacate_mixnet_slot(&mut self) {
         self.exit_pools.clear_acquirer();
+        self.exit_pools.end_arbitrations();
         // Boot's unspent conduits go with the session: a teardown before
         // their jobs took them must leave no proxy behind.
         for conduit in self.exit_pools.drain_conduits() {

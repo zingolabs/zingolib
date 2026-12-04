@@ -6,6 +6,8 @@ pub(crate) use zl_netutils::exit as exit_pool;
 
 use std::time::Instant;
 
+use tokio::sync::watch;
+
 use crate::mixnet::acquire;
 use crate::mixnet::first_task;
 
@@ -109,6 +111,7 @@ pub(crate) struct Pools {
     /// The conduit boot proved for each role it has not yet spent, so the
     /// job a role names runs over a proven exit without paying for a birth.
     conduits: std::sync::Mutex<std::collections::HashMap<crate::mixnet::roles::Role, ProvenBirth>>,
+    arbitrations_ended: watch::Sender<u64>,
 }
 
 impl Pools {
@@ -120,7 +123,19 @@ impl Pools {
             first_task: std::sync::Mutex::new(first_task::BirthTask::RunByCaller),
             roles: std::sync::Mutex::new(std::collections::HashMap::new()),
             conduits: std::sync::Mutex::new(std::collections::HashMap::new()),
+            arbitrations_ended: watch::Sender::new(0),
         })
+    }
+
+    pub(crate) fn arbitration_end(&self) -> watch::Receiver<u64> {
+        self.arbitrations_ended.subscribe()
+    }
+
+    /// - Ends the Sentinel exchange of every arbitration in flight, which
+    ///   then convicts nothing.
+    pub(crate) fn end_arbitrations(&self) {
+        self.arbitrations_ended
+            .send_modify(|ended| *ended = ended.wrapping_add(1));
     }
 
     /// Holds the conduit boot proved for `role` until that role's job takes
@@ -225,13 +240,22 @@ impl Pools {
         *task = std::mem::take(&mut *task).following(indexer);
     }
 
-    /// - Probes the Sentinel through `member` over the network.
+    /// - Probes the Sentinel through `member` over the network, until
+    ///   `ended` changes.
     /// - Convicts the exit of `member` when the Sentinel is silent.
     /// - Stops the transport of `member`.
-    pub(crate) async fn retire_arbitrated<T: PoolTransport>(&self, member: Member<T>) {
+    pub(crate) async fn retire_arbitrated<T: PoolTransport>(
+        &self,
+        member: Member<T>,
+        mut ended: watch::Receiver<u64>,
+    ) {
         match member.addr() {
             Some(socks5) => {
-                self.arbitrate(socks5, member.node()).await;
+                tokio::select! {
+                    biased;
+                    _ = ended.changed() => {}
+                    _ = self.arbitrate(socks5, member.node()) => {}
+                }
             }
             None => log::warn!(
                 "the client on exit {} has no address to probe through, so its exit stays unconvicted",
@@ -754,7 +778,52 @@ mod first_task_births {
             exit_pool::Reservation::dangling_for_test("exit-0"),
         );
 
-        pools.retire_arbitrated(member).await;
+        pools
+            .retire_arbitrated(member, pools.arbitration_end())
+            .await;
+
+        assert_eq!(convictions(&pools), 0);
+    }
+
+    struct RelayedTransport(std::net::SocketAddr);
+
+    impl PoolTransport for RelayedTransport {
+        fn socks5_addr(&self) -> Option<std::net::SocketAddr> {
+            Some(self.0)
+        }
+
+        fn stop(self) -> impl std::future::Future<Output = ()> + Send {
+            std::future::ready(())
+        }
+    }
+
+    fn member_over(relay: &Socks5Relay) -> Member<RelayedTransport> {
+        Member::new(
+            RelayedTransport(relay.addr()),
+            exit_pool::Reservation::dangling_for_test("exit-0"),
+        )
+    }
+
+    #[tokio::test]
+    async fn an_arbitration_convicts_on_a_silent_sentinel() {
+        let relay = Socks5Relay::launch().await;
+        let pools = Pools::new();
+
+        pools
+            .retire_arbitrated(member_over(&relay), pools.arbitration_end())
+            .await;
+
+        assert_eq!(convictions(&pools), 1);
+    }
+
+    #[tokio::test]
+    async fn an_ended_arbitration_convicts_nothing() {
+        let relay = Socks5Relay::launch().await;
+        let pools = Pools::new();
+        let ended = pools.arbitration_end();
+
+        pools.end_arbitrations();
+        pools.retire_arbitrated(member_over(&relay), ended).await;
 
         assert_eq!(convictions(&pools), 0);
     }

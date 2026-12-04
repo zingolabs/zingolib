@@ -217,6 +217,7 @@ impl Drop for LightClient {
     fn drop(&mut self) {
         // A dropped session must strand no networking task: each held
         // handle is aborted, without awaiting, so the drop stays sync.
+        self.exit_pools.end_arbitrations();
         if let Some(watchdog) = self.rotation_watchdog.take() {
             watchdog.abort();
         }

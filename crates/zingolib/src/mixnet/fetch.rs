@@ -46,12 +46,13 @@ pub(crate) fn close_unrecorded(member: Member) {
 }
 
 /// - Spawns a task that probes the Sentinel through `member` over the
-///   network.
+///   network, until `pools` ends its arbitrations.
 /// - Convicts the exit of `member` in `pools` when the Sentinel is silent.
 /// - Retires `member` in that task.
 pub(crate) fn close_arbitrated(pools: Arc<Pools>, member: Member) {
+    let ended = pools.arbitration_end();
     tokio::spawn(async move {
-        pools.retire_arbitrated(member).await;
+        pools.retire_arbitrated(member, ended).await;
     });
 }
 
