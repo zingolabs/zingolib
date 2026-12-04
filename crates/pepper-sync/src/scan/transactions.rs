@@ -3,6 +3,7 @@ use std::{
     ops::{Bound, Range},
 };
 
+use futures::future;
 use tokio::sync::mpsc;
 
 use incrementalmerkletree::Position;
@@ -278,15 +279,20 @@ pub(crate) async fn scan_transactions(
     };
 
     let mut target_replies = HashMap::with_capacity(target_txids.len());
-    // a scan awaits each reply before it sends the next request. the requests of scans running at the same time
-    // overlap in the fetcher, and sending one scan's requests together was measured to raise peak memory.
-    for txid in cover_txids(
+    let cover_txids = cover_txids(
         &cover_windows,
         scanned_blocks,
         &fetched_blocks,
         full_scan_floor,
-    ) {
-        let reply = client::get_raw_transaction(fetch_request_sender.clone(), txid).await;
+    );
+    // every request is sent before the first reply is awaited, so the requests share their round trips.
+    let cover_replies = future::join_all(
+        cover_txids
+            .iter()
+            .map(|txid| client::get_raw_transaction(fetch_request_sender.clone(), *txid)),
+    )
+    .await;
+    for (txid, reply) in cover_txids.into_iter().zip(cover_replies) {
         if target_txids.contains(&txid) {
             target_replies.insert(txid, reply);
             continue;

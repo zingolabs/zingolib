@@ -30,10 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A scan also requests every transaction of each block mined during the sync
   session. At 0.7.0 a scan requested the wallet's transactions alone, which
   showed the server which transactions belong to the wallet.
-- The transaction requests of scans running at the same time are sent to the
-  server without waiting for each other, with at most 16 awaiting a reply at
-  a time. A scan still awaits each reply before it sends its next request.
-  At 0.7.0 every transaction request waited for the reply to the one before.
+- Transaction requests are sent to the server without waiting for the reply
+  to the one before, with at most 16 awaiting a reply at a time. At 0.7.0
+  each request waited for the reply to the one before.
 - **Breaking:** `wallet::WalletTransaction` is renamed to
   `wallet::TransactionRecord`. The type holds the wallet's record of a
   transaction, whose status can be calculated, transmitted, in the mempool,
