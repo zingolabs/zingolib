@@ -375,9 +375,6 @@ mod wire_contract {
         assert!(serde_json::from_str::<Indicator>("\"off\"").is_err());
     }
 
-    /// HYPOTHESIS: the retired stale-proof token names no state, so a
-    /// consumer that still sends it is refused rather than read as Ready.
-    /// Falsified if either parser accepts the token.
     #[test]
     fn the_retired_stale_proof_token_is_rejected() {
         const RETIRED_TOKEN: &str = "previously_proven_this_epoch";
@@ -431,9 +428,6 @@ mod wire_contract {
 mod readiness {
     use super::{Indicator, MixnetSlot, StandingClient};
 
-    /// HYPOTHESIS: a Standing Client over a ready transport reports Ready
-    /// from its first instant, because no birth stands on another client's
-    /// proof. Falsified if the slot reports any other mode.
     #[tokio::test]
     async fn a_client_over_a_ready_transport_is_ready() {
         let proxy = crate::mixnet::MixnetProxy::ready_for_slot_tests(

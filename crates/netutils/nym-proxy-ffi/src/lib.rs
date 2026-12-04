@@ -467,6 +467,8 @@ fn endpoint_from_listener_addr(addr: SocketAddr) -> Socks5Endpoint {
 /// - Queries the Nym directory over the network.
 #[uniffi::export]
 pub fn discover_exit_nodes() -> Result<Vec<String>, ProxyFfiError> {
+    #[cfg(target_os = "android")]
+    debug_log::init();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

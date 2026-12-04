@@ -8,6 +8,7 @@
 
 use super::error::LightClientError;
 use super::{LightClient, MixnetPriceFetch};
+use crate::mixnet::first_task;
 use crate::mixnet::roles;
 
 /// Sends one request to each price source and completes on the first quote.
@@ -429,8 +430,6 @@ impl LightClient {
         if let Some(watchdog) = self.rotation_watchdog.take() {
             watchdog.abort();
         }
-        // The watchdog follows the slot rather than a client, so a rotation
-        // or a failover installing a replacement does not re-arm it.
         self.rotation_watchdog = Some(tokio::spawn(standing_rotation_watchdog(
             self.mixnet_slot.clone(),
             self.exit_pools.clone(),
@@ -498,12 +497,12 @@ impl LightClient {
         &mut self,
         binary_path: &std::path::Path,
     ) -> Result<(), crate::mixnet::acquire::TransportError> {
-        let first_task_indexer = self.connected_indexer_uri();
+        let first_task = first_task::BirthTask::for_session_indexer(self.connected_indexer_uri());
         self.enable_mixnet_from(
             std::sync::Arc::new(crate::mixnet::acquire::Acquirer::Spawned(
                 crate::mixnet::acquire::SpawnedBinary::at(binary_path.to_path_buf()),
             )),
-            first_task_indexer,
+            first_task,
         )
         .await
     }
@@ -598,7 +597,7 @@ impl LightClient {
                     indexer,
                 },
             )),
-            None,
+            first_task::BirthTask::RunByCaller,
         )
         .await
     }
@@ -621,12 +620,12 @@ impl LightClient {
     async fn enable_mixnet_from(
         &mut self,
         acquirer: std::sync::Arc<crate::mixnet::acquire::Acquirer>,
-        first_task_indexer: Option<http::Uri>,
+        first_task: first_task::BirthTask,
     ) -> Result<(), crate::mixnet::acquire::TransportError> {
         let policy_before = self.transmit_policy();
         self.set_transmit_policy(crate::mixnet::TransmitPolicy::Mixnet);
         self.vacate_mixnet_slot().await;
-        self.exit_pools.set_first_task_indexer(first_task_indexer);
+        self.exit_pools.set_first_task(first_task);
         // The slot owner alone speaks on the session channel: one
         // Bootstrapping for the whole enable, the settled state after it,
         // and never a candidate's churn.
@@ -1046,8 +1045,6 @@ impl LightClient {
             &self.indexer_history,
         )
         .await;
-        // An unanswered probe raises the suspicion the standing exit is
-        // dead, and the arbiter probe adjudicates.
         if probe.leg.outcome.is_err() {
             self.note_standing_exit_suspicion();
         }
@@ -1134,10 +1131,29 @@ mod tests {
         //! transport-leg failures are pinned in the `price` module.
         use crate::lightclient::LightClient;
         use crate::lightclient::error::LightClientError;
+        use crate::mixnet::first_task;
         use crate::testutils::synthetic_wallet::SyntheticWalletBuilder;
 
         fn wallet() -> crate::wallet::LightWallet {
             SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED).build()
+        }
+
+        #[tokio::test]
+        async fn a_rebound_session_indexer_becomes_the_first_task_of_later_births() {
+            let mut client = LightClient::new_for_test(wallet()).await;
+            client
+                .exit_pools
+                .set_first_task(first_task::BirthTask::SentinelProbe);
+            let rebound = crate::mixnet::test_indexer();
+
+            client
+                .set_indexer_uri_lazy(rebound.clone())
+                .expect("a well-formed https URI binds lazily");
+
+            assert_eq!(
+                client.exit_pools.first_task(),
+                first_task::BirthTask::HealthRoundTrip(rebound)
+            );
         }
 
         /// A never-enabled mixnet is a typed refusal, never a nakednet
@@ -1649,6 +1665,7 @@ mod tests {
         use std::sync::{Arc, Mutex};
 
         use crate::lightclient::LightClient;
+        use crate::mixnet::first_task;
         use crate::mixnet::{ExitNodeId, Indicator, MixnetStatus};
         use crate::testutils::synthetic_wallet::SyntheticWalletBuilder;
 
@@ -1709,7 +1726,7 @@ mod tests {
                             rotation: crate::mixnet::acquire::RotationVerdict::Never,
                         },
                     )),
-                    None,
+                    first_task::BirthTask::RunByCaller,
                 )
                 .await
                 .expect("a birth with no first task settles once its transport is ready");
@@ -2146,10 +2163,6 @@ mod tests {
 
 #[cfg(test)]
 mod proof_acquisition {
-    //! The ProofAcquisition contract: the arbiter's evidence clears or
-    //! convicts the Standing Client's exit, and the conviction runs the
-    //! two-layer failover.
-
     use super::adjudicate_standing_proof;
     use crate::mixnet::pools::exit_pool::Reservation;
     use crate::mixnet::{Indicator, MixnetSlot, StandingClient};
@@ -2175,9 +2188,6 @@ mod proof_acquisition {
             )
     }
 
-    /// HYPOTHESIS: an answered arbiter probe leaves the client Ready and
-    /// convicts nothing, because the NodeHealthIndex holds convictions
-    /// only. Falsified if an answer convicts or demotes.
     #[tokio::test]
     async fn an_answer_leaves_ready_and_convicts_nothing() {
         let slot = slot_with("exit-answers");

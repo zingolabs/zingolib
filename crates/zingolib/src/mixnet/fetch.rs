@@ -47,19 +47,16 @@ pub(crate) fn close_unrecorded(member: Member) {
 
 /// - Spawns a task that probes the Sentinel through `member` over the
 ///   network.
-/// - Convicts the exit of `member` in `pools` when the Sentinel is silent or
-///   `member` has no address.
+/// - Convicts the exit of `member` in `pools` when the Sentinel is silent.
 /// - Retires `member` in that task.
 pub(crate) fn close_arbitrated(pools: Arc<Pools>, member: Member) {
     tokio::spawn(async move {
-        match member.addr() {
-            Some(socks5) => {
-                pools.arbitrate(socks5, member.node()).await;
-            }
-            None => pools.convict(member.node().clone()),
-        }
-        member.retire().await;
+        pools.retire_arbitrated(member).await;
     });
+}
+
+fn suspects_exit(failure: &MixnetFetchError) -> bool {
+    matches!(failure, MixnetFetchError::Request(_))
 }
 
 /// The result of a fetch over the mixnet.
@@ -161,8 +158,8 @@ pub(crate) async fn fetch_url(
     let response = request_by_deadline(dial, url, deadline, timeout).await;
     if let Some((member, _)) = acquired {
         match &response {
-            Ok(_) => close_unrecorded(member),
-            Err(_) => close_arbitrated(pools.clone(), member),
+            Err(failure) if suspects_exit(failure) => close_arbitrated(pools.clone(), member),
+            Ok(_) | Err(_) => close_unrecorded(member),
         }
     }
     let response = response?;
@@ -185,6 +182,40 @@ mod tests {
             converted,
             MixnetFetchError::BodyTooLarge { limit: 8 }
         ));
+    }
+
+    const A_TIMEOUT: Duration = Duration::from_millis(1);
+
+    #[test]
+    fn a_failure_that_never_used_the_exit_does_not_suspect_it() {
+        assert!(!suspects_exit(&MixnetFetchError::DeadlineExceeded {
+            timeout: A_TIMEOUT
+        }));
+    }
+
+    #[test]
+    fn a_body_over_the_limit_does_not_suspect_the_exit_that_carried_it() {
+        assert!(!suspects_exit(&MixnetFetchError::BodyTooLarge {
+            limit: FETCH_BODY_LIMIT
+        }));
+    }
+
+    #[tokio::test]
+    async fn a_request_that_failed_in_transit_suspects_the_exit() {
+        let conduit = MixnetConduit::over("127.0.0.1:1".parse().expect("a static address"));
+        let url: http::Uri = "https://rates.test/latest".parse().expect("static uri");
+
+        let failure = request_by_deadline(
+            conduit.dial(),
+            &url,
+            tokio::time::Instant::now() + FETCH_CONNECT_TIMEOUT,
+            FETCH_CONNECT_TIMEOUT,
+        )
+        .await
+        .expect_err("nothing listens on the conduit's port");
+
+        assert!(matches!(failure, MixnetFetchError::Request(_)));
+        assert!(suspects_exit(&failure));
     }
 
     #[tokio::test]

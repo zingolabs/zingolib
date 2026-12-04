@@ -556,6 +556,9 @@ impl LightClient {
         server: http::Uri,
     ) -> Result<(), zl_netutils::GetClientError> {
         self.network.connect_to(server).await?;
+        #[cfg(feature = "nym")]
+        self.exit_pools
+            .follow_session_indexer(self.connected_indexer_uri());
         self.fetch_standard_fee().await;
         Ok(())
     }
@@ -617,6 +620,9 @@ impl LightClient {
                 }
                 connect => ChooseIndexerError::Connect(connect),
             })?;
+        #[cfg(feature = "nym")]
+        self.exit_pools
+            .follow_session_indexer(self.connected_indexer_uri());
         self.fetch_standard_fee().await;
         Ok(uri)
     }
@@ -630,7 +636,11 @@ impl LightClient {
             tokio::runtime::Handle::try_current().is_ok(),
             "set_indexer_uri_lazy needs a tokio runtime context"
         );
-        self.network.connect_to_lazy(server)
+        self.network.connect_to_lazy(server)?;
+        #[cfg(feature = "nym")]
+        self.exit_pools
+            .follow_session_indexer(self.connected_indexer_uri());
+        Ok(())
     }
 
     pub async fn go_offline(&mut self) {

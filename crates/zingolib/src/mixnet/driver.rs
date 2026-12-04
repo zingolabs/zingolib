@@ -72,7 +72,6 @@ impl TryFrom<RawMixnetStatus> for MixnetStatus {
         fn stray(field: &str, mode: Indicator) -> String {
             format!("{field} is not evidence for mode {}", mode.as_str())
         }
-        // Route evidence rides the one routable mode, Ready.
         if raw.socks5_addr.is_some() && !raw.mode.is_ready() {
             return Err(stray("socks5_addr", raw.mode));
         }

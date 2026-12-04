@@ -227,7 +227,6 @@ impl ExitPool {
             .copied()
             .filter(|node| !guarded.health.convicted(node, now))
             .collect();
-        // A convicted exit is drawn only when no unconvicted exit is left.
         let drawable = if unconvicted.is_empty() {
             unissued
         } else {
@@ -332,10 +331,6 @@ mod tests {
         }
     }
 
-    /// HYPOTHESIS: the draw is uniform over the exits that are neither
-    /// issued nor convicted, so a convicted exit is not drawn while an
-    /// unconvicted exit is left. Falsified if any draw binds the convicted
-    /// exit.
     #[test]
     fn a_convicted_exit_is_passed_over_while_others_remain() {
         let pool = seeded(TIER_SPREAD_POPULATION);
@@ -349,9 +344,6 @@ mod tests {
         }
     }
 
-    /// HYPOTHESIS: the draw reaches a convicted exit only at exhaustion,
-    /// so a pool whose every unissued exit is convicted still issues one.
-    /// Falsified if the draw refuses while a convicted exit is unissued.
     #[test]
     fn a_convicted_exit_is_drawn_only_at_exhaustion() {
         let pool = seeded(SOLE_EXIT);
@@ -363,9 +355,6 @@ mod tests {
         assert_eq!(lease.node(), &convicted);
     }
 
-    /// HYPOTHESIS: a conviction lasts one Nym epoch from the instant it was
-    /// earned, so an exit convicted an epoch ago is drawable again.
-    /// Falsified if the lapsed conviction still reads as standing.
     #[test]
     fn a_conviction_lapses_after_one_epoch() {
         let mut index = NodeHealthIndex::default();
