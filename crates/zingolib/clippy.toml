@@ -9,8 +9,7 @@ disallowed-methods = [
     { path = "pepper_sync::sync::add_scan_targets", reason = "ZIP 318: the transmission path must not schedule scans" },
     { path = "zingolib::lightclient::LightClient::sync", reason = "ZIP 318: the transmission path must not start a sync" },
     { path = "zingolib::lightclient::LightClient::sync_and_await", reason = "ZIP 318: the transmission path must not start a sync" },
-    { path = "zingolib::lightclient::LightClient::pause_sync", reason = "ZIP 318: the transmission path must not steer the sync engine" },
-    { path = "zingolib::lightclient::LightClient::resume_sync", reason = "ZIP 318: the transmission path must not steer the sync engine" },
+    { path = "zingolib::lightclient::LightClient::request_sync_mode", reason = "ZIP 318: the transmission path must not steer the sync engine" },
 ]
 
 disallowed-types = [
