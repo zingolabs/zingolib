@@ -391,29 +391,39 @@ async fn attach_readiness(
     socks5_addr: SocketAddr,
     indexer: http::Uri,
 ) -> Result<(), zl_netutils::diag::NetOpFailure> {
-    let indexer_text = indexer.to_string();
-    let probe = zl_netutils::Socks5Indexer::new(socks5_addr, indexer, MIXNET_ROUND_TRIP_BOUND);
-    let mut last_failure = None;
-    for attempt in 0..ATTACH_HEALTH_ATTEMPTS {
-        if attempt > 0 {
-            tokio::time::sleep(ATTACH_LISTENER_RETRY_PAUSE).await;
+    let mut outcome = health_round_trip(socks5_addr, &indexer).await;
+    for _retry in 1..ATTACH_HEALTH_ATTEMPTS {
+        if outcome.is_ok() {
+            break;
         }
-        match probe.get_latest_block().await {
-            Ok(_) => return Ok(()),
-            Err(error) => {
-                let stage = crate::mixnet::socks5_transmit_stage(&error);
-                let target = match stage {
-                    zl_netutils::diag::NetOpStage::LocalProxyConnect
-                    | zl_netutils::diag::NetOpStage::SocksHandshake => socks5_addr.to_string(),
-                    _ => indexer_text.clone(),
-                };
-                last_failure = Some(zl_netutils::diag::NetOpFailure::from_error(
-                    stage, target, &error,
-                ));
-            }
+        tokio::time::sleep(ATTACH_LISTENER_RETRY_PAUSE).await;
+        outcome = health_round_trip(socks5_addr, &indexer).await;
+    }
+    outcome
+}
+
+/// - Opens one data round trip through `socks5_addr` to `indexer` over the
+///   network, bounded by [`MIXNET_ROUND_TRIP_BOUND`].
+pub(crate) async fn health_round_trip(
+    socks5_addr: SocketAddr,
+    indexer: &http::Uri,
+) -> Result<(), zl_netutils::diag::NetOpFailure> {
+    let probe =
+        zl_netutils::Socks5Indexer::new(socks5_addr, indexer.clone(), MIXNET_ROUND_TRIP_BOUND);
+    match probe.get_latest_block().await {
+        Ok(_) => Ok(()),
+        Err(error) => {
+            let stage = crate::mixnet::socks5_transmit_stage(&error);
+            let target = match stage {
+                zl_netutils::diag::NetOpStage::LocalProxyConnect
+                | zl_netutils::diag::NetOpStage::SocksHandshake => socks5_addr.to_string(),
+                _ => indexer.to_string(),
+            };
+            Err(zl_netutils::diag::NetOpFailure::from_error(
+                stage, target, &error,
+            ))
         }
     }
-    Err(last_failure.expect("at least one readiness attempt ran"))
 }
 
 /// One watchdog tick: whether the local endpoint still accepts a dial.
@@ -791,14 +801,14 @@ pub(crate) async fn acquire_ready_transport<A>(
     acquirer: &A,
     exit_node: &crate::mixnet::ExitNodeId,
     publisher: StatusPublisher,
-) -> Result<(MixnetProxy, Vec<crate::mixnet::ExitNodeId>), acquire::TransportError>
+) -> Result<(MixnetProxy, SocketAddr, Vec<crate::mixnet::ExitNodeId>), acquire::TransportError>
 where
     A: crate::mixnet::acquire::TransportAcquirable + ?Sized,
 {
     let mut receiver = publisher.subscribe();
     let proxy = acquirer.acquire(exit_node, publisher).await?;
     match await_ready_endpoint(&mut receiver, zl_netutils::time::NYM_LIFECYCLE_TIMEOUT).await {
-        Ok((_addr, exits)) => Ok((proxy, exits)),
+        Ok((socks5, exits)) => Ok((proxy, socks5, exits)),
         Err(cause) => {
             proxy.stop().await;
             Err(cause)

@@ -90,6 +90,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for each role.
 
 ### Changed
+- **Breaking:** `mixnet::Indicator::PreviouslyProvenThisEpoch` is removed,
+  with its wire token `previously_proven_this_epoch`. `Indicator::ALL`
+  holds five states. A client whose transport is ready reads
+  `Indicator::Ready`, and a parser refuses the retired token.
+- The Standing Client's exit is no longer probed when its proof is one Nym
+  epoch old. The Sentinel is probed only after a task through the exit
+  fails.
+- A client birth no longer probes the Sentinel, and no birth trusts an exit
+  that an earlier client proved. The first task of a client proves its
+  exit. For the client that `enable_mixnet` births for the Session Indexer,
+  the first task is a health round trip to that indexer. A later birth
+  opens its round trip to the indexer that the session is bound to at that
+  time. When the session has no indexer, the first task is a Sentinel
+  probe. For a price or `fetch_over_mixnet` client, it is the lookup.
+- The health round trip of a birth makes one attempt. The Sentinel is
+  probed when that attempt fails, or when it has run for
+  `EXIT_ANNOUNCEMENT_GRACE`. An attempt that completes while the Sentinel
+  is probed proves the exit. A Sentinel answer lets the birth stand at
+  once, and Sentinel silence convicts the exit at once.
+- The Sentinel arbitrates a failed task. An answer charges the Destination
+  and leaves the exit unconvicted. A birth logs a warning when it charges
+  the Session Indexer. Silence convicts the exit for one Nym epoch. A
+  failed price run or fetch no longer convicts its exit without that
+  probe. A fetch is arbitrated only when its request failed in transit. A
+  client that has no local address is retired with its exit unconvicted. A birth draws a convicted exit only when no other unissued
+  exit is left.
 - Enabling Mixnet Mode proves two Exit Nodes, one for each role. The
   spare client that boot proved and held is removed. The client proven for
   the price fetch stays held until a price fetch takes it. A session whose

@@ -66,9 +66,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `NymProxy::bind(exit_node)` connects a proxy to one Exit Node, bounded
   by `time::PER_ATTEMPT_CONNECT_TIMEOUT`. A bind that fails returns
   `NymProxyError::ExitNodeBind`, which carries one `diag::NetOpFailure`:
-  the stage, the shortened Exit Node name and the cause chain.
+  the stage, the shortened Exit Node name and the cause chain. An identity
+  that is not a Nym address returns the new
+  `NymProxyError::MalformedExitNode` before any network use.
 
 ### Changed
+- `time::SENTINEL_BUDGET` falls from 3500 milliseconds to 2555. The
+  `birth-trial` workbench tool measured 130 births against mainnet on
+  2026-12-02, in four runs. The 123 Sentinel round trips averaged 1043
+  milliseconds with a standard deviation of 378, and the slowest took
+  2455. The budget is the mean plus four deviations, with no rounding.
+  The new constants `time::OBSERVED_SENTINEL_MEAN`,
+  `time::OBSERVED_SENTINEL_DEVIATION` and `time::SENTINEL_DEVIATIONS`
+  record the measurement.
+- `time::OBSERVED_ANNOUNCEMENT_MEAN` is 5142 milliseconds, and
+  `time::OBSERVED_ANNOUNCEMENT_DEVIATION` is 516, from the same births
+  over 128 announcements. `time::EXIT_ANNOUNCEMENT_GRACE` rises from 7000
+  milliseconds to 7206, which is the mean plus four deviations, with no
+  rounding. The slowest announcement took 6805 milliseconds.
+- `time::SPEED_ACQUISITION_DEADLINE` falls from 105 seconds to 72.06. It
+  counts ten births, each one grace long, and no longer adds a Sentinel
+  budget to each.
 - BREAKING: `Indexer::send_transaction` gives the new
   `SendTransactionError`, where it gave `tonic::Status`. The variant
   `Rejected` holds a `SendRejection`. Its fields `code` and `message`
@@ -107,6 +125,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in place of `Vec<String>`, and `NymProxy::exit_node` returns
   `&exit::ExitNodeId` in place of `&str`. Each identity renders as the
   address the string held.
+- BREAKING: `exit::NodeHealthIndex` holds convictions only. `convict` and
+  `convicted` replace `remember`, `epoch_proven`, `epoch_failed` and
+  `proven_until`, on `exit::ExitPool` too. A conviction lasts one
+  `time::NYM_EPOCH`.
+- `exit::ExitPool::draw_exit` draws uniformly from the Exit Nodes that are
+  neither issued nor convicted, where it preferred proven nodes. It draws
+  a convicted node only when no other unissued node is left.
 - BREAKING: `provider::ProxyHosting::start_transport` and
   `provider::HostedProvider::start_transport` take one `&ExitNodeId` in
   place of a slice. A host binds the one Exit Node it is given.
@@ -129,6 +154,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `time::test::PLANNER_HEDGE`, which served the race.
 - BREAKING: `NymProxyError::AttemptsExhausted`.
   `NymProxyError::ExitNodeBind` replaces it.
+- BREAKING: `exit::ExitNodeHealthVerdict` and `exit::Observation`. No
+  record says that an Exit Node is proven.
 
 ### Fixed
 - Exit Node discovery admits only nodes that declare the exit role with a

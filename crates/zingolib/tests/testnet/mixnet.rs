@@ -16,8 +16,7 @@ const READINESS_LIMIT: Duration = Duration::from_secs(300);
 /// Whether the mixnet has stopped bootstrapping, in either direction.
 fn settled(mode: Indicator) -> bool {
     match mode {
-        Indicator::Ready | Indicator::PreviouslyProvenThisEpoch => true,
-        Indicator::Unattached | Indicator::SwitchedOff | Indicator::Died => true,
+        Indicator::Ready | Indicator::Unattached | Indicator::SwitchedOff | Indicator::Died => true,
         Indicator::Bootstrapping => false,
     }
 }
