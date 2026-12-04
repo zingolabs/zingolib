@@ -28,6 +28,7 @@ use std::{
 
 use tokio::runtime::Runtime;
 use zl_netutils::NymProxy;
+use zl_netutils::error::NymProxyError;
 use zl_netutils::exit;
 use zl_netutils::time::{LISTENER_MONITOR_INTERVAL, LOOPBACK_DIAL_BOUND};
 
@@ -70,6 +71,8 @@ pub enum ProxyFfiError {
     Directory { reason: String },
     #[error("the Exit Node identity is blank")]
     BlankExitNode,
+    #[error("the Exit Node identity is not a Nym address")]
+    MalformedExitNode,
 }
 
 /// Why a running proxy was lost, named as the liveness probe observed it.
@@ -519,8 +522,11 @@ impl MixnetProxyHandle {
         let proxy = runtime
             .block_on(NymProxy::bind(exit_node))
             .inspect_err(|e| tracing::error!(error = %e, "mixnet proxy start failed"))
-            .map_err(|e| ProxyFfiError::Connect {
-                reason: e.to_string(),
+            .map_err(|e| match e {
+                NymProxyError::MalformedExitNode => ProxyFfiError::MalformedExitNode,
+                other => ProxyFfiError::Connect {
+                    reason: other.to_string(),
+                },
             })?;
         let endpoint = endpoint_from_listener_addr(proxy.socks5_addr());
         let stopping = Arc::new(atomic::AtomicBool::new(false));
@@ -1301,6 +1307,12 @@ mod tests {
     fn start_refuses_a_blank_exit_node() {
         let refused = MixnetProxyHandle::start("  ".to_string(), None);
         assert!(matches!(refused, Err(ProxyFfiError::BlankExitNode)));
+    }
+
+    #[test]
+    fn start_refuses_an_exit_node_that_is_not_a_nym_address() {
+        let refused = MixnetProxyHandle::start("exit-alpha".to_string(), None);
+        assert!(matches!(refused, Err(ProxyFfiError::MalformedExitNode)));
     }
 
     /// Tests that an in-flight disconnect is visible to start's fence, so a

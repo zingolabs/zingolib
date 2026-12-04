@@ -17,9 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its first argument, `exit_node`. It no longer queries the Nym directory
   and no longer races several Exit Nodes. A bind that fails raises
   `ProxyFfiError::Connect` after one attempt. A blank `exit_node` raises
-  the new `ProxyFfiError::BlankExitNode`.
-- **Breaking:** `ProxyFfiError` gains the variants `Directory` and
-  `BlankExitNode`.
+  the new `ProxyFfiError::BlankExitNode`. An `exit_node` that is not a Nym
+  address raises the new `ProxyFfiError::MalformedExitNode`.
+- **Breaking:** `ProxyFfiError` gains the variants `Directory`,
+  `BlankExitNode` and `MalformedExitNode`.
 - **Breaking:** the package is `zingolib-nym-proxy-ffi`, renamed from
   `zingo-nym-proxy-ffi`. The `[lib]` table pins the library name
   `zingo_nym_proxy_ffi`, so the Android library `libzingo_nym_proxy_ffi.so`, the

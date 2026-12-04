@@ -66,7 +66,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `NymProxy::bind(exit_node)` connects a proxy to one Exit Node, bounded
   by `time::PER_ATTEMPT_CONNECT_TIMEOUT`. A bind that fails returns
   `NymProxyError::ExitNodeBind`, which carries one `diag::NetOpFailure`:
-  the stage, the shortened Exit Node name and the cause chain.
+  the stage, the shortened Exit Node name and the cause chain. An identity
+  that is not a Nym address returns the new
+  `NymProxyError::MalformedExitNode` before any network use.
 
 ### Changed
 - `time::SENTINEL_BUDGET` falls from 3500 milliseconds to 2555. The

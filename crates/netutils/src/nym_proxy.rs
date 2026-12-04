@@ -25,6 +25,7 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use crate::diag::{NetOpFailure, NetOpStage};
+use nym_sdk::mixnet;
 use nym_sdk::mixnet::{MixnetClientBuilder, Socks5, Socks5MixnetClient};
 use nym_validator_client::models::described::v2;
 
@@ -53,6 +54,9 @@ impl NymProxy {
     /// - Binds a fresh loopback port.
     /// - Connects a mixnet client to `exit_node` over the network.
     pub async fn bind(exit_node: exit::ExitNodeId) -> Result<Self, NymProxyError> {
+        if mixnet::Recipient::try_from_base58_string(exit_node.as_str()).is_err() {
+            return Err(NymProxyError::MalformedExitNode);
+        }
         let target = short_exit_node_name(&exit_node);
         match tokio::time::timeout(PER_ATTEMPT_CONNECT_TIMEOUT, Self::connect(exit_node)).await {
             Ok(Ok(proxy)) => Ok(proxy),
@@ -206,9 +210,10 @@ fn exit_node_attempt_stage(error: &NymProxyError) -> NetOpStage {
         // Client construction, the local port draw, discovery, and an
         // exclusion-emptied draw all fail before this pull touches the
         // network.
-        NymProxyError::Build(_) | NymProxyError::DiscoveryApi(_) | NymProxyError::NoExitNode => {
-            NetOpStage::RouteResolution
-        }
+        NymProxyError::Build(_)
+        | NymProxyError::DiscoveryApi(_)
+        | NymProxyError::NoExitNode
+        | NymProxyError::MalformedExitNode => NetOpStage::RouteResolution,
         NymProxyError::Connect(_) => NetOpStage::RemoteConnect,
         NymProxyError::ExitNodeBind(failure) => failure.stage.clone(),
         NymProxyError::ConnectivityCheck(_) => NetOpStage::TunnelTransport,
@@ -269,6 +274,12 @@ mod tests {
     // where the tests call the REAL functions in the default build; the
     // earlier copies of that logic here tested a transcription of the
     // expression, not the code.
+
+    #[tokio::test]
+    async fn bind_refuses_an_identity_that_is_not_a_nym_address() {
+        let refused = NymProxy::bind(exit::ExitNodeId::from("exit-alpha")).await;
+        assert!(matches!(refused, Err(NymProxyError::MalformedExitNode)));
+    }
 
     #[test]
     fn find_available_port_returns_nonzero() {

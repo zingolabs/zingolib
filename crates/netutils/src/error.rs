@@ -63,6 +63,9 @@ pub enum NymProxyError {
 
     #[error("the exit node did not bind: {0}")]
     ExitNodeBind(crate::diag::NetOpFailure),
+
+    #[error("the Exit Node identity is not a Nym address")]
+    MalformedExitNode,
 }
 
 #[cfg(test)]
