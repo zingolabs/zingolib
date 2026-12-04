@@ -4084,6 +4084,7 @@ mod test {
     /// when it was sent.
     mod transparent_spend_without_change {
         use crate::engine::{ScanTargetOps, TransparentCoinOps};
+        use crate::scan::transactions::{block_heights, cover_window};
         use std::collections::{BTreeMap, HashMap};
 
         use crate::protocol;
@@ -4153,7 +4154,7 @@ mod test {
 
         /// The blocks of the cover window of the spend, so that no block is fetched to cover it.
         fn scanned_blocks() -> BTreeMap<BlockHeight, WalletBlock> {
-            crate::scan::transactions::cover_window(SPEND_HEIGHT)
+            block_heights(&cover_window(SPEND_HEIGHT))
                 .map(|block_height| (block_height, mocks::wallet_block(block_height, Vec::new())))
                 .collect()
         }
@@ -5140,6 +5141,7 @@ mod test {
     /// Scan results are added to the wallet together, once every server request the update depends on is answered.
     mod scan_results_wallet_update {
         use crate::engine::{ScanTargetOps, WalletBlockOps, WalletBlockParts};
+        use crate::scan::transactions::{block_heights, cover_window};
         use std::collections::{BTreeMap, BTreeSet, HashMap};
 
         use crate::protocol;
@@ -5236,7 +5238,7 @@ mod test {
         /// The blocks of the cover window of the spend below `SPEND_HEIGHT`. A wallet that holds them fetches no
         /// block to cover the spend.
         fn blocks_below_the_spend_in_its_window() -> BTreeMap<BlockHeight, WalletBlock> {
-            crate::scan::transactions::cover_window(SPEND_HEIGHT)
+            block_heights(&cover_window(SPEND_HEIGHT))
                 .filter(|block_height| *block_height < SPEND_HEIGHT)
                 .map(|block_height| (block_height, mocks::wallet_block(block_height, Vec::new())))
                 .collect()

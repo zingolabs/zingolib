@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    ops::Range,
+};
 
 use tokio::sync::mpsc;
 
@@ -107,15 +110,24 @@ struct CoverBlock {
 
 // cover windows are aligned to the chain so that every wallet requests the same transactions for a window: the
 // first block of a window is at a height ending in `COVER_WINDOW_FIRST_BLOCK`.
-fn cover_window_start(block_height: BlockHeight) -> BlockHeight {
-    block_height
-        - u32::from(block_height).saturating_sub(COVER_WINDOW_FIRST_BLOCK) % COVER_WINDOW_BLOCKS
+pub(crate) fn cover_window(block_height: BlockHeight) -> Range<BlockHeight> {
+    let window_start = block_height
+        - u32::from(block_height).saturating_sub(COVER_WINDOW_FIRST_BLOCK) % COVER_WINDOW_BLOCKS;
+
+    window_start..window_start + COVER_WINDOW_BLOCKS
+}
+
+pub(crate) fn block_heights(
+    block_range: &Range<BlockHeight>,
+) -> impl DoubleEndedIterator<Item = BlockHeight> + use<> {
+    (u32::from(block_range.start)..u32::from(block_range.end)).map(BlockHeight::from_u32)
 }
 
 // the transactions requested to cover the wallet's own, in block order: every transaction of each block above the
 // full scan floor, of each scanned block in a cover window and of each fetched block.
+// `cover_window_starts` holds the first block of each cover window.
 fn cover_txids(
-    cover_windows: &BTreeSet<BlockHeight>,
+    cover_window_starts: &BTreeSet<BlockHeight>,
     scanned_blocks: &BTreeMap<BlockHeight, WalletBlock>,
     fetched_blocks: &BTreeMap<BlockHeight, CoverBlock>,
     full_scan_floor: Option<BlockHeight>,
@@ -129,7 +141,7 @@ fn cover_txids(
             .iter()
             .filter(|(block_height, _)| {
                 full_scan_floor.is_some_and(|floor| **block_height > floor)
-                    || cover_windows.contains(&cover_window_start(**block_height))
+                    || cover_window_starts.contains(&cover_window(**block_height).start)
             })
             .map(|(block_height, block)| (*block_height, block.txids())),
     );
@@ -137,34 +149,20 @@ fn cover_txids(
     cover_blocks.into_values().flatten().copied().collect()
 }
 
-pub(crate) fn cover_window(
-    block_height: BlockHeight,
-) -> impl DoubleEndedIterator<Item = BlockHeight> {
-    let window_start = cover_window_start(block_height);
-
-    block_heights(window_start, window_start + COVER_WINDOW_BLOCKS)
-}
-
-fn block_heights(
-    first_block: BlockHeight,
-    end_block: BlockHeight,
-) -> impl DoubleEndedIterator<Item = BlockHeight> {
-    (u32::from(first_block)..u32::from(end_block)).map(BlockHeight::from_u32)
-}
-
-// the blocks of the cover window starting at `window_start` that are on the chain and missing from
-// `scanned_blocks`, as the span from the first to the last of them.
+// the blocks of `cover_window` that are on the chain and missing from `scanned_blocks`, as the span from the first
+// to the last of them.
 fn missing_cover_span(
-    window_start: BlockHeight,
+    cover_window: &Range<BlockHeight>,
     scanned_blocks: &BTreeMap<BlockHeight, WalletBlock>,
     sapling_activation: Option<PoolActivation>,
     chain_height: BlockHeight,
 ) -> Option<protocol::BlockSpan> {
-    let mut missing_blocks = block_heights(
-        sapling_activation.map_or(window_start, |activation| activation.max_with(window_start)),
-        (window_start + COVER_WINDOW_BLOCKS).min(chain_height + protocol::EXCLUSIVE_END),
-    )
-    .filter(|block_height| !scanned_blocks.contains_key(block_height));
+    let first_on_chain = sapling_activation.map_or(cover_window.start, |activation| {
+        activation.max_with(cover_window.start)
+    });
+    let end_on_chain = cover_window.end.min(chain_height + protocol::EXCLUSIVE_END);
+    let mut missing_blocks = block_heights(&(first_on_chain..end_on_chain))
+        .filter(|block_height| !scanned_blocks.contains_key(block_height));
     let first_missing = missing_blocks.next()?;
     let last_missing = missing_blocks.next_back().unwrap_or(first_missing);
 
@@ -177,15 +175,15 @@ fn missing_cover_span(
 async fn fetch_missing_cover_blocks(
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
     consensus_parameters: &impl consensus::Parameters,
-    cover_windows: &BTreeSet<BlockHeight>,
+    cover_window_starts: &BTreeSet<BlockHeight>,
     scanned_blocks: &BTreeMap<BlockHeight, WalletBlock>,
 ) -> Result<BTreeMap<BlockHeight, CoverBlock>, ServerError> {
     const INCLUDE_TRANSPARENT: bool = true;
 
     let mut cover_blocks = BTreeMap::new();
-    if cover_windows
+    if cover_window_starts
         .iter()
-        .flat_map(|window_start| cover_window(*window_start))
+        .flat_map(|window_start| block_heights(&cover_window(*window_start)))
         .all(|block_height| scanned_blocks.contains_key(&block_height))
     {
         return Ok(cover_blocks);
@@ -193,9 +191,9 @@ async fn fetch_missing_cover_blocks(
 
     let chain_height = client::get_chain_height(fetch_request_sender.clone()).await?;
     let sapling_activation = PoolActivation::of(consensus_parameters, ShieldedPool::Sapling);
-    for window_start in cover_windows {
+    for window_start in cover_window_starts {
         let Some(block_span) = missing_cover_span(
-            *window_start,
+            &cover_window(*window_start),
             scanned_blocks,
             sapling_activation,
             chain_height,
@@ -257,8 +255,8 @@ pub(crate) async fn scan_transactions(
         .clone()
         .map(|(_, txid)| txid)
         .collect::<HashSet<_>>();
-    let cover_windows = targets
-        .map(|(block_height, _)| cover_window_start(block_height))
+    let cover_window_starts = targets
+        .map(|(block_height, _)| cover_window(block_height).start)
         .collect::<BTreeSet<_>>();
     // the server streamed the scanned blocks to this wallet and knows a target found by scanning them is among
     // them, so blocks fetched to complete its cover window would cover nothing. a spend is located outside the
@@ -267,7 +265,7 @@ pub(crate) async fn scan_transactions(
         self::fetch_missing_cover_blocks(
             fetch_request_sender.clone(),
             consensus_parameters,
-            &cover_windows,
+            &cover_window_starts,
             scanned_blocks,
         )
         .await?
@@ -277,7 +275,7 @@ pub(crate) async fn scan_transactions(
 
     let mut target_replies = HashMap::with_capacity(target_txids.len());
     for txid in cover_txids(
-        &cover_windows,
+        &cover_window_starts,
         scanned_blocks,
         &fetched_blocks,
         full_scan_floor,
@@ -1011,20 +1009,19 @@ mod tests {
     }
 
     fn target_window() -> BTreeSet<BlockHeight> {
-        BTreeSet::from([cover_window_start(height(TARGET_HEIGHT))])
+        BTreeSet::from([cover_window(height(TARGET_HEIGHT)).start])
     }
 
     #[test]
     fn a_cover_window_starts_at_a_height_ending_in_one_and_ends_at_the_next_ending_in_zero() {
+        let window = height(WINDOW_FIRST_HEIGHT)..height(WINDOW_LAST_HEIGHT + 1);
+
         for block_height in WINDOW_FIRST_HEIGHT..=WINDOW_LAST_HEIGHT {
-            assert_eq!(
-                cover_window_start(height(block_height)),
-                height(WINDOW_FIRST_HEIGHT)
-            );
+            assert_eq!(cover_window(height(block_height)), window);
         }
         assert_eq!(
-            cover_window_start(height(WINDOW_LAST_HEIGHT + 1)),
-            height(WINDOW_LAST_HEIGHT + 1)
+            cover_window(height(WINDOW_LAST_HEIGHT + 1)).start,
+            window.end
         );
     }
 
@@ -1119,7 +1116,7 @@ mod tests {
         chain_height: u8,
     ) -> Option<protocol::BlockSpan> {
         missing_cover_span(
-            height(WINDOW_FIRST_HEIGHT),
+            &cover_window(height(TARGET_HEIGHT)),
             &scanned_blocks(scanned_heights),
             PoolActivation::of(&NETWORK, ShieldedPool::Sapling),
             height(chain_height),

@@ -18,7 +18,8 @@ use crate::{
     scan::{
         DecryptedNoteData,
         transactions::{
-            FETCH_MISSING_COVER_BLOCKS, ScannedTransactions, cover_window, scan_transactions,
+            FETCH_MISSING_COVER_BLOCKS, ScannedTransactions, block_heights, cover_window,
+            scan_transactions,
         },
     },
     wallet::{
@@ -194,7 +195,7 @@ where
     // for the rest.
     let cover_blocks = spending_scan_targets
         .iter()
-        .flat_map(|scan_target| cover_window(scan_target.block_height()))
+        .flat_map(|scan_target| block_heights(&cover_window(scan_target.block_height())))
         .filter_map(|block_height| {
             scanned_blocks
                 .get(&block_height)
