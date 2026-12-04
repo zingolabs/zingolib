@@ -190,10 +190,6 @@ pub struct LightClient {
     /// `&self` while a send or a bootstrap is in flight.
     #[cfg(feature = "nym")]
     transmit_over_mixnet: std::sync::atomic::AtomicBool,
-    /// The expiry watchdog driving a new ProofAcquisition the moment the
-    /// Standing Client's proof stops being epoch-fresh.
-    #[cfg(feature = "nym")]
-    standing_watchdog: Option<tokio::task::JoinHandle<()>>,
     /// The rotation watchdog handing the session to a fresh client on the
     /// randomised cadence, where the platform affords one (ADR 0048).
     #[cfg(feature = "nym")]
@@ -221,10 +217,9 @@ impl Drop for LightClient {
     fn drop(&mut self) {
         // A dropped session must strand no networking task: each held
         // handle is aborted, without awaiting, so the drop stays sync.
-        for watchdog in [&mut self.standing_watchdog, &mut self.rotation_watchdog] {
-            if let Some(watchdog) = watchdog.take() {
-                watchdog.abort();
-            }
+        self.exit_pools.end_arbitrations();
+        if let Some(watchdog) = self.rotation_watchdog.take() {
+            watchdog.abort();
         }
         if let Some(task) = self
             .proof_acquisition
@@ -332,8 +327,6 @@ impl LightClient {
             )),
             #[cfg(feature = "nym")]
             transmit_over_mixnet: std::sync::atomic::AtomicBool::new(true),
-            #[cfg(feature = "nym")]
-            standing_watchdog: None,
             #[cfg(feature = "nym")]
             rotation_watchdog: None,
             #[cfg(feature = "nym")]
@@ -564,6 +557,9 @@ impl LightClient {
         server: http::Uri,
     ) -> Result<(), zl_netutils::GetClientError> {
         self.network.connect_to(server).await?;
+        #[cfg(feature = "nym")]
+        self.exit_pools
+            .follow_session_indexer(self.connected_indexer_uri());
         self.fetch_standard_fee().await;
         Ok(())
     }
@@ -625,6 +621,9 @@ impl LightClient {
                 }
                 connect => ChooseIndexerError::Connect(connect),
             })?;
+        #[cfg(feature = "nym")]
+        self.exit_pools
+            .follow_session_indexer(self.connected_indexer_uri());
         self.fetch_standard_fee().await;
         Ok(uri)
     }
@@ -638,7 +637,11 @@ impl LightClient {
             tokio::runtime::Handle::try_current().is_ok(),
             "set_indexer_uri_lazy needs a tokio runtime context"
         );
-        self.network.connect_to_lazy(server)
+        self.network.connect_to_lazy(server)?;
+        #[cfg(feature = "nym")]
+        self.exit_pools
+            .follow_session_indexer(self.connected_indexer_uri());
+        Ok(())
     }
 
     pub async fn go_offline(&mut self) {

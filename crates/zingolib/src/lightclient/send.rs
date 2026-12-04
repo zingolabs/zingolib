@@ -12,7 +12,8 @@ use zcash_primitives::transaction::{TxId, fees::zip317};
 use zcash_protocol::consensus::{BlockHeight, BranchId};
 use zl_common::status::ConfirmationStatus;
 use zl_netutils::Indexer as _;
-use zl_netutils::lightwallet_protocol::{RawTransaction, TxFilter};
+use zl_netutils::lightwallet_protocol::RawTransaction;
+use zl_netutils::request;
 
 use crate::config::ChainType;
 use crate::data::proposal::{OpReturnProposal, ZingoProposal};
@@ -56,6 +57,7 @@ fn record_send_attempt(
 pub(crate) struct TransmitError {
     host: String,
     failure: zl_netutils::diag::NetOpFailure,
+    reject: Option<zl_netutils::SendRejection>,
 }
 
 use crate::lightclient::{DEFAULT_REQUEST_TIMEOUT, LightClient};
@@ -166,25 +168,25 @@ struct NakednetTarget(zl_netutils::GrpcIndexer);
 
 impl NakednetTarget {
     fn failure(
-        status: &zl_netutils::Status,
+        failure: &zl_netutils::SendTransactionError,
         host: &crate::destination::Host,
     ) -> zl_netutils::diag::NetOpFailure {
         zl_netutils::diag::NetOpFailure::from_error(
             zl_netutils::diag::NetOpStage::RemoteHttp,
             host,
-            status,
+            failure,
         )
     }
 }
 
 impl TransmitTarget for NakednetTarget {
-    type Failure = zl_netutils::Status;
+    type Failure = zl_netutils::SendTransactionError;
 
     fn submit(
         &self,
         raw_tx: &[u8],
         height: u64,
-    ) -> impl Future<Output = Result<String, zl_netutils::Status>> + Send {
+    ) -> impl Future<Output = Result<String, zl_netutils::SendTransactionError>> + Send {
         let mut client = self.0.clone();
         let data = raw_tx.to_vec();
         async move {
@@ -199,14 +201,7 @@ impl TransmitTarget for NakednetTarget {
         let hash = txid.as_ref().to_vec();
         async move {
             client
-                .get_transaction(
-                    TxFilter {
-                        block: None,
-                        index: 0,
-                        hash,
-                    },
-                    DEFAULT_REQUEST_TIMEOUT,
-                )
+                .get_transaction(request::tx_filter(hash), DEFAULT_REQUEST_TIMEOUT)
                 .await
                 .is_ok()
         }
@@ -372,7 +367,7 @@ where
     F: Fn(&T::Failure, &crate::destination::Host) -> zl_netutils::diag::NetOpFailure,
 {
     let started = std::time::Instant::now();
-    let outcome = resilient_transmit(
+    let (outcome, reject) = match resilient_transmit(
         target,
         tx_bytes,
         height,
@@ -381,7 +376,12 @@ where
         |event| context.progress.set(format!("destination {host}: {event}")),
     )
     .await
-    .map_err(|TransmitFailed(failure)| describe_failure(&failure, host));
+    {
+        Ok(server_txid) => (Ok(server_txid), None),
+        Err(TransmitFailed { failure, rejection }) => {
+            (Err(describe_failure(&failure, host)), rejection)
+        }
+    };
     record_send_attempt(
         context.history,
         host,
@@ -398,6 +398,7 @@ where
         Err(failure) => Err(TransmitError {
             host: host.to_string(),
             failure,
+            reject,
         }),
     }
 }
@@ -940,16 +941,7 @@ impl LightClient {
             )
             .await;
             let (txid_from_server, route) = match transmit_outcome {
-                Ok(server_txid_and_route) => {
-                    // A delivered mixnet transmission is a completed round
-                    // trip through the Standing Client, promoting stale
-                    // proof to earned.
-                    #[cfg(feature = "nym")]
-                    if matches!(server_txid_and_route.1, TransmitRoute::Mixnet { .. }) {
-                        self.note_standing_round_trip();
-                    }
-                    server_txid_and_route
-                }
+                Ok(server_txid_and_route) => server_txid_and_route,
                 Err(failure) => {
                     // A failed mixnet transmission raises the suspicion that
                     // the standing exit is dead; the arbiter probe
@@ -962,7 +954,10 @@ impl LightClient {
                     // The typed failure is rendered only here, at the
                     // report's existing prose field.
                     return Err(SendError::TransmissionError(
-                        TransmissionError::TransmissionFailed(failure.to_string()),
+                        TransmissionError::TransmissionFailed {
+                            detail: failure.to_string(),
+                            reject: failure.reject,
+                        },
                     )
                     .into());
                 }
