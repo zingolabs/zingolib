@@ -13,8 +13,9 @@ use crate::{client::FetchRequest, protocol};
 
 use zl_netutils::time::{FINITE_STREAM_TIMEOUT, UNARY_RPC_TIMEOUT};
 
-// transaction requests are sent to the server without waiting for the reply to the one before, so that the
-// transactions of a cover window cost one round trip. this is the most that await a reply at a time.
+// a transaction request is sent to the server without waiting for the reply to the one before, so that the
+// requests of scans running at the same time do not wait for each other. this is the most that await a reply at a
+// time.
 const MAX_TRANSACTION_REQUESTS_IN_FLIGHT: usize = 16;
 
 /// Receives [`self::FetchRequest`]'s via an [`tokio::sync::mpsc::UnboundedReceiver`] for queueing,
