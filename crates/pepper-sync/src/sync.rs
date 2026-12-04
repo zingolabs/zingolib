@@ -365,16 +365,14 @@ where
         let last_known_chain_height =
             checked_wallet_height(&mut *wallet_guard, chain_height, consensus_parameters)?;
         let new_blocks_mined = chain_height > last_known_chain_height;
-        let sync_state = wallet_guard
-            .get_sync_state_mut()
-            .map_err(SyncError::WalletError)?;
-        // the caught up height is only recorded once the session has scanned to the chain tip and returned to check
-        // for new blocks. on the first loop, the blocks above the wallet height were mined while the wallet was not
-        // syncing.
-        if first_verification_complete {
-            sync_state.record_caught_up_height();
-        }
-        sync_state.create_scan_range(last_known_chain_height, chain_height);
+        extend_scan_ranges_to_chain_height(
+            wallet_guard
+                .get_sync_state_mut()
+                .map_err(SyncError::WalletError)?,
+            first_verification_complete,
+            last_known_chain_height,
+            chain_height,
+        );
         // the initial sync state is set on the first continuous sync loop. afterwards, the wallet tree bounds are
         // only extended when new blocks have been mined. the wallet lock is released while the tree bounds are
         // fetched: `sync_status` saturates, so an initial sync state that lags the new scan range for the length of
@@ -900,6 +898,23 @@ where
 
         Ok(birthday - 1)
     }
+}
+
+/// Creates the scan range of the blocks mined between `last_known_chain_height` and `chain_height`.
+///
+/// The caught up height of `sync_state` is recorded first, and only when `first_verification_complete`: the session
+/// has then scanned to the chain tip and returned to check for new blocks. On the first loop of a sync session, the
+/// blocks above the wallet height were mined while the wallet was not syncing.
+fn extend_scan_ranges_to_chain_height(
+    sync_state: &mut crate::wallet::SyncState,
+    first_verification_complete: bool,
+    last_known_chain_height: BlockHeight,
+    chain_height: BlockHeight,
+) {
+    if first_verification_complete {
+        sync_state.record_caught_up_height();
+    }
+    sync_state.create_scan_range(last_known_chain_height, chain_height);
 }
 
 /// Creates a [`self::SyncStatus`] from the wallet's current [`crate::wallet::SyncState`].
