@@ -100,7 +100,7 @@ pub(crate) struct ScannedTransactions {
 }
 
 pub(crate) const FETCH_MISSING_COVER_BLOCKS: bool = true;
-const COVER_WINDOW_BLOCKS: u32 = 10;
+const COVER_WINDOW_BLOCKS: u32 = 5;
 const COVER_WINDOW_FIRST_BLOCK: u32 = 1;
 
 struct CoverBlock {
@@ -109,7 +109,7 @@ struct CoverBlock {
 }
 
 // cover windows are aligned to the chain so that every wallet requests the same transactions for a window: the
-// first block of a window is at a height ending in `COVER_WINDOW_FIRST_BLOCK`.
+// first block of a window is `COVER_WINDOW_FIRST_BLOCK` above a multiple of `COVER_WINDOW_BLOCKS`.
 pub(crate) fn cover_window(block_height: BlockHeight) -> Range<BlockHeight> {
     let window_start = block_height
         - u32::from(block_height).saturating_sub(COVER_WINDOW_FIRST_BLOCK) % COVER_WINDOW_BLOCKS;
@@ -974,8 +974,8 @@ mod tests {
     const NETWORK: LocalNetwork = mocks::activated_at(SAPLING_ACTIVATION);
     const TXID_BYTES: usize = 32;
     const WINDOW_FIRST_HEIGHT: u8 = 21;
-    const TARGET_HEIGHT: u8 = 23;
-    const WINDOW_LAST_HEIGHT: u8 = 30;
+    const TARGET_HEIGHT: u8 = 22;
+    const WINDOW_LAST_HEIGHT: u8 = 25;
     const LOWEST_SCANNED_HEIGHT: u8 = 11;
     const HIGHEST_SCANNED_HEIGHT: u8 = 40;
 
@@ -1020,7 +1020,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cover_window_starts_at_a_height_ending_in_one_and_ends_at_the_next_ending_in_zero() {
+    fn a_cover_window_starts_at_a_height_ending_in_one_or_six_and_holds_five_blocks() {
         let window = height(WINDOW_FIRST_HEIGHT)..height(WINDOW_LAST_HEIGHT + 1);
 
         for block_height in WINDOW_FIRST_HEIGHT..=WINDOW_LAST_HEIGHT {
