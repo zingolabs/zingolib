@@ -594,10 +594,9 @@ impl LightClient {
             std::sync::Arc::new(crate::mixnet::acquire::Acquirer::Hosted(
                 crate::mixnet::acquire::HostedAcquirer {
                     provider: crate::mixnet::acquire::HostedProvider::owned_by(host),
-                    indexer,
                 },
             )),
-            first_task::BirthTask::RunByCaller,
+            first_task::BirthTask::HealthRoundTrip(indexer),
         )
         .await
     }
@@ -1136,6 +1135,53 @@ mod tests {
 
         fn wallet() -> crate::wallet::LightWallet {
             SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED).build()
+        }
+
+        struct DecliningHost;
+
+        impl crate::mixnet::acquire::ProxyHosting for DecliningHost {
+            fn discover_exit_nodes(
+                &self,
+            ) -> Result<Vec<crate::mixnet::ExitNodeId>, crate::mixnet::acquire::HostRefusal>
+            {
+                Err(crate::mixnet::acquire::HostRefusal::Declined {
+                    detail: "the test host declines".to_string(),
+                })
+            }
+
+            fn start_transport(
+                &self,
+                _exit_node: &crate::mixnet::ExitNodeId,
+            ) -> Result<crate::mixnet::acquire::HostedTransport, crate::mixnet::acquire::HostRefusal>
+            {
+                Err(crate::mixnet::acquire::HostRefusal::Declined {
+                    detail: "the test host declines".to_string(),
+                })
+            }
+
+            fn rotation_verdict(&self) -> crate::mixnet::acquire::RotationVerdict {
+                crate::mixnet::acquire::RotationVerdict::Never
+            }
+        }
+
+        #[tokio::test]
+        async fn a_hosted_enable_makes_the_health_round_trip_the_first_task() {
+            let mut client = LightClient::new_for_test(wallet()).await;
+            let indexer = crate::mixnet::test_indexer();
+            client
+                .set_indexer_uri_lazy(indexer.clone())
+                .expect("a well-formed https URI binds lazily");
+
+            let refused = client.enable_mixnet_via_host(DecliningHost).await;
+
+            assert!(matches!(
+                refused,
+                Err(crate::mixnet::acquire::TransportError::HostRefused(_))
+            ));
+            assert_eq!(
+                client.exit_pools.first_task(),
+                first_task::BirthTask::HealthRoundTrip(indexer)
+            );
         }
 
         #[tokio::test]
