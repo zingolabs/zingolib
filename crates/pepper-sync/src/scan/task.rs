@@ -227,10 +227,6 @@ where
         self.spawn_workers(max_outputs);
     }
 
-    pub(crate) fn worker_poolsize(&self) -> usize {
-        self.workers.len()
-    }
-
     /// Spawns the loader.
     ///
     /// When the loader is running it will wait for a scan task.
@@ -443,10 +439,6 @@ where
         }
 
         Ok(())
-    }
-
-    pub(crate) fn is_verified(&self) -> bool {
-        !matches!(self.state, ScannerState::Verification)
     }
 }
 

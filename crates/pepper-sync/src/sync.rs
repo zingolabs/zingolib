@@ -310,266 +310,30 @@ where
         tokio::time::interval(Duration::from_secs(CHECK_NEW_BLOCKS_INTERVAL));
     continuous_sync_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut sync_mode_changes = sync_mode.subscribe();
+    let session = SyncSession {
+        consensus_parameters,
+        wallet: &wallet,
+        sync_mode: &sync_mode,
+        fetch_request_sender: &fetch_request_sender,
+        ufvks: &ufvks,
+        config: &config,
+    };
     'continuous_sync: loop {
         continuous_sync_interval.reset();
-        let mut reorg_occured = false;
         scanner.state.reverify();
-        tracing::debug!("Sync stage: requesting the chain height.");
-        // every server request made before scanning begins is abandoned when shutdown is requested, so a stop is
-        // not held behind a slow server. the requests are made with the wallet lock released.
-        let Some(chain_height) = unless_shutdown(
-            &sync_mode,
-            client::get_chain_height(fetch_request_sender.clone()),
+        let Some(ScanPass {
+            last_known_chain_height,
+            mut initial_reorg_detection_start_height_opt,
+        }) = prepare_scan(
+            &session,
+            &mut scanner,
+            first_verification_complete,
+            &progress,
         )
-        .await
+        .await?
         else {
             break 'continuous_sync;
         };
-        let chain_height = chain_height?;
-        if chain_height == 0.into() {
-            return Err(SyncError::ServerError(ServerError::GenesisBlockOnly));
-        }
-
-        let mut wallet_guard = wallet.write().await;
-        let last_known_chain_height =
-            checked_wallet_height(&mut *wallet_guard, chain_height, consensus_parameters)?;
-        let new_blocks_mined = chain_height > last_known_chain_height;
-        wallet_guard
-            .get_sync_state_mut()
-            .map_err(SyncError::WalletError)?
-            .create_scan_range(last_known_chain_height, chain_height);
-        // the initial sync state is set on the first continuous sync loop. afterwards, the wallet tree bounds are
-        // only extended when new blocks have been mined. the wallet lock is released while the tree bounds are
-        // fetched: `sync_status` saturates, so an initial sync state that lags the new scan range for the length of
-        // the request under-reports the session's progress and nothing more.
-        let tree_bounds_source = (!first_verification_complete || new_blocks_mined)
-            .then(|| state::TreeBoundsSource::read(&*wallet_guard, chain_height))
-            .transpose()
-            .map_err(SyncError::WalletError)?;
-        drop(wallet_guard);
-        if let Some(tree_bounds_source) = tree_bounds_source {
-            tracing::debug!("Sync stage: requesting the tree bounds.");
-            let Some(tree_bounds) = unless_shutdown(
-                &sync_mode,
-                state::fetch_tree_bounds(
-                    consensus_parameters,
-                    fetch_request_sender.clone(),
-                    tree_bounds_source,
-                ),
-            )
-            .await
-            else {
-                break 'continuous_sync;
-            };
-            let tree_bounds = tree_bounds?;
-            let mut wallet_guard = wallet.write().await;
-            if first_verification_complete {
-                state::update_wallet_tree_bounds(&mut *wallet_guard, tree_bounds)?;
-            } else {
-                state::set_initial_state(&mut *wallet_guard, chain_height, tree_bounds)?;
-            }
-        }
-
-        // on the first verification we verify the previous wallet state.
-        // afterwards, we only verify the newly mined blocks if they exist.
-        let mut initial_reorg_detection_start_height_opt =
-            if first_verification_complete && new_blocks_mined {
-                Some(last_known_chain_height + 1)
-            } else if first_verification_complete {
-                None
-            } else {
-                wallet
-                    .read()
-                    .await
-                    .get_sync_state()
-                    .map_err(SyncError::WalletError)?
-                    .highest_scanned_height()
-                    .map(|highest_scanned_height| highest_scanned_height + 1)
-            };
-
-        if let Some(initial_reorg_detection_start_height) = initial_reorg_detection_start_height_opt
-        {
-            if initial_reorg_detection_start_height <= chain_height {
-                wallet
-                    .write()
-                    .await
-                    .get_sync_state_mut()
-                    .map_err(SyncError::WalletError)?
-                    .set_verify_scan_range(
-                        initial_reorg_detection_start_height,
-                        VerifyEnd::VerifyLowest,
-                    );
-            } else {
-                // in this case, no blocks have been mined since last sync session but a re-org may have occured
-                let Some(chain_height_server_block) = unless_shutdown(
-                    &sync_mode,
-                    client::get_compact_block(fetch_request_sender.clone(), chain_height),
-                )
-                .await
-                else {
-                    break 'continuous_sync;
-                };
-                let chain_height_server_block = chain_height_server_block?;
-                let chain_height_wallet_block = wallet
-                    .read()
-                    .await
-                    .get_wallet_block(chain_height)
-                    .map_err(SyncError::WalletError)?;
-                if chain_height_wallet_block.block_hash().0.to_vec()
-                    != chain_height_server_block.hash
-                {
-                    tracing::info!("Re-org detected.");
-                    reorg_occured = true;
-                    let mut wallet_guard = wallet.write().await;
-                    let scan_range_to_verify = wallet_guard
-                        .get_sync_state_mut()
-                        .map_err(SyncError::WalletError)?
-                        .set_verify_scan_range(chain_height, VerifyEnd::VerifyHighest);
-                    initial_reorg_detection_start_height_opt =
-                        Some(scan_range_to_verify.block_range().start);
-                    truncate_wallet_data(
-                        &mut *wallet_guard,
-                        initial_reorg_detection_start_height_opt
-                            .expect("value must exist in this scope")
-                            - 1,
-                    )?;
-                    // the re-orged block at the chain height is truncated, so its tree sizes are fetched. the wallet
-                    // lock is released for the request as it is above.
-                    let tree_bounds_source =
-                        state::TreeBoundsSource::read(&*wallet_guard, chain_height)
-                            .map_err(SyncError::WalletError)?;
-                    drop(wallet_guard);
-                    let Some(tree_bounds) = unless_shutdown(
-                        &sync_mode,
-                        state::fetch_tree_bounds(
-                            consensus_parameters,
-                            fetch_request_sender.clone(),
-                            tree_bounds_source,
-                        ),
-                    )
-                    .await
-                    else {
-                        break 'continuous_sync;
-                    };
-                    state::set_initial_state(
-                        &mut *wallet.write().await,
-                        chain_height,
-                        tree_bounds?,
-                    )?;
-                } else {
-                    // there are no new blocks to verify and no re-org has occured
-                    scanner.state.verified();
-                }
-            }
-        } else {
-            // first verification not complete: first time sync, there are no previously synced blocks to verify.
-            // first verification complete: no newly mined blocks to verify.
-            scanner.state.verified();
-        }
-
-        if !first_verification_complete {
-            // only perform transparent address discovery on the first continuous sync loop.
-            // transparent data in newly mined blocks during the sync session will be scanned in compact blocks.
-            // address discovery is still necessary as scanning compact blocks non-linearly may lead to missing funds
-            // or requiring rescanning multiple times.
-            // this is performed even if no new blocks have been mined since the last sync session as blocks mined during
-            // the previous sync session were not covered by transparent address discovery and may not have been
-            // scanned. these blocks are above the transparent scan floor of the previous sync session, which
-            // address discovery searches from.
-            tracing::debug!("Sync stage: discovering transparent addresses.");
-            scanner.transparent_gap_addresses.extend(
-                transparent::address_discovery(
-                    consensus_parameters,
-                    wallet.clone(),
-                    fetch_request_sender.clone(),
-                    &ufvks,
-                    last_known_chain_height,
-                    chain_height,
-                    config.transparent_address_discovery.clone(),
-                )
-                .await?,
-            );
-
-            // transparent address discovery has located all relevant transactions up to the chain height. only the
-            // compact block transparent data of blocks mined after this is scanned.
-            let mut wallet_guard = wallet.write().await;
-            wallet_guard
-                .get_sync_state_mut()
-                .map_err(SyncError::WalletError)?
-                .set_transparent_scan_floor(chain_height);
-            wallet_guard
-                .set_save_flag()
-                .map_err(SyncError::WalletError)?;
-            drop(wallet_guard);
-        }
-
-        if new_blocks_mined || reorg_occured || !first_verification_complete {
-            // subtree roots are always updated on the first continuous sync loop, even if no new blocks have been mined,
-            // so they are added before any note commitments are inserted into the shard trees by scanning.
-            // the shard store fills every shard below an inserted shard with an empty shard, and the shard tree resumes
-            // fetching from the number of stored shards, so the subtree roots of these empty shards would never be
-            // fetched. for example, a pool rescan (see `truncate_to_pool_activation_height`) clears the pool's shard
-            // tree and ends the sync session, relying on the next sync session to fetch the pool's subtree roots.
-            tracing::debug!("Sync stage: requesting the subtree roots.");
-            let fetch_start = subtree_root_fetch_start(&*wallet.read().await)?;
-            let Some(subtree_roots) = unless_shutdown(
-                &sync_mode,
-                fetch_subtree_roots(fetch_request_sender.clone(), fetch_start),
-            )
-            .await
-            else {
-                break 'continuous_sync;
-            };
-            let subtree_roots = subtree_roots?;
-            add_fetched_subtree_roots(
-                consensus_parameters,
-                &mut *wallet.write().await,
-                subtree_roots,
-            )?;
-
-            if !first_verification_complete {
-                // frontier is added after subtree roots to retain subtree roots below birthday.
-                // the height is bound first: a wallet guard in an `if let` scrutinee lives through the body, and
-                // the body takes the write lock.
-                let initial_frontier_height =
-                    initial_frontier_height(consensus_parameters, &*wallet.read().await)?;
-                if let Some(birthday) = initial_frontier_height {
-                    let Some(frontiers) = unless_shutdown(
-                        &sync_mode,
-                        client::get_frontiers(
-                            fetch_request_sender.clone(),
-                            consensus_parameters,
-                            birthday,
-                        ),
-                    )
-                    .await
-                    else {
-                        break 'continuous_sync;
-                    };
-                    let frontiers = frontiers?;
-                    insert_initial_frontier(&mut *wallet.write().await, birthday, &frontiers)?;
-                }
-            }
-
-            // now any new transparent scan targets and subtree roots have been added, set ranges to be prioritized
-            // for scanning.
-            state::prioritize_scan_ranges(
-                consensus_parameters,
-                chain_height,
-                &mut *wallet.write().await,
-            )
-            .map_err(SyncError::WalletError)?;
-        }
-
-        if new_blocks_mined || reorg_occured {
-            expire_transactions(&mut *wallet.write().await)?;
-
-            repin_anchor_checkpoints(consensus_parameters, &mut *wallet.write().await)?;
-        }
-
-        // publish sync status prior to scanning
-        publish_sync_status(&*wallet.read().await, &progress).await?;
-        tracing::debug!("Sync stage: scanning.");
 
         'scan: loop {
             let sync_mode_enum = *sync_mode_changes
@@ -592,27 +356,21 @@ where
                     }
                 }
                 SyncMode::Running => {
-                    if check_for_new_blocks && scanner.is_verified() {
-                        tracing::debug!("Sync stage: leaving the scan to check for new blocks.");
-                        check_for_new_blocks = false;
-                        first_verification_complete = true;
-                        continue 'continuous_sync;
-                    }
-
-                    scanner
-                        .update(&mut *wallet.write().await, nullifier_map_limit_exceeded)
-                        .await?;
-
-                    if check_for_new_blocks && scanner.is_verified() {
-                        continue 'scan;
-                    }
-
-                    if matches!(scanner.state, ScannerState::Complete)
-                        && config.shutdown_on_completion
+                    match advance_scan(
+                        &session,
+                        &mut scanner,
+                        check_for_new_blocks,
+                        nullifier_map_limit_exceeded,
+                    )
+                    .await?
                     {
-                        tracing::debug!("Sync stage: the scan is complete, requesting shutdown.");
-                        let _ignore_mode_before_completion =
-                            sync_mode.apply(SyncMode::on_completion);
+                        ScanStep::CheckForNewBlocks => {
+                            check_for_new_blocks = false;
+                            first_verification_complete = true;
+                            continue 'continuous_sync;
+                        }
+                        ScanStep::ScanAgain => continue 'scan,
+                        ScanStep::AwaitEvent => (),
                     }
                 }
                 SyncMode::NotRunning => {
@@ -716,43 +474,7 @@ where
         }
     }
 
-    expire_transactions(&mut *wallet.write().await)?;
-
-    tracing::debug!("Sync stage: the scan loop ended, stopping the workers.");
-    // shutdown workers and loader
-    while scanner.worker_poolsize() != 0 {
-        let worker_id = scanner
-            .workers
-            .first()
-            .expect("non empty in this scope!")
-            .id();
-        scanner.shutdown_worker(worker_id).await;
-    }
-    tracing::debug!("Sync stage: stopping the loader.");
-    scanner.shutdown_loader().await?;
-    tracing::debug!("Sync stage: publishing the final sync status.");
-
-    let mut wallet_guard = wallet.write().await;
-    wallet_guard
-        .set_save_flag()
-        .map_err(SyncError::WalletError)?;
-    let sync_status = match sync_status(&*wallet_guard).await {
-        Ok(status) => status,
-        Err(SyncStatusError::WalletError(e)) => {
-            return Err(SyncError::WalletError(e));
-        }
-        Err(SyncStatusError::NoSyncData) => {
-            panic!("sync data must exist!");
-        }
-        Err(SyncStatusError::SyncProgressChannelClosed) => {
-            panic!("unreachable. outside of the context of progress channel.");
-        }
-    };
-    // error is ignored as correct sync status data will be returned in the SyncResult return
-    let _ignore_error = progress.send(Some(sync_status.clone()));
-
-    drop(wallet_guard);
-    drop(scanner);
+    let sync_status = stop_scanner(&wallet, scanner, &progress).await?;
     drop(fetch_request_sender);
 
     // a session shut down before scanning began has not asked the mempool monitor to stop.
@@ -793,6 +515,661 @@ where
         total_outputs: sync_status.total_outputs,
         nullifier_retrieval_pending: sync_status.nullifier_retrieval_pending(),
     })
+}
+
+struct SyncSession<'session, P, W> {
+    consensus_parameters: &'session P,
+    wallet: &'session Arc<RwLock<W>>,
+    sync_mode: &'session SyncModeHandle,
+    fetch_request_sender: &'session mpsc::UnboundedSender<FetchRequest>,
+    ufvks: &'session HashMap<AccountId, UnifiedFullViewingKey>,
+    config: &'session SyncConfig,
+}
+
+struct ScanPass {
+    last_known_chain_height: BlockHeight,
+    initial_reorg_detection_start_height_opt: Option<BlockHeight>,
+}
+
+struct VerifyStart {
+    initial_reorg_detection_start_height_opt: Option<BlockHeight>,
+    reorg_occured: bool,
+}
+
+enum ScanStep {
+    CheckForNewBlocks,
+    ScanAgain,
+    AwaitEvent,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VerificationPlan {
+    NothingToVerify,
+    VerifyFrom(BlockHeight),
+    CompareChainTip(BlockHeight),
+}
+
+fn verification_plan(
+    first_verification_complete: bool,
+    last_known_chain_height: BlockHeight,
+    chain_height: BlockHeight,
+    highest_scanned_height: Option<BlockHeight>,
+) -> VerificationPlan {
+    let new_blocks_mined = chain_height > last_known_chain_height;
+    let reorg_detection_start_height = match (first_verification_complete, new_blocks_mined) {
+        (true, true) => Some(last_known_chain_height + 1),
+        (true, false) => None,
+        (false, true | false) => highest_scanned_height.map(|height| height + 1),
+    };
+    match reorg_detection_start_height {
+        None => VerificationPlan::NothingToVerify,
+        Some(height) if height <= chain_height => VerificationPlan::VerifyFrom(height),
+        Some(height) => VerificationPlan::CompareChainTip(height),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StagePlan {
+    discovers_transparent_addresses: bool,
+    refreshes_subtree_roots: bool,
+    expires_transactions_and_repins_anchors: bool,
+}
+
+const fn stage_plan(
+    first_verification_complete: bool,
+    new_blocks_mined: bool,
+    reorg_occured: bool,
+) -> StagePlan {
+    let chain_changed = new_blocks_mined || reorg_occured;
+    StagePlan {
+        discovers_transparent_addresses: !first_verification_complete,
+        refreshes_subtree_roots: chain_changed || !first_verification_complete,
+        expires_transactions_and_repins_anchors: chain_changed,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StepAfterUpdate {
+    ScanAgain,
+    RequestShutdown,
+    AwaitEvent,
+}
+
+const fn new_block_check_is_due(check_for_new_blocks: bool, scanner_state: &ScannerState) -> bool {
+    match scanner_state {
+        ScannerState::Verification => false,
+        ScannerState::Scan | ScannerState::Complete => check_for_new_blocks,
+    }
+}
+
+const fn step_after_update(
+    check_for_new_blocks: bool,
+    scanner_state: &ScannerState,
+    shutdown_on_completion: bool,
+) -> StepAfterUpdate {
+    if new_block_check_is_due(check_for_new_blocks, scanner_state) {
+        return StepAfterUpdate::ScanAgain;
+    }
+    match scanner_state {
+        ScannerState::Complete if shutdown_on_completion => StepAfterUpdate::RequestShutdown,
+        ScannerState::Verification | ScannerState::Scan | ScannerState::Complete => {
+            StepAfterUpdate::AwaitEvent
+        }
+    }
+}
+
+/// - Sends fetch requests for the chain height and for every request of the stages it calls.
+/// - Takes the wallet's read and write locks.
+/// - Writes scan ranges, tree bounds, subtree roots, frontiers and the save flag to the wallet.
+/// - Sends the sync status on `progress`.
+async fn prepare_scan<P, W>(
+    session: &SyncSession<'_, P, W>,
+    scanner: &mut Scanner<P>,
+    first_verification_complete: bool,
+    progress: &watch::Sender<Option<SyncStatus>>,
+) -> Result<Option<ScanPass>, SyncError<W::Error>>
+where
+    P: consensus::Parameters + Sync + Send + 'static,
+    W: SyncWallet
+        + SyncBlocks
+        + SyncTransactions
+        + SyncNullifiers
+        + SyncOutPoints
+        + SyncShardTrees
+        + Send,
+{
+    tracing::debug!("Sync stage: requesting the chain height.");
+    // every server request made before scanning begins is abandoned when shutdown is requested, so a stop is
+    // not held behind a slow server. the requests are made with the wallet lock released.
+    let Some(chain_height) = unless_shutdown(
+        session.sync_mode,
+        client::get_chain_height(session.fetch_request_sender.clone()),
+    )
+    .await
+    else {
+        return Ok(None);
+    };
+    let chain_height = chain_height?;
+    if chain_height == 0.into() {
+        return Err(SyncError::ServerError(ServerError::GenesisBlockOnly));
+    }
+
+    let Some(last_known_chain_height) =
+        extend_scan_ranges(session, chain_height, first_verification_complete).await?
+    else {
+        return Ok(None);
+    };
+    let new_blocks_mined = chain_height > last_known_chain_height;
+
+    let Some(VerifyStart {
+        initial_reorg_detection_start_height_opt,
+        reorg_occured,
+    }) = mark_blocks_to_verify(
+        session,
+        scanner,
+        chain_height,
+        last_known_chain_height,
+        first_verification_complete,
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+
+    let stage_plan = stage_plan(first_verification_complete, new_blocks_mined, reorg_occured);
+
+    if stage_plan.discovers_transparent_addresses {
+        discover_transparent_addresses(session, scanner, last_known_chain_height, chain_height)
+            .await?;
+    }
+
+    if stage_plan.refreshes_subtree_roots
+        && refresh_subtree_roots(session, chain_height, first_verification_complete)
+            .await?
+            .is_none()
+    {
+        return Ok(None);
+    }
+
+    if stage_plan.expires_transactions_and_repins_anchors {
+        expire_transactions(&mut *session.wallet.write().await)?;
+
+        repin_anchor_checkpoints(
+            session.consensus_parameters,
+            &mut *session.wallet.write().await,
+        )?;
+    }
+
+    // publish sync status prior to scanning
+    publish_sync_status(&*session.wallet.read().await, progress).await?;
+    tracing::debug!("Sync stage: scanning.");
+
+    Ok(Some(ScanPass {
+        last_known_chain_height,
+        initial_reorg_detection_start_height_opt,
+    }))
+}
+
+/// - Sends a fetch request for the tree bounds.
+/// - Takes the wallet's write lock.
+/// - Writes the new scan range, the tree bounds and the initial sync state to the wallet.
+async fn extend_scan_ranges<P, W>(
+    session: &SyncSession<'_, P, W>,
+    chain_height: BlockHeight,
+    first_verification_complete: bool,
+) -> Result<Option<BlockHeight>, SyncError<W::Error>>
+where
+    P: consensus::Parameters + Sync + Send + 'static,
+    W: SyncWallet
+        + SyncBlocks
+        + SyncTransactions
+        + SyncNullifiers
+        + SyncOutPoints
+        + SyncShardTrees
+        + Send,
+{
+    let mut wallet_guard = session.wallet.write().await;
+    let last_known_chain_height = checked_wallet_height(
+        &mut *wallet_guard,
+        chain_height,
+        session.consensus_parameters,
+    )?;
+    let new_blocks_mined = chain_height > last_known_chain_height;
+    wallet_guard
+        .get_sync_state_mut()
+        .map_err(SyncError::WalletError)?
+        .create_scan_range(last_known_chain_height, chain_height);
+    // the initial sync state is set on the first continuous sync loop. afterwards, the wallet tree bounds are
+    // only extended when new blocks have been mined. the wallet lock is released while the tree bounds are
+    // fetched: `sync_status` saturates, so an initial sync state that lags the new scan range for the length of
+    // the request under-reports the session's progress and nothing more.
+    let tree_bounds_source = (!first_verification_complete || new_blocks_mined)
+        .then(|| state::TreeBoundsSource::read(&*wallet_guard, chain_height))
+        .transpose()
+        .map_err(SyncError::WalletError)?;
+    drop(wallet_guard);
+    if let Some(tree_bounds_source) = tree_bounds_source {
+        tracing::debug!("Sync stage: requesting the tree bounds.");
+        let Some(tree_bounds) = unless_shutdown(
+            session.sync_mode,
+            state::fetch_tree_bounds(
+                session.consensus_parameters,
+                session.fetch_request_sender.clone(),
+                tree_bounds_source,
+            ),
+        )
+        .await
+        else {
+            return Ok(None);
+        };
+        let tree_bounds = tree_bounds?;
+        let mut wallet_guard = session.wallet.write().await;
+        if first_verification_complete {
+            state::update_wallet_tree_bounds(&mut *wallet_guard, tree_bounds)?;
+        } else {
+            state::set_initial_state(&mut *wallet_guard, chain_height, tree_bounds)?;
+        }
+    }
+
+    Ok(Some(last_known_chain_height))
+}
+
+/// - Sends a fetch request for the compact block at the chain height.
+/// - Takes the wallet's read and write locks.
+/// - Writes the scan range to verify to the wallet.
+/// - Sets the scanner state to verified when no block needs verification.
+async fn mark_blocks_to_verify<P, W>(
+    session: &SyncSession<'_, P, W>,
+    scanner: &mut Scanner<P>,
+    chain_height: BlockHeight,
+    last_known_chain_height: BlockHeight,
+    first_verification_complete: bool,
+) -> Result<Option<VerifyStart>, SyncError<W::Error>>
+where
+    P: consensus::Parameters + Sync + Send + 'static,
+    W: SyncWallet
+        + SyncBlocks
+        + SyncTransactions
+        + SyncNullifiers
+        + SyncOutPoints
+        + SyncShardTrees
+        + Send,
+{
+    // on the first verification we verify the previous wallet state.
+    // afterwards, we only verify the newly mined blocks if they exist.
+    let highest_scanned_height = if first_verification_complete {
+        None
+    } else {
+        session
+            .wallet
+            .read()
+            .await
+            .get_sync_state()
+            .map_err(SyncError::WalletError)?
+            .highest_scanned_height()
+    };
+
+    let verify_start = match verification_plan(
+        first_verification_complete,
+        last_known_chain_height,
+        chain_height,
+        highest_scanned_height,
+    ) {
+        VerificationPlan::NothingToVerify => {
+            // first verification not complete: first time sync, there are no previously synced blocks to verify.
+            // first verification complete: no newly mined blocks to verify.
+            scanner.state.verified();
+            VerifyStart {
+                initial_reorg_detection_start_height_opt: None,
+                reorg_occured: false,
+            }
+        }
+        VerificationPlan::VerifyFrom(initial_reorg_detection_start_height) => {
+            session
+                .wallet
+                .write()
+                .await
+                .get_sync_state_mut()
+                .map_err(SyncError::WalletError)?
+                .set_verify_scan_range(
+                    initial_reorg_detection_start_height,
+                    VerifyEnd::VerifyLowest,
+                );
+            VerifyStart {
+                initial_reorg_detection_start_height_opt: Some(
+                    initial_reorg_detection_start_height,
+                ),
+                reorg_occured: false,
+            }
+        }
+        VerificationPlan::CompareChainTip(initial_reorg_detection_start_height) => {
+            // in this case, no blocks have been mined since last sync session but a re-org may have occured
+            let Some(chain_height_server_block) = unless_shutdown(
+                session.sync_mode,
+                client::get_compact_block(session.fetch_request_sender.clone(), chain_height),
+            )
+            .await
+            else {
+                return Ok(None);
+            };
+            let chain_height_server_block = chain_height_server_block?;
+            let chain_height_wallet_block = session
+                .wallet
+                .read()
+                .await
+                .get_wallet_block(chain_height)
+                .map_err(SyncError::WalletError)?;
+            if chain_height_wallet_block.block_hash().0.to_vec() != chain_height_server_block.hash {
+                tracing::info!("Re-org detected.");
+                let Some(reorg_detection_start_height) =
+                    truncate_reorged_chain_tip(session, chain_height).await?
+                else {
+                    return Ok(None);
+                };
+                VerifyStart {
+                    initial_reorg_detection_start_height_opt: Some(reorg_detection_start_height),
+                    reorg_occured: true,
+                }
+            } else {
+                // there are no new blocks to verify and no re-org has occured
+                scanner.state.verified();
+                VerifyStart {
+                    initial_reorg_detection_start_height_opt: Some(
+                        initial_reorg_detection_start_height,
+                    ),
+                    reorg_occured: false,
+                }
+            }
+        }
+    };
+
+    Ok(Some(verify_start))
+}
+
+/// - Sends a fetch request for the tree bounds.
+/// - Takes the wallet's write lock.
+/// - Truncates the wallet data above the scan range to verify.
+/// - Writes the scan range to verify and the initial sync state to the wallet.
+async fn truncate_reorged_chain_tip<P, W>(
+    session: &SyncSession<'_, P, W>,
+    chain_height: BlockHeight,
+) -> Result<Option<BlockHeight>, SyncError<W::Error>>
+where
+    P: consensus::Parameters + Sync + Send + 'static,
+    W: SyncWallet
+        + SyncBlocks
+        + SyncTransactions
+        + SyncNullifiers
+        + SyncOutPoints
+        + SyncShardTrees
+        + Send,
+{
+    let mut wallet_guard = session.wallet.write().await;
+    let scan_range_to_verify = wallet_guard
+        .get_sync_state_mut()
+        .map_err(SyncError::WalletError)?
+        .set_verify_scan_range(chain_height, VerifyEnd::VerifyHighest);
+    let reorg_detection_start_height = scan_range_to_verify.block_range().start;
+    truncate_wallet_data(&mut *wallet_guard, reorg_detection_start_height - 1)?;
+    // the re-orged block at the chain height is truncated, so its tree sizes are fetched. the wallet
+    // lock is released for the request as it is above.
+    let tree_bounds_source = state::TreeBoundsSource::read(&*wallet_guard, chain_height)
+        .map_err(SyncError::WalletError)?;
+    drop(wallet_guard);
+    let Some(tree_bounds) = unless_shutdown(
+        session.sync_mode,
+        state::fetch_tree_bounds(
+            session.consensus_parameters,
+            session.fetch_request_sender.clone(),
+            tree_bounds_source,
+        ),
+    )
+    .await
+    else {
+        return Ok(None);
+    };
+    state::set_initial_state(
+        &mut *session.wallet.write().await,
+        chain_height,
+        tree_bounds?,
+    )?;
+
+    Ok(Some(reorg_detection_start_height))
+}
+
+/// - Sends the fetch requests of transparent address discovery.
+/// - Takes the wallet's write lock.
+/// - Writes the transparent scan floor and the save flag to the wallet.
+/// - Adds the discovered gap addresses to the scanner.
+async fn discover_transparent_addresses<P, W>(
+    session: &SyncSession<'_, P, W>,
+    scanner: &mut Scanner<P>,
+    last_known_chain_height: BlockHeight,
+    chain_height: BlockHeight,
+) -> Result<(), SyncError<W::Error>>
+where
+    P: consensus::Parameters + Sync + Send + 'static,
+    W: SyncWallet
+        + SyncBlocks
+        + SyncTransactions
+        + SyncNullifiers
+        + SyncOutPoints
+        + SyncShardTrees
+        + Send,
+{
+    // only perform transparent address discovery on the first continuous sync loop.
+    // transparent data in newly mined blocks during the sync session will be scanned in compact blocks.
+    // address discovery is still necessary as scanning compact blocks non-linearly may lead to missing funds
+    // or requiring rescanning multiple times.
+    // this is performed even if no new blocks have been mined since the last sync session as blocks mined during
+    // the previous sync session were not covered by transparent address discovery and may not have been
+    // scanned. these blocks are above the transparent scan floor of the previous sync session, which
+    // address discovery searches from.
+    tracing::debug!("Sync stage: discovering transparent addresses.");
+    scanner.transparent_gap_addresses.extend(
+        transparent::address_discovery(
+            session.consensus_parameters,
+            session.wallet.clone(),
+            session.fetch_request_sender.clone(),
+            session.ufvks,
+            last_known_chain_height,
+            chain_height,
+            session.config.transparent_address_discovery.clone(),
+        )
+        .await?,
+    );
+
+    // transparent address discovery has located all relevant transactions up to the chain height. only the
+    // compact block transparent data of blocks mined after this is scanned.
+    let mut wallet_guard = session.wallet.write().await;
+    wallet_guard
+        .get_sync_state_mut()
+        .map_err(SyncError::WalletError)?
+        .set_transparent_scan_floor(chain_height);
+    wallet_guard
+        .set_save_flag()
+        .map_err(SyncError::WalletError)?;
+    drop(wallet_guard);
+
+    Ok(())
+}
+
+/// - Sends fetch requests for the subtree roots and the frontiers.
+/// - Takes the wallet's read and write locks.
+/// - Writes subtree roots, the initial frontier, scan range priorities and the save flag to the wallet.
+async fn refresh_subtree_roots<P, W>(
+    session: &SyncSession<'_, P, W>,
+    chain_height: BlockHeight,
+    first_verification_complete: bool,
+) -> Result<Option<()>, SyncError<W::Error>>
+where
+    P: consensus::Parameters + Sync + Send + 'static,
+    W: SyncWallet
+        + SyncBlocks
+        + SyncTransactions
+        + SyncNullifiers
+        + SyncOutPoints
+        + SyncShardTrees
+        + Send,
+{
+    // subtree roots are always updated on the first continuous sync loop, even if no new blocks have been mined,
+    // so they are added before any note commitments are inserted into the shard trees by scanning.
+    // the shard store fills every shard below an inserted shard with an empty shard, and the shard tree resumes
+    // fetching from the number of stored shards, so the subtree roots of these empty shards would never be
+    // fetched. for example, a pool rescan (see `truncate_to_pool_activation_height`) clears the pool's shard
+    // tree and ends the sync session, relying on the next sync session to fetch the pool's subtree roots.
+    tracing::debug!("Sync stage: requesting the subtree roots.");
+    let fetch_start = subtree_root_fetch_start(&*session.wallet.read().await)?;
+    let Some(subtree_roots) = unless_shutdown(
+        session.sync_mode,
+        fetch_subtree_roots(session.fetch_request_sender.clone(), fetch_start),
+    )
+    .await
+    else {
+        return Ok(None);
+    };
+    let subtree_roots = subtree_roots?;
+    add_fetched_subtree_roots(
+        session.consensus_parameters,
+        &mut *session.wallet.write().await,
+        subtree_roots,
+    )?;
+
+    if !first_verification_complete {
+        // frontier is added after subtree roots to retain subtree roots below birthday.
+        // the height is bound first: a wallet guard in an `if let` scrutinee lives through the body, and
+        // the body takes the write lock.
+        let initial_frontier_height =
+            initial_frontier_height(session.consensus_parameters, &*session.wallet.read().await)?;
+        if let Some(birthday) = initial_frontier_height {
+            let Some(frontiers) = unless_shutdown(
+                session.sync_mode,
+                client::get_frontiers(
+                    session.fetch_request_sender.clone(),
+                    session.consensus_parameters,
+                    birthday,
+                ),
+            )
+            .await
+            else {
+                return Ok(None);
+            };
+            let frontiers = frontiers?;
+            insert_initial_frontier(&mut *session.wallet.write().await, birthday, &frontiers)?;
+        }
+    }
+
+    // now any new transparent scan targets and subtree roots have been added, set ranges to be prioritized
+    // for scanning.
+    state::prioritize_scan_ranges(
+        session.consensus_parameters,
+        chain_height,
+        &mut *session.wallet.write().await,
+    )
+    .map_err(SyncError::WalletError)?;
+
+    Ok(Some(()))
+}
+
+/// - Takes the wallet's write lock.
+/// - Dispatches scan tasks through the scanner.
+/// - Moves the sync mode on completion when the session shuts down on completion.
+async fn advance_scan<P, W>(
+    session: &SyncSession<'_, P, W>,
+    scanner: &mut Scanner<P>,
+    check_for_new_blocks: bool,
+    nullifier_map_limit_exceeded: bool,
+) -> Result<ScanStep, SyncError<W::Error>>
+where
+    P: consensus::Parameters + Sync + Send + 'static,
+    W: SyncWallet
+        + SyncBlocks
+        + SyncTransactions
+        + SyncNullifiers
+        + SyncOutPoints
+        + SyncShardTrees
+        + Send,
+{
+    if new_block_check_is_due(check_for_new_blocks, &scanner.state) {
+        tracing::debug!("Sync stage: leaving the scan to check for new blocks.");
+        return Ok(ScanStep::CheckForNewBlocks);
+    }
+
+    scanner
+        .update(
+            &mut *session.wallet.write().await,
+            nullifier_map_limit_exceeded,
+        )
+        .await?;
+
+    match step_after_update(
+        check_for_new_blocks,
+        &scanner.state,
+        session.config.shutdown_on_completion,
+    ) {
+        StepAfterUpdate::ScanAgain => Ok(ScanStep::ScanAgain),
+        StepAfterUpdate::RequestShutdown => {
+            tracing::debug!("Sync stage: the scan is complete, requesting shutdown.");
+            let _ignore_mode_before_completion = session.sync_mode.apply(SyncMode::on_completion);
+            Ok(ScanStep::AwaitEvent)
+        }
+        StepAfterUpdate::AwaitEvent => Ok(ScanStep::AwaitEvent),
+    }
+}
+
+/// - Takes the wallet's write lock.
+/// - Expires transactions and writes the save flag to the wallet.
+/// - Shuts down every scan worker and the loader.
+/// - Sends the final sync status on `progress`.
+/// - Panics when the wallet holds no sync data.
+async fn stop_scanner<P, W>(
+    wallet: &Arc<RwLock<W>>,
+    mut scanner: Scanner<P>,
+    progress: &watch::Sender<Option<SyncStatus>>,
+) -> Result<SyncStatus, SyncError<W::Error>>
+where
+    P: consensus::Parameters + Sync + Send + 'static,
+    W: SyncWallet
+        + SyncBlocks
+        + SyncTransactions
+        + SyncNullifiers
+        + SyncOutPoints
+        + SyncShardTrees
+        + Send,
+{
+    expire_transactions(&mut *wallet.write().await)?;
+
+    tracing::debug!("Sync stage: the scan loop ended, stopping the workers.");
+    // shutdown workers and loader
+    while let Some(worker) = scanner.workers.first() {
+        let worker_id = worker.id();
+        scanner.shutdown_worker(worker_id).await;
+    }
+    tracing::debug!("Sync stage: stopping the loader.");
+    scanner.shutdown_loader().await?;
+    tracing::debug!("Sync stage: publishing the final sync status.");
+
+    let mut wallet_guard = wallet.write().await;
+    wallet_guard
+        .set_save_flag()
+        .map_err(SyncError::WalletError)?;
+    let sync_status = match sync_status(&*wallet_guard).await {
+        Ok(status) => status,
+        Err(SyncStatusError::WalletError(e)) => {
+            return Err(SyncError::WalletError(e));
+        }
+        Err(SyncStatusError::NoSyncData) => {
+            panic!("sync data must exist!");
+        }
+        Err(SyncStatusError::SyncProgressChannelClosed) => {
+            panic!("unreachable. outside of the context of progress channel.");
+        }
+    };
+    // error is ignored as correct sync status data will be returned in the SyncResult return
+    let _ignore_error = progress.send(Some(sync_status.clone()));
+    drop(wallet_guard);
+
+    Ok(sync_status)
 }
 
 /// This ensures that the wallet height used to calculate the lower bound for scan range creation is valid.
@@ -3789,6 +4166,209 @@ mod test {
 
     /// The drain policy for scanner shutdown, exercised as a table:
     /// pure inputs, no runtime, no clocks.
+    mod verification_plan {
+        use zcash_protocol::consensus::BlockHeight;
+
+        use crate::sync::{VerificationPlan, verification_plan};
+
+        const LAST_KNOWN: BlockHeight = BlockHeight::from_u32(100);
+        const SCANNED_BELOW_LAST_KNOWN: BlockHeight = BlockHeight::from_u32(90);
+        const NEW_BLOCKS: u32 = 3;
+        const NEXT_BLOCK: u32 = 1;
+
+        #[test]
+        fn a_verified_session_with_new_blocks_verifies_from_the_first_new_block() {
+            assert_eq!(
+                verification_plan(true, LAST_KNOWN, LAST_KNOWN + NEW_BLOCKS, None),
+                VerificationPlan::VerifyFrom(LAST_KNOWN + NEXT_BLOCK)
+            );
+        }
+
+        #[test]
+        fn a_verified_session_does_not_read_the_highest_scanned_height() {
+            assert_eq!(
+                verification_plan(
+                    true,
+                    LAST_KNOWN,
+                    LAST_KNOWN + NEW_BLOCKS,
+                    Some(SCANNED_BELOW_LAST_KNOWN)
+                ),
+                VerificationPlan::VerifyFrom(LAST_KNOWN + NEXT_BLOCK)
+            );
+        }
+
+        #[test]
+        fn a_verified_session_without_new_blocks_verifies_nothing() {
+            assert_eq!(
+                verification_plan(true, LAST_KNOWN, LAST_KNOWN, Some(SCANNED_BELOW_LAST_KNOWN)),
+                VerificationPlan::NothingToVerify
+            );
+        }
+
+        #[test]
+        fn a_first_pass_with_no_scanned_block_verifies_nothing() {
+            assert_eq!(
+                verification_plan(false, LAST_KNOWN, LAST_KNOWN + NEW_BLOCKS, None),
+                VerificationPlan::NothingToVerify
+            );
+        }
+
+        #[test]
+        fn a_first_pass_verifies_from_the_block_above_the_highest_scanned() {
+            assert_eq!(
+                verification_plan(
+                    false,
+                    LAST_KNOWN,
+                    LAST_KNOWN + NEW_BLOCKS,
+                    Some(SCANNED_BELOW_LAST_KNOWN)
+                ),
+                VerificationPlan::VerifyFrom(SCANNED_BELOW_LAST_KNOWN + NEXT_BLOCK)
+            );
+        }
+
+        #[test]
+        fn a_first_pass_scanned_to_the_chain_height_compares_the_chain_tip() {
+            assert_eq!(
+                verification_plan(false, LAST_KNOWN, LAST_KNOWN, Some(LAST_KNOWN)),
+                VerificationPlan::CompareChainTip(LAST_KNOWN + NEXT_BLOCK)
+            );
+        }
+    }
+
+    mod stage_plan {
+        use crate::sync::{StagePlan, stage_plan};
+
+        type StageCase = (bool, bool, bool, StagePlan);
+
+        const fn plan(
+            discovers_transparent_addresses: bool,
+            refreshes_subtree_roots: bool,
+            expires_transactions_and_repins_anchors: bool,
+        ) -> StagePlan {
+            StagePlan {
+                discovers_transparent_addresses,
+                refreshes_subtree_roots,
+                expires_transactions_and_repins_anchors,
+            }
+        }
+
+        #[test]
+        fn table() {
+            let cases: [StageCase; 8] = [
+                (false, false, false, plan(true, true, false)),
+                (false, false, true, plan(true, true, true)),
+                (false, true, false, plan(true, true, true)),
+                (false, true, true, plan(true, true, true)),
+                (true, false, false, plan(false, false, false)),
+                (true, false, true, plan(false, true, true)),
+                (true, true, false, plan(false, true, true)),
+                (true, true, true, plan(false, true, true)),
+            ];
+            for (first_verification_complete, new_blocks_mined, reorg_occured, expected) in cases {
+                assert_eq!(
+                    stage_plan(first_verification_complete, new_blocks_mined, reorg_occured),
+                    expected
+                );
+            }
+        }
+    }
+
+    mod step_after_update {
+        use crate::scan::task::ScannerState;
+        use crate::sync::{StepAfterUpdate, new_block_check_is_due, step_after_update};
+
+        type DueCase = (bool, ScannerState, bool);
+
+        type StepCase = (bool, ScannerState, bool, StepAfterUpdate);
+
+        #[test]
+        fn new_block_check_table() {
+            let cases: [DueCase; 6] = [
+                (false, ScannerState::Verification, false),
+                (false, ScannerState::Scan, false),
+                (false, ScannerState::Complete, false),
+                (true, ScannerState::Verification, false),
+                (true, ScannerState::Scan, true),
+                (true, ScannerState::Complete, true),
+            ];
+            for (check_for_new_blocks, scanner_state, expected) in cases {
+                assert_eq!(
+                    new_block_check_is_due(check_for_new_blocks, &scanner_state),
+                    expected
+                );
+            }
+        }
+
+        #[test]
+        fn step_table() {
+            let cases: [StepCase; 12] = [
+                (
+                    false,
+                    ScannerState::Verification,
+                    false,
+                    StepAfterUpdate::AwaitEvent,
+                ),
+                (
+                    false,
+                    ScannerState::Verification,
+                    true,
+                    StepAfterUpdate::AwaitEvent,
+                ),
+                (
+                    false,
+                    ScannerState::Scan,
+                    false,
+                    StepAfterUpdate::AwaitEvent,
+                ),
+                (false, ScannerState::Scan, true, StepAfterUpdate::AwaitEvent),
+                (
+                    false,
+                    ScannerState::Complete,
+                    false,
+                    StepAfterUpdate::AwaitEvent,
+                ),
+                (
+                    false,
+                    ScannerState::Complete,
+                    true,
+                    StepAfterUpdate::RequestShutdown,
+                ),
+                (
+                    true,
+                    ScannerState::Verification,
+                    false,
+                    StepAfterUpdate::AwaitEvent,
+                ),
+                (
+                    true,
+                    ScannerState::Verification,
+                    true,
+                    StepAfterUpdate::AwaitEvent,
+                ),
+                (true, ScannerState::Scan, false, StepAfterUpdate::ScanAgain),
+                (true, ScannerState::Scan, true, StepAfterUpdate::ScanAgain),
+                (
+                    true,
+                    ScannerState::Complete,
+                    false,
+                    StepAfterUpdate::ScanAgain,
+                ),
+                (
+                    true,
+                    ScannerState::Complete,
+                    true,
+                    StepAfterUpdate::ScanAgain,
+                ),
+            ];
+            for (check_for_new_blocks, scanner_state, shutdown_on_completion, expected) in cases {
+                assert_eq!(
+                    step_after_update(check_for_new_blocks, &scanner_state, shutdown_on_completion),
+                    expected
+                );
+            }
+        }
+    }
+
     mod drain_verdict {
         use std::{sync::atomic::AtomicU32, time::Duration};
 
