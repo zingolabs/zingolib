@@ -440,10 +440,6 @@ where
 
         Ok(())
     }
-
-    pub(crate) fn is_verified(&self) -> bool {
-        !matches!(self.state, ScannerState::Verification)
-    }
 }
 
 struct Loader<P> {

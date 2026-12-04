@@ -542,6 +542,82 @@ enum ScanStep {
     AwaitEvent,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VerificationPlan {
+    NothingToVerify,
+    VerifyFrom(BlockHeight),
+    CompareChainTip(BlockHeight),
+}
+
+fn verification_plan(
+    first_verification_complete: bool,
+    last_known_chain_height: BlockHeight,
+    chain_height: BlockHeight,
+    highest_scanned_height: Option<BlockHeight>,
+) -> VerificationPlan {
+    let new_blocks_mined = chain_height > last_known_chain_height;
+    let reorg_detection_start_height = match (first_verification_complete, new_blocks_mined) {
+        (true, true) => Some(last_known_chain_height + 1),
+        (true, false) => None,
+        (false, true | false) => highest_scanned_height.map(|height| height + 1),
+    };
+    match reorg_detection_start_height {
+        None => VerificationPlan::NothingToVerify,
+        Some(height) if height <= chain_height => VerificationPlan::VerifyFrom(height),
+        Some(height) => VerificationPlan::CompareChainTip(height),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StagePlan {
+    discovers_transparent_addresses: bool,
+    refreshes_subtree_roots: bool,
+    expires_transactions_and_repins_anchors: bool,
+}
+
+const fn stage_plan(
+    first_verification_complete: bool,
+    new_blocks_mined: bool,
+    reorg_occured: bool,
+) -> StagePlan {
+    let chain_changed = new_blocks_mined || reorg_occured;
+    StagePlan {
+        discovers_transparent_addresses: !first_verification_complete,
+        refreshes_subtree_roots: chain_changed || !first_verification_complete,
+        expires_transactions_and_repins_anchors: chain_changed,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StepAfterUpdate {
+    ScanAgain,
+    RequestShutdown,
+    AwaitEvent,
+}
+
+const fn new_block_check_is_due(check_for_new_blocks: bool, scanner_state: &ScannerState) -> bool {
+    match scanner_state {
+        ScannerState::Verification => false,
+        ScannerState::Scan | ScannerState::Complete => check_for_new_blocks,
+    }
+}
+
+const fn step_after_update(
+    check_for_new_blocks: bool,
+    scanner_state: &ScannerState,
+    shutdown_on_completion: bool,
+) -> StepAfterUpdate {
+    if new_block_check_is_due(check_for_new_blocks, scanner_state) {
+        return StepAfterUpdate::ScanAgain;
+    }
+    match scanner_state {
+        ScannerState::Complete if shutdown_on_completion => StepAfterUpdate::RequestShutdown,
+        ScannerState::Verification | ScannerState::Scan | ScannerState::Complete => {
+            StepAfterUpdate::AwaitEvent
+        }
+    }
+}
+
 /// - Sends fetch requests for the chain height and for every request of the stages it calls.
 /// - Takes the wallet's read and write locks.
 /// - Writes scan ranges, tree bounds, subtree roots, frontiers and the save flag to the wallet.
@@ -600,12 +676,14 @@ where
         return Ok(None);
     };
 
-    if !first_verification_complete {
+    let stage_plan = stage_plan(first_verification_complete, new_blocks_mined, reorg_occured);
+
+    if stage_plan.discovers_transparent_addresses {
         discover_transparent_addresses(session, scanner, last_known_chain_height, chain_height)
             .await?;
     }
 
-    if (new_blocks_mined || reorg_occured || !first_verification_complete)
+    if stage_plan.refreshes_subtree_roots
         && refresh_subtree_roots(session, chain_height, first_verification_complete)
             .await?
             .is_none()
@@ -613,7 +691,7 @@ where
         return Ok(None);
     }
 
-    if new_blocks_mined || reorg_occured {
+    if stage_plan.expires_transactions_and_repins_anchors {
         expire_transactions(&mut *session.wallet.write().await)?;
 
         repin_anchor_checkpoints(
@@ -717,28 +795,36 @@ where
         + SyncShardTrees
         + Send,
 {
-    let new_blocks_mined = chain_height > last_known_chain_height;
-    let mut reorg_occured = false;
     // on the first verification we verify the previous wallet state.
     // afterwards, we only verify the newly mined blocks if they exist.
-    let mut initial_reorg_detection_start_height_opt =
-        if first_verification_complete && new_blocks_mined {
-            Some(last_known_chain_height + 1)
-        } else if first_verification_complete {
-            None
-        } else {
-            session
-                .wallet
-                .read()
-                .await
-                .get_sync_state()
-                .map_err(SyncError::WalletError)?
-                .highest_scanned_height()
-                .map(|highest_scanned_height| highest_scanned_height + 1)
-        };
+    let highest_scanned_height = if first_verification_complete {
+        None
+    } else {
+        session
+            .wallet
+            .read()
+            .await
+            .get_sync_state()
+            .map_err(SyncError::WalletError)?
+            .highest_scanned_height()
+    };
 
-    if let Some(initial_reorg_detection_start_height) = initial_reorg_detection_start_height_opt {
-        if initial_reorg_detection_start_height <= chain_height {
+    let verify_start = match verification_plan(
+        first_verification_complete,
+        last_known_chain_height,
+        chain_height,
+        highest_scanned_height,
+    ) {
+        VerificationPlan::NothingToVerify => {
+            // first verification not complete: first time sync, there are no previously synced blocks to verify.
+            // first verification complete: no newly mined blocks to verify.
+            scanner.state.verified();
+            VerifyStart {
+                initial_reorg_detection_start_height_opt: None,
+                reorg_occured: false,
+            }
+        }
+        VerificationPlan::VerifyFrom(initial_reorg_detection_start_height) => {
             session
                 .wallet
                 .write()
@@ -749,7 +835,14 @@ where
                     initial_reorg_detection_start_height,
                     VerifyEnd::VerifyLowest,
                 );
-        } else {
+            VerifyStart {
+                initial_reorg_detection_start_height_opt: Some(
+                    initial_reorg_detection_start_height,
+                ),
+                reorg_occured: false,
+            }
+        }
+        VerificationPlan::CompareChainTip(initial_reorg_detection_start_height) => {
             // in this case, no blocks have been mined since last sync session but a re-org may have occured
             let Some(chain_height_server_block) = unless_shutdown(
                 session.sync_mode,
@@ -768,28 +861,29 @@ where
                 .map_err(SyncError::WalletError)?;
             if chain_height_wallet_block.block_hash().0.to_vec() != chain_height_server_block.hash {
                 tracing::info!("Re-org detected.");
-                reorg_occured = true;
                 let Some(reorg_detection_start_height) =
                     truncate_reorged_chain_tip(session, chain_height).await?
                 else {
                     return Ok(None);
                 };
-                initial_reorg_detection_start_height_opt = Some(reorg_detection_start_height);
+                VerifyStart {
+                    initial_reorg_detection_start_height_opt: Some(reorg_detection_start_height),
+                    reorg_occured: true,
+                }
             } else {
                 // there are no new blocks to verify and no re-org has occured
                 scanner.state.verified();
+                VerifyStart {
+                    initial_reorg_detection_start_height_opt: Some(
+                        initial_reorg_detection_start_height,
+                    ),
+                    reorg_occured: false,
+                }
             }
         }
-    } else {
-        // first verification not complete: first time sync, there are no previously synced blocks to verify.
-        // first verification complete: no newly mined blocks to verify.
-        scanner.state.verified();
-    }
+    };
 
-    Ok(Some(VerifyStart {
-        initial_reorg_detection_start_height_opt,
-        reorg_occured,
-    }))
+    Ok(Some(verify_start))
 }
 
 /// - Sends a fetch request for the tree bounds.
@@ -996,7 +1090,7 @@ where
         + SyncShardTrees
         + Send,
 {
-    if check_for_new_blocks && scanner.is_verified() {
+    if new_block_check_is_due(check_for_new_blocks, &scanner.state) {
         tracing::debug!("Sync stage: leaving the scan to check for new blocks.");
         return Ok(ScanStep::CheckForNewBlocks);
     }
@@ -1008,16 +1102,19 @@ where
         )
         .await?;
 
-    if check_for_new_blocks && scanner.is_verified() {
-        return Ok(ScanStep::ScanAgain);
+    match step_after_update(
+        check_for_new_blocks,
+        &scanner.state,
+        session.config.shutdown_on_completion,
+    ) {
+        StepAfterUpdate::ScanAgain => Ok(ScanStep::ScanAgain),
+        StepAfterUpdate::RequestShutdown => {
+            tracing::debug!("Sync stage: the scan is complete, requesting shutdown.");
+            let _ignore_mode_before_completion = session.sync_mode.apply(SyncMode::on_completion);
+            Ok(ScanStep::AwaitEvent)
+        }
+        StepAfterUpdate::AwaitEvent => Ok(ScanStep::AwaitEvent),
     }
-
-    if matches!(scanner.state, ScannerState::Complete) && session.config.shutdown_on_completion {
-        tracing::debug!("Sync stage: the scan is complete, requesting shutdown.");
-        let _ignore_mode_before_completion = session.sync_mode.apply(SyncMode::on_completion);
-    }
-
-    Ok(ScanStep::AwaitEvent)
 }
 
 /// - Takes the wallet's write lock.
@@ -4069,6 +4166,209 @@ mod test {
 
     /// The drain policy for scanner shutdown, exercised as a table:
     /// pure inputs, no runtime, no clocks.
+    mod verification_plan {
+        use zcash_protocol::consensus::BlockHeight;
+
+        use crate::sync::{VerificationPlan, verification_plan};
+
+        const LAST_KNOWN: BlockHeight = BlockHeight::from_u32(100);
+        const SCANNED_BELOW_LAST_KNOWN: BlockHeight = BlockHeight::from_u32(90);
+        const NEW_BLOCKS: u32 = 3;
+        const NEXT_BLOCK: u32 = 1;
+
+        #[test]
+        fn a_verified_session_with_new_blocks_verifies_from_the_first_new_block() {
+            assert_eq!(
+                verification_plan(true, LAST_KNOWN, LAST_KNOWN + NEW_BLOCKS, None),
+                VerificationPlan::VerifyFrom(LAST_KNOWN + NEXT_BLOCK)
+            );
+        }
+
+        #[test]
+        fn a_verified_session_does_not_read_the_highest_scanned_height() {
+            assert_eq!(
+                verification_plan(
+                    true,
+                    LAST_KNOWN,
+                    LAST_KNOWN + NEW_BLOCKS,
+                    Some(SCANNED_BELOW_LAST_KNOWN)
+                ),
+                VerificationPlan::VerifyFrom(LAST_KNOWN + NEXT_BLOCK)
+            );
+        }
+
+        #[test]
+        fn a_verified_session_without_new_blocks_verifies_nothing() {
+            assert_eq!(
+                verification_plan(true, LAST_KNOWN, LAST_KNOWN, Some(SCANNED_BELOW_LAST_KNOWN)),
+                VerificationPlan::NothingToVerify
+            );
+        }
+
+        #[test]
+        fn a_first_pass_with_no_scanned_block_verifies_nothing() {
+            assert_eq!(
+                verification_plan(false, LAST_KNOWN, LAST_KNOWN + NEW_BLOCKS, None),
+                VerificationPlan::NothingToVerify
+            );
+        }
+
+        #[test]
+        fn a_first_pass_verifies_from_the_block_above_the_highest_scanned() {
+            assert_eq!(
+                verification_plan(
+                    false,
+                    LAST_KNOWN,
+                    LAST_KNOWN + NEW_BLOCKS,
+                    Some(SCANNED_BELOW_LAST_KNOWN)
+                ),
+                VerificationPlan::VerifyFrom(SCANNED_BELOW_LAST_KNOWN + NEXT_BLOCK)
+            );
+        }
+
+        #[test]
+        fn a_first_pass_scanned_to_the_chain_height_compares_the_chain_tip() {
+            assert_eq!(
+                verification_plan(false, LAST_KNOWN, LAST_KNOWN, Some(LAST_KNOWN)),
+                VerificationPlan::CompareChainTip(LAST_KNOWN + NEXT_BLOCK)
+            );
+        }
+    }
+
+    mod stage_plan {
+        use crate::sync::{StagePlan, stage_plan};
+
+        type StageCase = (bool, bool, bool, StagePlan);
+
+        const fn plan(
+            discovers_transparent_addresses: bool,
+            refreshes_subtree_roots: bool,
+            expires_transactions_and_repins_anchors: bool,
+        ) -> StagePlan {
+            StagePlan {
+                discovers_transparent_addresses,
+                refreshes_subtree_roots,
+                expires_transactions_and_repins_anchors,
+            }
+        }
+
+        #[test]
+        fn table() {
+            let cases: [StageCase; 8] = [
+                (false, false, false, plan(true, true, false)),
+                (false, false, true, plan(true, true, true)),
+                (false, true, false, plan(true, true, true)),
+                (false, true, true, plan(true, true, true)),
+                (true, false, false, plan(false, false, false)),
+                (true, false, true, plan(false, true, true)),
+                (true, true, false, plan(false, true, true)),
+                (true, true, true, plan(false, true, true)),
+            ];
+            for (first_verification_complete, new_blocks_mined, reorg_occured, expected) in cases {
+                assert_eq!(
+                    stage_plan(first_verification_complete, new_blocks_mined, reorg_occured),
+                    expected
+                );
+            }
+        }
+    }
+
+    mod step_after_update {
+        use crate::scan::task::ScannerState;
+        use crate::sync::{StepAfterUpdate, new_block_check_is_due, step_after_update};
+
+        type DueCase = (bool, ScannerState, bool);
+
+        type StepCase = (bool, ScannerState, bool, StepAfterUpdate);
+
+        #[test]
+        fn new_block_check_table() {
+            let cases: [DueCase; 6] = [
+                (false, ScannerState::Verification, false),
+                (false, ScannerState::Scan, false),
+                (false, ScannerState::Complete, false),
+                (true, ScannerState::Verification, false),
+                (true, ScannerState::Scan, true),
+                (true, ScannerState::Complete, true),
+            ];
+            for (check_for_new_blocks, scanner_state, expected) in cases {
+                assert_eq!(
+                    new_block_check_is_due(check_for_new_blocks, &scanner_state),
+                    expected
+                );
+            }
+        }
+
+        #[test]
+        fn step_table() {
+            let cases: [StepCase; 12] = [
+                (
+                    false,
+                    ScannerState::Verification,
+                    false,
+                    StepAfterUpdate::AwaitEvent,
+                ),
+                (
+                    false,
+                    ScannerState::Verification,
+                    true,
+                    StepAfterUpdate::AwaitEvent,
+                ),
+                (
+                    false,
+                    ScannerState::Scan,
+                    false,
+                    StepAfterUpdate::AwaitEvent,
+                ),
+                (false, ScannerState::Scan, true, StepAfterUpdate::AwaitEvent),
+                (
+                    false,
+                    ScannerState::Complete,
+                    false,
+                    StepAfterUpdate::AwaitEvent,
+                ),
+                (
+                    false,
+                    ScannerState::Complete,
+                    true,
+                    StepAfterUpdate::RequestShutdown,
+                ),
+                (
+                    true,
+                    ScannerState::Verification,
+                    false,
+                    StepAfterUpdate::AwaitEvent,
+                ),
+                (
+                    true,
+                    ScannerState::Verification,
+                    true,
+                    StepAfterUpdate::AwaitEvent,
+                ),
+                (true, ScannerState::Scan, false, StepAfterUpdate::ScanAgain),
+                (true, ScannerState::Scan, true, StepAfterUpdate::ScanAgain),
+                (
+                    true,
+                    ScannerState::Complete,
+                    false,
+                    StepAfterUpdate::ScanAgain,
+                ),
+                (
+                    true,
+                    ScannerState::Complete,
+                    true,
+                    StepAfterUpdate::ScanAgain,
+                ),
+            ];
+            for (check_for_new_blocks, scanner_state, shutdown_on_completion, expected) in cases {
+                assert_eq!(
+                    step_after_update(check_for_new_blocks, &scanner_state, shutdown_on_completion),
+                    expected
+                );
+            }
+        }
+    }
+
     mod drain_verdict {
         use std::{sync::atomic::AtomicU32, time::Duration};
 
