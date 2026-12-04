@@ -85,7 +85,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - A Sync Session requests a wallet transaction from the Indexer together
-  with every transaction of the 5 blocks around it, and requests every
+  with every transaction of its block, and requests every
   transaction of each block mined during the session. The Indexer no longer
   learns which transactions belong to the wallet from these requests. A sync
   makes more transaction requests than at 8.0.0.

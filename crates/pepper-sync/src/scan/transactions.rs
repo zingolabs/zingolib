@@ -101,7 +101,7 @@ pub(crate) struct ScannedTransactions {
 }
 
 pub(crate) const FETCH_MISSING_COVER_BLOCKS: bool = true;
-const COVER_WINDOW_BLOCKS: u32 = 5;
+const COVER_WINDOW_BLOCKS: u32 = 1;
 const COVER_WINDOW_FIRST_BLOCK: u32 = 1;
 
 struct CoverBlock {
@@ -981,9 +981,9 @@ mod tests {
     const SAPLING_ACTIVATION: u32 = 1;
     const NETWORK: LocalNetwork = mocks::activated_at(SAPLING_ACTIVATION);
     const TXID_BYTES: usize = 32;
-    const WINDOW_FIRST_HEIGHT: u8 = 21;
+    const WINDOW_FIRST_HEIGHT: u8 = 22;
     const TARGET_HEIGHT: u8 = 22;
-    const WINDOW_LAST_HEIGHT: u8 = 25;
+    const WINDOW_LAST_HEIGHT: u8 = 22;
     const LOWEST_SCANNED_HEIGHT: u8 = 11;
     const HIGHEST_SCANNED_HEIGHT: u8 = 40;
 
@@ -1028,7 +1028,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cover_window_starts_at_a_height_ending_in_one_or_six_and_holds_five_blocks() {
+    fn a_cover_window_holds_the_one_block_at_its_height() {
         let window = height(WINDOW_FIRST_HEIGHT)..height(WINDOW_LAST_HEIGHT + 1);
 
         for block_height in WINDOW_FIRST_HEIGHT..=WINDOW_LAST_HEIGHT {
@@ -1166,7 +1166,7 @@ mod tests {
     // The chain ends inside the window, so the blocks of the window up to the chain height are missing.
     #[test]
     fn the_missing_blocks_of_a_cover_window_end_at_the_chain_height() {
-        const CHAIN_HEIGHT: u8 = TARGET_HEIGHT + 2;
+        const CHAIN_HEIGHT: u8 = TARGET_HEIGHT;
 
         assert_eq!(
             missing_span(
