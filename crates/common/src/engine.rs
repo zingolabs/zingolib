@@ -238,6 +238,9 @@ pub trait SyncStateOps: sealed::Sealed {
         nullifier_map_limit_exceeded: bool,
     ) -> Option<ScanRange>;
     fn lower_transparent_scan_floor(&mut self, height: BlockHeight);
+    fn record_caught_up_height(&mut self);
+    fn clear_caught_up_height(&mut self);
+    fn clear_caught_up_height_above(&mut self, height: BlockHeight);
     fn calculate_scanned_blocks(&self) -> u32;
     fn clear_shard_ranges(&mut self, shielded_protocol: ShieldedPool);
     fn reopen_scan_ranges_inner(&mut self, from_height: BlockHeight);

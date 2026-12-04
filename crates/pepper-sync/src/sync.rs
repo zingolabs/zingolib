@@ -322,10 +322,13 @@ where
     scanner.launch(config.performance_level);
 
     let mut wallet_guard = wallet.write().await;
-    wallet_guard
+    let sync_state = wallet_guard
         .get_sync_state_mut()
-        .map_err(SyncError::WalletError)?
-        .reset_scan_ranges();
+        .map_err(SyncError::WalletError)?;
+    sync_state.reset_scan_ranges();
+    // a caught up height left by a previous sync session does not hold for this one: any number of blocks may have
+    // been mined while the wallet was not syncing.
+    sync_state.clear_caught_up_height();
     rollback_unscanned_tree_states(&mut *wallet_guard)?;
     drop(wallet_guard);
 
@@ -362,10 +365,16 @@ where
         let last_known_chain_height =
             checked_wallet_height(&mut *wallet_guard, chain_height, consensus_parameters)?;
         let new_blocks_mined = chain_height > last_known_chain_height;
-        wallet_guard
+        let sync_state = wallet_guard
             .get_sync_state_mut()
-            .map_err(SyncError::WalletError)?
-            .create_scan_range(last_known_chain_height, chain_height);
+            .map_err(SyncError::WalletError)?;
+        // the caught up height is only recorded once the session has scanned to the chain tip and returned to check
+        // for new blocks. on the first loop, the blocks above the wallet height were mined while the wallet was not
+        // syncing.
+        if first_verification_complete {
+            sync_state.record_caught_up_height();
+        }
+        sync_state.create_scan_range(last_known_chain_height, chain_height);
         // the initial sync state is set on the first continuous sync loop. afterwards, the wallet tree bounds are
         // only extended when new blocks have been mined. the wallet lock is released while the tree bounds are
         // fetched: `sync_status` saturates, so an initial sync state that lags the new scan range for the length of
@@ -862,6 +871,7 @@ where
             // performed at the start of the sync session so the compact block transparent data of these blocks must
             // be scanned.
             sync_state.lower_transparent_scan_floor(chain_height);
+            sync_state.clear_caught_up_height_above(chain_height);
             wallet.set_save_flag().map_err(SyncError::WalletError)?;
             return Ok(chain_height);
         }
@@ -1611,6 +1621,7 @@ where
                 // transparent address discovery is not performed again during this sync session so the compact block
                 // transparent data of the re-orged blocks must be scanned.
                 sync_state.lower_transparent_scan_floor(reorg_truncate_height);
+                sync_state.clear_caught_up_height_above(reorg_truncate_height);
 
                 // the truncated wallet with its scan ranges reopened is complete as it is. the requests made here
                 // only feed the initial sync state, which reports the progress of this session and is calculated
