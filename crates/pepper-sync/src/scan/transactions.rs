@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    ops::Range,
+    ops::{Bound, Range},
 };
 
 use tokio::sync::mpsc;
@@ -125,26 +125,28 @@ pub(crate) fn block_heights(
 
 // the transactions requested to cover the wallet's own, in block order: every transaction of each block above the
 // full scan floor, of each scanned block in a cover window and of each fetched block.
-// `cover_window_starts` holds the first block of each cover window.
 fn cover_txids(
-    cover_window_starts: &BTreeSet<BlockHeight>,
+    cover_windows: &[Range<BlockHeight>],
     scanned_blocks: &BTreeMap<BlockHeight, WalletBlock>,
     fetched_blocks: &BTreeMap<BlockHeight, CoverBlock>,
     full_scan_floor: Option<BlockHeight>,
 ) -> Vec<TxId> {
-    let mut cover_blocks = fetched_blocks
-        .iter()
-        .map(|(block_height, block)| (*block_height, block.txids.as_slice()))
-        .collect::<BTreeMap<_, _>>();
-    cover_blocks.extend(
-        scanned_blocks
-            .iter()
-            .filter(|(block_height, _)| {
-                full_scan_floor.is_some_and(|floor| **block_height > floor)
-                    || cover_window_starts.contains(&cover_window(**block_height).start)
-            })
-            .map(|(block_height, block)| (*block_height, block.txids())),
-    );
+    let mut cover_blocks = BTreeMap::new();
+    for (block_height, block) in fetched_blocks {
+        cover_blocks.insert(*block_height, block.txids.as_slice());
+    }
+    for cover_window in cover_windows {
+        for (block_height, block) in scanned_blocks.range(cover_window.clone()) {
+            cover_blocks.insert(*block_height, block.txids());
+        }
+    }
+    if let Some(floor) = full_scan_floor {
+        for (block_height, block) in
+            scanned_blocks.range((Bound::Excluded(floor), Bound::Unbounded))
+        {
+            cover_blocks.insert(*block_height, block.txids());
+        }
+    }
 
     cover_blocks.into_values().flatten().copied().collect()
 }
@@ -175,15 +177,15 @@ fn missing_cover_span(
 async fn fetch_missing_cover_blocks(
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
     consensus_parameters: &impl consensus::Parameters,
-    cover_window_starts: &BTreeSet<BlockHeight>,
+    cover_windows: &[Range<BlockHeight>],
     scanned_blocks: &BTreeMap<BlockHeight, WalletBlock>,
 ) -> Result<BTreeMap<BlockHeight, CoverBlock>, ServerError> {
     const INCLUDE_TRANSPARENT: bool = true;
 
     let mut cover_blocks = BTreeMap::new();
-    if cover_window_starts
+    if cover_windows
         .iter()
-        .flat_map(|window_start| block_heights(&cover_window(*window_start)))
+        .flat_map(block_heights)
         .all(|block_height| scanned_blocks.contains_key(&block_height))
     {
         return Ok(cover_blocks);
@@ -191,9 +193,9 @@ async fn fetch_missing_cover_blocks(
 
     let chain_height = client::get_chain_height(fetch_request_sender.clone()).await?;
     let sapling_activation = PoolActivation::of(consensus_parameters, ShieldedPool::Sapling);
-    for window_start in cover_window_starts {
+    for cover_window in cover_windows {
         let Some(block_span) = missing_cover_span(
-            &cover_window(*window_start),
+            cover_window,
             scanned_blocks,
             sapling_activation,
             chain_height,
@@ -255,9 +257,11 @@ pub(crate) async fn scan_transactions(
         .clone()
         .map(|(_, txid)| txid)
         .collect::<HashSet<_>>();
-    let cover_window_starts = targets
-        .map(|(block_height, _)| cover_window(block_height).start)
-        .collect::<BTreeSet<_>>();
+    // the targets are in block order, so the targets of one cover window are adjacent.
+    let mut cover_windows = targets
+        .map(|(block_height, _)| cover_window(block_height))
+        .collect::<Vec<_>>();
+    cover_windows.dedup();
     // the server streamed the scanned blocks to this wallet and knows a target found by scanning them is among
     // them, so blocks fetched to complete its cover window would cover nothing. a spend is located outside the
     // blocks the server last streamed, and its cover window is completed.
@@ -265,7 +269,7 @@ pub(crate) async fn scan_transactions(
         self::fetch_missing_cover_blocks(
             fetch_request_sender.clone(),
             consensus_parameters,
-            &cover_window_starts,
+            &cover_windows,
             scanned_blocks,
         )
         .await?
@@ -275,7 +279,7 @@ pub(crate) async fn scan_transactions(
 
     let mut target_replies = HashMap::with_capacity(target_txids.len());
     for txid in cover_txids(
-        &cover_window_starts,
+        &cover_windows,
         scanned_blocks,
         &fetched_blocks,
         full_scan_floor,
@@ -1008,8 +1012,8 @@ mod tests {
             .collect()
     }
 
-    fn target_window() -> BTreeSet<BlockHeight> {
-        BTreeSet::from([cover_window(height(TARGET_HEIGHT)).start])
+    fn target_window() -> [Range<BlockHeight>; 1] {
+        [cover_window(height(TARGET_HEIGHT))]
     }
 
     #[test]
@@ -1057,7 +1061,7 @@ mod tests {
     fn every_transaction_above_the_full_scan_floor_is_covered_with_no_target() {
         assert_eq!(
             cover_txids(
-                &BTreeSet::new(),
+                &[],
                 &scanned_blocks(LOWEST_SCANNED_HEIGHT..=HIGHEST_SCANNED_HEIGHT),
                 &BTreeMap::new(),
                 Some(height(WINDOW_LAST_HEIGHT)),
