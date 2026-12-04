@@ -304,7 +304,10 @@ pub(crate) async fn scan_transactions(
             continue;
         };
 
-        // a target the compact blocks do not list is requested on its own.
+        // a target the compact blocks do not list is requested on its own. this is a transparent-only transaction
+        // at or below the full scan floor, where compact blocks are fetched without their transparent data. the
+        // target was found by transparent address discovery, so the server already knows the transaction is
+        // relevant to the wallet from the address it was asked about.
         let reply = match target_replies.remove(&txid) {
             Some(reply) => reply,
             None => client::get_raw_transaction(fetch_request_sender.clone(), txid).await,
