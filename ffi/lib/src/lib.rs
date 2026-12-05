@@ -678,6 +678,7 @@ mod lock_discipline_tests;
 #[cfg(test)]
 mod panic_hook_tests;
 mod private_migration_drivers;
+mod values;
 
 /// Parses the schedule suffix of a `regtest:<schedule>` chain hint into
 /// activation heights.
@@ -1326,11 +1327,11 @@ mod cause_chain_tests {
     fn read_wallet_chain_names_the_chain_of_the_header() {
         let mut bytes = 41u64.to_le_bytes().to_vec();
         bytes.push(0);
-        assert_eq!(read_wallet_chain(bytes).unwrap(), "main");
+        assert!(matches!(read_wallet_chain(bytes), Ok(values::Chain::Main)));
 
         let mut bytes = 41u64.to_le_bytes().to_vec();
         bytes.push(1);
-        assert_eq!(read_wallet_chain(bytes).unwrap(), "test");
+        assert!(matches!(read_wallet_chain(bytes), Ok(values::Chain::Test)));
 
         assert!(
             read_wallet_chain(vec![1, 2, 3])
@@ -1612,7 +1613,7 @@ mod init_error_channel_tests {
 mod sync_error_channel_tests {
     use super::*;
 
-    fn assert_uninitialized(result: Result<String, ZingolibError>, ffi: &str) {
+    fn assert_uninitialized<T: std::fmt::Debug>(result: Result<T, ZingolibError>, ffi: &str) {
         let error = result.expect_err("an uninitialized client must fail typed");
         assert!(
             matches!(error, ZingolibError::LightclientNotInitialized),
@@ -1658,6 +1659,11 @@ mod sync_error_channel_tests {
     #[test]
     fn poll_sync_fails_typed_without_a_client() {
         assert_uninitialized(poll_sync(), "poll_sync");
+    }
+
+    #[test]
+    fn sync_caught_up_fails_typed_without_a_client() {
+        assert_uninitialized(sync_caught_up(), "sync_caught_up");
     }
 
     #[test]
@@ -2392,10 +2398,10 @@ pub fn get_value_transfers() -> Result<String, ZingolibError> {
 }
 
 #[uniffi::export]
-pub fn poll_sync() -> Result<String, ZingolibError> {
+pub fn poll_sync() -> Result<values::SyncPoll, ZingolibError> {
     with_initialized_lightclient(|lightclient| match lightclient.poll_sync() {
-        PollReport::NoHandle => Ok("Sync task has not been launched.".to_string()),
-        PollReport::NotReady => Ok("Sync task is not complete.".to_string()),
+        PollReport::NoHandle => Ok(values::SyncPoll::NotLaunched),
+        PollReport::NotReady => Ok(values::SyncPoll::Running),
         PollReport::Panicked(text) => Err(FailureKind::Panic.with(text)),
         PollReport::Ready(result) => match result {
             Ok(sync_result) => {
@@ -2406,10 +2412,9 @@ pub fn poll_sync() -> Result<String, ZingolibError> {
                 // No-op without a scheduled migration.
                 RT.block_on(lightclient.capture_migration_witnesses())
                     .map_err(ffi_error)?;
-                Ok(json::object! {
-                    "sync_complete" => json::JsonValue::from(sync_progress::SessionReport::from(sync_result))
-                }
-                .pretty(2))
+                Ok(values::SyncPoll::Complete {
+                    report: sync_progress::SessionReport::from(sync_result).into(),
+                })
             }
             Err(e) => Err(FailureKind::Sync.with(chain_text(&e))),
         },
@@ -2496,9 +2501,8 @@ pub fn pause_sync() -> Result<String, ZingolibError> {
     })
 }
 
-/// Asks the sync session to stop after its next batch. It does not wait: poll
-/// with `poll_sync` until it no longer answers "Sync task is not complete.".
-/// Stopping when nothing runs is not a failure.
+/// - Takes the lightclient read lock.
+/// - Asks the sync session to stop after its next batch.
 #[uniffi::export]
 pub fn stop_sync() -> Result<String, ZingolibError> {
     with_initialized_lightclient_read(|lightclient| match lightclient.stop_sync() {
@@ -2508,24 +2512,14 @@ pub fn stop_sync() -> Result<String, ZingolibError> {
     })
 }
 
-/// Whether the running session has scanned up to the chain tip it found, and
-/// how far along it is, as `{ caught_up, percent }`.
-///
-/// Read from the engine's published status alone: false and a null percent
-/// until it has published one. `status_sync` cannot answer this, because
-/// before a session's first publish it falls back to the wallet's stored
-/// state, which reads complete for a wallet that was at the tip when it was
-/// last saved. A continuous session never ends on its own, so this is the
-/// signal that it has reached the tip.
+/// - Takes the lightclient read lock.
 #[uniffi::export]
-pub fn sync_caught_up() -> Result<String, ZingolibError> {
+pub fn sync_caught_up() -> Result<values::SyncCaughtUp, ZingolibError> {
     with_initialized_lightclient_read(|lightclient| {
-        let Some(status) = lightclient.latest_sync_status() else {
-            return Ok(object! { "caught_up" => false, "percent" => json::Null }.pretty(2));
-        };
-        let caught_up = status.is_complete();
-        let percent = sync_progress::SyncProgress::from(status).percentage_total_outputs_scanned;
-        Ok(object! { "caught_up" => caught_up, "percent" => percent }.pretty(2))
+        Ok(lightclient
+            .latest_sync_status()
+            .map(sync_progress::SyncProgress::from)
+            .into())
     })
 }
 
@@ -2716,17 +2710,11 @@ impl Report for ViewingKey {
 
 wallet_report!(pub fn get_ufvk() => report_wallet(ViewingKey::of));
 
-/// The chain a wallet file was written for: `main`, `test` or `regtest`.
 #[uniffi::export]
-pub fn read_wallet_chain(wallet_bytes: Vec<u8>) -> Result<String, ZingolibError> {
-    let chain = zingolib::wallet::LightWallet::read_chain(&wallet_bytes)
-        .map_err(chained(FailureKind::Read))?;
-    Ok(match chain {
-        ChainType::Mainnet => "main",
-        ChainType::Testnet => "test",
-        ChainType::Regtest(_) => "regtest",
-    }
-    .to_string())
+pub fn read_wallet_chain(wallet_bytes: Vec<u8>) -> Result<values::Chain, ZingolibError> {
+    zingolib::wallet::LightWallet::read_chain(&wallet_bytes)
+        .map(values::Chain::from)
+        .map_err(chained(FailureKind::Read))
 }
 
 /// Salvages seed phrase, birthday, and account count from the stable prefix

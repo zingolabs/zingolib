@@ -18,6 +18,11 @@
 #[derive(uniffi::Enum)] IndexerChoice = Offline | Default | Named { uri: String }
 #[derive(uniffi::Record)] IndexerConnection { indexer: IndexerChoice, chain_hint: String, sync: SyncSettings }
 #[derive(uniffi::Record)] SyncSettings { performance_level: String, min_confirmations: u32 }
+#[derive(uniffi::Enum)] Chain = Main | Test | Regtest
+#[derive(uniffi::Record)] BlockHeight { value: u32 }
+#[derive(uniffi::Record)] SyncSessionReport { sync_start_height: BlockHeight, sync_end_height: BlockHeight, blocks_scanned: u32, sapling_outputs_scanned: u32, orchard_outputs_scanned: u32, ironwood_outputs_scanned: u32, percentage_total_outputs_scanned: f32, total_outputs_scanned: u64, total_outputs: u64 }
+#[derive(uniffi::Enum)] SyncPoll = NotLaunched | Running | Complete { report: SyncSessionReport }
+#[derive(uniffi::Record)] SyncCaughtUp { caught_up: bool, percent: Option<f32> }
 #[derive(uniffi::Enum)] FailureKind = Panic | Save | Initialization | Sync | Rescan | Read | Send | Shield | SendAfterDeshield | InvalidInput | Wallet | Indexer | MigrationConsentStale | MigrationCadenceFixed | MigrationSplit | Migration | Mixnet | WalletChainMismatch
 #[derive(uniffi::Error)] ZingolibError = LightclientNotInitialized | LightclientLockPoisoned | Failed { failure: FailureKind, detail: String } | Transmission { detail: String, reject: Option<NodeReject> } | Offline | SideChannelPoisoned | MigrationNotInProgress | MigrationAlreadyInProgress
 impl ZingolibError::text(&self) -> String
@@ -29,7 +34,7 @@ init_from_ufvk(ufvk: String, birthday: u32, connection: IndexerConnection) -> Re
 init_from_bytes(wallet_bytes: Vec<u8>, connection: IndexerConnection) -> Result<String, ZingolibError>
 save_wallet_bytes() -> Result<Option<Vec<u8>>, ZingolibError>
 read_wallet_recovery_info(wallet_bytes: Vec<u8>) -> Result<String, ZingolibError>
-read_wallet_chain(wallet_bytes: Vec<u8>) -> Result<String, ZingolibError>
+read_wallet_chain(wallet_bytes: Vec<u8>) -> Result<values::Chain, ZingolibError>
 validate_wallet_bytes(wallet_bytes: Vec<u8>) -> Result<(), ZingolibError>
 get_latest_block_server(serveruri: String) -> Result<String, ZingolibError>
 probe_server(server_uri: String) -> Result<String, ZingolibError>
@@ -37,11 +42,11 @@ get_latest_block_wallet() -> Result<String, ZingolibError>
 get_developer_donation_address() -> Result<String, ZingolibError>
 get_zennies_for_zingo_donation_address() -> Result<String, ZingolibError>
 get_value_transfers() -> Result<String, ZingolibError>
-poll_sync() -> Result<String, ZingolibError>
+poll_sync() -> Result<values::SyncPoll, ZingolibError>
 run_sync() -> Result<String, ZingolibError>
 pause_sync() -> Result<String, ZingolibError>
 stop_sync() -> Result<String, ZingolibError>
-sync_caught_up() -> Result<String, ZingolibError>
+sync_caught_up() -> Result<values::SyncCaughtUp, ZingolibError>
 status_sync() -> Result<String, ZingolibError>
 run_rescan() -> Result<String, ZingolibError>
 info_server() -> Result<String, ZingolibError>
