@@ -71,6 +71,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `NymProxyError::MalformedExitNode` before any network use.
 
 ### Changed
+- The `nym` feature builds on the Nym 3.0.1 release. `nym-sdk` and its
+  thirteen pinned sibling crates move from 1.21.6 to 3.0.1. No public
+  item of this crate changes.
 - `time::SENTINEL_BUDGET` falls from 3500 milliseconds to 2555. The
   `birth-trial` workbench tool measured 130 births against mainnet on
   2026-12-02, in four runs. The 123 Sentinel round trips averaged 1043

@@ -32,14 +32,13 @@ tokio-stream = { workspace = true, optional = true }
 # ratified, unavoidable transitive exception (ADR 0011) that compiles only
 # under the `nym` feature; upstream removal is tracked separately.
 #
-# Every nym crate is pinned with `=`. nym-sdk stands at 1.21.6, and the 1.22
-# releases of its sibling crates removed aliases it still needs, so a caret
-# requirement on any one of them lets `cargo update` break the build.
-nym-sdk = { version = "=1.21.6", optional = true }
-nym-http-api-client = { version = "=1.21.6", optional = true }
-nym-validator-client = { version = "=1.21.6", optional = true, default-features = false, features = [
-    "http-client",
-] }
+# Every nym crate is pinned with `=` at one release, 3.0.1. The nym crates
+# publish as a cohort, and a sibling crate from a later release once broke
+# the build of an earlier nym-sdk, so a caret requirement on any one of
+# them lets `cargo update` mix two cohorts.
+nym-sdk = { version = "=3.0.1", optional = true }
+nym-http-api-client = { version = "=3.0.1", optional = true }
+nym-validator-client = { version = "=3.0.1", optional = true, default-features = false, features = ["http-client"] }
 tokio-socks = { version = "0.5", optional = true }
 # The plain-HTTP leg the price fetch rides, dialed through the conduit's
 # SOCKS5 proxy. The feature string is copied verbatim from the price
@@ -70,22 +69,22 @@ tokio = { workspace = true, optional = true, features = [
 ] }
 rand = "0.10"
 serde = { version = "1.0.229", features = ["derive"] }
-nym-socks5-proxy-helpers = { version = "=1.21.6", optional = true }
+nym-socks5-proxy-helpers = { version = "=3.0.1", optional = true }
 futures-channel = { version = "0.3", optional = true }
 
-# Not used directly. Each is a transitive of nym-sdk whose 1.22 release
-# broke the 1.21.6 build, and the `=` requirement here holds it at the
-# cohort that compiles. The `nym` feature lists them so they stay optional.
-nym-client-core-config-types = {version = "=1.21.6", optional = true }
-nym-crypto = {version = "=1.21.6", optional = true }
-nym-sphinx-types = {version = "=1.21.6", optional = true }
-nym-sphinx = {version = "=1.21.6", optional = true }
-nym-statistics-common = {version = "=1.21.6", optional = true }
-nym-client-core = {version = "=1.21.6", optional = true }
-nym-topology = {version = "=1.21.6", optional = true }
-nym-bandwidth-fetcher = {version = "=1.21.6", optional = true }
-nym-coconut-dkg-common = {version = "=1.21.6", optional = true }
-nym-lp-data = {version = "=1.21.6", optional = true }
+# Not used directly. Each is a transitive of nym-sdk, and the `=`
+# requirement here holds it at the cohort nym-sdk released with. The `nym`
+# feature lists them so they stay optional.
+nym-client-core-config-types = { version = "=3.0.1", optional = true }
+nym-crypto = { version = "=3.0.1", optional = true }
+nym-sphinx-types = { version = "=3.0.1", optional = true }
+nym-sphinx = { version = "=3.0.1", optional = true }
+nym-statistics-common = { version = "=3.0.1", optional = true }
+nym-client-core = { version = "=3.0.1", optional = true }
+nym-topology = { version = "=3.0.1", optional = true }
+nym-bandwidth-fetcher = { version = "=3.0.1", optional = true }
+nym-coconut-dkg-common = { version = "=3.0.1", optional = true }
+nym-lp-data = { version = "=3.0.1", optional = true }
 
 [features]
 globally-public-transparent = ["dep:tokio-stream"]

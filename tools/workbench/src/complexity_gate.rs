@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::test_placement;
+
 pub const BINARY: &str = "complexity-gate";
 
 const TOOL: &str = "rust-code-analysis-cli";
@@ -101,6 +103,8 @@ struct Space {
     name: String,
     kind: String,
     #[serde(default)]
+    start_line: usize,
+    #[serde(default)]
     spaces: Vec<Space>,
     #[serde(default)]
     metrics: Option<Metrics>,
@@ -121,14 +125,36 @@ type Complexities = BTreeMap<Key, Vec<f64>>;
 
 const SPACE_SEPARATOR: &str = "::";
 
-fn leaves<'space>(
-    file: &str,
-    enclosing: &[&'space str],
-    space: &'space Space,
-    out: &mut Complexities,
-) {
+const IMPL_KIND: &str = "impl";
+const BODY_OPEN: char = '{';
+const FIRST_LINE: usize = 1;
+
+fn impl_header(code: &str, start_line: usize) -> Option<String> {
+    let from = code
+        .lines()
+        .skip(start_line.checked_sub(FIRST_LINE)?)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let head = from.split(BODY_OPEN).next()?;
+    let keyword = head.find(IMPL_KIND)?;
+    Some(
+        head[keyword..]
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
+}
+
+fn space_name(code: &str, space: &Space) -> String {
+    Some(space)
+        .filter(|space| space.kind == IMPL_KIND)
+        .and_then(|space| impl_header(code, space.start_line))
+        .unwrap_or_else(|| space.name.clone())
+}
+
+fn leaves(file: &str, code: &str, enclosing: &[String], space: &Space, out: &mut Complexities) {
     let mut path = enclosing.to_vec();
-    path.push(&space.name);
+    path.push(space_name(code, space));
     if space.kind == FUNCTION_KIND && space.name != ANONYMOUS {
         if let Some(metrics) = &space.metrics {
             out.entry((file.to_string(), path.join(SPACE_SEPARATOR)))
@@ -137,12 +163,13 @@ fn leaves<'space>(
         }
     }
     for child in &space.spaces {
-        leaves(file, &path, child, out);
+        leaves(file, code, &path, child, out);
     }
 }
 
 /// - Runs `rust-code-analysis-cli -p <src> -m -O json` as a child process in `.`, with
 ///   stderr inherited, and waits for it.
+/// - Reads each measured file through [`parsed`].
 fn measure(src: &Path) -> Result<Complexities, Rejection> {
     let src_arg = src.to_string_lossy().to_string();
     let args = [PATH_FLAG, &src_arg, METRICS_FLAG, FORMAT_FLAG, JSON_FORMAT];
@@ -157,6 +184,7 @@ fn measure(src: &Path) -> Result<Complexities, Rejection> {
     parsed(&finished.stdout, src)
 }
 
+/// - Reads each file that `stdout` names under `src`.
 fn parsed(stdout: &str, src: &Path) -> Result<Complexities, Rejection> {
     let mut complexities = Complexities::new();
     for line in stdout.lines() {
@@ -176,8 +204,9 @@ fn parsed(stdout: &str, src: &Path) -> Result<Complexities, Rejection> {
             })?
             .to_string_lossy()
             .to_string();
+        let code = test_placement::code_only(&crate::read(Path::new(&file.name))?);
         for child in &file.spaces {
-            leaves(&relative, &[], child, &mut complexities);
+            leaves(&relative, &code, &[], child, &mut complexities);
         }
     }
     for values in complexities.values_mut() {
@@ -264,7 +293,7 @@ fn is_test_path(path: &str) -> bool {
 /// - Writes `contents` to `file`.
 fn store(file: &Path, contents: String) -> Result<(), Rejection> {
     crate::create_parent(file)?;
-    crate::write(file, contents)?;
+    crate::write(file, test_placement::without_test_modules(&contents))?;
     Ok(())
 }
 
@@ -301,29 +330,63 @@ fn after_snapshot(root: &Path, changed: &[Touched], dest: &Path) -> Result<(), R
     Ok(())
 }
 
+fn grew_past_ceiling(old_value: f64, new_value: f64) -> bool {
+    new_value > old_value && new_value > CEILING
+}
+
+fn departed(before: &Complexities, after: &Complexities) -> Vec<f64> {
+    let mut values: Vec<f64> = before
+        .iter()
+        .flat_map(|(key, old_values)| {
+            let kept = after.get(key).map(Vec::len).unwrap_or_default();
+            old_values.iter().skip(kept).copied()
+        })
+        .collect();
+    values.sort_by(|left, right| right.total_cmp(left));
+    values
+}
+
+fn unpaid_arrivals(mut arrived: Vec<(&Key, f64)>, departed: &[f64]) -> Vec<String> {
+    arrived.sort_by(|(_, left), (_, right)| right.total_cmp(left));
+    arrived
+        .into_iter()
+        .enumerate()
+        .filter_map(
+            |(rank, ((file, name), new_value))| match departed.get(rank) {
+                Some(&old_value) if grew_past_ceiling(old_value, new_value) => Some(format!(
+                    "{file}:{name} is new at cognitive complexity {new_value:.0}, above the \
+                     {old_value:.0} of the function it replaces (ceiling {CEILING:.0})"
+                )),
+                None if new_value > CEILING => Some(format!(
+                    "{file}:{name} is new at cognitive complexity {new_value:.0} \
+                     (ceiling {CEILING:.0})"
+                )),
+                _ => None,
+            },
+        )
+        .collect()
+}
+
 fn regressions(before: &Complexities, after: &Complexities) -> Vec<String> {
     let mut lines = Vec::new();
+    let mut arrived = Vec::new();
     for (key, new_values) in after {
         let (file, name) = key;
         let old_values = before.get(key).map(Vec::as_slice).unwrap_or_default();
         for (rank, &new_value) in new_values.iter().enumerate() {
             match old_values.get(rank) {
-                Some(&old_value) if new_value > old_value && new_value > CEILING => {
+                Some(&old_value) if grew_past_ceiling(old_value, new_value) => {
                     lines.push(format!(
                         "{file}:{name} cognitive complexity {old_value:.0} -> {new_value:.0} \
                          (ceiling {CEILING:.0})"
                     ));
                 }
-                None if new_value > CEILING => {
-                    lines.push(format!(
-                        "{file}:{name} is new at cognitive complexity {new_value:.0} \
-                         (ceiling {CEILING:.0})"
-                    ));
-                }
-                _ => {}
+                Some(_) => {}
+                None => arrived.push((key, new_value)),
             }
         }
     }
+    lines.extend(unpaid_arrivals(arrived, &departed(before, after)));
     lines
 }
 
@@ -729,12 +792,80 @@ mod tests {
     }
 
     #[test]
-    fn a_function_in_an_inline_test_module_is_measured() -> Result<(), Vec<String>> {
+    fn a_function_in_an_inline_test_module_is_not_measured() -> Result<(), Vec<String>> {
         let after = format!(
-            "{READABLE_SOURCE}#[cfg(test)]\nmod tests {{\n{}}}\n",
-            nested_ifs("helper", OVER_CEILING)
+            "{READABLE_SOURCE}{}",
+            in_test_module(&nested_ifs("helper", OVER_CEILING))
         );
         let (dir, base) = delta("inline-test-module", READABLE_SOURCE, &after)?;
+        assert_eq!(gate(&dir, &base), Ok(()));
+        Ok(())
+    }
+
+    #[test]
+    fn a_function_after_an_inline_test_module_is_measured() -> Result<(), Vec<String>> {
+        let after = format!(
+            "{}{}",
+            in_test_module(READABLE_SOURCE),
+            nested_ifs("shipped", OVER_CEILING)
+        );
+        let (dir, base) = delta("after-test-module", READABLE_SOURCE, &after)?;
+        assert!(matches!(gate(&dir, &base), Err(Rejection::Regressions(_))));
+        Ok(())
+    }
+
+    fn in_test_module(function: &str) -> String {
+        format!("#[cfg(test)]\nmod tests {{\n{function}}}\n")
+    }
+
+    fn in_trait_impl(implemented: &str, function: &str) -> String {
+        format!("impl {implemented} for Owner {{\n{function}}}\n")
+    }
+
+    #[test]
+    fn a_renamed_function_that_holds_old_debt_is_not_rejected() -> Result<(), Vec<String>> {
+        let (dir, base) = delta(
+            "renamed-function",
+            &nested_ifs("old_name", OVER_CEILING),
+            &nested_ifs("new_name", OVER_CEILING),
+        )?;
+        assert_eq!(gate(&dir, &base), Ok(()));
+        Ok(())
+    }
+
+    #[test]
+    fn a_renamed_function_that_grows_is_rejected() -> Result<(), Vec<String>> {
+        let (dir, base) = delta(
+            "renamed-function-grows",
+            &nested_ifs("old_name", OVER_CEILING),
+            &nested_ifs("new_name", OVER_CEILING + 1),
+        )?;
+        assert!(matches!(gate(&dir, &base), Err(Rejection::Regressions(_))));
+        Ok(())
+    }
+
+    #[test]
+    fn a_function_moved_to_another_file_is_not_rejected() -> Result<(), Vec<String>> {
+        let legacy = nested_ifs("legacy", OVER_CEILING);
+        let (dir, base) = delta("moved-function", &legacy, READABLE_SOURCE)?;
+        crate::write(&dir.join(ADDED_SOURCE), &legacy)?;
+        assert_eq!(gate(&dir, &base), Ok(()));
+        Ok(())
+    }
+
+    #[test]
+    fn a_trait_impl_that_grows_is_rejected_though_its_sibling_shrinks() -> Result<(), Vec<String>> {
+        let before = format!(
+            "{}{}",
+            in_trait_impl("Alpha", &nested_ifs("probe", OVER_CEILING)),
+            in_trait_impl("Beta", &nested_ifs("probe", SMALL))
+        );
+        let after = format!(
+            "{}{}",
+            in_trait_impl("Alpha", &nested_ifs("probe", SMALL)),
+            in_trait_impl("Beta", &nested_ifs("probe", OVER_CEILING))
+        );
+        let (dir, base) = delta("sibling-impls", &before, &after)?;
         assert!(matches!(gate(&dir, &base), Err(Rejection::Regressions(_))));
         Ok(())
     }
