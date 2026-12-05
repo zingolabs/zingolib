@@ -198,6 +198,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   names it through `zingolib` or `zl-common`.
 
 ### Fixed
+- The spendable balance no longer drops to zero, and a proposal no longer
+  fails for lack of funds, each time a block is mined while the wallet is
+  syncing. A newly mined block made every note and coin unspendable until it
+  was scanned. A block mined after the wallet scanned the chain tip now
+  counts against an output only once it is scanned and holds a spend of it.
+  This covers at most 10 unscanned blocks above the height the wallet caught
+  up to, and never a block mined while the wallet was not syncing.
 - A transaction the wallet believes failed, whose block later reaches the
   wallet, lands as a spent note with no phantom unspent copy beside it: the
   failure releases the input by status alone and the scan that sees the block

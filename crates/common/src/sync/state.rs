@@ -558,6 +558,32 @@ impl SyncStateOps for SyncState {
         }
     }
 
+    /// Sets the caught up height to the last known chain height if the block at that height is scanned. Otherwise,
+    /// the caught up height is left as it is, so it holds while blocks mined above it wait to be scanned.
+    fn record_caught_up_height(&mut self) {
+        let last_known_chain_height = self.last_known_chain_height();
+        if last_known_chain_height.is_some()
+            && self.highest_scanned_height() == last_known_chain_height
+        {
+            self.caught_up_height = last_known_chain_height;
+        }
+    }
+
+    /// Unsets the caught up height.
+    fn clear_caught_up_height(&mut self) {
+        self.caught_up_height = None;
+    }
+
+    /// Unsets the caught up height if it is above `height`.
+    fn clear_caught_up_height_above(&mut self, height: BlockHeight) {
+        if self
+            .caught_up_height
+            .is_some_and(|caught_up_height| caught_up_height > height)
+        {
+            self.caught_up_height = None;
+        }
+    }
+
     fn calculate_scanned_blocks(&self) -> u32 {
         self.scan_ranges()
             .iter()
@@ -1519,6 +1545,54 @@ mod tests {
 
         sync_state.lower_transparent_scan_floor(90.into());
         assert_eq!(sync_state.transparent_scan_floor, Some(90.into()));
+    }
+
+    /// The caught up height is recorded while the block at the chain height is scanned, whatever is left to scan
+    /// below it, and holds once blocks mined above it wait to be scanned.
+    #[test]
+    fn record_caught_up_height() {
+        let mut sync_state = SyncState::new();
+        sync_state.record_caught_up_height();
+        assert_eq!(sync_state.caught_up_height(), None);
+
+        sync_state.scan_ranges = vec![
+            ScanRange::from_parts(1.into()..100.into(), ScanPriority::Historic),
+            ScanRange::from_parts(100.into()..200.into(), ScanPriority::Historic),
+        ];
+        sync_state.record_caught_up_height();
+        assert_eq!(sync_state.caught_up_height(), None);
+
+        sync_state.scan_ranges = vec![
+            ScanRange::from_parts(1.into()..100.into(), ScanPriority::Historic),
+            ScanRange::from_parts(100.into()..200.into(), ScanPriority::Scanned),
+        ];
+        sync_state.record_caught_up_height();
+        assert_eq!(sync_state.caught_up_height(), Some(199.into()));
+
+        sync_state.create_scan_range(199.into(), 201.into());
+        sync_state.record_caught_up_height();
+        assert_eq!(sync_state.caught_up_height(), Some(199.into()));
+
+        sync_state.set_scan_priority(&(200.into()..202.into()), ScanPriority::Scanned);
+        sync_state.record_caught_up_height();
+        assert_eq!(sync_state.caught_up_height(), Some(201.into()));
+    }
+
+    /// A truncation below the caught up height unsets it, as the wallet no longer holds the block it caught up to.
+    /// A truncation at or above the caught up height leaves it where it is.
+    #[test]
+    fn clear_caught_up_height_above() {
+        let mut sync_state = SyncState::new();
+        sync_state.caught_up_height = Some(100.into());
+
+        sync_state.clear_caught_up_height_above(110.into());
+        assert_eq!(sync_state.caught_up_height(), Some(100.into()));
+
+        sync_state.clear_caught_up_height_above(100.into());
+        assert_eq!(sync_state.caught_up_height(), Some(100.into()));
+
+        sync_state.clear_caught_up_height_above(90.into());
+        assert_eq!(sync_state.caught_up_height(), None);
     }
 
     /// Reopening splits the range straddling the height and returns every
