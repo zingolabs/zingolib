@@ -1303,7 +1303,7 @@ impl ShardTrees {
 impl SyncState {
     fn serialized_version() -> u8 {
         // Version 4 inserts the ironwood shard ranges after the orchard ones.
-        // Version 5 appends the full scan floor.
+        // Version 5 appends the transparent scan floor.
         5
     }
 
@@ -1397,7 +1397,7 @@ impl SyncState {
         })?
         .into_iter()
         .collect::<BTreeSet<_>>();
-        let full_scan_floor = if version >= 5 {
+        let transparent_scan_floor = if version >= 5 {
             Optional::read(&mut reader, |r| {
                 Ok(BlockHeight::from_u32(r.read_u32::<LittleEndian>()?))
             })?
@@ -1412,7 +1412,7 @@ impl SyncState {
             ironwood_shard_ranges,
             scan_targets,
             initial_sync_state: InitialSyncState::new(),
-            full_scan_floor,
+            transparent_scan_floor,
         })
     }
 
@@ -1445,7 +1445,7 @@ impl SyncState {
             &self.scan_targets.iter().collect::<Vec<_>>(),
             |w, &scan_target| scan_target.write(w),
         )?;
-        Optional::write(&mut writer, self.full_scan_floor, |w, floor| {
+        Optional::write(&mut writer, self.transparent_scan_floor, |w, floor| {
             w.write_u32::<LittleEndian>(floor.into())
         })
     }
@@ -1917,7 +1917,7 @@ mod tests {
         assert_eq!(recovered.scan_ranges, state.scan_ranges);
     }
 
-    // Helper: build a minimal v4 SyncState byte blob (no full scan floor).
+    // Helper: build a minimal v4 SyncState byte blob (no transparent scan floor).
     // Format: version(1) | scan_ranges[0] | sapling_shard_ranges[0] |
     //         orchard_shard_ranges[0] | ironwood_shard_ranges[0] | scan_targets[0]
     fn v4_sync_state_bytes() -> Vec<u8> {
@@ -1932,21 +1932,21 @@ mod tests {
     }
 
     #[test]
-    fn sync_state_v4_reads_with_unset_full_scan_floor() {
+    fn sync_state_v4_reads_with_unset_transparent_scan_floor() {
         let bytes = v4_sync_state_bytes();
         let sync_state = SyncState::read(bytes.as_slice()).expect("v4 should read cleanly");
-        assert_eq!(sync_state.full_scan_floor, None);
+        assert_eq!(sync_state.transparent_scan_floor, None);
     }
 
     #[test]
-    fn sync_state_v5_roundtrip_preserves_full_scan_floor() {
-        for full_scan_floor in [None, Some(BlockHeight::from_u32(100))] {
+    fn sync_state_v5_roundtrip_preserves_transparent_scan_floor() {
+        for transparent_scan_floor in [None, Some(BlockHeight::from_u32(100))] {
             let mut state = SyncState::new();
-            state.full_scan_floor = full_scan_floor;
+            state.transparent_scan_floor = transparent_scan_floor;
             let mut bytes = Vec::new();
             state.write(&mut bytes).expect("write should succeed");
             let recovered = SyncState::read(bytes.as_slice()).expect("read should succeed");
-            assert_eq!(recovered.full_scan_floor, full_scan_floor);
+            assert_eq!(recovered.transparent_scan_floor, transparent_scan_floor);
         }
     }
 

@@ -13,14 +13,11 @@ use zip32::AccountId;
 use crate::engine::SyncStateOps;
 use crate::{
     SyncDomain,
-    client::FetchRequest,
+    client::{self, FetchRequest},
     error::SyncError,
     scan::{
         DecryptedNoteData,
-        transactions::{
-            FETCH_MISSING_COVER_BLOCKS, ScannedTransactions, block_heights, cover_window,
-            scan_transactions,
-        },
+        transactions::{ScannedTransactions, scan_transactions},
     },
     wallet::{
         Ironwood, NoteInterface, NullifierMap, Orchard, OutputId, OutputInterface, Sapling,
@@ -182,28 +179,40 @@ where
     .filter(|transaction| transaction.status().is_confirmed())
     .map(TransactionRecord::txid)
     .collect::<HashSet<_>>();
-    // a spend target names the spending transaction. a target is skipped where the wallet already holds its
-    // transaction as confirmed.
-    let spending_scan_targets = scan_targets
-        .filter(|scan_target| {
-            scan_target
-                .txid()
-                .is_some_and(|txid| !confirmed_wallet_txids.contains(&txid))
-        })
-        .collect::<BTreeSet<_>>();
-    // the blocks of the cover windows of the spends that were scanned or that the wallet holds. the server is asked
-    // for the rest.
-    let cover_blocks = spending_scan_targets
-        .iter()
-        .flat_map(|scan_target| block_heights(&cover_window(scan_target.block_height())))
-        .filter_map(|block_height| {
-            scanned_blocks
-                .get(&block_height)
-                .cloned()
-                .or_else(|| wallet.get_wallet_block(block_height).ok())
-                .map(|block| (block_height, block))
-        })
-        .collect::<BTreeMap<_, _>>();
+    let mut spending_scan_targets = BTreeSet::new();
+    let mut wallet_blocks = BTreeMap::new();
+    for scan_target in scan_targets {
+        let block_height = scan_target.block_height();
+        // a spend target names the spending transaction
+        let Some(txid) = scan_target.txid() else {
+            continue;
+        };
+
+        // skip if confirmed transaction already exists in the wallet
+        if confirmed_wallet_txids.contains(&txid) {
+            continue;
+        }
+
+        spending_scan_targets.insert(scan_target);
+
+        let wallet_block = match wallet.get_wallet_block(block_height) {
+            Ok(block) => block,
+            Err(_) => match scanned_blocks.get(&block_height) {
+                Some(block) => block.clone(),
+                None => {
+                    crate::wallet::wallet_block_from_compact_block(
+                        consensus_parameters,
+                        fetch_request_sender.clone(),
+                        &client::get_compact_block(fetch_request_sender.clone(), block_height)
+                            .await?,
+                    )
+                    .await?
+                }
+            },
+        };
+
+        wallet_blocks.insert(block_height, wallet_block);
+    }
 
     let mut outpoint_map = BTreeMap::new(); // dummy outpoint map
     // spend targets are discovered by the sync engine, so a transaction the server does not serve is an error
@@ -217,12 +226,9 @@ where
         ufvks,
         spending_scan_targets,
         DecryptedNoteData::new(),
-        &cover_blocks,
+        &wallet_blocks,
         &mut outpoint_map,
         HashMap::new(), // no need to scan transparent bundles as all relevant txs will not be evaded during scanning
-        // the scan task has already requested every transaction of the blocks above the full scan floor.
-        None,
-        FETCH_MISSING_COVER_BLOCKS,
     )
     .await?;
 

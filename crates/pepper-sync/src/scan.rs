@@ -28,7 +28,7 @@ use crate::{
 
 use self::{
     compact_blocks::scan_compact_blocks,
-    transactions::{FETCH_MISSING_COVER_BLOCKS, ScannedTransactions, scan_transactions},
+    transactions::{ScannedTransactions, scan_transactions},
 };
 
 pub(crate) mod compact_blocks;
@@ -157,7 +157,7 @@ where
         mut scan_targets,
         mut transparent_inuse_addresses,
         transparent_gap_addresses,
-        full_scan_floor,
+        transparent_scan_floor,
         chain_height,
         highest_scanned_height,
     } = scan_task;
@@ -233,7 +233,7 @@ where
             transparent_inuse_addresses_clone,
             transparent_gap_addresses,
             transparent_gap_limit,
-            full_scan_floor,
+            transparent_scan_floor,
             &checkpoint_heights,
         )
     })
@@ -266,8 +266,6 @@ where
         &wallet_blocks,
         &mut outpoints,
         transparent_inuse_addresses,
-        Some(full_scan_floor),
-        !FETCH_MISSING_COVER_BLOCKS,
     )
     .await?;
 

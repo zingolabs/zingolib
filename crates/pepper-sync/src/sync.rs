@@ -502,7 +502,7 @@ where
             // or requiring rescanning multiple times.
             // this is performed even if no new blocks have been mined since the last sync session as blocks mined during
             // the previous sync session were not covered by transparent address discovery and may not have been
-            // scanned. these blocks are above the full scan floor of the previous sync session, which
+            // scanned. these blocks are above the transparent scan floor of the previous sync session, which
             // address discovery searches from.
             tracing::debug!("Sync stage: discovering transparent addresses.");
             scanner.transparent_gap_addresses.extend(
@@ -524,7 +524,7 @@ where
             wallet_guard
                 .get_sync_state_mut()
                 .map_err(SyncError::WalletError)?
-                .set_full_scan_floor(chain_height);
+                .set_transparent_scan_floor(chain_height);
             wallet_guard
                 .set_save_flag()
                 .map_err(SyncError::WalletError)?;
@@ -861,7 +861,7 @@ where
             // the truncated blocks are scanned again when the chain extends. transparent address discovery is only
             // performed at the start of the sync session so the compact block transparent data of these blocks must
             // be scanned.
-            sync_state.lower_full_scan_floor(chain_height);
+            sync_state.lower_transparent_scan_floor(chain_height);
             wallet.set_save_flag().map_err(SyncError::WalletError)?;
             return Ok(chain_height);
         }
@@ -1523,7 +1523,7 @@ where
                     } else {
                         None
                     },
-                    // compact block transparent inputs at or below the full scan floor are not collected
+                    // compact block transparent inputs at or below the transparent scan floor are not collected
                     // during scanning so all outpoints are mapped.
                     &mut outpoints,
                     wallet_transactions,
@@ -1610,7 +1610,7 @@ where
                 sync_state.reopen_scan_ranges_inner(current_reorg_detection_start_height);
                 // transparent address discovery is not performed again during this sync session so the compact block
                 // transparent data of the re-orged blocks must be scanned.
-                sync_state.lower_full_scan_floor(reorg_truncate_height);
+                sync_state.lower_transparent_scan_floor(reorg_truncate_height);
 
                 // the truncated wallet with its scan ranges reopened is complete as it is. the requests made here
                 // only feed the initial sync state, which reports the progress of this session and is calculated
@@ -2822,9 +2822,26 @@ fn max_nullifier_map_size(performance_level: PerformanceLevel) -> Option<usize> 
 
 #[cfg(test)]
 mod test {
+    use zcash_protocol::consensus::BlockHeight;
     use zcash_protocol::local_consensus::LocalNetwork;
 
-    use crate::mocks::activated_at;
+    /// A local network with every upgrade active from `height`.
+    const fn activated_at(height: u32) -> LocalNetwork {
+        let activation = Some(BlockHeight::from_u32(height));
+        LocalNetwork {
+            overwinter: activation,
+            sapling: activation,
+            blossom: activation,
+            heartwood: activation,
+            canopy: activation,
+            nu5: activation,
+            nu6: activation,
+            nu6_1: activation,
+            nu6_2: activation,
+            nu6_3: activation,
+            nu7: activation,
+        }
+    }
 
     /// A local network with every upgrade active from block 1.
     const NETWORK: LocalNetwork = activated_at(1);
@@ -4078,18 +4095,17 @@ mod test {
 
     /// Transparent spend detection must leave the spending transaction confirmed in the wallet.
     ///
-    /// Compact block scanning maps the transparent inputs of every transaction above the full scan floor but
+    /// Compact block scanning maps the transparent inputs of every transaction above the transparent scan floor but
     /// only targets a transaction for a full scan when one of its outputs pays the wallet. A transaction that spends
     /// a coin in full to an external recipient is therefore known to the wallet only as the pending record created
     /// when it was sent.
     mod transparent_spend_without_change {
-        use crate::engine::{ScanTargetOps, TransparentCoinOps};
-        use crate::scan::transactions::{block_heights, cover_window};
+        use crate::engine::{ScanTargetOps, TransparentCoinOps, WalletBlockOps, WalletBlockParts};
         use std::collections::{BTreeMap, HashMap};
 
         use crate::protocol;
         use tokio::sync::mpsc;
-        use zcash_primitives::transaction::TxId;
+        use zcash_primitives::{block::BlockHash, transaction::TxId};
         use zcash_protocol::{consensus::BlockHeight, value::Zatoshis};
         use zcash_transparent::{address::Script, keys::NonHardenedChildIndex};
         use zl_common::status::ConfirmationStatus;
@@ -4102,7 +4118,7 @@ mod test {
             sync::spend,
             wallet::{
                 OutputId, OutputInterface as _, ScanTarget, TransactionRecord, TransparentCoin,
-                WalletBlock,
+                TreeBounds, WalletBlock,
                 traits::{SyncOutPoints, SyncTransactions},
             },
         };
@@ -4152,11 +4168,25 @@ mod test {
                 .create_mock_wallet()
         }
 
-        /// The blocks of the cover window of the spend, so that no block is fetched to cover it.
         fn scanned_blocks() -> BTreeMap<BlockHeight, WalletBlock> {
-            block_heights(&cover_window(SPEND_HEIGHT))
-                .map(|block_height| (block_height, mocks::wallet_block(block_height, Vec::new())))
-                .collect()
+            BTreeMap::from([(
+                SPEND_HEIGHT,
+                WalletBlock::from_parts(WalletBlockParts {
+                    block_height: SPEND_HEIGHT,
+                    block_hash: BlockHash([0; 32]),
+                    prev_hash: BlockHash([0; 32]),
+                    time: 0,
+                    txids: Vec::new(),
+                    tree_bounds: TreeBounds {
+                        sapling_initial_tree_size: 0,
+                        sapling_final_tree_size: 0,
+                        orchard_initial_tree_size: 0,
+                        orchard_final_tree_size: 0,
+                        ironwood_initial_tree_size: 0,
+                        ironwood_final_tree_size: 0,
+                    },
+                }),
+            )])
         }
 
         /// Answers transaction requests with `transaction` mined at `SPEND_HEIGHT`.
@@ -4369,12 +4399,12 @@ mod test {
                 assert_eq!(res.unwrap(), BlockHeight::from_u32(4));
             }
             /// Blocks above the chain height are truncated and scanned again when the chain extends. Transparent
-            /// address discovery only covers the blocks at or below the full scan floor, and is not performed
+            /// address discovery only covers the blocks at or below the transparent scan floor, and is not performed
             /// again during the sync session, so a floor above the chain height is lowered to it for the compact block
             /// transparent data of the truncated blocks to be scanned. A floor at or below the chain height still
             /// covers every block the wallet keeps.
             #[tokio::test]
-            async fn above_chain_height_lowers_full_scan_floor() {
+            async fn above_chain_height_lowers_transparent_scan_floor() {
                 const LAST_KNOWN_HEIGHT: BlockHeight = BlockHeight::from_u32(110);
                 const CHAIN_HEIGHT: BlockHeight = BlockHeight::from_u32(105);
                 const FLOOR_ABOVE_CHAIN_HEIGHT: BlockHeight = BlockHeight::from_u32(108);
@@ -4389,7 +4419,7 @@ mod test {
                         DEFAULT_START_HEIGHT..LAST_KNOWN_HEIGHT + 1,
                         crate::sync::ScanPriority::Scanned,
                     )]);
-                    state.set_full_scan_floor(floor);
+                    state.set_transparent_scan_floor(floor);
                     let mut test_wallet = crate::mocks::MockWalletBuilder::new()
                         .sync_state(state)
                         .create_mock_wallet();
@@ -4403,7 +4433,7 @@ mod test {
                         test_wallet
                             .get_sync_state()
                             .expect("the mock wallet holds a sync state")
-                            .full_scan_floor(),
+                            .transparent_scan_floor(),
                         Some(expected_floor),
                         "floor {floor}"
                     );
@@ -5141,7 +5171,6 @@ mod test {
     /// Scan results are added to the wallet together, once every server request the update depends on is answered.
     mod scan_results_wallet_update {
         use crate::engine::{ScanTargetOps, WalletBlockOps, WalletBlockParts};
-        use crate::scan::transactions::{block_heights, cover_window};
         use std::collections::{BTreeMap, BTreeSet, HashMap};
 
         use crate::protocol;
@@ -5235,22 +5264,6 @@ mod test {
             })
         }
 
-        /// The blocks of the cover window of the spend below `SPEND_HEIGHT`. A wallet that holds them fetches no
-        /// block to cover the spend.
-        fn blocks_below_the_spend_in_its_window() -> BTreeMap<BlockHeight, WalletBlock> {
-            block_heights(&cover_window(SPEND_HEIGHT))
-                .filter(|block_height| *block_height < SPEND_HEIGHT)
-                .map(|block_height| (block_height, mocks::wallet_block(block_height, Vec::new())))
-                .collect()
-        }
-
-        fn blocks_of_the_spend_window() -> BTreeMap<BlockHeight, WalletBlock> {
-            blocks_below_the_spend_in_its_window()
-                .into_iter()
-                .chain([(SPEND_HEIGHT, block_at_spend_height())])
-                .collect()
-        }
-
         /// The scan ranges of a wallet scanned up to `SPEND_HEIGHT`, with the block at `SPEND_HEIGHT` in the given
         /// priority.
         fn scan_ranges(spend_height_priority: ScanPriority) -> Vec<ScanRange> {
@@ -5277,7 +5290,6 @@ mod test {
                 .birthday(BlockHeight::from_u32(BIRTHDAY))
                 .sync_state(SyncState::new_for_test(scan_ranges(spend_height_priority)))
                 .wallet_transactions(HashMap::from([(FUNDING_TXID, funding_transaction(None))]))
-                .wallet_blocks(blocks_below_the_spend_in_its_window())
         }
 
         /// The block at `FUNDING_HEIGHT`, which adds no note commitments.
@@ -5322,7 +5334,7 @@ mod test {
                     ScanPriority::Scanning,
                 )))
                 .nullifier_map(mapped_spend(spending_txid))
-                .wallet_blocks(blocks_of_the_spend_window())
+                .wallet_blocks(BTreeMap::from([(SPEND_HEIGHT, block_at_spend_height())]))
                 .create_mock_wallet()
         }
 
@@ -5559,7 +5571,7 @@ mod test {
             let spending_transaction = spending_transaction();
             let spending_txid = spending_transaction.txid();
             let mut wallet = wallet_builder(ScanPriority::RefetchingNullifiers)
-                .wallet_blocks(blocks_of_the_spend_window())
+                .wallet_blocks(BTreeMap::from([(SPEND_HEIGHT, block_at_spend_height())]))
                 .create_mock_wallet();
             let scan_results = ScanResults {
                 nullifiers: mapped_spend(spending_txid),
@@ -5600,7 +5612,7 @@ mod test {
         #[tokio::test]
         async fn failed_request_for_refetched_nullifiers_leaves_the_wallet_as_it_was() {
             let mut wallet = wallet_builder(ScanPriority::RefetchingNullifiers)
-                .wallet_blocks(blocks_of_the_spend_window())
+                .wallet_blocks(BTreeMap::from([(SPEND_HEIGHT, block_at_spend_height())]))
                 .create_mock_wallet();
             let scan_results = ScanResults {
                 nullifiers: mapped_spend(spending_transaction().txid()),

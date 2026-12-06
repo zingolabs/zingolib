@@ -502,7 +502,7 @@ where
                     fetch_request_sender.clone(),
                     block_span,
                     fetch_nullifiers_only,
-                    includes_blocks_above_floor(block_range, scan_task.full_scan_floor),
+                    includes_blocks_above_floor(block_range, scan_task.transparent_scan_floor),
                 )
                 .await
                 {
@@ -539,7 +539,7 @@ where
                                 fetch_nullifiers_only,
                                 includes_blocks_above_floor(
                                     &unfetched_blocks,
-                                    scan_task.full_scan_floor,
+                                    scan_task.transparent_scan_floor,
                                 ),
                             )
                             .await
@@ -811,7 +811,7 @@ async fn open_block_stream(
     }
 }
 
-/// Returns true if `block_range` (end exclusive) contains blocks above the `full_scan_floor`, so their
+/// Returns true if `block_range` (end exclusive) contains blocks above the `transparent_scan_floor`, so their
 /// compact block transparent data must be fetched. Transparent data is not scanned at or below the floor, so fetching
 /// it for ranges at or below the floor wastes bandwidth.
 ///
@@ -821,9 +821,9 @@ async fn open_block_stream(
 /// data of the blocks above the floor is not missed.
 fn includes_blocks_above_floor(
     block_range: &Range<BlockHeight>,
-    full_scan_floor: BlockHeight,
+    transparent_scan_floor: BlockHeight,
 ) -> bool {
-    block_range.end > full_scan_floor + 1
+    block_range.end > transparent_scan_floor + 1
 }
 
 pub(crate) struct ScanWorker<P> {
@@ -1043,7 +1043,7 @@ pub(crate) struct ScanTask {
     pub(crate) scan_targets: BTreeSet<ScanTarget>,
     pub(crate) transparent_inuse_addresses: HashMap<String, TransparentAddressId>,
     pub(crate) transparent_gap_addresses: HashMap<String, TransparentAddressId>,
-    pub(crate) full_scan_floor: BlockHeight,
+    pub(crate) transparent_scan_floor: BlockHeight,
     // the session's chain height when the task was selected, which the rolling checkpoint window hangs from,
     // and the wallet's highest scanned block then, which places the anchor boundaries of each load with the
     // load's last block. the shard tree update looks where the scan placed the checkpoints.
@@ -1061,7 +1061,7 @@ impl ScanTask {
         scan_targets: BTreeSet<ScanTarget>,
         transparent_inuse_addresses: HashMap<String, TransparentAddressId>,
         transparent_gap_addresses: HashMap<String, TransparentAddressId>,
-        full_scan_floor: BlockHeight,
+        transparent_scan_floor: BlockHeight,
         chain_height: BlockHeight,
         highest_scanned_height: BlockHeight,
     ) -> Self {
@@ -1074,7 +1074,7 @@ impl ScanTask {
             scan_targets,
             transparent_inuse_addresses,
             transparent_gap_addresses,
-            full_scan_floor,
+            transparent_scan_floor,
             chain_height,
             highest_scanned_height,
         }
@@ -1147,7 +1147,7 @@ impl ScanTask {
                 scan_targets: lower_task_scan_targets,
                 transparent_inuse_addresses: self.transparent_inuse_addresses.clone(),
                 transparent_gap_addresses: self.transparent_gap_addresses.clone(),
-                full_scan_floor: self.full_scan_floor,
+                transparent_scan_floor: self.transparent_scan_floor,
                 chain_height: self.chain_height,
                 highest_scanned_height: self.highest_scanned_height,
             },
@@ -1163,7 +1163,7 @@ impl ScanTask {
                 scan_targets: upper_task_scan_targets,
                 transparent_inuse_addresses: self.transparent_inuse_addresses,
                 transparent_gap_addresses: self.transparent_gap_addresses,
-                full_scan_floor: self.full_scan_floor,
+                transparent_scan_floor: self.transparent_scan_floor,
                 chain_height: self.chain_height,
                 highest_scanned_height: self.highest_scanned_height,
             },

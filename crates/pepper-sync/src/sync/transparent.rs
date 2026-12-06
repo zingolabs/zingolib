@@ -44,17 +44,17 @@ pub(crate) async fn address_discovery<W: SyncWallet>(
         .get_transparent_addresses()
         .map_err(SyncError::WalletError)?
         .clone();
-    let full_scan_floor = wallet_guard
+    let transparent_scan_floor = wallet_guard
         .get_sync_state()
         .map_err(SyncError::WalletError)?
-        .full_scan_floor();
+        .transparent_scan_floor();
     drop(wallet_guard);
     let mut scan_targets: BTreeSet<ScanTarget> = BTreeSet::new();
     let block_range = Range {
         start: discovery_start_height(
             consensus_parameters,
             last_known_chain_height,
-            full_scan_floor,
+            transparent_scan_floor,
         ),
         end: chain_height + 1,
     };
@@ -190,21 +190,21 @@ pub(crate) async fn address_discovery<W: SyncWallet>(
 /// Returns the height transparent address discovery searches from.
 ///
 /// The search starts [`MAX_REORG_ALLOWANCE`] blocks below the `last_known_chain_height` in case of re-org.
-/// It starts from the block above the `full_scan_floor` of the previous sync session if that is lower, as the
+/// It starts from the block above the `transparent_scan_floor` of the previous sync session if that is lower, as the
 /// blocks mined during that session were only covered by compact block transparent data scanning and may still be
 /// unscanned.
 /// The sapling activation height is the lowest height searched.
 fn discovery_start_height(
     consensus_parameters: &impl consensus::Parameters,
     last_known_chain_height: BlockHeight,
-    full_scan_floor: Option<BlockHeight>,
+    transparent_scan_floor: Option<BlockHeight>,
 ) -> BlockHeight {
     let sapling_activation_height = consensus_parameters
         .activation_height(consensus::NetworkUpgrade::Sapling)
         .expect("sapling activation height should always return Some");
     let reorg_start_height = last_known_chain_height.saturating_sub(MAX_REORG_ALLOWANCE) + 1;
 
-    full_scan_floor
+    transparent_scan_floor
         .map_or(reorg_start_height, |floor| {
             reorg_start_height.min(floor + 1)
         })
@@ -233,15 +233,15 @@ mod tests {
     const BLOCKS_MINED_BELOW_REORG_START: u32 = 500;
     const BLOCKS_MINED_ABOVE_SAPLING_ACTIVATION: u32 = 10;
 
-    fn start_height(full_scan_floor: Option<BlockHeight>) -> BlockHeight {
+    fn start_height(transparent_scan_floor: Option<BlockHeight>) -> BlockHeight {
         discovery_start_height(
             &MAIN_NETWORK,
             BlockHeight::from_u32(LAST_KNOWN_CHAIN_HEIGHT),
-            full_scan_floor,
+            transparent_scan_floor,
         )
     }
 
-    /// A wallet saved before the full scan floor was stored has no floor. The search covers the blocks that
+    /// A wallet saved before the transparent scan floor was stored has no floor. The search covers the blocks that
     /// may have been re-orged.
     #[test]
     fn discovery_starts_at_reorg_allowance_with_no_floor() {

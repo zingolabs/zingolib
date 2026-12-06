@@ -85,10 +85,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - A Sync Session requests a wallet transaction from the Indexer together
-  with every transaction of its block, and requests every
-  transaction of each block mined during the session. The Indexer no longer
-  learns which transactions belong to the wallet from these requests. A sync
-  makes more transaction requests than at 8.0.0.
+  with every other transaction of its block. The Indexer learns which block
+  holds a wallet transaction and no longer learns which transaction it is. A
+  sync makes more transaction requests than at 8.0.0.
 - Indexer connections, the untunneled price fetch and the sync-server
   probe resolve host names over DNS-over-HTTPS and DNS-over-TLS through
   `netutils::dns`, where they asked the operating system's resolver. No

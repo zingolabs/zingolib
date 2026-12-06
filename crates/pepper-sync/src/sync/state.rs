@@ -154,10 +154,10 @@ where
             return Ok(None);
         }
 
-        let full_scan_floor = wallet
+        let transparent_scan_floor = wallet
             .get_sync_state()?
-            .full_scan_floor()
-            .expect("full scan floor should be set before scanning");
+            .transparent_scan_floor()
+            .expect("transparent scan floor should be set before scanning");
         let highest_scanned_height = wallet
             .get_sync_state()?
             .highest_scanned_height()
@@ -177,7 +177,7 @@ where
                 BTreeSet::new(),
                 HashMap::new(),
                 HashMap::new(),
-                full_scan_floor,
+                transparent_scan_floor,
                 chain_height,
                 highest_scanned_height,
             )))
@@ -227,7 +227,7 @@ where
                 scan_targets,
                 transparent_inuse_addresses,
                 transparent_gap_addresses,
-                full_scan_floor,
+                transparent_scan_floor,
                 chain_height,
                 highest_scanned_height,
             )))

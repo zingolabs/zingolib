@@ -1,10 +1,8 @@
 #![allow(dead_code)]
 #![allow(unused_variables)]
 
-use crate::engine::{WalletBlockOps as _, WalletBlockParts};
 use crate::wallet::{
-    NullifierMap, OutputId, ScanTarget, ShardTrees, SyncState, TransactionRecord, TreeBounds,
-    WalletBlock,
+    NullifierMap, OutputId, ScanTarget, ShardTrees, SyncState, TransactionRecord, WalletBlock,
     traits::{
         SyncBlocks, SyncNullifiers, SyncOutPoints, SyncShardTrees, SyncTransactions, SyncWallet,
     },
@@ -18,8 +16,7 @@ use std::sync::{
     atomic::{self, AtomicUsize},
 };
 use tokio::sync::mpsc;
-use zcash_primitives::block::BlockHash;
-use zcash_protocol::{ShieldedPool, TxId, consensus::BlockHeight, local_consensus::LocalNetwork};
+use zcash_protocol::{ShieldedPool, TxId, consensus::BlockHeight};
 use zl_netutils::request;
 use zl_netutils::wire::Vocabulary as _;
 
@@ -135,46 +132,7 @@ pub(crate) fn spawn_chain_tip_fetcher(
     })
 }
 
-/// A local network with every upgrade active from `height`.
-pub(crate) const fn activated_at(height: u32) -> LocalNetwork {
-    let activation = Some(BlockHeight::from_u32(height));
-    LocalNetwork {
-        overwinter: activation,
-        sapling: activation,
-        blossom: activation,
-        heartwood: activation,
-        canopy: activation,
-        nu5: activation,
-        nu6: activation,
-        nu6_1: activation,
-        nu6_2: activation,
-        nu6_3: activation,
-        nu7: activation,
-    }
-}
-
 pub(crate) const NO_REQUESTS: usize = 0;
-
-pub(crate) fn wallet_block(block_height: BlockHeight, txids: Vec<TxId>) -> WalletBlock {
-    const EMPTY_TREE_SIZE: u32 = 0;
-    const UNIX_EPOCH: u32 = 0;
-
-    WalletBlock::from_parts(WalletBlockParts {
-        block_height,
-        block_hash: BlockHash([0; BLOCK_HASH_BYTES]),
-        prev_hash: BlockHash([0; BLOCK_HASH_BYTES]),
-        time: UNIX_EPOCH,
-        txids,
-        tree_bounds: TreeBounds {
-            sapling_initial_tree_size: EMPTY_TREE_SIZE,
-            sapling_final_tree_size: EMPTY_TREE_SIZE,
-            orchard_initial_tree_size: EMPTY_TREE_SIZE,
-            orchard_final_tree_size: EMPTY_TREE_SIZE,
-            ironwood_initial_tree_size: EMPTY_TREE_SIZE,
-            ironwood_final_tree_size: EMPTY_TREE_SIZE,
-        },
-    })
-}
 pub(crate) const EMPTY_RANGE_HEIGHT: u32 = 5;
 
 pub(crate) fn empty_block_range() -> Range<BlockHeight> {

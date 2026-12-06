@@ -1371,7 +1371,7 @@ async fn sync_to_tip_and_await_stops_running_continuous_sync() {
     );
 }
 
-/// Transparent address discovery only covers blocks up to the full scan floor, the chain height at the start of
+/// Transparent address discovery only covers blocks up to the transparent scan floor, the chain height at the start of
 /// the sync session. Transparent funds received in a block mined during a continuous sync session are only detected
 /// if transparent data is requested in the compact blocks above the floor, as the mock, like a real server, only
 /// serves the data of the requested pools.
@@ -1430,7 +1430,7 @@ async fn transparent_funds_mined_during_sync_session_are_detected() {
     client.await_sync().await.unwrap();
 }
 
-/// Blocks mined during a continuous sync session are above the full scan floor, so transparent address
+/// Blocks mined during a continuous sync session are above the transparent scan floor, so transparent address
 /// discovery has not covered them, and the session may end before scanning them. The transparent address discovery
 /// of the next session searches from the floor of the previous session, so transparent funds in those blocks are
 /// detected.
@@ -1507,14 +1507,14 @@ enum ReorgDetection {
 }
 
 /// Transparent funds are mined in the block at the chain height when a continuous sync session starts, so they are
-/// found by transparent address discovery and their block sits at the full scan floor. The block is re-orged
+/// found by transparent address discovery and their block sits at the transparent scan floor. The block is re-orged
 /// away and the funding transaction is mined again at the same height.
 ///
 /// Transparent address discovery is not performed again during the session, so the funds are only detected again if
-/// the full scan floor is lowered for the compact block transparent data of the new block to be scanned.
+/// the transparent scan floor is lowered for the compact block transparent data of the new block to be scanned.
 ///
 /// Returns the client with the session stopped after scanning the new chain.
-async fn transparent_funds_remined_at_full_scan_floor(
+async fn transparent_funds_remined_at_transparent_scan_floor(
     reorg_detection: ReorgDetection,
 ) -> crate::lightclient::LightClient {
     const FUNDING_HEIGHT: u32 = 20;
@@ -1559,16 +1559,18 @@ async fn transparent_funds_remined_at_full_scan_floor(
 }
 
 #[tokio::test]
-async fn transparent_funds_remined_at_full_scan_floor_are_detected_after_continuity_reorg() {
-    let client = transparent_funds_remined_at_full_scan_floor(ReorgDetection::Continuity).await;
+async fn transparent_funds_remined_at_transparent_scan_floor_are_detected_after_continuity_reorg() {
+    let client =
+        transparent_funds_remined_at_transparent_scan_floor(ReorgDetection::Continuity).await;
 
     check_client_balances!(client, i: 0 o: 0 s: 0 t: 50_000);
 }
 
 #[tokio::test]
-async fn transparent_funds_remined_at_full_scan_floor_are_detected_after_lower_chain_height() {
+async fn transparent_funds_remined_at_transparent_scan_floor_are_detected_after_lower_chain_height()
+{
     let client =
-        transparent_funds_remined_at_full_scan_floor(ReorgDetection::LowerChainHeight).await;
+        transparent_funds_remined_at_transparent_scan_floor(ReorgDetection::LowerChainHeight).await;
 
     check_client_balances!(client, i: 0 o: 0 s: 0 t: 50_000);
 }

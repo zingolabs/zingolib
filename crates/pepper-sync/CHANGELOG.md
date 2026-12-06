@@ -21,15 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - A scan requests a wallet transaction from the server together with every
-  transaction of its cover window, in block order. A cover window is 1
-  block, the block that holds the wallet transaction. For a
-  transaction found by scanning a range of blocks, the window ends where the
-  range ends. For a spending transaction located after the scan, the compact
-  blocks of the window that neither the scan nor the wallet holds are
-  requested first.
-  A scan also requests every transaction of each block mined during the sync
-  session. At 0.7.0 a scan requested the wallet's transactions alone, which
-  showed the server which transactions belong to the wallet.
+  other transaction of its block. At 0.7.0 a scan requested the wallet's
+  transactions alone, which showed the server which transactions belong to
+  the wallet. The server still learns which block holds a wallet transaction.
 - Transaction requests are sent to the server without waiting for the reply
   to the one before, with at most 16 awaiting a reply at a time. At 0.7.0
   each request waited for the reply to the one before.
