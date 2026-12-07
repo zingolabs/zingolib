@@ -8,6 +8,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `testnet` feature, off by default. It turns on `nym` and builds the
+  testnet cells of `tests/testnet.rs`, which moved here from the
+  `libtonode-tests` crate. The cells dial the public testnet, spend from
+  one shared testnet wallet, and wait for real blocks, so no consumer has
+  a reason to turn the feature on.
+- `LightClient::fetch_over_mixnet(url, timeout)` GETs one `https` URL on
+  port 443 over the mixnet and returns `mixnet::fetch::MixnetFetch`: the
+  HTTP status, the body as text, the local SOCKS5 endpoint it traveled
+  through, and the round trip. Every HTTP status is a response, so the
+  caller reads the status. The call makes one attempt and refuses in every
+  mixnet state but ready, with no nakednet leg. A session that can create
+  clients uses a client created for the call. `timeout` is the deadline of
+  the whole call, client creation included. A consumer fetches its own
+  third-party data (a forex table) through it instead of asking this crate
+  for more currencies.
+- `mixnet::fetch::MixnetFetchError` and `LightClientError::MixnetFetch` type
+  the fetch's failures: `Ineligible` for a URL outside the exit policy's
+  shape, `ZeroTimeout`, `DeadlineExceeded` for a deadline that elapsed
+  before the request started, `Transport` for a client that could not be
+  acquired, `Request` for a request that failed at a typed stage, and
+  `BodyTooLarge` for a body over `mixnet::fetch::FETCH_BODY_LIMIT` (1 MiB).
 - `LightWallet::invariant_violations` reports every violated wallet
   invariant: outputs stored under foreign txids, spends recorded on
   transactions that do not carry the input, spends released by failed
@@ -58,8 +79,76 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   there is no retry loop, the next connect fetches again.
   Where 8.0.0 priced by `FeeRule::standard()`, a backend reporting above
   5,000 now raises the marginal fee to its report, at most to 20,000.
+- `netutils::dns`, the `zl-netutils` resolver that answers over
+  DNS-over-HTTPS and DNS-over-TLS alone, so a consumer's own lookups take the
+  same path as the wallet's.
+- `netutils::SendTransactionError` and `netutils::SendRejection`, the
+  `zl-netutils` types of a send that failed.
+  `netutils::Indexer::send_transaction` gives the first, and its variant
+  `Rejected` holds the second.
+- `mixnet::ROLE_EXIT_COUNT`, the number of Exit Nodes a boot proves, one
+  for each role.
 
 ### Changed
+- **Breaking:** `mixnet::Indicator::PreviouslyProvenThisEpoch` is removed,
+  with its wire token `previously_proven_this_epoch`. `Indicator::ALL`
+  holds five states. A client whose transport is ready reads
+  `Indicator::Ready`, and a parser refuses the retired token.
+- The Standing Client's exit is no longer probed when its proof is one Nym
+  epoch old. The Sentinel is probed only after a task through the exit
+  fails.
+- A client birth no longer probes the Sentinel, and no birth trusts an exit
+  that an earlier client proved. The first task of a client proves its
+  exit. For the client that `enable_mixnet` births for the Session Indexer,
+  the first task is a health round trip to that indexer. A later birth
+  opens its round trip to the indexer that the session is bound to at that
+  time. When the session has no indexer, the first task is a Sentinel
+  probe. For a price or `fetch_over_mixnet` client, it is the lookup.
+- The health round trip of a birth makes one attempt. The Sentinel is
+  probed when that attempt fails, or when it has run for
+  `EXIT_ANNOUNCEMENT_GRACE`. An attempt that completes while the Sentinel
+  is probed proves the exit. A Sentinel answer lets the birth stand at
+  once, and Sentinel silence convicts the exit at once.
+- The Sentinel arbitrates a failed task. An answer charges the Destination
+  and leaves the exit unconvicted. A birth logs a warning when it charges
+  the Session Indexer. Silence convicts the exit for one Nym epoch. A
+  failed price run or fetch no longer convicts its exit without that
+  probe. A fetch is arbitrated only when its request failed in transit. A
+  client that has no local address is retired with its exit unconvicted. A birth draws a convicted exit only when no other unissued
+  exit is left.
+- Enabling Mixnet Mode proves two Exit Nodes, one for each role. The
+  spare client that boot proved and held is removed. The client proven for
+  the price fetch stays held until a price fetch takes it. A session whose
+  directory answer holds two Exit Nodes can now enable Mixnet Mode. A role
+  whose exit fails takes one fresh birth, and that birth draws an Exit
+  Node that no client of the session holds.
+- **Breaking:** `mixnet::acquire::ProxyHosting::start_transport` takes one
+  `&ExitNodeId` in place of a slice. A host binds the one Exit Node it is
+  given. The spawned `nym-proxy` child receives one `--exit` argument.
+- **Breaking:** `TransmissionError::TransmissionFailed` holds the fields
+  `detail` and `reject`, where it held one `String`. `reject` is a
+  `netutils::SendRejection`. Its fields `code` and `message` carry the
+  `error_code` and the `error_message` of the indexer's reply. `reject` is
+  `Some` when the indexer answers the send with a reply that holds a
+  nonzero `error_code`, on the nakednet and on the mixnet. zingod refuses
+  a transaction with such a reply. The wallet sends a transaction more
+  than once, and `reject` is the latest refusal of any attempt. A send
+  whose attempts all end in a gRPC status, a transport failure or a
+  timeout gives `None`. The text of `detail` changes for a refusal by
+  reply: its cause reads `code -25: <message>`, where it read as a gRPC
+  status with the code `Unknown`. The text of every other failure is the
+  same. A caller reads `reject` and does not parse `detail`.
+- Indexer connections, the untunneled price fetch and the sync-server
+  probe resolve host names over DNS-over-HTTPS and DNS-over-TLS through
+  `netutils::dns`, where they asked the operating system's resolver. No
+  lookup the wallet makes goes out as plaintext DNS.
+- **Breaking:** the pepper-sync type `WalletTransaction` is renamed to
+  `TransactionRecord`, and every zingolib signature that named it names
+  `TransactionRecord` now, the `LightWallet::wallet_transactions` field
+  included. A consumer replaces the type name; no field or method changes.
+- **Breaking:** `mixnet::speed::WAVE_WIDTH` is
+  `mixnet::speed::MAX_CONCURRENT_REQUESTS`. The value is unchanged: four
+  requests in flight through one Nym client.
 - **Breaking:** `wallet::migration::MigrationState::reserved_output_ids`
   returns a `HashSet<OutputId>` in place of a `Vec<OutputId>`, so note
   selection checks a reservation in constant time. A consumer that indexed
@@ -107,7 +196,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `zl_common::memo`, whose encoding is the one `zingo-memo` 0.3.0 wrote. A
   consumer that names either type through `zingo-status` or `zingo-price`
   names it through `zingolib` or `zl-common`.
-- `default_indexer_for(Mainnet)` moved from `mainnet.zainod.zingolabs.dev` to `zec.global`.
 
 ### Fixed
 - A transaction the wallet believes failed, whose block later reaches the

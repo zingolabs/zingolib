@@ -11,7 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The crate holds the types a zingo wallet file stores and a consumer needs
   without the wallet, split out of `zingolib`. `zingolib` re-exports each at
   its old path.
-- `chain` module: `ChainType` and `InvalidChainType`.
+- `chain` module: `ChainType` and `InvalidChainType`. It also holds the
+  tree state that an indexer serves, as `TreeStateReply`. The height is a
+  `BlockHeight` and the hash is a `BlockHash`, or the `InvalidTreeState` that
+  names the field. The tree of each pool is a `Tree`, which is `Omitted`,
+  `Served` with its bytes, or `Malformed` with the hex error. The crate
+  depends on `hex` for these types.
 - `keys` module: `UnifiedKeyStore`, `UnifiedAddressId`, `ReceiverSelection`,
   `KeyError`, `encode_ufvk` and the `KEY_TYPE_EMPTY`, `KEY_TYPE_VIEW` and
   `KEY_TYPE_SPEND` constants. `UnifiedKeyStore::determine_nth_valid_sapling_diversifier`
@@ -34,7 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The wallet data that the sync engine of `pepper-sync` writes, split out of
   `pepper-sync`, which re-exports each item at its old path. The `wallet`
   module holds `ScanTarget`, `TreeBounds`, `OutputId`, `NullifierMap`,
-  `WalletBlock`, `WalletTransaction`, `WalletNote`, `OutgoingNote`,
+  `WalletBlock`, `TransactionRecord`, `WalletNote`, `OutgoingNote`,
   `TransparentCoin`, `ShardTrees`, the note and shard store aliases, the
   output traits, `PoolActivation`, `pool_upgrade`, `MAX_REORG_ALLOWANCE` and
   `SHARDTREE_CHECKPOINT_ROLLING_WINDOW_SIZE`. The `keys` module gains `KeyId`,
@@ -60,11 +65,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   record. It holds one sealed extension trait per type, which no other crate
   can implement:
   `SyncStateOps`, `InitialSyncStateOps`, `ScanTargetOps`, `WalletBlockOps`,
-  `WalletTransactionOps`, `TransparentCoinOps`, `WalletNoteOps`,
+  `TransactionRecordOps`, `TransparentCoinOps`, `WalletNoteOps`,
   `OutgoingNoteOps`, `KeyIdOps` and `ShardTreesOps`. It also holds
   `ScanTargetOrigin`, `VerifyEnd`, `empty_shard_tree`, `overlaps`,
   `encode_orchard_receiver`, `SHARD_HEIGHT` and `VERIFY_BLOCK_RANGE_SIZE`.
-  `WalletBlockParts`, `WalletTransactionParts` and `InitialSyncStateParts`
+  `WalletBlockParts`, `TransactionRecordParts` and `InitialSyncStateParts`
   name the fields that the `from_parts` constructor of each record takes.
   The other modules expose the paths and the inherent methods that
   `pepper-sync` 0.7.0 exposed.
@@ -86,3 +91,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 ### Fixed
+- `SyncState::read` keeps no scan range that holds no block. A wallet file
+  with a range such as `5..5` gave the sync engine a range with nothing to
+  scan, and `SyncState::highest_scanned_height` read the block below such a
+  range as scanned.

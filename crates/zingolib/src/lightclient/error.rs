@@ -65,6 +65,10 @@ pub enum LightClientError {
     #[cfg(feature = "nym")]
     #[error("probe targets must be https on port 443; got '{0}'")]
     IneligibleProbeTarget(http::Uri),
+    /// A consumer's fetch over the mixnet returned no body.
+    #[cfg(feature = "nym")]
+    #[error(transparent)]
+    MixnetFetch(#[from] crate::mixnet::fetch::MixnetFetchError),
 }
 
 /// Errors from the Orchard→Ironwood migration entry points
@@ -199,8 +203,11 @@ pub enum SendError {
 #[derive(Debug, thiserror::Error)]
 pub enum TransmissionError {
     /// Transmission failed.
-    #[error("Transmission failed. {0}")]
-    TransmissionFailed(String),
+    #[error("Transmission failed. {detail}")]
+    TransmissionFailed {
+        detail: String,
+        reject: Option<zl_netutils::SendRejection>,
+    },
     /// Transaction to transmit does not have `Calculated` status: {0}
     #[error("Transaction to transmit does not have `Calculated` status: {0}")]
     IncorrectTransactionStatus(TxId),

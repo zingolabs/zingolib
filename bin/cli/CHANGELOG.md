@@ -16,11 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `https://testnet.zec.rocks:443`, testnet's Default Indexer, when no
   `--server` or `change_server` named one. Before, testnet consent without
   a named server refused.
-- The mainnet Default Indexer moved from `mainnet.zainod.zingolabs.dev` to `zec.global`.
 
 ### Deprecated
 
 ### Removed
+- The `network status` line `Mixnet Mode: previously proven this epoch`. A
+  session whose mixnet client is ready reads `Mixnet Mode: ready`.
 
 ### Fixed
 - `network on` binds the Session Indexer before it bootstraps the mixnet,
@@ -153,7 +154,7 @@ contract and the server binding replaced what 0.4.0 shipped.
   zingolib/0056, amended). Below the activation nothing changes.
 - BREAKING: `--server` names the Session Indexer, the one indexer a session
   holds, and has no default. An online session without it attaches to the
-  chain's Default Indexer (`https://mainnet.zainod.zingolabs.dev:443` on
+  chain's Default Indexer (`https://zec.global:443` on
   mainnet), and a chain without a Default Indexer refuses the launch with a
   typed error naming the chain (zingo-adrs zingolib/0063). A value without
   a scheme completes to `https://`, and a value without a port to its
@@ -165,7 +166,7 @@ contract and the server binding replaced what 0.4.0 shipped.
 - BREAKING: `change_server` takes `offline`, `default`, or a URI; the
   bare and empty forms, which bound an invalid URI, are refused at the
   parse (zingo-adrs zingolib/0063). Its example in the command help names
-  `https://mainnet.zainod.zingolabs.dev:443` instead of `https://zec.rocks:443`.
+  `https://zec.global:443` instead of `https://zec.rocks:443`.
 - `servers`, an interactive-only command, prints the configured Session
   Indexer and probes nothing, where it printed the launch probe's ranking of
   the curated servers.

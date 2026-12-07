@@ -56,9 +56,8 @@ pub trait ProxyHosting: Send + Sync + 'static {
     /// The Exit Nodes the host's directory query reports.
     fn discover_exit_nodes(&self) -> Result<Vec<ExitNodeId>, HostRefusal>;
 
-    /// Starts one proxy racing `clutch`, reporting where it listens and
-    /// which exit it bound.
-    fn start_transport(&self, clutch: &[ExitNodeId]) -> Result<HostedTransport, HostRefusal>;
+    /// - Starts one proxy bound to `exit_node`.
+    fn start_transport(&self, exit_node: &ExitNodeId) -> Result<HostedTransport, HostRefusal>;
 
     /// Whether this platform can afford a rotation now.
     ///
@@ -105,9 +104,9 @@ impl HostedProvider {
         self.host.discover_exit_nodes()
     }
 
-    /// One started transport over `clutch`, blocking on the same terms.
-    pub fn start_transport(&self, clutch: &[ExitNodeId]) -> Result<HostedTransport, HostRefusal> {
-        self.host.start_transport(clutch)
+    /// - Blocks while the host starts one proxy bound to `exit_node`.
+    pub fn start_transport(&self, exit_node: &ExitNodeId) -> Result<HostedTransport, HostRefusal> {
+        self.host.start_transport(exit_node)
     }
 
     /// The host's verdict on spending a rotation's bootstrap now.

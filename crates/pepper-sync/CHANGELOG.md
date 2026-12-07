@@ -12,15 +12,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   spend, derived from each pending transaction's inputs every time it is
   called.
 - `wallet::serialization::write_string`.
+- `vocabulary::Zcash`, the `zl_netutils::wire::Vocabulary` whose tree state
+  is `zl_common::chain::TreeStateReply`.
 - The `test-features` feature adds
   `WalletBlock::clear_pool_tree_bounds_for_test`,
-  `WalletTransaction::clear_pool_notes_for_test` and
+  `TransactionRecord::clear_pool_notes_for_test` and
   `SyncState::set_shard_ranges_for_test`.
 
 ### Changed
+- **Breaking:** `wallet::WalletTransaction` is renamed to
+  `wallet::TransactionRecord`. The type holds the wallet's record of a
+  transaction, whose status can be calculated, transmitted, in the mempool,
+  confirmed or failed, so it is not always a transaction on the chain. A
+  consumer replaces the name; no field or method changes.
 - BREAKING: the crate depends on `zl-netutils`, renamed from
   `zingo-netutils`. A consumer that names a type of that crate moves to
   the new package name.
+- BREAKING: `sync` bounds its client by
+  `Indexer<TreeState = zl_common::chain::TreeStateReply>`. A `GrpcIndexer`
+  meets the bound after `with_vocabulary::<vocabulary::Zcash>()`.
 - `scan_pending_transaction` records no spend on the wallet's outputs. A
   pending transaction's spends derive through `pending_spends` from its
   inputs, so `set_transactions_failed` releases them by the record's status
@@ -35,7 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `wallet_essentials` feature enables `zl-common/serialization`,
   and the `test-features` feature enables `zl-common/test-features`. Both
   features gated code inside `pepper-sync` at 0.7.0.
-- **Breaking:** the `ConfirmationStatus` that `WalletTransaction::status`
+- **Breaking:** the `ConfirmationStatus` that `TransactionRecord::status`
   returns and the wallet data codecs read and write is
   `zl_common::status::ConfirmationStatus`, where it was
   `zingo_status::confirmation_status::ConfirmationStatus`. The wallet's memo
@@ -46,6 +56,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 
 ### Removed
+- BREAKING: `SyncError::recommend_same_server` and
+  `ServerError::recommend_same_server`. Call `recovery_recommendation`
+  instead. It returns `SyncRecoveryObservables::MaybeRecoverableServer`
+  where `recommend_same_server` returned `true`.
 - The `byteorder`, `zcash_encoding` and `jubjub` dependencies, which the
   codecs in `zl-common` use now.
 - The `zingo-memo` and `zingo-status` dependencies. Their code is the `memo`
@@ -55,6 +69,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   enables it through `zl-common/serialization`.
 
 ### Fixed
+- A fetch of a block range that holds no block sends no request. The fetcher
+  computed the last block as the end height minus one and did not compare it
+  with the start, so an empty range such as `5..5` asked the indexer for
+  blocks 5 down to 4, and a range that ends at height 0 panicked in a debug
+  build. A scan range that holds no block now gives no scan task: the sync
+  state marks it `Scanned`. A fetch of the transactions of a transparent
+  address returns none for such a range.
 - A Sync Session with `shutdown_on_completion` set no longer runs forever
   after its last scan range is scanned. The scanner set the loader's
   loading flag after it sent the scan task, so a loader that finished the

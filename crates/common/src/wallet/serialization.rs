@@ -44,8 +44,8 @@ use crate::{
 use super::{
     IronwoodNote, KeyIdInterface, NullifierMap, OrchardNote, OutgoingIronwoodNote, OutgoingNote,
     OutgoingNoteInterface, OutgoingOrchardNote, OutgoingSaplingNote, OutputId, OutputInterface,
-    SHARDTREE_CHECKPOINT_ROLLING_WINDOW_SIZE, SaplingNote, ShardTrees, TransparentCoin, TreeBounds,
-    WalletBlock, WalletNote, WalletTransaction,
+    SHARDTREE_CHECKPOINT_ROLLING_WINDOW_SIZE, SaplingNote, ShardTrees, TransactionRecord,
+    TransparentCoin, TreeBounds, WalletBlock, WalletNote,
 };
 
 const SAPLING_RSEED: &str = "Sapling random seed";
@@ -330,7 +330,7 @@ impl WalletBlock {
     }
 }
 
-impl WalletTransaction {
+impl TransactionRecord {
     fn serialized_version() -> u8 {
         // Version 1 appends the ironwood note collections.
         1
@@ -341,7 +341,7 @@ impl WalletTransaction {
         mut reader: R,
         consensus_parameters: &impl consensus::Parameters,
     ) -> std::io::Result<Self> {
-        let version = read_version(&mut reader, "WalletTransaction", Self::serialized_version())?;
+        let version = read_version(&mut reader, "TransactionRecord", Self::serialized_version())?;
         let txid = TxId::read(&mut reader)?;
         let status = ConfirmationStatus::read(&mut reader)?;
         let transaction = Transaction::read(
@@ -1359,7 +1359,10 @@ impl SyncState {
             };
 
             Ok(ScanRange::from_parts(start..end, priority))
-        })?;
+        })?
+        .into_iter()
+        .filter(|scan_range| !scan_range.is_empty())
+        .collect();
         let sapling_shard_ranges = Vector::read(&mut reader, |r| {
             let start = BlockHeight::from_u32(r.read_u32::<LittleEndian>()?);
             let end = BlockHeight::from_u32(r.read_u32::<LittleEndian>()?);
@@ -1570,7 +1573,7 @@ mod tests {
         let newer_tree_bounds = [TreeBounds::serialized_version() + 1];
         let newer_nullifier_map = [NullifierMap::serialized_version() + 1];
         let newer_wallet_block = [WalletBlock::serialized_version() + 1];
-        let newer_wallet_transaction = [WalletTransaction::serialized_version() + 1];
+        let newer_wallet_transaction = [TransactionRecord::serialized_version() + 1];
         let newer_transparent_coin = [TransparentCoin::serialized_version() + 1];
         let newer_wallet_note = [SaplingNote::serialized_version() + 1];
         let newer_outgoing_note = [OutgoingSaplingNote::serialized_version() + 1];
@@ -1598,8 +1601,8 @@ mod tests {
                 WalletBlock::read(newer_wallet_block.as_slice()).map(drop),
             ),
             (
-                "WalletTransaction",
-                WalletTransaction::read(newer_wallet_transaction.as_slice(), &consensus_parameters)
+                "TransactionRecord",
+                TransactionRecord::read(newer_wallet_transaction.as_slice(), &consensus_parameters)
                     .map(drop),
             ),
             (
@@ -1945,5 +1948,33 @@ mod tests {
             let recovered = SyncState::read(bytes.as_slice()).expect("read should succeed");
             assert_eq!(recovered.transparent_scan_floor, transparent_scan_floor);
         }
+    }
+
+    const HELD_RANGE_START: u32 = 100;
+    const HELD_RANGE_END: u32 = 200;
+
+    #[test]
+    fn a_scan_range_that_holds_no_block_is_not_read() {
+        let held_range = ScanRange::from_parts(
+            BlockHeight::from_u32(HELD_RANGE_START)..BlockHeight::from_u32(HELD_RANGE_END),
+            ScanPriority::Historic,
+        );
+        let empty_range = ScanRange::from_parts(
+            BlockHeight::from_u32(HELD_RANGE_END)..BlockHeight::from_u32(HELD_RANGE_END),
+            ScanPriority::FoundNote,
+        );
+        let mut state = SyncState::new();
+        state.scan_ranges = vec![held_range.clone(), empty_range];
+        let mut bytes = Vec::new();
+        state
+            .write(&mut bytes)
+            .expect("a write to a vec cannot fail");
+
+        let recovered = SyncState::read(bytes.as_slice()).map(|state| state.scan_ranges);
+
+        assert!(
+            matches!(recovered.as_deref(), Ok([scan_range]) if *scan_range == held_range),
+            "the scan ranges read back are {recovered:?}"
+        );
     }
 }

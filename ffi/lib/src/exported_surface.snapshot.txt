@@ -18,7 +18,10 @@
 #[derive(uniffi::Enum)] IndexerChoice = Offline | Default | Named { uri: String }
 #[derive(uniffi::Record)] IndexerConnection { indexer: IndexerChoice, chain_hint: String, sync: SyncSettings }
 #[derive(uniffi::Record)] SyncSettings { performance_level: String, min_confirmations: u32 }
-#[derive(uniffi::Error)] #[uniffi(flat_error)] ZingolibError = LightclientNotInitialized | LightclientLockPoisoned | Panic(String) | Save(String) | Init(String) | InitServer(String) | InitKey(String) | InitWalletFile(String) | Sync(String) | Rescan(String) | Read(String) | Send(String) | Shield(String) | SendAfterDeshield(String) | InvalidInput(String) | Wallet(String) | Indexer(String) | Offline | SideChannelPoisoned | MigrationNotInProgress | MigrationAlreadyInProgress | MigrationConsentStale(String) | MigrationCadenceFixed(String) | MigrationSplit(String) | Migration(String) | Mixnet(String) | WalletChainMismatch(String)
+#[derive(uniffi::Enum)] FailureKind = Panic | Save | Initialization | Sync | Rescan | Read | Send | Shield | SendAfterDeshield | InvalidInput | Wallet | Indexer | MigrationConsentStale | MigrationCadenceFixed | MigrationSplit | Migration | Mixnet | WalletChainMismatch
+#[derive(uniffi::Error)] ZingolibError = LightclientNotInitialized | LightclientLockPoisoned | Failed { failure: FailureKind, detail: String } | Transmission { detail: String, reject: Option<NodeReject> } | Offline | SideChannelPoisoned | MigrationNotInProgress | MigrationAlreadyInProgress
+impl ZingolibError::text(&self) -> String
+#[derive(uniffi::Record)] NodeReject { code: i32, reason: String }
 init_logging() -> Result<String, ZingolibError>
 init_new(connection: IndexerConnection, birthday: u32) -> Result<String, ZingolibError>
 init_from_seed(seed: String, birthday: u32, connection: IndexerConnection) -> Result<String, ZingolibError>
@@ -103,6 +106,7 @@ enable_mixnet(proxy_path: String) -> Result<String, ZingolibError>
 disable_mixnet() -> Result<String, ZingolibError>
 mixnet_indicator() -> Result<String, ZingolibError>
 mixnet_bootstrap_detail() -> Result<String, ZingolibError>
+mixnet_fetch(url: String, timeout_ms: u64) -> Result<String, ZingolibError>
 uniffi::setup_scaffolding!()
 uniffi.toml: [bindings.kotlin]
 uniffi.toml: cdylib_name = "uniffi_zingo"

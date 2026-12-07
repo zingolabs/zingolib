@@ -72,7 +72,14 @@ fn start_live_proxy(deaths: &Arc<Mutex<Vec<ProxyDeathReason>>>) -> Arc<MixnetPro
     };
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
-        let _ = tx.send(MixnetProxyHandle::start(Some(Box::new(observer))));
+        let started = zingo_nym_proxy_ffi::discover_exit_nodes().and_then(|exit_nodes| {
+            let exit_node = exit_nodes
+                .into_iter()
+                .next()
+                .expect("the live directory declares an Exit Node");
+            MixnetProxyHandle::start(exit_node, Some(Box::new(observer)))
+        });
+        let _ = tx.send(started);
     });
     rx.recv_timeout(START_BOUND)
         .unwrap_or_else(|_| panic!("proxy start exceeded {}s", START_BOUND.as_secs()))

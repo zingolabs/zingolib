@@ -1,0 +1,26 @@
+name: Log in to GHCR
+description: Logs docker in to ghcr.io with the job's token, and retries when the registry drops the connection.
+
+runs:
+  using: composite
+  steps:
+    - name: Log in to ghcr.io
+      shell: bash
+      env:
+        REGISTRY: ghcr.io
+        REGISTRY_USERNAME: ${{ github.actor }}
+        REGISTRY_TOKEN: ${{ github.token }}
+        LOGIN_ATTEMPTS: 5
+        LOGIN_PAUSE_SECONDS: 10
+      run: |
+        set -eu
+        attempt=1
+        until printf '%s' "$REGISTRY_TOKEN" | docker login "$REGISTRY" --username "$REGISTRY_USERNAME" --password-stdin; do
+          if [ "$attempt" -ge "$LOGIN_ATTEMPTS" ]; then
+            echo "::error::the login to ${REGISTRY} failed ${LOGIN_ATTEMPTS} times"
+            exit 1
+          fi
+          echo "::warning::login attempt ${attempt} to ${REGISTRY} failed; the next attempt follows in ${LOGIN_PAUSE_SECONDS} seconds"
+          attempt=$((attempt + 1))
+          sleep "$LOGIN_PAUSE_SECONDS"
+        done

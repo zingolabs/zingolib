@@ -16,11 +16,15 @@ pub(crate) use crate::lightclient::indexer_history::fault_domain;
 
 pub mod driver;
 
+pub mod fetch;
+
 mod mode;
 
 pub mod probe;
 
 pub(crate) mod roles;
+
+pub use roles::ROLE_EXIT_COUNT;
 
 pub mod provision;
 
@@ -28,6 +32,7 @@ pub mod route;
 
 pub mod speed;
 
+pub(crate) mod first_task;
 pub(crate) mod pools;
 
 pub mod supervisor;

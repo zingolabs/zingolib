@@ -33,8 +33,8 @@ use zl_common::memo::ParsedMemo;
 use zl_common::status::ConfirmationStatus;
 
 use crate::engine::{
-    KeyIdOps, OutgoingNoteOps, ScanTargetOps, TransparentCoinOps, WalletNoteOps,
-    WalletTransactionOps, WalletTransactionParts,
+    KeyIdOps, OutgoingNoteOps, ScanTargetOps, TransactionRecordOps, TransactionRecordParts,
+    TransparentCoinOps, WalletNoteOps,
 };
 use crate::{
     client::{self, FetchRequest},
@@ -43,7 +43,7 @@ use crate::{
     wallet::{
         IronwoodNote, NoteInterface, NullifierMap, OrchardNote, OutgoingIronwoodNote, OutgoingNote,
         OutgoingNoteInterface, OutgoingOrchardNote, OutgoingSaplingNote, OutputId, SaplingNote,
-        ScanTarget, ScanTargetOrigin, TransparentCoin, WalletBlock, WalletNote, WalletTransaction,
+        ScanTarget, ScanTargetOrigin, TransactionRecord, TransparentCoin, WalletBlock, WalletNote,
     },
 };
 
@@ -89,7 +89,7 @@ impl<Proof> ShieldedOutputExt<SaplingDomain> for OutputDescription<Proof> {
 /// The transactions scanned for a set of scan targets, and the external targets whose transaction the server did
 /// not serve.
 pub(crate) struct ScannedTransactions {
-    pub(crate) transactions: HashMap<TxId, WalletTransaction>,
+    pub(crate) transactions: HashMap<TxId, TransactionRecord>,
     pub(crate) dropped_targets: BTreeSet<ScanTarget>,
 }
 
@@ -189,7 +189,7 @@ pub(crate) async fn scan_transactions(
     })
 }
 
-/// Scans `transaction` with the given `status` and returns [`crate::wallet::WalletTransaction`], decrypting all
+/// Scans `transaction` with the given `status` and returns [`crate::wallet::TransactionRecord`], decrypting all
 /// incoming and outgoing notes with `ufvks` and adding any transparent coins matching `transparent_addresses`.
 ///
 /// `decrypted_note_data` will be `None` for pending transactions. For confirmed transactions, it must contain the
@@ -211,7 +211,7 @@ pub(crate) fn scan_transaction(
     outpoint_map: &mut BTreeMap<OutputId, ScanTarget>,
     transparent_inuse_addresses: &HashMap<String, TransparentAddressId>,
     datetime: u32,
-) -> Result<WalletTransaction, ScanError> {
+) -> Result<TransactionRecord, ScanError> {
     let block_height = status.get_height();
     let zip212_enforcement = zcash_primitives::transaction::components::sapling::zip212_enforcement(
         consensus_parameters,
@@ -419,7 +419,7 @@ pub(crate) fn scan_transaction(
         add_recipient_unified_address(consensus_parameters, uas, &mut outgoing_ironwood_notes)?;
     }
 
-    Ok(WalletTransaction::from_parts(WalletTransactionParts {
+    Ok(TransactionRecord::from_parts(TransactionRecordParts {
         txid,
         status,
         transaction,
@@ -715,30 +715,24 @@ mod tests {
     use zcash_protocol::consensus::MAIN_NETWORK;
 
     use super::*;
+    use crate::{mocks, protocol};
 
     // A fetcher that answers every transaction request with `status`.
-    fn fetcher_answering(status: tonic::Status) -> mpsc::UnboundedSender<FetchRequest> {
-        let (fetch_request_sender, mut fetch_request_receiver) = mpsc::unbounded_channel();
-        tokio::spawn(async move {
-            while let Some(fetch_request) = fetch_request_receiver.recv().await {
-                match fetch_request {
-                    FetchRequest::Transaction(reply_sender, _) => {
-                        let _ignore_error = reply_sender.send(Err(status.clone()));
-                    }
-                    _ => panic!("unexpected fetch request"),
-                }
-            }
-        });
-        fetch_request_sender
+    fn fetcher_answering(status: protocol::Status) -> mpsc::UnboundedSender<FetchRequest> {
+        mocks::spawn_transaction_fetcher(move |_txid| Some(Err(status.clone())))
     }
 
     async fn scan(scan_target: ScanTarget) -> Result<ScannedTransactions, ScanError> {
-        scan_against(scan_target, tonic::Status::not_found("no such transaction")).await
+        scan_against(
+            scan_target,
+            protocol::Status::not_found("no such transaction"),
+        )
+        .await
     }
 
     async fn scan_against(
         scan_target: ScanTarget,
-        status: tonic::Status,
+        status: protocol::Status,
     ) -> Result<ScannedTransactions, ScanError> {
         scan_transactions(
             fetcher_answering(status),
@@ -776,7 +770,7 @@ mod tests {
             Err(ScanError::TransactionNotServed { txid: unserved, block_height, status })
                 if unserved == txid
                     && block_height == BlockHeight::from_u32(100)
-                    && status.code() == tonic::Code::NotFound
+                    && status.code() == protocol::Code::NotFound
         ));
     }
 
@@ -789,9 +783,9 @@ mod tests {
             ScanTarget::internal(BlockHeight::from_u32(100), TxId::from_bytes([1; 32])),
         ] {
             assert!(matches!(
-                scan_against(scan_target, tonic::Status::unavailable("down")).await,
+                scan_against(scan_target, protocol::Status::unavailable("down")).await,
                 Err(ScanError::ServerError(ServerError::RequestFailed(status)))
-                    if status.code() == tonic::Code::Unavailable
+                    if status.code() == protocol::Code::Unavailable
             ));
         }
     }

@@ -29,6 +29,10 @@ testutils = [
     "dep:zaino-proto",
     "dep:tokio-stream",
 ]
+# The testnet cells of `tests/testnet.rs`, through zingolib's
+# NetworkedTestEnvironment. Off by default: the tests dial the network,
+# spend from one shared testnet wallet, and wait for real blocks.
+testnet = ["nym"]
 
 [dependencies]
 bech32 = { workspace = true }
@@ -95,6 +99,10 @@ zcash_proofs = { workspace = true, features = ["download-params"] }
 name = "price_harness"
 required-features = ["nym"]
 
+[[test]]
+name = "testnet"
+required-features = ["testnet"]
+
 [dev-dependencies]
 # Self dev-dependency: activates these features for every test target, so
 # the feature-gated integration tests always compile and run in
@@ -120,3 +128,10 @@ serde_json.workspace = true
 
 [badges]
 maintenance = { status = "actively-developed" }
+
+# `clippy.toml` lists the items the ZIP 318 transmission path must not
+# reach. These two lints are allowed package-wide, and
+# `src/wallet/migration.rs` denies them on each transmission-path module.
+[lints.clippy]
+disallowed_methods = "allow"
+disallowed_types = "allow"

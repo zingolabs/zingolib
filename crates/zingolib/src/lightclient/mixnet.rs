@@ -8,10 +8,10 @@
 
 use super::error::LightClientError;
 use super::{LightClient, MixnetPriceFetch};
+use crate::mixnet::first_task;
+use crate::mixnet::roles;
 
-/// The price run as a speed-priority operation: it races the price census
-/// through one Exit Node and settles on the first quote, whichever operator
-/// answers.
+/// Sends one request to each price source and completes on the first quote.
 #[cfg(feature = "nym")]
 pub(crate) struct PriceRun {
     /// The pools this run takes its transport from and returns it to.
@@ -21,21 +21,25 @@ pub(crate) struct PriceRun {
 #[cfg(feature = "nym")]
 impl crate::mixnet::speed::SpeedPrioritized for PriceRun {
     type Target = crate::price::PriceSource;
-    type Outcome = (
+    type Response = (
         crate::price::PriceSource,
         Result<zl_common::price::Price, crate::price::PriceError>,
     );
+
+    fn log_label(&self) -> &'static str {
+        "price run"
+    }
 
     fn targets(&self) -> Vec<Self::Target> {
         crate::price::RACED_SOURCES.to_vec()
     }
 
-    async fn probe(
+    async fn request(
         &self,
         dial: zl_netutils::conduit::ConduitDial,
         target: Self::Target,
-    ) -> Self::Outcome {
-        let outcome = crate::price::get_source_price(
+    ) -> Self::Response {
+        let response = crate::price::get_source_price(
             target,
             &dial,
             target.url(),
@@ -43,15 +47,15 @@ impl crate::mixnet::speed::SpeedPrioritized for PriceRun {
             crate::price::CONNECT_TIMEOUT,
         )
         .await;
-        (target, outcome)
+        (target, response)
     }
 
-    fn settled(&self, outcomes: &[Self::Outcome]) -> bool {
-        outcomes.iter().any(|(_, outcome)| outcome.is_ok())
+    fn is_complete(&self, responses: &[Self::Response]) -> bool {
+        crate::mixnet::speed::SpeedPrioritized::has_response(self, responses)
     }
 
-    fn answered(&self, outcomes: &[Self::Outcome]) -> bool {
-        outcomes.iter().any(|(_, outcome)| outcome.is_ok())
+    fn has_response(&self, responses: &[Self::Response]) -> bool {
+        responses.iter().any(|(_, response)| response.is_ok())
     }
 
     fn acquire(
@@ -62,51 +66,19 @@ impl crate::mixnet::speed::SpeedPrioritized for PriceRun {
             crate::mixnet::acquire::TransportError,
         >,
     > + Send {
-        // Boot's price fetch runs over the conduit proved for its role, so
-        // the first quote costs no birth. A later run finds the conduit
-        // spent and births its own client, which keeps priced traffic off
-        // the wallet-correlated streams on the standing client.
-        let pools = self.pools.clone();
-        async move {
-            let acquirer = pools
-                .acquirer()
-                .ok_or(crate::mixnet::acquire::TransportError::NoAcquirer)?;
-            let birth = pools
-                .conduit_for(crate::mixnet::roles::Role::PriceFetch, acquirer.as_ref())
-                .await?;
-            let member = crate::mixnet::speed::Member::new(birth.transport, birth.lease);
-            let addr = member
-                .addr()
-                .ok_or(crate::mixnet::acquire::TransportError::DiedBeforeUse)?;
-            Ok((member, addr))
-        }
+        crate::mixnet::fetch::acquire_fetch_client(self.pools.clone())
     }
 
-    fn dispose(&self, spent: crate::mixnet::speed::Member) {
-        // The quote is a completed round trip, so the exit's proof renews;
-        // the client still turns off behind the run, because consecutive
-        // fetches must not share a client.
-        self.pools.remember(
-            spent.node().clone(),
-            crate::mixnet::pools::exit_pool::ExitNodeHealthVerdict::EpochProven,
+    fn release(&self, used: crate::mixnet::speed::Member) {
+        crate::mixnet::fetch::close_unrecorded(used);
+    }
+
+    fn mark_exit_failed(&self, failed: crate::mixnet::speed::Member) {
+        tracing::warn!(
+            "price run: no price source responded through exit {}, asking the Sentinel",
+            failed.node()
         );
-        tokio::spawn(async move {
-            spent.retire().await;
-        });
-    }
-
-    fn abandon(&self, dead: crate::mixnet::speed::Member) {
-        self.pools.remember(
-            dead.node().clone(),
-            crate::mixnet::pools::exit_pool::ExitNodeHealthVerdict::Failed,
-        );
-        tokio::spawn(async move {
-            dead.retire().await;
-        });
-    }
-
-    fn narrate(&self, phase: crate::mixnet::speed::SpeedProgress) {
-        tracing::info!("price run: {phase:?}");
+        crate::mixnet::fetch::close_arbitrated(self.pools.clone(), failed);
     }
 }
 
@@ -190,34 +162,17 @@ fn install_rotated_client(
     }
 }
 
-/// Builds the Standing Client a birth installs, its proof deadline set to
-/// the earliest feasible ProofAcquisition moment: one epoch from a probed
-/// birth's own answer, or the stale observation's original expiry for a
-/// trusting birth.
 fn standing_client_from_birth(
     birth: crate::mixnet::pools::ProvenBirth,
 ) -> crate::mixnet::StandingClient {
-    use crate::mixnet::pools::Proof;
-
-    let proof = birth.proof;
-    let client = crate::mixnet::StandingClient::new(
-        birth.transport,
-        Some(birth.lease),
-        matches!(proof, Proof::Earned { .. }),
-    );
-    // An inherited proof carries its own deadline, so the watchdog fires
-    // when the observation the birth trusted ages out rather than an epoch
-    // from now.
-    if let Proof::Inherited { proven_until } = proof {
-        client.set_proof_deadline(proven_until);
-    }
-    client
+    crate::mixnet::StandingClient::new(birth.transport, Some(birth.lease))
 }
 
-/// One ProofAcquisition over the Standing Client: adjudicate `evidence`
-/// about its exit, promoting on an answer and, on silence, convicting the
-/// exit and running the two-layer failover — Bootstrapping while a
-/// replacement births, Died latched when every birth exhausts.
+/// - Publishes the slot's state into `status`.
+/// - On silent `evidence`, condemns the Standing Client and convicts its
+///   exit in `pools`.
+/// - Births a replacement client over the network, and installs it or
+///   latches the client's death.
 async fn adjudicate_standing_proof(
     slot: std::sync::Arc<std::sync::Mutex<crate::mixnet::MixnetSlot>>,
     pools: std::sync::Arc<crate::mixnet::pools::Pools>,
@@ -232,15 +187,7 @@ async fn adjudicate_standing_proof(
             return;
         };
         if evidence.proves_the_exit() {
-            client.note_round_trip();
-            let refreshed = client.exit_node().cloned();
             drop(guarded);
-            if let Some(node) = refreshed {
-                pools.remember(
-                    node,
-                    crate::mixnet::pools::exit_pool::ExitNodeHealthVerdict::EpochProven,
-                );
-            }
             publish_slot(&slot, &status);
             return;
         }
@@ -251,10 +198,7 @@ async fn adjudicate_standing_proof(
         return;
     }
     if let Some(node) = node {
-        pools.remember(
-            node,
-            crate::mixnet::pools::exit_pool::ExitNodeHealthVerdict::Failed,
-        );
+        pools.convict(node);
     }
     // The ruled Bootstrapping dip: the session cannot truthfully claim
     // readiness while the replacement births.
@@ -275,7 +219,10 @@ async fn adjudicate_standing_proof(
         publish_slot(&slot, &status);
         return;
     };
-    match pools.acquire_proven(acquirer.as_ref()).await {
+    match pools
+        .acquire_for(crate::mixnet::roles::Role::IndexerClient, acquirer.as_ref())
+        .await
+    {
         Ok(birth) => {
             let birth_channel = std::sync::Arc::clone(&birth.lifecycle);
             let client = standing_client_from_birth(birth);
@@ -341,63 +288,6 @@ async fn run_proof_acquisition(
     adjudicate_standing_proof(slot, pools, status, evidence).await;
 }
 
-/// The expiry watchdog: sleeps until the Standing Client's proof deadline,
-/// fires a new ProofAcquisition at that earliest feasible moment, follows
-/// replacement clients in the slot until the slot empties, and parks on the
-/// status channel whenever an acquisition leaves a lapsed deadline
-/// unadvanced.
-async fn standing_proof_watchdog(
-    slot: std::sync::Arc<std::sync::Mutex<crate::mixnet::MixnetSlot>>,
-    pools: std::sync::Arc<crate::mixnet::pools::Pools>,
-    status: crate::mixnet::driver::StatusPublisher,
-) {
-    let mut wake = status.subscribe();
-    loop {
-        let deadline = {
-            let guarded = slot.lock().expect("mixnet slot mutex");
-            match &*guarded {
-                crate::mixnet::MixnetSlot::Attached(client) => client.proof_deadline(),
-                _ => return,
-            }
-        };
-        tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
-        let due = {
-            let guarded = slot.lock().expect("mixnet slot mutex");
-            match &*guarded {
-                crate::mixnet::MixnetSlot::Attached(client) => {
-                    // A round trip may have moved the deadline while we
-                    // slept; only a still-lapsed proof is due.
-                    client.proof_deadline() <= std::time::Instant::now()
-                }
-                _ => return,
-            }
-        };
-        if due {
-            run_proof_acquisition(slot.clone(), pools.clone(), status.clone()).await;
-            // Mark the channel seen before the progress read, so an install
-            // landing after the read still wakes the park below.
-            wake.borrow_and_update();
-            let advanced = {
-                let guarded = slot.lock().expect("mixnet slot mutex");
-                match &*guarded {
-                    crate::mixnet::MixnetSlot::Attached(client) => {
-                        client.proof_deadline() > deadline
-                    }
-                    _ => return,
-                }
-            };
-            // An acquisition that could not act — a condemned client
-            // mid-failover, a forsaken exhaustion, an address-less proxy —
-            // left the lapsed deadline in place, and re-arming on it would
-            // spin a core until vacate: park until the slot's next
-            // published transition instead.
-            if !advanced && wake.changed().await.is_err() {
-                return;
-            }
-        }
-    }
-}
-
 /// One rotation, make-before-break: prove a replacement while the incumbent
 /// still serves, install it, then retire the incumbent once the work already
 /// dialed through it drains (ADR 0048).
@@ -412,7 +302,10 @@ async fn hand_off_standing_client<A>(
     // The replacement births on its own channel and nothing publishes until
     // it is installed, so a rotation is never visible as a bootstrap: the
     // incumbent is serving throughout.
-    let birth = match pools.acquire_proven(acquirer).await {
+    let birth = match pools
+        .acquire_for(crate::mixnet::roles::Role::IndexerClient, acquirer)
+        .await
+    {
         Ok(birth) => birth,
         Err(exhausted) => {
             // A rotation that cannot prove a replacement is a no-op. The
@@ -506,15 +399,14 @@ impl LightClient {
     /// transmit policy is not this method's to touch.
     pub(super) async fn vacate_mixnet_slot(&mut self) {
         self.exit_pools.clear_acquirer();
+        self.exit_pools.end_arbitrations();
         // Boot's unspent conduits go with the session: a teardown before
         // their jobs took them must leave no proxy behind.
         for conduit in self.exit_pools.drain_conduits() {
             conduit.transport.stop().await;
         }
-        for watchdog in [&mut self.standing_watchdog, &mut self.rotation_watchdog] {
-            if let Some(watchdog) = watchdog.take() {
-                watchdog.abort();
-            }
+        if let Some(watchdog) = self.rotation_watchdog.take() {
+            watchdog.abort();
         }
         if let Some(acquisition) = self
             .proof_acquisition
@@ -533,21 +425,12 @@ impl LightClient {
         }
     }
 
-    /// Starts the expiry and rotation watchdogs for a freshly installed
-    /// Standing Client, replacing any predecessors.
-    fn arm_standing_watchdog(&mut self) {
-        for watchdog in [&mut self.standing_watchdog, &mut self.rotation_watchdog] {
-            if let Some(watchdog) = watchdog.take() {
-                watchdog.abort();
-            }
+    /// - Aborts the rotation watchdog task this session holds.
+    /// - Spawns a rotation watchdog task over the mixnet slot.
+    fn arm_rotation_watchdog(&mut self) {
+        if let Some(watchdog) = self.rotation_watchdog.take() {
+            watchdog.abort();
         }
-        self.standing_watchdog = Some(tokio::spawn(standing_proof_watchdog(
-            self.mixnet_slot.clone(),
-            self.exit_pools.clone(),
-            std::sync::Arc::clone(&self.mixnet_status),
-        )));
-        // Both watchdogs follow the slot rather than a client, so a rotation
-        // or a failover installing a replacement re-arms neither.
         self.rotation_watchdog = Some(tokio::spawn(standing_rotation_watchdog(
             self.mixnet_slot.clone(),
             self.exit_pools.clone(),
@@ -615,11 +498,13 @@ impl LightClient {
         &mut self,
         binary_path: &std::path::Path,
     ) -> Result<(), crate::mixnet::acquire::TransportError> {
-        self.enable_mixnet_from(std::sync::Arc::new(
-            crate::mixnet::acquire::Acquirer::Spawned(crate::mixnet::acquire::SpawnedBinary::at(
-                binary_path.to_path_buf(),
+        let first_task = first_task::BirthTask::for_session_indexer(self.connected_indexer_uri());
+        self.enable_mixnet_from(
+            std::sync::Arc::new(crate::mixnet::acquire::Acquirer::Spawned(
+                crate::mixnet::acquire::SpawnedBinary::at(binary_path.to_path_buf()),
             )),
-        ))
+            first_task,
+        )
         .await
     }
 
@@ -642,7 +527,7 @@ impl LightClient {
     ///
     ///     fn start_transport(
     ///         &self,
-    ///         _clutch: &[ExitNodeId],
+    ///         _exit_node: &ExitNodeId,
     ///     ) -> Result<HostedTransport, HostRefusal> {
     ///         Err(HostRefusal::Declined {
     ///             detail: "the platform is in low-power mode".to_string(),
@@ -706,12 +591,15 @@ impl LightClient {
         let indexer = self
             .connected_indexer_uri()
             .ok_or(crate::mixnet::MixnetProxyError::NoSessionIndexer)?;
-        self.enable_mixnet_from(std::sync::Arc::new(
-            crate::mixnet::acquire::Acquirer::Hosted(crate::mixnet::acquire::HostedAcquirer {
-                provider: crate::mixnet::acquire::HostedProvider::owned_by(host),
-                indexer,
-            }),
-        ))
+        self.enable_mixnet_from(
+            std::sync::Arc::new(crate::mixnet::acquire::Acquirer::Hosted(
+                crate::mixnet::acquire::HostedAcquirer {
+                    provider: crate::mixnet::acquire::HostedProvider::owned_by(host),
+                    indexer,
+                },
+            )),
+            first_task::BirthTask::RunByCaller,
+        )
         .await
     }
 
@@ -733,10 +621,12 @@ impl LightClient {
     async fn enable_mixnet_from(
         &mut self,
         acquirer: std::sync::Arc<crate::mixnet::acquire::Acquirer>,
+        first_task: first_task::BirthTask,
     ) -> Result<(), crate::mixnet::acquire::TransportError> {
         let policy_before = self.transmit_policy();
         self.set_transmit_policy(crate::mixnet::TransmitPolicy::Mixnet);
         self.vacate_mixnet_slot().await;
+        self.exit_pools.set_first_task(first_task);
         // The slot owner alone speaks on the session channel: one
         // Bootstrapping for the whole enable, the settled state after it,
         // and never a candidate's churn.
@@ -748,22 +638,11 @@ impl LightClient {
                 bootstrap_detail: None,
                 death: None,
             });
-        // Boot proves three exits at once and assigns each a role in the
-        // order it confirms (ADR 0045, narrowed by ADR 0063). The
-        // IndexerClient's birth becomes the session's standing client; the
-        // other two are held for the jobs boot gives them and stop when
-        // those jobs end.
         match crate::mixnet::roles::prove_role_exits(&self.exit_pools, acquirer.as_ref()).await {
             Ok(role_exits) => {
                 let birth = role_exits.indexer;
-                // The two unspent conduits go to the exit authority, where
-                // the job each role names takes its own without a birth.
-                for (role, conduit) in [
-                    (crate::mixnet::roles::Role::PriceFetch, role_exits.price),
-                    (crate::mixnet::roles::Role::Spare, role_exits.spare),
-                ] {
-                    self.exit_pools.hold_conduit(role, conduit);
-                }
+                self.exit_pools
+                    .hold_conduit(roles::Role::PriceFetch, role_exits.price);
                 // The Standing Client's later transitions — above all
                 // Died — must still reach the session's subscribers.
                 forward_client_transitions(&birth.lifecycle, &self.mixnet_status);
@@ -774,7 +653,7 @@ impl LightClient {
                 );
                 debug_assert!(matches!(superseded, crate::mixnet::MixnetSlot::Unattached));
                 self.exit_pools.set_acquirer(acquirer);
-                self.arm_standing_watchdog();
+                self.arm_rotation_watchdog();
                 // The settled slot publishes last so subscribers read the
                 // attached state whole.
                 self.publish_mixnet_slot_state();
@@ -788,31 +667,6 @@ impl LightClient {
                 self.publish_mixnet_slot_state();
                 Err(error)
             }
-        }
-    }
-
-    /// Records a completed round trip carried by the Standing Client,
-    /// promoting stale proof to earned Ready and refreshing the exit's
-    /// EpochProven observation.
-    pub(crate) fn note_standing_round_trip(&self) {
-        let promoted_node = {
-            let guarded = self.mixnet_slot.lock().expect("mixnet slot mutex");
-            match &*guarded {
-                crate::mixnet::MixnetSlot::Attached(client) if client.note_round_trip() => {
-                    Some(client.exit_node().cloned())
-                }
-                _ => None,
-            }
-        };
-        if let Some(node) = promoted_node {
-            if let Some(node) = node {
-                self.exit_pools.remember(
-                    node,
-                    crate::mixnet::pools::exit_pool::ExitNodeHealthVerdict::EpochProven,
-                );
-            }
-            // Subscribers watching the session channel see the promotion.
-            self.publish_mixnet_slot_state();
         }
     }
 
@@ -917,11 +771,11 @@ impl LightClient {
                 let superseded = swap_slot(
                     &self.mixnet_slot,
                     crate::mixnet::MixnetSlot::Attached(crate::mixnet::StandingClient::new(
-                        proxy, None, true,
+                        proxy, None,
                     )),
                 );
                 debug_assert!(matches!(superseded, crate::mixnet::MixnetSlot::Unattached));
-                self.arm_standing_watchdog();
+                self.arm_rotation_watchdog();
                 Ok(())
             }
             Err(error) => {
@@ -1192,24 +1046,14 @@ impl LightClient {
             &self.indexer_history,
         )
         .await;
-        // An answered probe is a completed round trip through the Standing
-        // Client, promoting stale proof to earned; an unanswered one raises
-        // the suspicion the standing exit is dead, and the arbiter probe
-        // adjudicates.
-        if probe.leg.outcome.is_ok() {
-            self.note_standing_round_trip();
-        } else {
+        if probe.leg.outcome.is_err() {
             self.note_standing_exit_suspicion();
         }
         Ok(vec![probe])
     }
 
-    /// Update and return the current ZEC price in USD by racing the price
-    /// sources through the tunnel and taking the first answer. Mixnet-only
-    /// (ADR 0011, amendment 2026-09-11): a ready mixnet carries it, every
-    /// other state refuses with a typed
-    /// [`MixnetNotReady`](crate::mixnet::MixnetNotReady), and the transmit
-    /// policy has no effect.
+    /// Fetches the current ZEC price in USD from the first price source that
+    /// responds. Runs only over the mixnet (ADR 0011, amendment 2026-09-11).
     pub async fn update_current_price(&self) -> Result<MixnetPriceFetch, LightClientError> {
         let dispatched = std::time::Instant::now();
         let conduit = self.mixnet_only_route()?;
@@ -1220,33 +1064,61 @@ impl LightClient {
             pools: self.exit_pools.clone(),
         };
 
-        let (outcomes, via_socks5) = if self.exit_pools.acquirer().is_some() {
-            let (outcomes, spent) = crate::mixnet::speed::run_speed_prioritized(&run)
+        let (responses, via_socks5) = if self.exit_pools.acquirer().is_some() {
+            let (responses, used) = crate::mixnet::speed::run_speed_prioritized(&run)
                 .await
                 .map_err(crate::wallet::error::PriceError::Speed)?;
-            let dial = spent
-                .addr()
-                .map(|addr| addr.to_string())
-                .unwrap_or_default();
-            crate::mixnet::speed::SpeedPrioritized::dispose(&run, spent);
-            (outcomes, dial)
+            let dial = used.addr().map(|addr| addr.to_string()).unwrap_or_default();
+            crate::mixnet::speed::SpeedPrioritized::release(&run, used);
+            (responses, dial)
         } else {
             let conduit = zl_netutils::conduit::MixnetConduit::over(socks5_addr);
-            match crate::mixnet::speed::run_wave(&run, &conduit).await {
-                crate::mixnet::speed::WaveEnd::Settled(outcomes)
-                | crate::mixnet::speed::WaveEnd::Exhausted(outcomes) => {
-                    (outcomes, socks5_addr.to_string())
+            match crate::mixnet::speed::run_batch(&run, &conduit).await {
+                crate::mixnet::speed::BatchEnd::Completed(responses)
+                | crate::mixnet::speed::BatchEnd::Exhausted(responses) => {
+                    (responses, socks5_addr.to_string())
                 }
             }
         };
         let raced =
-            crate::price::first_quote(outcomes).map_err(crate::wallet::error::PriceError::from)?;
+            crate::price::first_quote(responses).map_err(crate::wallet::error::PriceError::from)?;
         Ok(MixnetPriceFetch {
             usd: raced.price.price_usd,
             source: raced.source,
             round_trip: dispatched.elapsed(),
             route: crate::lightclient::PriceFetchRoute::Mixnet { via_socks5 },
         })
+    }
+
+    /// Sends an HTTPS GET request to `url` over the mixnet and returns the
+    /// status code and the body.
+    ///
+    /// `url` must be `https` on port 443. `timeout` is the deadline of the
+    /// whole call. It includes client creation, which takes about ten seconds.
+    /// The call makes one attempt. The caller must check the status, because
+    /// an error status is also returned. A session attached to a single host
+    /// proxy shares that proxy with wallet traffic.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LightClientError::MixnetNotReady`] if the mixnet is not
+    /// ready, and [`LightClientError::MixnetFetch`] for every other failure.
+    pub async fn fetch_over_mixnet(
+        &self,
+        url: http::Uri,
+        timeout: std::time::Duration,
+    ) -> Result<crate::mixnet::fetch::MixnetFetch, LightClientError> {
+        use crate::mixnet::fetch::MixnetFetchError;
+        if !crate::mixnet::probe::probe_eligible(&url) {
+            return Err(MixnetFetchError::Ineligible(url).into());
+        }
+        if timeout.is_zero() {
+            return Err(MixnetFetchError::ZeroTimeout.into());
+        }
+        let session_dial = self.mixnet_only_route()?.dial();
+        crate::mixnet::fetch::fetch_url(&self.exit_pools, session_dial, &url, timeout)
+            .await
+            .map_err(LightClientError::from)
     }
 }
 
@@ -1260,10 +1132,29 @@ mod tests {
         //! transport-leg failures are pinned in the `price` module.
         use crate::lightclient::LightClient;
         use crate::lightclient::error::LightClientError;
+        use crate::mixnet::first_task;
         use crate::testutils::synthetic_wallet::SyntheticWalletBuilder;
 
         fn wallet() -> crate::wallet::LightWallet {
             SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED).build()
+        }
+
+        #[tokio::test]
+        async fn a_rebound_session_indexer_becomes_the_first_task_of_later_births() {
+            let mut client = LightClient::new_for_test(wallet()).await;
+            client
+                .exit_pools
+                .set_first_task(first_task::BirthTask::SentinelProbe);
+            let rebound = crate::mixnet::test_indexer();
+
+            client
+                .set_indexer_uri_lazy(rebound.clone())
+                .expect("a well-formed https URI binds lazily");
+
+            assert_eq!(
+                client.exit_pools.first_task(),
+                first_task::BirthTask::HealthRoundTrip(rebound)
+            );
         }
 
         /// A never-enabled mixnet is a typed refusal, never a nakednet
@@ -1328,6 +1219,83 @@ mod tests {
                     LightClientError::MixnetNotReady(crate::mixnet::MixnetNotReady::Unattached)
                 ),
                 "the refusal must be typed, not prose: {error}"
+            );
+        }
+
+        fn rates_url() -> http::Uri {
+            "https://rates.test/latest?base=USD"
+                .parse()
+                .expect("static uri")
+        }
+
+        async fn fetch_refusal(client: &LightClient, url: http::Uri) -> LightClientError {
+            client
+                .fetch_over_mixnet(url, std::time::Duration::from_secs(5))
+                .await
+                .expect_err("no transport was ever enabled, so the fetch must refuse")
+        }
+
+        /// The consumer fetch runs only over the mixnet.
+        #[tokio::test]
+        async fn the_consumer_fetch_is_mixnet_only() {
+            let unattached = LightClient::new_for_test(wallet()).await;
+            unattached.set_transmit_policy(crate::mixnet::TransmitPolicy::Nakednet);
+            let mut switched_off = LightClient::new_for_test(wallet()).await;
+            switched_off.disable_mixnet().await;
+
+            for client in [&unattached, &switched_off] {
+                let error = fetch_refusal(client, rates_url()).await;
+                assert!(
+                    matches!(
+                        error,
+                        LightClientError::MixnetNotReady(crate::mixnet::MixnetNotReady::Unattached)
+                    ),
+                    "the refusal must be typed, not prose: {error}"
+                );
+            }
+        }
+
+        /// A zero timeout is refused before the route is resolved.
+        #[tokio::test]
+        async fn a_zero_timeout_refuses_before_the_route() {
+            let client = LightClient::new_for_test(wallet()).await;
+
+            let error = client
+                .fetch_over_mixnet(rates_url(), std::time::Duration::ZERO)
+                .await
+                .expect_err("a zero timeout must refuse");
+            assert!(
+                matches!(
+                    error,
+                    LightClientError::MixnetFetch(
+                        crate::mixnet::fetch::MixnetFetchError::ZeroTimeout
+                    )
+                ),
+                "the refusal must report the timeout: {error}"
+            );
+            assert_eq!(
+                error.to_string(),
+                crate::mixnet::fetch::MixnetFetchError::ZeroTimeout.to_string(),
+                "the wrapper adds no text of its own"
+            );
+        }
+
+        /// A URL that the exit policy does not allow is refused before the route
+        /// is resolved.
+        #[tokio::test]
+        async fn a_url_the_exit_policy_rejects_refuses_before_the_route() {
+            let client = LightClient::new_for_test(wallet()).await;
+            let url: http::Uri = "http://rates.test/latest".parse().expect("static uri");
+
+            let error = fetch_refusal(&client, url).await;
+            assert!(
+                matches!(
+                    error,
+                    LightClientError::MixnetFetch(
+                        crate::mixnet::fetch::MixnetFetchError::Ineligible(_)
+                    )
+                ),
+                "the refusal must report the url: {error}"
             );
         }
 
@@ -1428,7 +1396,7 @@ mod tests {
                 crate::mixnet::status_publisher(),
             )
             .expect("the attach accepts a bound exit");
-            crate::mixnet::StandingClient::new(proxy, None, true)
+            crate::mixnet::StandingClient::new(proxy, None)
         }
 
         /// HYPOTHESIS: a failover's replacement installs only while the slot
@@ -1639,7 +1607,7 @@ mod tests {
 
             async fn acquire(
                 &self,
-                _clutch: &[ExitNodeId],
+                _exit_node: &ExitNodeId,
                 _publisher: crate::mixnet::driver::StatusPublisher,
             ) -> Result<crate::mixnet::MixnetProxy, crate::mixnet::acquire::TransportError>
             {
@@ -1691,63 +1659,6 @@ mod tests {
         }
     }
 
-    mod expiry_watchdog_parks {
-        //! The watchdog's progress discipline (finding 3 of the 2026-08-14
-        //! PR #2695 review): an acquisition that cannot advance a lapsed
-        //! proof deadline parks the watchdog on the status channel instead
-        //! of spinning it against a deadline nothing will move.
-        use crate::mixnet::ExitNodeId;
-
-        /// How long the test observes the armed watchdog for starvation.
-        const PARK_OBSERVATION: std::time::Duration = std::time::Duration::from_millis(50);
-
-        /// A Standing Client over an attach to `addr`, for slot tests.
-        fn attached_client(addr: std::net::SocketAddr) -> crate::mixnet::StandingClient {
-            let proxy = crate::mixnet::MixnetProxy::attach(
-                addr,
-                &[ExitNodeId::from("exit-alpha")],
-                crate::mixnet::test_indexer(),
-                crate::mixnet::status_publisher(),
-            )
-            .expect("the attach accepts a bound exit");
-            crate::mixnet::StandingClient::new(proxy, None, true)
-        }
-
-        /// HYPOTHESIS: a lapsed deadline the acquisition cannot advance — a
-        /// condemned client mid-failover — parks the watchdog awaiting the
-        /// slot's next published transition. Falsified if the watchdog's
-        /// hot loop starves this current-thread runtime, so the sleep below
-        /// never completes and the test dies by timeout.
-        #[tokio::test]
-        async fn a_stalled_acquisition_parks_the_watchdog() {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-                .await
-                .expect("bind an ephemeral port");
-            let addr = listener.local_addr().expect("local addr");
-            let client = attached_client(addr);
-            client.condemn();
-            client.set_proof_deadline(std::time::Instant::now());
-            let slot = std::sync::Arc::new(std::sync::Mutex::new(
-                crate::mixnet::MixnetSlot::Attached(client),
-            ));
-            let pools = crate::mixnet::pools::Pools::new();
-            let status = crate::mixnet::status_publisher();
-
-            let watchdog = tokio::spawn(super::super::standing_proof_watchdog(
-                slot.clone(),
-                pools,
-                status,
-            ));
-
-            tokio::time::sleep(PARK_OBSERVATION).await;
-            assert!(
-                !watchdog.is_finished(),
-                "the parked watchdog still guards the slot"
-            );
-            watchdog.abort();
-        }
-    }
-
     mod birth_channel_isolation {
         //! The birth-channel rule (finding 3 of the PR #2705 review): a
         //! birth's candidate lifecycle belongs to the birth's own channel,
@@ -1755,6 +1666,7 @@ mod tests {
         use std::sync::{Arc, Mutex};
 
         use crate::lightclient::LightClient;
+        use crate::mixnet::first_task;
         use crate::mixnet::{ExitNodeId, Indicator, MixnetStatus};
         use crate::testutils::synthetic_wallet::SyntheticWalletBuilder;
 
@@ -1766,12 +1678,7 @@ mod tests {
         /// boot assigns a role.
         const HARNESS_EXIT: &str = "exit-alpha";
 
-        /// Every exit this harness discovers. Boot proves one exit per
-        /// role, so a population smaller than
-        /// [`roles::ROLE_EXIT_COUNT`](crate::mixnet::roles::ROLE_EXIT_COUNT)
-        /// cannot fill the roles and the enable refuses.
-        const HARNESS_CENSUS: [&str; crate::mixnet::roles::ROLE_EXIT_COUNT] =
-            [HARNESS_EXIT, "exit-beta", "exit-gamma"];
+        const HARNESS_CENSUS: &[&str] = &[HARNESS_EXIT, "exit-beta"];
 
         /// Yields granted after a publication so a subscriber on another
         /// worker observes it before the watch channel coalesces.
@@ -1785,15 +1692,11 @@ mod tests {
         async fn the_enable_narrates_without_relaying_candidates() {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await
-                .expect("bind an ephemeral port");
-            let addr = listener.local_addr().expect("local addr");
+                .expect("an ephemeral loopback port binds");
+            let addr = listener
+                .local_addr()
+                .expect("a bound listener has an address");
             let mut client = LightClient::new_for_test(wallet()).await;
-            for exit in HARNESS_CENSUS {
-                client.exit_pools.remember(
-                    ExitNodeId::from(exit),
-                    crate::mixnet::pools::exit_pool::ExitNodeHealthVerdict::EpochProven,
-                );
-            }
             let mut feed = client.subscribe_mixnet_status();
             let seen: Arc<Mutex<Vec<MixnetStatus>>> = Arc::default();
             let sink = Arc::clone(&seen);
@@ -1810,8 +1713,8 @@ mod tests {
             started_rx.await.expect("the collector starts");
 
             client
-                .enable_mixnet_from(std::sync::Arc::new(
-                    crate::mixnet::acquire::Acquirer::Announcing(
+                .enable_mixnet_from(
+                    std::sync::Arc::new(crate::mixnet::acquire::Acquirer::Announcing(
                         crate::mixnet::acquire::AnnouncingAcquirer {
                             socks5_addr: addr,
                             census: HARNESS_CENSUS
@@ -1823,10 +1726,11 @@ mod tests {
                             // rotation must never replace it mid-test.
                             rotation: crate::mixnet::acquire::RotationVerdict::Never,
                         },
-                    ),
-                ))
+                    )),
+                    first_task::BirthTask::RunByCaller,
+                )
                 .await
-                .expect("the trusted birth settles the enable");
+                .expect("a birth with no first task settles once its transport is ready");
 
             for _ in 0..ANNOUNCEMENT_YIELDS {
                 tokio::task::yield_now().await;
@@ -1878,7 +1782,7 @@ mod tests {
                 birth_channel,
             )
             .expect("the attach accepts a bound exit");
-            let client = crate::mixnet::StandingClient::new(proxy, None, true);
+            let client = crate::mixnet::StandingClient::new(proxy, None);
             let exhausted = crate::mixnet::acquire::TransportError::NoProvenExit {
                 probed: crate::mixnet::pools::MAX_PROVING_BIRTHS,
                 budget: zl_netutils::time::SENTINEL_BUDGET,
@@ -2260,35 +2164,34 @@ mod tests {
 
 #[cfg(test)]
 mod proof_acquisition {
-    //! The ProofAcquisition contract: the arbiter's evidence promotes or
-    //! convicts the Standing Client's exit, the conviction runs the
-    //! two-layer failover, and the expiry watchdog fires a new
-    //! ProofAcquisition the moment the proof stops being epoch-fresh.
-
-    use super::{adjudicate_standing_proof, standing_proof_watchdog};
+    use super::adjudicate_standing_proof;
     use crate::mixnet::pools::exit_pool::Reservation;
     use crate::mixnet::{Indicator, MixnetSlot, StandingClient};
 
-    fn slot_with(born_probed: bool, exit: &str) -> std::sync::Arc<std::sync::Mutex<MixnetSlot>> {
+    fn slot_with(exit: &str) -> std::sync::Arc<std::sync::Mutex<MixnetSlot>> {
         let proxy = crate::mixnet::MixnetProxy::ready_for_slot_tests(
             "127.0.0.1:9".parse().expect("the test address parses"),
             vec![crate::mixnet::ExitNodeId::from(exit)],
         );
         std::sync::Arc::new(std::sync::Mutex::new(MixnetSlot::Attached(
-            StandingClient::new(
-                proxy,
-                Some(Reservation::dangling_for_test(exit)),
-                born_probed,
-            ),
+            StandingClient::new(proxy, Some(Reservation::dangling_for_test(exit))),
         )))
     }
 
-    /// HYPOTHESIS: an answered arbiter probe promotes stale proof to
-    /// earned Ready and refreshes the exit's EpochProven observation.
-    /// Falsified if an answer convicts, demotes, or writes nothing.
+    fn exit_is_convicted(pools: &crate::mixnet::pools::Pools, exit: &str) -> bool {
+        pools
+            .exits
+            .lock()
+            .expect("no test thread panicked while holding the exit pool")
+            .convicted(
+                &crate::mixnet::ExitNodeId::from(exit),
+                std::time::Instant::now(),
+            )
+    }
+
     #[tokio::test]
-    async fn an_answer_promotes_and_refreshes_the_observation() {
-        let slot = slot_with(false, "exit-answers");
+    async fn an_answer_leaves_ready_and_convicts_nothing() {
+        let slot = slot_with("exit-answers");
         let pools = crate::mixnet::pools::Pools::new();
         let status = crate::mixnet::status_publisher();
 
@@ -2301,13 +2204,7 @@ mod proof_acquisition {
         .await;
 
         assert_eq!(slot.lock().unwrap().mode(), Indicator::Ready);
-        assert!(
-            pools.exits.lock().unwrap().epoch_proven(
-                &crate::mixnet::ExitNodeId::from("exit-answers"),
-                std::time::Instant::now()
-            ),
-            "the answer refreshes the exit's EpochProven observation"
-        );
+        assert!(!exit_is_convicted(&pools, "exit-answers"));
         assert_eq!(status.borrow().mode, Indicator::Ready);
     }
 
@@ -2317,7 +2214,7 @@ mod proof_acquisition {
     /// if silence leaves readiness standing or the conviction unwritten.
     #[tokio::test]
     async fn silence_convicts_and_a_rebirthless_failover_latches_died() {
-        let slot = slot_with(true, "exit-silent");
+        let slot = slot_with("exit-silent");
         let pools = crate::mixnet::pools::Pools::new();
         let status = crate::mixnet::status_publisher();
 
@@ -2331,48 +2228,9 @@ mod proof_acquisition {
 
         assert_eq!(slot.lock().unwrap().mode(), Indicator::Died);
         assert!(
-            pools.exits.lock().unwrap().epoch_failed(
-                &crate::mixnet::ExitNodeId::from("exit-silent"),
-                std::time::Instant::now()
-            ),
+            exit_is_convicted(&pools, "exit-silent"),
             "the conviction reaches the NodeHealthIndex"
         );
         assert_eq!(status.borrow().mode, Indicator::Died);
-    }
-
-    /// HYPOTHESIS: when the proof deadline lapses, the expiry watchdog
-    /// fires a new ProofAcquisition at that earliest feasible moment: the
-    /// arbiter probe runs against the tunnel (refused here, so silent),
-    /// the exit is convicted, and the rebirthless failover latches Died —
-    /// all without any operation touching the client. Falsified if expiry
-    /// passes unnoticed.
-    #[tokio::test(start_paused = true)]
-    async fn expiry_fires_a_proof_acquisition_unprompted() {
-        let slot = slot_with(true, "exit-expired");
-        if let MixnetSlot::Attached(client) = &*slot.lock().unwrap() {
-            client.set_proof_deadline(std::time::Instant::now());
-        }
-        let pools = crate::mixnet::pools::Pools::new();
-        let status = crate::mixnet::status_publisher();
-        let mut watcher = status.subscribe();
-
-        let watchdog = tokio::spawn(standing_proof_watchdog(
-            slot.clone(),
-            pools.clone(),
-            std::sync::Arc::clone(&status),
-        ));
-        watcher
-            .wait_for(|published| published.mode == Indicator::Died)
-            .await
-            .expect("the watchdog publishes the exhausted failover");
-        watchdog.abort();
-
-        assert!(
-            pools.exits.lock().unwrap().epoch_failed(
-                &crate::mixnet::ExitNodeId::from("exit-expired"),
-                std::time::Instant::now()
-            ),
-            "the unprompted ProofAcquisition convicted the lapsed exit"
-        );
     }
 }

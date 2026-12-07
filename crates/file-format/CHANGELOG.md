@@ -12,8 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the readers and the writer of every layout version. It was split out of
   `zingolib`, whose `LightWallet` converts to and from it.
 - `WalletFile<M>` holds the content of a wallet file as read. Only the
-  readers of the crate build one. It has a read accessor named after each
-  field, and `WalletFile::into_parts` moves the content out as a
+  readers of the crate build one. `WalletFile::into_parts` moves the content out as a
   `WalletFileParts<M>`, whose fields are public. `WalletFileRef<'a, M>`
   borrows the same fields for writing. `WalletFile::read` reads a file under a given `ChainType`,
   `WalletFile::validate` checks the content, and `WalletFileRef::write`
@@ -40,13 +39,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `io::Error` for a version 42 file whose tail parses in neither layout. Its
   `canonical` and `pre_release` fields hold the error of each reading
   unchanged, so a caller can downcast to it and then to the cause of either
-  reading. The `io::Error` keeps the kind of the canonical error.
+  reading. The `io::Error` keeps the kind of the canonical error, and the
+  `source` of `UnreadableV42Tail` is the canonical error, so a walk of the
+  source chain reaches the cause of the canonical reading. Its text begins
+  with the text of the canonical error, so a caller that prints the source
+  chain skips a source whose text the message already holds.
 - `legacy` feature, off by default. It adds the readers of the layouts below
-  version 32 and the dependencies they need, among them `lightwallet-protocol`,
-  `prost` and `zcash_client_backend`. A build without it returns from
+  version 32 and the dependencies they need, among them
+  `zcash_client_backend`. A build without it returns from
   `WalletFile::read` and `read_chain` an `InvalidData` error that names the
-  feature for a file below version 32, and `WalletFile::read`
-  decodes versions 32 and above with no network-protocol dependency.
+  feature for a file below version 32. Neither build depends on
+  `lightwallet-protocol` or on a network transport, and the crate itself
+  uses no `prost`. The old layouts hold two protobuf messages that no code
+  reads, a tree state and a compact block. The readers consume the bytes of
+  each without decoding them, so a file whose tree state is not a protobuf
+  message now reads.
 - `strings` module with `read_string` and a re-export of `write_string`.
 - `WalletSettings` and `RecoveryInfo`, which `zingolib` re-exports at their
   old paths, `ChainMismatch`, and the `MAX_RECOVERABLE_VERSION` and
