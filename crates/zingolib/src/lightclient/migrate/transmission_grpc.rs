@@ -47,7 +47,9 @@ impl TransmissionClient for GrpcTransmissionClient {
                 MIGRATION_SUBMIT_TIMEOUT,
             )
             .await
-            .map_err(|status| PartTransmissionError::Rejected(status.to_string()))?;
+            .map_err(|failure| {
+                PartTransmissionError::Rejected(zl_netutils::Status::from(failure).to_string())
+            })?;
         let txid: TxId =
             crate::utils::conversion::txid_from_hex_encoded_str(&txid_hex).map_err(|e| {
                 PartTransmissionError::Rejected(format!("endpoint returned an invalid txid: {e}"))

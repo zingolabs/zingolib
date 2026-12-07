@@ -267,10 +267,6 @@ fingerprint = "e86393f09476650c"
 reason = "baseline at 639986655: exact group of 3, first member zingolib/src/wallet/zcb_traits.rs:736"
 
 [[ignore]]
-fingerprint = "e8d649a582a313f0"
-reason = "baseline at 639986655: exact group of 3, first member zingolib/src/destination/servers.rs:55"
-
-[[ignore]]
 fingerprint = "e99d8291efafcfd9"
 reason = "baseline at 639986655: exact group of 6, first member zingo-ffi/lib/src/lib.rs:2313"
 
