@@ -1340,8 +1340,7 @@ async fn startup_async(
                 }
                 last_mode = status.mode;
                 match status.mode {
-                    zingolib::mixnet::Indicator::Ready
-                    | zingolib::mixnet::Indicator::PreviouslyProvenThisEpoch => info!(
+                    zingolib::mixnet::Indicator::Ready => info!(
                         "Mixnet Mode ready; send and price-fetch route over the mixnet \
                          (see `network status`).{}",
                         commands::render_exit_nodes(&status.exits)

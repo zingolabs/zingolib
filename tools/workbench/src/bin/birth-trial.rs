@@ -42,7 +42,7 @@ const SENTINEL_PORT: u16 = 53;
 
 /// How long one Sentinel round trip may take before the exit is judged to
 /// carry nothing, agreeing with `zl_netutils::time::SENTINEL_BUDGET`.
-const SENTINEL_BUDGET: Duration = Duration::from_millis(3_500);
+const SENTINEL_BUDGET: Duration = Duration::from_millis(2_555);
 
 /// The reply bytes a probe reads before it stops, agreeing with the
 /// production Sentinel's read.
@@ -93,7 +93,7 @@ const SOCKS5_IPV4_REPLY_BYTES: usize = 10;
 /// How long one birth may take to announce its exit before the trial
 /// counts it unreachable, agreeing with
 /// `zl_netutils::time::EXIT_ANNOUNCEMENT_GRACE`.
-const ANNOUNCEMENT_GRACE: Duration = Duration::from_millis(7_000);
+const ANNOUNCEMENT_GRACE: Duration = Duration::from_millis(7_206);
 
 /// How many births one trial run makes when `--births` names no other count.
 const DEFAULT_TRIALS: usize = 100;

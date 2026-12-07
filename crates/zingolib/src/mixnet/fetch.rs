@@ -14,7 +14,6 @@ use zl_netutils::socks5_fetch::{HttpResponse, HttpResponseError, Socks5FetchErro
 
 use crate::mixnet::acquire::TransportError;
 use crate::mixnet::pools::Pools;
-use crate::mixnet::pools::exit_pool::ExitNodeHealthVerdict;
 use crate::mixnet::roles::Role;
 use crate::mixnet::speed::Member;
 
@@ -39,23 +38,26 @@ pub(crate) async fn acquire_fetch_client(
     Ok((member, addr))
 }
 
-/// Closes `member` without recording exit health.
-fn close_unrecorded(member: Member) {
+/// - Spawns a task that retires `member`.
+pub(crate) fn close_unrecorded(member: Member) {
     tokio::spawn(async move {
         member.retire().await;
     });
 }
 
-/// Records `health` for the exit of `member`, then closes `member`.
-pub(crate) fn close_with_health(pools: &Pools, member: Member, health: ExitNodeHealthVerdict) {
-    pools.remember(member.node().clone(), health);
-    close_unrecorded(member);
+/// - Spawns a task that probes the Sentinel through `member` over the
+///   network, until `pools` ends its arbitrations.
+/// - Convicts the exit of `member` in `pools` when the Sentinel is silent.
+/// - Retires `member` in that task.
+pub(crate) fn close_arbitrated(pools: Arc<Pools>, member: Member) {
+    let ended = pools.arbitration_end();
+    tokio::spawn(async move {
+        pools.retire_arbitrated(member, ended).await;
+    });
 }
 
-/// Returns the exit health that a request result shows. A failure shows
-/// nothing.
-fn exit_health_after<T, E>(result: &Result<T, E>) -> Option<ExitNodeHealthVerdict> {
-    result.is_ok().then_some(ExitNodeHealthVerdict::EpochProven)
+fn suspects_exit(failure: &MixnetFetchError) -> bool {
+    matches!(failure, MixnetFetchError::Request(_))
 }
 
 /// The result of a fetch over the mixnet.
@@ -156,9 +158,9 @@ pub(crate) async fn fetch_url(
     let via_socks5 = dial.socks5().to_string();
     let response = request_by_deadline(dial, url, deadline, timeout).await;
     if let Some((member, _)) = acquired {
-        match exit_health_after(&response) {
-            Some(health) => close_with_health(pools, member, health),
-            None => close_unrecorded(member),
+        match &response {
+            Err(failure) if suspects_exit(failure) => close_arbitrated(pools.clone(), member),
+            Ok(_) | Err(_) => close_unrecorded(member),
         }
     }
     let response = response?;
@@ -175,29 +177,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_response_marks_the_exit_healthy_and_a_failure_records_nothing() {
-        let responded: Result<u16, ()> = Ok(404);
-        assert_eq!(
-            exit_health_after(&responded),
-            Some(ExitNodeHealthVerdict::EpochProven),
-            "an error status still traveled through the exit"
-        );
-
-        let failed: Result<u16, ()> = Err(());
-        assert_eq!(
-            exit_health_after(&failed),
-            None,
-            "one URL that does not respond is no evidence about the exit"
-        );
-    }
-
-    #[test]
     fn a_body_over_the_limit_keeps_its_limit_across_the_conversion() {
         let converted = MixnetFetchError::from(HttpResponseError::BodyTooLarge { limit: 8 });
         assert!(matches!(
             converted,
             MixnetFetchError::BodyTooLarge { limit: 8 }
         ));
+    }
+
+    const A_TIMEOUT: Duration = Duration::from_millis(1);
+
+    #[test]
+    fn a_failure_that_never_used_the_exit_does_not_suspect_it() {
+        assert!(!suspects_exit(&MixnetFetchError::DeadlineExceeded {
+            timeout: A_TIMEOUT
+        }));
+    }
+
+    #[test]
+    fn a_body_over_the_limit_does_not_suspect_the_exit_that_carried_it() {
+        assert!(!suspects_exit(&MixnetFetchError::BodyTooLarge {
+            limit: FETCH_BODY_LIMIT
+        }));
+    }
+
+    #[tokio::test]
+    async fn a_request_that_failed_in_transit_suspects_the_exit() {
+        let conduit = MixnetConduit::over("127.0.0.1:1".parse().expect("a static address"));
+        let url: http::Uri = "https://rates.test/latest".parse().expect("static uri");
+
+        let failure = request_by_deadline(
+            conduit.dial(),
+            &url,
+            tokio::time::Instant::now() + FETCH_CONNECT_TIMEOUT,
+            FETCH_CONNECT_TIMEOUT,
+        )
+        .await
+        .expect_err("nothing listens on the conduit's port");
+
+        assert!(matches!(failure, MixnetFetchError::Request(_)));
+        assert!(suspects_exit(&failure));
     }
 
     #[tokio::test]

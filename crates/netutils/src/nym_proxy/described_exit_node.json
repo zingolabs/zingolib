@@ -1,0 +1,95 @@
+{
+  "node_id": 2045,
+  "contract_node_type": "nym_node",
+  "description": {
+    "last_polled": "2026-12-02 20:36:40.508544724 +00:00:00",
+    "host_information": {
+      "ip_address": [
+        "37.120.162.20"
+      ],
+      "hostname": "nym-exit.openstake.net",
+      "keys": {
+        "ed25519": "EoTUJGLpDKe7KMwQntEqHSBKUiGEmsjgcag5qH19f3fT",
+        "x25519": "5xhNzuPeK8oj37QEoc9FcM7qEaTU2ZfNTy4RCaBUv5St",
+        "current_x25519_sphinx_key": {
+          "rotation_id": 511,
+          "public_key": "5xhNzuPeK8oj37QEoc9FcM7qEaTU2ZfNTy4RCaBUv5St"
+        },
+        "pre_announced_x25519_sphinx_key": null,
+        "x25519_versioned_noise": {
+          "supported_version": 1,
+          "x25519_pubkey": "CKgdK769UpxmZz9JeeNvwx1f7Y4UT69dkafbMjUGoM5w"
+        }
+      }
+    },
+    "declared_role": {
+      "mixnode": false,
+      "entry": true,
+      "exit_nr": true,
+      "exit_ipr": true
+    },
+    "auxiliary_details": {
+      "location": "DE",
+      "announce_ports": {
+        "verloc_port": 1790,
+        "mix_port": 1789
+      },
+      "accepted_operator_terms_and_conditions": true
+    },
+    "build_information": {
+      "binary_name": "nym-node",
+      "build_timestamp": "2026-11-24T12:15:47.165204007Z",
+      "build_version": "1.45.0",
+      "commit_sha": "5656a4ada84526d18c7e2a129ecba4226ac2de07",
+      "commit_timestamp": "2026-11-24T13:12:59.000000000+01:00",
+      "commit_branch": "HEAD",
+      "rustc_version": "1.98.1",
+      "rustc_channel": "stable",
+      "cargo_profile": "release",
+      "cargo_triple": "x86_64-unknown-linux-gnu"
+    },
+    "network_requester": {
+      "address": "9pDJ9KGE8qvPwpg9yDinyaCToTqAAFDXw1zPfoMzKrxg.CF2dGMnNQrk5E4EvLqxtaKdBEutHqhs3ZaEVhv8ChssM@EoTUJGLpDKe7KMwQntEqHSBKUiGEmsjgcag5qH19f3fT",
+      "uses_exit_policy": true
+    },
+    "ip_packet_router": {
+      "address": "FPE31XHWYpvwjHWMWq3oJxagoLcTBVY2qDFaRa6ueFeT.CaqUo5eFtJwX6NNKHi46cbsjSgzFwzk5H8hK3zAXDHVB@EoTUJGLpDKe7KMwQntEqHSBKUiGEmsjgcag5qH19f3fT"
+    },
+    "authenticator": {
+      "address": "DUAr9SXzVToHUKGyd9Zi4ufL13PUK5iGZ2pghX2gYgqm.2Jsae9SqwMCqg9KSHMpV98cqzmLPBoPiaMJzvvKBPQDX@EoTUJGLpDKe7KMwQntEqHSBKUiGEmsjgcag5qH19f3fT"
+    },
+    "wireguard": {
+      "port": 51822,
+      "tunnel_port": 51822,
+      "metadata_port": 51830,
+      "public_key": "43mzaCcgFDW6d7ajNMZYQggLMTPdGBFLgQXV6FTQFmZf"
+    },
+    "mixnet_websockets": {
+      "ws_port": 9000,
+      "wss_port": 9001
+    },
+    "lewes_protocol": {
+      "content": {
+        "enabled": true,
+        "control_port": 41264,
+        "data_port": 51264,
+        "x25519": "ARkKQUGJyoy53XmoCEA6NcAJxsnGSp2rKrc2BKHWVCzj",
+        "kem_keys": {
+          "mlkem768": {
+            "blake3": "45336675debfc61f78dece9d53a50fa27a477355cc290cac80de84b56018cbfc",
+            "shake128": "1eefda41db48827e0d1b7b3e08f88eb02f3a89adcab9fbc621b2a8ba801fe389",
+            "shake256": "7f72a9cfd6346437c16e0eecb7dd0283bfefc9697ea1d6966f4844d5dd46d47c",
+            "sha256": "3886d55c0e27f52d08da80c45d808fcc10e974872a230c9418aa51821f7a925d"
+          },
+          "mceliece": {
+            "blake3": "4d814f8cb4f32ed4a97b75b308a4849accd8891c5ddcd50037dcc055feeb7b87",
+            "shake128": "2eb7972440f7799e397538fa6a940e8c722f44030958bea29dbb254864927af6",
+            "shake256": "1f20099557f1ba2459bfbbe57e52b23deafca88169ea0c48f2deac5763427c19",
+            "sha256": "2f27cce1a68497d4188bea96619acf319f63f9c6e2686ae9b7c5bb0a931add45"
+          }
+        }
+      },
+      "signature": "5t6vrPwuNu9GvZ5t1VMv9Edkve9LW9tb9YCe37mciRiW6eDQNKVQAvJzX16aKM5HWTRBncHuAtm2HPNHPn5JqR2c"
+    }
+  }
+}

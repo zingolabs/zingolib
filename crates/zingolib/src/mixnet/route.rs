@@ -76,12 +76,7 @@ pub fn resolve_mixnet_only_route(
         // A disable leaves no transport behind, so it refuses as the
         // ground state does.
         Indicator::Unattached | Indicator::SwitchedOff => Err(MixnetNotReady::Unattached),
-        // Stale-proven routes exactly as earned Ready: the difference is
-        // evidentiary, resolved by the promotion and demotion loop, never
-        // by refusing the surface.
-        Indicator::Ready | Indicator::PreviouslyProvenThisEpoch => {
-            conduit.ok_or(MixnetNotReady::Bootstrapping)
-        }
+        Indicator::Ready => conduit.ok_or(MixnetNotReady::Bootstrapping),
         Indicator::Bootstrapping => Err(MixnetNotReady::Bootstrapping),
         Indicator::Died => Err(MixnetNotReady::Died),
     }
@@ -122,7 +117,7 @@ mod tests {
     ];
 
     /// Every state that routes a mixnet-only surface through the conduit.
-    const ROUTING: [Indicator; 2] = [Indicator::Ready, Indicator::PreviouslyProvenThisEpoch];
+    const ROUTING: [Indicator; 1] = [Indicator::Ready];
 
     /// The two tables partition [`Indicator::ALL`], so a new state cannot
     /// ship without a row in the matrix.

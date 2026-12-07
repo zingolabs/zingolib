@@ -63,8 +63,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   connection; `GrpcIndexer::new` and `GrpcIndexer::new_lazy` keep `Encrypted`.
 - `request` module: `block_id`, `block_range` and `tx_filter` build the
   three requests that a caller made as struct literals.
+- `NymProxy::bind(exit_node)` connects a proxy to one Exit Node, bounded
+  by `time::PER_ATTEMPT_CONNECT_TIMEOUT`. A bind that fails returns
+  `NymProxyError::ExitNodeBind`, which carries one `diag::NetOpFailure`:
+  the stage, the shortened Exit Node name and the cause chain. An identity
+  that is not a Nym address returns the new
+  `NymProxyError::MalformedExitNode` before any network use.
 
 ### Changed
+- The `nym` feature builds on the Nym 3.0.1 release. `nym-sdk` and its
+  thirteen pinned sibling crates move from 1.21.6 to 3.0.1. No public
+  item of this crate changes.
+- `time::SENTINEL_BUDGET` falls from 3500 milliseconds to 2555. The
+  `birth-trial` workbench tool measured 130 births against mainnet on
+  2026-12-02, in four runs. The 123 Sentinel round trips averaged 1043
+  milliseconds with a standard deviation of 378, and the slowest took
+  2455. The budget is the mean plus four deviations, with no rounding.
+  The new constants `time::OBSERVED_SENTINEL_MEAN`,
+  `time::OBSERVED_SENTINEL_DEVIATION` and `time::SENTINEL_DEVIATIONS`
+  record the measurement.
+- `time::OBSERVED_ANNOUNCEMENT_MEAN` is 5142 milliseconds, and
+  `time::OBSERVED_ANNOUNCEMENT_DEVIATION` is 516, from the same births
+  over 128 announcements. `time::EXIT_ANNOUNCEMENT_GRACE` rises from 7000
+  milliseconds to 7206, which is the mean plus four deviations, with no
+  rounding. The slowest announcement took 6805 milliseconds.
+- `time::SPEED_ACQUISITION_DEADLINE` falls from 105 seconds to 72.06. It
+  counts ten births, each one grace long, and no longer adds a Sentinel
+  budget to each.
+- BREAKING: `Indexer::send_transaction` gives the new
+  `SendTransactionError`, where it gave `tonic::Status`. The variant
+  `Rejected` holds a `SendRejection`. Its fields `code` and `message`
+  carry the `error_code` and the `error_message` of a reply that refuses
+  the transaction. The variant `Rpc` holds the `tonic::Status` of a call
+  that ended in a gRPC status. A refusal that an indexer sends as a gRPC
+  status is an `Rpc`. `tonic::Status::from` gives the status that the
+  method gave before.
 - BREAKING: `Indexer` has the associated type `TreeState`.
   `get_tree_state` and `get_latest_tree_state` return it in place of
   `lightwallet_protocol::TreeState`. An out-of-tree `Indexer` implementor
@@ -94,12 +127,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   holds the live client alone; the URI lives in the `NetworkAccess` beside
   it.
 - `GrpcIndexer` now connects to IPv6 literal hosts (`https://[::1]:9067`).
+- BREAKING: `NymProxy::discover_exit_nodes` returns `Vec<exit::ExitNodeId>`
+  in place of `Vec<String>`, and `NymProxy::exit_node` returns
+  `&exit::ExitNodeId` in place of `&str`. Each identity renders as the
+  address the string held.
+- BREAKING: `exit::NodeHealthIndex` holds convictions only. `convict` and
+  `convicted` replace `remember`, `epoch_proven`, `epoch_failed` and
+  `proven_until`, on `exit::ExitPool` too. A conviction lasts one
+  `time::NYM_EPOCH`.
+- `exit::ExitPool::draw_exit` draws uniformly from the Exit Nodes that are
+  neither issued nor convicted, where it preferred proven nodes. It draws
+  a convicted node only when no other unissued node is left.
+- BREAKING: `provider::ProxyHosting::start_transport` and
+  `provider::HostedProvider::start_transport` take one `&ExitNodeId` in
+  place of a slice. A host binds the one Exit Node it is given.
+- BREAKING: the `nym-proxy` binary takes exactly one `--exit <identity>`.
+  It refuses a spawn that names no exit, where it drew its own, and a
+  spawn that names two, where it raced them. `--discover` is unchanged. Its
+  status narration is the one line `binding the drawn exit`.
 
 ### Deprecated
 
 ### Removed
+- BREAKING: every `NymProxy` constructor but `NymProxy::bind`:
+  `start`, `start_observed`, `start_over`, `start_over_observed`,
+  `start_with_exit_node` and `start_with_config`. A proxy binds one Exit
+  Node that its caller names, and it races nothing. Pass `NymProxy::bind`
+  an identity that `NymProxy::discover_exit_nodes` returned.
+- BREAKING: `NymProxy::reconnect` and `NymProxy::reconnect_observed`. A
+  caller that wants another Exit Node disconnects and binds a new proxy.
+- BREAKING: `BootstrapEvent`, the `arm_race` module, `time::HEDGE_INTERVAL`
+  and `time::test::PLANNER_HEDGE`, which served the race.
+- BREAKING: `NymProxyError::AttemptsExhausted`.
+  `NymProxyError::ExitNodeBind` replaces it.
+- BREAKING: `exit::ExitNodeHealthVerdict` and `exit::Observation`. No
+  record says that an Exit Node is proven.
 
 ### Fixed
+- Exit Node discovery admits only nodes that declare the exit role with a
+  network requester. Every node publishes a network requester address, so
+  discovery formerly admitted nodes that declare only mixing or entry, and
+  those nodes carry no exit traffic.
 - `GrpcIndexer` no longer resumes TLS sessions to prevent server from
   fingerprinting across a wifi->cellular ip switch
 
