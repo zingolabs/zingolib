@@ -30,7 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `default_indexer(chain_hint)` answers the chain's Default Indexer as the URI
   text a consumer passes back as `IndexerChoice::Named`, or nothing for a chain
   without one (testnet, regtest). The hint takes the spellings
-  `IndexerConnection.chain_hint` takes, and an unknown hint is an `Init` error.
+  `IndexerConnection.chain_hint` takes, and an unknown hint is an
+  `Initialization` failure.
   The value is zingolib's `MAINNET_DEFAULT_INDEXER`, so a consumer no longer
   restates it.
 - `send_swap_deposit(vault_address, amount, memo_hex)` pays a swap deposit that
@@ -38,10 +39,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   then that address paying the vault with the memo in an OP_RETURN. It sends
   outright and answers `{ txids }` in order, the vault payment last, the shape
   `confirm` answers with. When the deshield was transmitted and the OP_RETURN
-  step failed, it answers `ZingolibError::SendAfterDeshield` and the proposal
+  step failed, it answers a `SendAfterDeshield` failure and the proposal
   stays stored with the deshield's txid: `confirm` resumes it and answers the
   vault payment's txid alone, and proposing again is refused until then.
-- `ZingolibError::SendAfterDeshield(String)`, the answer above. Its text
+- `Failure::SendAfterDeshield`, the kind of the answer above. Its `detail`
   names the deshield's txid.
 - `reserve_refund_address()` reserves the wallet's next refund address and
   reports it in the shape of `create_new_transparent_address`, for a swap
@@ -74,8 +75,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `read_wallet_chain` returns the chain a wallet file was written for
   (`main`, `test` or `regtest`), so a consumer can compare it with the
   server's before opening the wallet.
-- `ZingolibError::WalletChainMismatch`: `init_from_bytes` returns it, in
-  place of `Init`, when the wallet bytes were written for another chain.
+- `FailureKind::WalletChainMismatch`: `init_from_bytes` returns a failure of
+  this kind, in place of `Initialization`, when the wallet bytes were written
+  for another chain.
 - `preview_send(send_json)`, `preview_send_all(address, memo)` and
   `preview_shield()` answer exactly what `send`, `send_all` and `shield`
   answer, without storing a proposal or pausing sync. They are the calls for
@@ -89,6 +91,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   three proposing calls now say so.
 
 ### Changed
+- **Breaking:** `ZingolibError` exposes its fields to Kotlin and Swift. Every
+  variant that held a `String` is now the one variant `Failed`. `Failed` has
+  two fields. `failure` is a value of the new enum `FailureKind`, and it names
+  the kind of failure with the name the variant had, such as `Sync`, `Read`
+  or `InvalidInput`. `detail` is the `String`. A consumer that caught
+  `InvalidInput` catches `Failed` and reads `failure`. The variants that
+  held no `String`, such as `Offline`, are unchanged. The method `text()`
+  gives the whole text, such as `Error: send: ...`, in Kotlin and in Swift.
+  That text is unchanged for every error except a failed transmission. The
+  next entry gives the new text of a failed transmission.
+  - `message` in Kotlin was the whole text. It is `failure=..., detail=...`
+    for `Failed`, and the empty string for a variant with no field, such as
+    `Offline`. `toString()` in Kotlin is the exception class and `message`.
+  - In Swift, `localizedDescription`, string interpolation and
+    `String(describing:)` give the case and its fields.
+- **Breaking:** a failed transmission gives
+  `ZingolibError::Transmission { detail, reject }`, where it gave `Failed`
+  with the `failure` `Send`. Its `text()` is `Error: transmission: ...`,
+  where it was `Error: send: ...`. A consumer that matched the prefix
+  `Error: send:` to find a failed transmission catches the variant
+  `Transmission`. `reject` is a `NodeReject { code, reason }` when
+  the indexer answers the send with a reply that holds a nonzero
+  `error_code`. zingod and lightwalletd refuse a transaction with such a
+  reply. `code` is that `error_code`, which zingod fills with the JSON-RPC
+  code of the node, such as `-25`. `reason` is the `error_message`. The
+  wallet sends a transaction more than once, and `reject` is the latest
+  refusal of any attempt. A send whose attempts all end in a gRPC status,
+  a transport failure or a timeout gives a `Transmission` with no `reject`.
+  The text of `detail` changes for a refusal by reply: its cause reads
+  `code -25: <message>`, where it read as a gRPC status with the code
+  `Unknown`. A consumer reads `reject.code` and `reject.reason` and does
+  not parse `detail`.
+  Two errors of the transmit step are not a `Transmission`. A transaction
+  that the wallet holds in the wrong state gives `Failed` with the
+  `failure` `Wallet`, and the wallet sent nothing. A txid from the indexer
+  that differs from the txid of the wallet gives `Failed` with the
+  `failure` `Indexer`. The indexer accepted that transaction, so a
+  consumer must not send it again.
 - **Breaking:** the package is `zingolib-ffi`, renamed from `zingo`, and its
   proxy feature is `zingolib-nym-proxy-ffi`, renamed from `zingo-nym-proxy-ffi`.
   The `[lib]` table pins the library name `zingo`, so the built libraries
@@ -164,9 +204,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `init_new`, `init_from_seed`, `init_from_ufvk` and
   `init_from_bytes` take one `IndexerConnection` record (`indexer`, an
   `IndexerChoice` where `Offline` replaces the empty server string and
-  `Default` attaches to the chain's Default Indexer, failing `Init` on a
-  chain without one; `chain_hint`; and `sync`) in place of the four loose
-  arguments, and `set_config_wallet_to_prod` takes one `SyncSettings` record
+  `Default` attaches to the chain's Default Indexer, failing
+  `Initialization` on a chain without one; `chain_hint`; and `sync`) in
+  place of the four loose arguments, and `set_config_wallet_to_prod` takes
+  one `SyncSettings` record
   (`performance_level` and `min_confirmations`).
 - **Breaking:** `get_version` returns zingolib's `zl_` descriptor alone. The
   consumer's `zm_` half, the `ZINGO_MOBILE_DESCRIPTOR` variable and the
@@ -179,7 +220,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Testnet has a Default Indexer, `https://testnet.zec.rocks:443`.
   `default_indexer` answers it for a testnet hint, where it answered nothing,
   and `IndexerChoice::Default` on testnet attaches to it, where the four
-  `init_*` calls failed `Init` and `change_server` failed `InvalidInput`.
+  `init_*` calls failed `Initialization` and `change_server` failed
+  `InvalidInput`.
   Regtest is the one chain left without a Default Indexer.
 - Indexer connections and the untunneled price fetch resolve host names over
   DNS-over-HTTPS and DNS-over-TLS, where they asked the operating system's
@@ -191,6 +233,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dedicated migration transmission endpoint to set.
 
 ### Fixed
+- `run_sync` gives `Offline` for a wallet with no indexer, and `Panic` when
+  the sync task panics at launch. `run_sync` gave `Sync` for both, so a
+  handler for `Offline` or `Panic` never ran.
+- `run_rescan` gives `Offline` for a wallet with no indexer. It gave
+  `Rescan`, so a handler for `Offline` never ran.
 - An error message no longer repeats a cause that an outer error prints
   before other text of its own. It already did not repeat a cause printed at
   the end of the outer text.

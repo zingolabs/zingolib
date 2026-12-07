@@ -17,6 +17,187 @@ publish workflow recorded them from `cargo metadata`; each section names them
 in its `Audited` line. A change in another crate of this repository appears
 only where one of those changelogs records it.
 
+## 846ae80a36629b04dbc2e0a04d2867779d249693
+
+Since bb149ecae37607151c6c51ef186880dcb884a0b9.
+
+Audited `zingolib-ffi`, `zingolib`, `zingolib-nym-proxy-ffi`, `zl-netutils`.
+
+### zingolib-ffi
+
+#### [Unreleased]
+
+##### Added
+- `mixnet_fetch(url, timeout_ms)` GETs one `https` URL on port 443 over the
+  mixnet and answers `{ status, body, via_socks5, rtt_ms }`. Every HTTP
+  status is a response, so the caller reads `status`. The call makes one
+  attempt, and `timeout_ms` is the deadline of the whole call, client
+  creation included. A session that can create clients uses a client
+  created for this call, so the fetch does not share the client that
+  carries wallet traffic. A URL outside that shape or a zero timeout is an
+  `InvalidInput` error. A transport that is not ready, a missed deadline, a
+  failed request, or a body over 1 MiB is a `Mixnet` error. No nakednet leg
+  exists.
+  `resolved` addresses the probe used, looked up over DNS-over-HTTPS or
+  DNS-over-TLS. `noAnswer` names the bound that fired
+
+##### Changed
+  `https://zec.global:443`; a chain without one fails
+- Indexer connections and the untunneled price fetch resolve host names over
+  DNS-over-HTTPS and DNS-over-TLS, where they asked the operating system's
+  resolver, so no lookup goes out as plaintext DNS.
+
+##### Fixed
+- An error message no longer repeats a cause that an outer error prints
+  before other text of its own. It already did not repeat a cause printed at
+  the end of the outer text.
+
+### zingolib
+
+#### [Unreleased]
+
+##### Added
+- `testnet` feature, off by default. It turns on `nym` and builds the
+  testnet cells of `tests/testnet.rs`, which moved here from the
+  `libtonode-tests` crate. The cells dial the public testnet, spend from
+  one shared testnet wallet, and wait for real blocks, so no consumer has
+  a reason to turn the feature on.
+- `LightClient::fetch_over_mixnet(url, timeout)` GETs one `https` URL on
+  port 443 over the mixnet and returns `mixnet::fetch::MixnetFetch`: the
+  HTTP status, the body as text, the local SOCKS5 endpoint it traveled
+  through, and the round trip. Every HTTP status is a response, so the
+  caller reads the status. The call makes one attempt and refuses in every
+  mixnet state but ready, with no nakednet leg. A session that can create
+  clients uses a client created for the call. `timeout` is the deadline of
+  the whole call, client creation included. A consumer fetches its own
+  third-party data (a forex table) through it instead of asking this crate
+  for more currencies.
+- `mixnet::fetch::MixnetFetchError` and `LightClientError::MixnetFetch` type
+  the fetch's failures: `Ineligible` for a URL outside the exit policy's
+  shape, `ZeroTimeout`, `DeadlineExceeded` for a deadline that elapsed
+  before the request started, `Transport` for a client that could not be
+  acquired, `Request` for a request that failed at a typed stage, and
+  `BodyTooLarge` for a body over `mixnet::fetch::FETCH_BODY_LIMIT` (1 MiB).
+- `UnifiedKeyStore::determine_nth_valid_sapling_diversifier` is public.
+- `price` module, built with the `nym` feature: `PriceError`, `PriceSource`,
+  `RACED_SOURCES`, `get_source_price`, `first_quote`, `RacedPrice`,
+  `PriceRaceFailure`, `REQUEST_TIMEOUT` and `CONNECT_TIMEOUT`, the ZEC price
+  fetch. The items came from the `zl-price` crate (released as
+  `zingo-price` 0.3.0), which is retired, so `zingolib` no longer depends on
+  it. `zingolib` enables the `socks5-fetch` feature of `zl-netutils`
+  under `nym`.
+- `netutils::dns`, the `zl-netutils` resolver that answers over
+  DNS-over-HTTPS and DNS-over-TLS alone, so a consumer's own lookups take the
+  same path as the wallet's.
+
+##### Changed
+- Indexer connections, the untunneled price fetch and the sync-server
+  probe resolve host names over DNS-over-HTTPS and DNS-over-TLS through
+  `netutils::dns`, where they asked the operating system's resolver. No
+  lookup the wallet makes goes out as plaintext DNS.
+- **Breaking:** the pepper-sync type `WalletTransaction` is renamed to
+  `TransactionRecord`, and every zingolib signature that named it names
+  `TransactionRecord` now, the `LightWallet::wallet_transactions` field
+  included. A consumer replaces the type name; no field or method changes.
+- **Breaking:** `mixnet::speed::WAVE_WIDTH` is
+  `mixnet::speed::MAX_CONCURRENT_REQUESTS`. The value is unchanged: four
+  requests in flight through one Nym client.
+- `ChainType`, `InvalidChainType`, `ReadableWriteable`, `UnifiedKeyStore`,
+  `UnifiedAddressId`, `ReceiverSelection`, `encode_ufvk` and `KeyError` come
+  from the new `zl-common` crate. `WalletSettings`, `RecoveryInfo`,
+  `ChainMismatch`, `read_string` and `write_string` come from the new
+  `zl-file-format` crate, which also holds the wallet file reader and
+  writer that `LightWallet` calls. `zingolib` re-exports each item at its old
+  path.
+- `wallet::utils::write_string` takes `&str` where it took `&String`.
+- **Breaking:** `sync::ConfirmationStatus` re-exports
+  `zl_common::status::ConfirmationStatus` where it re-exported
+  `zingo_status::confirmation_status::ConfirmationStatus`, and the
+  `LightWallet::price_list` field is a `zl_common::price::PriceList` where
+  it was a `zingo_price::PriceList`. The wallet's memo is written with
+  `zl_common::memo`, whose encoding is the one `zingo-memo` 0.3.0 wrote. A
+  consumer that names either type through `zingo-status` or `zingo-price`
+  names it through `zingolib` or `zl-common`.
+
+##### Removed
+- **Breaking:** the `wallet::keys::legacy` module, which held the key
+  readers of the wallet file layouts below version 32, and the
+  `ReadableWriteable` impls for
+  `zingo_status::confirmation_status::ConfirmationStatus`,
+  `sapling_crypto::Note` and `orchard::note::Note`, which read the records of
+  those layouts. The `legacy` feature of `zl-file-format` holds these
+  readers as private functions, and `zingolib` exposes them at no path.
+- The `append-only-vec`, `bip32`, `bs58`, `prost`, `zingo-memo` and
+  `zingo-status` dependencies.
+
+### zl-netutils
+
+#### [Unreleased]
+
+##### Added
+- The `wire` module. The trait `wire::Vocabulary` names the type a consumer
+  receives for a reply, and one total function maps the generated reply to
+  that type. Its first reply is the tree state. `wire::Generated` is the
+  vocabulary that returns each generated type unchanged. `GrpcIndexer` takes
+  a vocabulary as a type parameter, which defaults to `wire::Generated`.
+  `GrpcIndexer::with_vocabulary` returns the same connection with another
+  vocabulary.
+- `ConduitDial::fetch_response`, under the `socks5-fetch` feature, GETs a
+  URL through the conduit and returns `socks5_fetch::HttpResponse`: the HTTP
+  status code and the body as text. Every status is a response. A body over
+  the caller's limit is `socks5_fetch::HttpResponseError::BodyTooLarge`, and
+  a request that fails at a typed stage is `Transport`.
+- The `diag` module, the network failure taxonomy: `NetOpStage`,
+  `NetOpFailure` and `chain_texts`, moved from the `zl-net-diag` crate
+  (released as `zingo-net-diag` 0.1.0), which no longer exists. It is
+  compiled in every build, and the `diag-serde` feature derives serde's
+  `Serialize` and `Deserialize` on the two types.
+- The `dns` module. `dns::lookup(host)` resolves a host name over
+  DNS-over-HTTPS and DNS-over-TLS alone, against Cloudflare and Quad9 dialed
+  by IP address, with one answer cache shared by the process. It never asks
+  the system resolver and has no plaintext fallback. IP literals, `localhost`
+  and hosts-file names answer without a query. `dns::hyper_resolver(resolver)`
+  is the lookup as a hyper resolver. `dns::EncryptedResolver`, under the
+  `socks5-fetch` feature, is the encrypted lookup as a reqwest resolver.
+- `dns::Resolver`, with the variants `Encrypted` and `System`. `Encrypted` is
+  the default. `System` is an opt-in that sends a lookup to the operating
+  system's resolver, as plaintext DNS, so that a host name only the local
+  network can answer resolves. `dns::lookup_through(resolver, host)` looks a
+  name up through either. `GrpcIndexer::new_with_resolver` and
+  `GrpcIndexer::new_lazy_with_resolver` take the resolver for one indexer
+  connection; `GrpcIndexer::new` and `GrpcIndexer::new_lazy` keep `Encrypted`.
+- `request` module: `block_id`, `block_range` and `tx_filter` build the
+  three requests that a caller made as struct literals.
+
+##### Changed
+- BREAKING: `Indexer` has the associated type `TreeState`.
+  `get_tree_state` and `get_latest_tree_state` return it in place of
+  `lightwallet_protocol::TreeState`. An out-of-tree `Indexer` implementor
+  must name the type.
+- Every host name netutils dials directly resolves through `dns`: the
+  `GrpcIndexer` connection and the untunneled `socks5_fetch` request.
+  Neither sends a plaintext DNS query, where both asked the operating
+  system's resolver before. Requests through the SOCKS5 conduit still
+  resolve at the exit. The crate depends on `hickory-resolver`.
+- BREAKING: a host name that only the local network can answer no longer
+  resolves. A LAN name, an mDNS `.local` name, a Tailscale MagicDNS name and
+  a Docker Compose service name all went to the operating system's resolver
+  before; each now goes to Cloudflare and Quad9, which answer that the name
+  is absent. Dial such an indexer by IP address, give the name an entry in
+  the hosts file, or build its `GrpcIndexer` with `dns::Resolver::System`.
+- BREAKING: `GrpcIndexer::get_clear_net_client` is renamed
+  `GrpcIndexer::get_nakednet_client`.
+- `GrpcIndexer` now connects to IPv6 literal hosts (`https://[::1]:9067`).
+
+##### Fixed
+- `GrpcIndexer` no longer resumes TLS sessions to prevent server from
+  fingerprinting across a wifi->cellular ip switch
+
+#### [7.0.0] - 2026-10-27
+
+##### Added
+  (`https://zec.global:443`) for mainnet and nothing for
+
 ## bb149ecae37607151c6c51ef186880dcb884a0b9
 
 Since bb4b42def2f9be982f4bed4e231b8dd1148b2cd3.

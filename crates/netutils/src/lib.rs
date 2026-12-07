@@ -90,10 +90,6 @@ pub use globally_public::TransparentIndexer;
 // unit tests run in the default build without the nym-sdk stack.
 mod mixnet_connect;
 
-// Deliberately ungated and public: the pure racing planner shared by the
-// mixnet bootstrap here and zingolib's send escalation (ADR 0011).
-pub mod arm_race;
-
 // Deliberately ungated: Exit Node identity and health are data, so gating
 // them would make the featureless build harder to reason about (ADR 0046).
 pub mod exit;
@@ -105,7 +101,7 @@ pub mod provider;
 #[cfg(feature = "nym")]
 mod nym_proxy;
 #[cfg(feature = "nym")]
-pub use nym_proxy::{BootstrapEvent, NymProxy};
+pub use nym_proxy::NymProxy;
 
 #[cfg(feature = "socks5-fetch")]
 pub mod socks5_fetch;
@@ -260,17 +256,12 @@ pub trait Indexer {
         timeout: Duration,
     ) -> impl Future<Output = Result<BlockId, tonic::Status>> + Send;
 
-    /// Submit a raw transaction to the network.
-    ///
-    /// On success, returns the transaction ID as a hex string.
-    /// On rejection by the network, returns a [`tonic::Status`]
-    /// containing the rejection reason. Callers should be prepared for
-    /// transient failures and may retry.
+    /// - Sends one `SendTransaction` request to the indexer.
     fn send_transaction(
         &mut self,
         tx: RawTransaction,
         timeout: Duration,
-    ) -> impl Future<Output = Result<String, tonic::Status>> + Send;
+    ) -> impl Future<Output = Result<String, SendTransactionError>> + Send;
 
     /// Fetch the note commitment tree state for the given block.
     ///
@@ -485,6 +476,25 @@ pub struct SendRejection {
     pub message: String,
 }
 
+#[derive(Clone, Debug, thiserror::Error)]
+pub enum SendTransactionError {
+    #[error(transparent)]
+    Rejected(#[from] SendRejection),
+    #[error(transparent)]
+    Rpc(#[from] tonic::Status),
+}
+
+impl From<SendTransactionError> for tonic::Status {
+    fn from(error: SendTransactionError) -> Self {
+        match error {
+            SendTransactionError::Rejected(rejection) => {
+                tonic::Status::new(tonic::Code::Unknown, rejection.message)
+            }
+            SendTransactionError::Rpc(status) => status,
+        }
+    }
+}
+
 /// Interpret a lightwalletd `SendResponse`: `error_code` 0 means the
 /// transaction was accepted and `error_message` carries the txid (sometimes
 /// quote-wrapped, which is stripped). Any other code is a rejection carrying
@@ -601,15 +611,15 @@ impl<V: wire::Vocabulary> Indexer for GrpcIndexer<V> {
         &mut self,
         tx: RawTransaction,
         timeout: Duration,
-    ) -> Result<String, tonic::Status> {
+    ) -> Result<String, SendTransactionError> {
         let sendresponse = rpc::call(tx, timeout, |request| {
             self.nakednet_client.send_transaction(request)
         })
         .await?;
-        // The nakednet path keeps its historical error text: the bare server
-        // message, without the code prefix `SendRejection` renders.
-        parse_send_response(sendresponse.error_code, sendresponse.error_message)
-            .map_err(|rejection| tonic::Status::new(tonic::Code::Unknown, rejection.message))
+        Ok(parse_send_response(
+            sendresponse.error_code,
+            sendresponse.error_message,
+        )?)
     }
 
     reply_in_vocabulary!(get_tree_state, BlockId, TreeState, tree_state);

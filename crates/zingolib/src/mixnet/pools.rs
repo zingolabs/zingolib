@@ -4,9 +4,49 @@
 /// Exit Pool, defined below the seam (ADR 0046).
 pub(crate) use zl_netutils::exit as exit_pool;
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
+
+use tokio::sync::watch;
 
 use crate::mixnet::acquire;
+use crate::mixnet::first_task;
+
+/// - Opens one health round trip to `indexer` through `socks5` over the
+///   network.
+/// - Probes the Sentinel through `socks5` once that round trip fails or has
+///   run for `EXIT_ANNOUNCEMENT_GRACE`.
+async fn try_first_task(socks5: std::net::SocketAddr, indexer: &http::Uri) -> first_task::Step {
+    use futures::FutureExt as _;
+
+    let task = crate::mixnet::supervisor::health_round_trip(socks5, indexer).fuse();
+    let grace = tokio::time::sleep(zl_netutils::time::EXIT_ANNOUNCEMENT_GRACE).fuse();
+    let probe = futures::future::Fuse::terminated();
+    futures::pin_mut!(task, grace, probe);
+
+    let mut trial = first_task::Trial::AwaitingTask;
+    loop {
+        let observation = futures::select! {
+            outcome = task => match outcome {
+                Ok(()) => first_task::Observation::TaskCompleted,
+                Err(_) => first_task::Observation::TaskFailed,
+            },
+            () = grace => first_task::Observation::GraceElapsed,
+            evidence = probe => first_task::Observation::of_sentinel(evidence),
+        };
+        let (next, step) = trial.observe(observation);
+        trial = next;
+        match step {
+            first_task::Step::KeepWaiting => {}
+            first_task::Step::ProbeSentinel => probe.set(
+                zl_netutils::sentinel::probe_sentinel(socks5, zl_netutils::time::SENTINEL_BUDGET)
+                    .fuse(),
+            ),
+            first_task::Step::Stand
+            | first_task::Step::ChargeDestination
+            | first_task::Step::Convict => return step,
+        }
+    }
+}
 
 /// How many proving births one acquisition may attempt before it refuses,
 /// bounded so a mixnet failing everywhere refuses in a stated time rather
@@ -61,6 +101,7 @@ pub(crate) struct Pools {
     /// What births acquire transports from; `None` until a session sets
     /// one, and always `None` for attached sessions.
     acquirer: std::sync::Mutex<Option<std::sync::Arc<crate::mixnet::acquire::Acquirer>>>,
+    first_task: std::sync::Mutex<first_task::BirthTask>,
     /// Which exit holds which role, recorded when boot proves its role exits.
     /// The binding outlives every client, so the next client doing a job
     /// binds the exit that already carries that job's role (ADR 0045).
@@ -70,6 +111,7 @@ pub(crate) struct Pools {
     /// The conduit boot proved for each role it has not yet spent, so the
     /// job a role names runs over a proven exit without paying for a birth.
     conduits: std::sync::Mutex<std::collections::HashMap<crate::mixnet::roles::Role, ProvenBirth>>,
+    arbitrations_ended: watch::Sender<u64>,
 }
 
 impl Pools {
@@ -78,9 +120,22 @@ impl Pools {
         std::sync::Arc::new(Pools {
             exits: std::sync::Arc::new(std::sync::Mutex::new(exit_pool::ExitPool::default())),
             acquirer: std::sync::Mutex::new(None),
+            first_task: std::sync::Mutex::new(first_task::BirthTask::RunByCaller),
             roles: std::sync::Mutex::new(std::collections::HashMap::new()),
             conduits: std::sync::Mutex::new(std::collections::HashMap::new()),
+            arbitrations_ended: watch::Sender::new(0),
         })
+    }
+
+    pub(crate) fn arbitration_end(&self) -> watch::Receiver<u64> {
+        self.arbitrations_ended.subscribe()
+    }
+
+    /// - Ends the Sentinel exchange of every arbitration in flight, which
+    ///   then convicts nothing.
+    pub(crate) fn end_arbitrations(&self) {
+        self.arbitrations_ended
+            .send_modify(|ended| *ended = ended.wrapping_add(1));
     }
 
     /// Holds the conduit boot proved for `role` until that role's job takes
@@ -113,7 +168,7 @@ impl Pools {
     {
         match self.take_conduit(role) {
             Some(held) => Ok(held),
-            None => self.acquire_proven(acquirer).await,
+            None => self.acquire_for(role, acquirer).await,
         }
     }
 
@@ -150,10 +205,64 @@ impl Pools {
         *self.acquirer.lock().expect("pool acquirer mutex") = Some(acquirer);
     }
 
-    /// Forgets the acquirer at session teardown, so nothing births against
-    /// a torn-down session.
+    /// - Takes the acquirer's lock and the first task's lock.
+    /// - Forgets the acquirer and the first task.
     pub(crate) fn clear_acquirer(&self) {
         *self.acquirer.lock().expect("pool acquirer mutex") = None;
+        self.set_first_task(first_task::BirthTask::RunByCaller);
+    }
+
+    /// - Takes the first task's lock.
+    /// - Records the task that a birth for `Role::IndexerClient` runs.
+    pub(crate) fn set_first_task(&self, task: first_task::BirthTask) {
+        *self
+            .first_task
+            .lock()
+            .expect("no holder of the first task panics") = task;
+    }
+
+    /// - Takes the first task's lock.
+    pub(crate) fn first_task(&self) -> first_task::BirthTask {
+        self.first_task
+            .lock()
+            .expect("no holder of the first task panics")
+            .clone()
+    }
+
+    /// - Takes the first task's lock.
+    /// - Points the first task at `indexer`, unless the caller of a birth
+    ///   runs that task.
+    pub(crate) fn follow_session_indexer(&self, indexer: Option<http::Uri>) {
+        let mut task = self
+            .first_task
+            .lock()
+            .expect("no holder of the first task panics");
+        *task = std::mem::take(&mut *task).following(indexer);
+    }
+
+    /// - Probes the Sentinel through `member` over the network, until
+    ///   `ended` changes.
+    /// - Convicts the exit of `member` when the Sentinel is silent.
+    /// - Stops the transport of `member`.
+    pub(crate) async fn retire_arbitrated<T: PoolTransport>(
+        &self,
+        member: Member<T>,
+        mut ended: watch::Receiver<u64>,
+    ) {
+        match member.addr() {
+            Some(socks5) => {
+                tokio::select! {
+                    biased;
+                    _ = ended.changed() => {}
+                    _ = self.arbitrate(socks5, member.node()) => {}
+                }
+            }
+            None => log::warn!(
+                "the client on exit {} has no address to probe through, so its exit stays unconvicted",
+                member.node()
+            ),
+        }
+        member.retire().await;
     }
 
     /// This session's acquirer, when one is set.
@@ -173,16 +282,13 @@ impl Pools {
             .insert(role, exit);
     }
 
-    /// Keeps `verdict` as `exit`'s current observation, earned now.
-    pub(crate) fn remember(
-        &self,
-        exit: crate::mixnet::ExitNodeId,
-        verdict: exit_pool::ExitNodeHealthVerdict,
-    ) {
-        self.exits.lock().expect("exit pool mutex").remember(
-            exit,
-            exit_pool::Observation::earned(verdict, Instant::now()),
-        );
+    /// - Takes the exit pool's lock.
+    /// - Convicts `exit` for one Nym epoch from now.
+    pub(crate) fn convict(&self, exit: crate::mixnet::ExitNodeId) {
+        self.exits
+            .lock()
+            .expect("no holder of the exit pool lock panics")
+            .convict(exit, Instant::now());
     }
 
     /// Acquires one ready transport over a freshly drawn exit, publishing
@@ -192,7 +298,14 @@ impl Pools {
         &self,
         acquirer: &A,
         publisher: &crate::mixnet::driver::StatusPublisher,
-    ) -> Result<(crate::mixnet::MixnetProxy, exit_pool::Reservation), BindFailure>
+    ) -> Result<
+        (
+            crate::mixnet::MixnetProxy,
+            std::net::SocketAddr,
+            exit_pool::Reservation,
+        ),
+        BindFailure,
+    >
     where
         A: crate::mixnet::acquire::TransportAcquirable + ?Sized,
     {
@@ -200,21 +313,16 @@ impl Pools {
             .draw_exit(acquirer)
             .await
             .map_err(BindFailure::undrawn)?;
-        let nodes = vec![lease.node().clone()];
-        let (transport, exits) = match crate::mixnet::supervisor::acquire_ready_transport(
+        let drawn = vec![lease.node().clone()];
+        let (transport, socks5, exits) = match crate::mixnet::supervisor::acquire_ready_transport(
             acquirer,
-            &nodes,
+            lease.node(),
             std::sync::Arc::clone(publisher),
         )
         .await
         {
             Ok(bound) => bound,
-            Err(cause) => {
-                return Err(BindFailure {
-                    cause,
-                    drawn: nodes,
-                });
-            }
+            Err(cause) => return Err(BindFailure { cause, drawn }),
         };
         // The birth drew one exit, so a report naming any other is a
         // defective host or child: refuse typed, stop the transport, and let
@@ -223,34 +331,56 @@ impl Pools {
             transport.stop().await;
             return Err(BindFailure {
                 cause: acquire::TransportError::ExitOutsideClutch { reported: exits },
-                drawn: nodes,
+                drawn,
             });
         }
-        Ok((transport, lease))
+        Ok((transport, socks5, lease))
     }
 
-    /// Births one Proven Client, carrying a [`Proof::Inherited`] when the
-    /// bound exit's fresh observation is trusted and a [`Proof::Earned`]
-    /// when the Sentinel answered, condemning the exit and trying a
-    /// successor when it does not, and refusing typed when every birth
-    /// failed its proof. A bind-stage failure spends a birth too: the drawn
-    /// exit is convicted and a fresh one drawn, so one slow or dead exit is
-    /// absorbed by the budget instead of aborting the whole acquisition
-    /// with nothing learned.
-    pub(crate) async fn acquire_proven<A>(
+    /// - Probes the Sentinel through `socks5` over the network.
+    /// - Convicts `exit` when the Sentinel is silent.
+    pub(crate) async fn arbitrate(
         &self,
+        socks5: std::net::SocketAddr,
+        exit: &crate::mixnet::ExitNodeId,
+    ) -> zl_netutils::sentinel::ExitEvidence {
+        let evidence =
+            zl_netutils::sentinel::probe_sentinel(socks5, zl_netutils::time::SENTINEL_BUDGET).await;
+        if !evidence.proves_the_exit() {
+            self.convict(exit.clone());
+        }
+        evidence
+    }
+
+    /// - Starts up to `MAX_PROVING_BIRTHS` transports, one drawn exit each.
+    /// - For `Role::IndexerClient`, runs the recorded first task through each
+    ///   ready transport: a health round trip to the Session Indexer, or a
+    ///   Sentinel probe when the session has no indexer.
+    /// - Probes the Sentinel once a health round trip fails or has run for
+    ///   `EXIT_ANNOUNCEMENT_GRACE`.
+    /// - Logs a warning when the Sentinel answers for a round trip that did
+    ///   not complete.
+    /// - Convicts each exit that fails to bind or that the Sentinel finds
+    ///   silent, and stops its transport.
+    pub(crate) async fn acquire_for<A>(
+        &self,
+        role: crate::mixnet::roles::Role,
         acquirer: &A,
     ) -> Result<ProvenBirth, acquire::TransportError>
     where
         A: crate::mixnet::acquire::TransportAcquirable + ?Sized,
     {
+        let first_task = match role {
+            crate::mixnet::roles::Role::IndexerClient => self.first_task(),
+            crate::mixnet::roles::Role::PriceFetch => first_task::BirthTask::RunByCaller,
+        };
         // The birth channel is minted here, never taken from the caller, so
         // no candidate lifecycle can reach the session's subscribers: the
         // returned birth carries the channel, and the slot owner alone
         // decides what the session hears.
         let lifecycle = crate::mixnet::status_publisher();
         for _birth in 0..MAX_PROVING_BIRTHS {
-            let (transport, lease) = match self.acquire_bound(acquirer, &lifecycle).await {
+            let (transport, socks5, lease) = match self.acquire_bound(acquirer, &lifecycle).await {
                 Ok(bound) => bound,
                 Err(failure) if failure.retryable() => {
                     // The whole drawn Clutch produced no ready bound
@@ -260,56 +390,46 @@ impl Pools {
                     log::warn!("a birth failed at the bind stage: {}", failure.cause);
                     if failure.condemns_drawn() {
                         for node in failure.drawn {
-                            self.remember(node, exit_pool::ExitNodeHealthVerdict::Failed);
+                            self.convict(node);
                         }
                     }
                     continue;
                 }
                 Err(failure) => return Err(failure.cause),
             };
-            // A trusted exit's own observation carries the deadline: the
-            // birth inherits it rather than starting an epoch it never
-            // earned, so the watchdog fires when the original proof ages out.
-            let inherited = {
-                let exits = self.exits.lock().expect("exit pool mutex");
-                exits
-                    .epoch_proven(lease.node(), Instant::now())
-                    .then(|| exits.proven_until(lease.node()))
-                    .flatten()
-            };
-            if let Some(proven_until) = inherited {
-                return Ok(ProvenBirth {
-                    transport,
-                    lease,
-                    proof: Proof::Inherited { proven_until },
-                    lifecycle,
-                });
-            }
-            let Some(socks5) = transport.socks5_addr() else {
-                transport.stop().await;
-                return Err(acquire::TransportError::DiedBeforeUse);
-            };
-            let evidence =
-                zl_netutils::sentinel::probe_sentinel(socks5, zl_netutils::time::SENTINEL_BUDGET)
+            let step = match &first_task {
+                first_task::BirthTask::HealthRoundTrip(indexer) => {
+                    try_first_task(socks5, indexer).await
+                }
+                first_task::BirthTask::SentinelProbe => {
+                    let evidence = zl_netutils::sentinel::probe_sentinel(
+                        socks5,
+                        zl_netutils::time::SENTINEL_BUDGET,
+                    )
                     .await;
-            if let zl_netutils::sentinel::ExitEvidence::Answered { millis } = evidence {
-                self.remember(
-                    lease.node().clone(),
-                    exit_pool::ExitNodeHealthVerdict::EpochProven,
-                );
-                return Ok(ProvenBirth {
-                    transport,
-                    lease,
-                    proof: Proof::Earned {
-                        round_trip: Duration::from_millis(millis),
-                    },
-                    lifecycle,
-                });
+                    match evidence.proves_the_exit() {
+                        true => first_task::Step::Stand,
+                        false => first_task::Step::Convict,
+                    }
+                }
+                first_task::BirthTask::RunByCaller => first_task::Step::Stand,
+            };
+            match step {
+                first_task::Step::Convict => self.convict(lease.node().clone()),
+                stood => {
+                    if stood == first_task::Step::ChargeDestination {
+                        log::warn!(
+                            "the first task of the client on exit {} did not complete, and the Sentinel answered: the Session Indexer is charged and the birth stands",
+                            lease.node()
+                        );
+                    }
+                    return Ok(ProvenBirth {
+                        transport,
+                        lease,
+                        lifecycle,
+                    });
+                }
             }
-            self.remember(
-                lease.node().clone(),
-                exit_pool::ExitNodeHealthVerdict::Failed,
-            );
             transport.stop().await;
         }
         Err(acquire::TransportError::NoProvenExit {
@@ -361,35 +481,11 @@ impl BindFailure {
     }
 }
 
-/// One Proven Client's birth: the transport, its bound exit's lease, and
-/// whether the proof was earned by this birth's own Sentinel answer rather
-/// than trusted from a stale EpochProven observation.
-/// What a birth's proof rests on, which decides how long the client may be
-/// trusted before a fresh ProofAcquisition is due.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Proof {
-    /// The birth answered the Sentinel itself, so its exit is proven for a
-    /// whole epoch from now.
-    Earned {
-        /// How long the Sentinel's round trip took.
-        round_trip: Duration,
-    },
-    /// The birth trusted a fresh `EpochProven` observation an earlier client
-    /// earned, so it inherits that observation's expiry rather than starting
-    /// an epoch of its own.
-    Inherited {
-        /// When the inherited observation stops being epoch-fresh.
-        proven_until: Instant,
-    },
-}
-
 pub(crate) struct ProvenBirth {
     /// The ready transport.
     pub(crate) transport: crate::mixnet::MixnetProxy,
     /// The bound exit's lease.
     pub(crate) lease: exit_pool::Reservation,
-    /// What this birth's proof rests on.
-    pub(crate) proof: Proof,
     /// The birth's own status channel, carrying the condemned candidates'
     /// churn and the settled client's later transitions.
     pub(crate) lifecycle: crate::mixnet::driver::StatusPublisher,
@@ -471,7 +567,7 @@ mod bind_failure_absorption {
 
         async fn acquire(
             &self,
-            _clutch: &[crate::mixnet::ExitNodeId],
+            _exit_node: &crate::mixnet::ExitNodeId,
             _publisher: crate::mixnet::driver::StatusPublisher,
         ) -> Result<crate::mixnet::MixnetProxy, acquire::TransportError> {
             self.acquisitions.fetch_add(1, Ordering::AcqRel);
@@ -497,7 +593,10 @@ mod bind_failure_absorption {
             census: MAX_PROVING_BIRTHS,
             acquisitions: AtomicUsize::new(0),
         };
-        let Err(refusal) = pools.acquire_proven(&acquirer).await else {
+        let Err(refusal) = pools
+            .acquire_for(crate::mixnet::roles::Role::IndexerClient, &acquirer)
+            .await
+        else {
             panic!("every bind fails, so no birth can succeed");
         };
 
@@ -519,7 +618,7 @@ mod bind_failure_absorption {
             let now = Instant::now();
             (0..acquirer.census)
                 .filter(|index| {
-                    exits.epoch_failed(
+                    exits.convicted(
                         &crate::mixnet::ExitNodeId::from(format!("exit-{index}").as_str()),
                         now,
                     )
@@ -530,5 +629,287 @@ mod bind_failure_absorption {
             convicted, acquirer.census,
             "every drawn-and-dead exit is convicted rather than staying eligible"
         );
+    }
+}
+
+#[cfg(test)]
+mod first_task_births {
+    use super::*;
+    use crate::mixnet::ExitNodeId;
+    use crate::mixnet::acquire::{AnnouncingAcquirer, RotationVerdict};
+    use crate::mixnet::roles::Role;
+    use crate::testutils::socks5_relay::{Destination, Socks5Relay};
+
+    const SENTINEL_ANSWER: &[u8] = b"!";
+
+    fn sentinel_destination() -> Destination {
+        (
+            zl_netutils::sentinel::SENTINEL_HOST.to_string(),
+            zl_netutils::sentinel::SENTINEL_PORT,
+        )
+    }
+
+    fn census() -> Vec<ExitNodeId> {
+        (0..MAX_PROVING_BIRTHS)
+            .map(|index| ExitNodeId::from(format!("exit-{index}").as_str()))
+            .collect()
+    }
+
+    fn acquirer_over(relay: &Socks5Relay) -> AnnouncingAcquirer {
+        AnnouncingAcquirer {
+            socks5_addr: relay.addr(),
+            census: census(),
+            yields: 0,
+            rotation: RotationVerdict::Never,
+        }
+    }
+
+    fn pools_with_a_first_task() -> std::sync::Arc<Pools> {
+        let pools = Pools::new();
+        pools.set_first_task(first_task::BirthTask::HealthRoundTrip(
+            crate::mixnet::test_indexer(),
+        ));
+        pools
+    }
+
+    fn destination_of(indexer: &http::Uri) -> Destination {
+        (
+            indexer
+                .host()
+                .expect("a test indexer names a host")
+                .to_string(),
+            indexer.port_u16().expect("a test indexer names a port"),
+        )
+    }
+
+    #[tokio::test]
+    async fn an_answering_sentinel_after_a_failed_task_charges_the_destination() {
+        let relay = Socks5Relay::launch().await;
+        let answers = answer_the_sentinel(&relay).await;
+
+        let step = try_first_task(relay.addr(), &crate::mixnet::test_indexer()).await;
+
+        assert_eq!(step, first_task::Step::ChargeDestination);
+        answers.abort();
+    }
+
+    #[tokio::test]
+    async fn a_birth_without_a_session_indexer_convicts_on_a_silent_sentinel() {
+        let relay = Socks5Relay::launch().await;
+        let pools = Pools::new();
+        pools.set_first_task(first_task::BirthTask::SentinelProbe);
+
+        let refusal = pools
+            .acquire_for(Role::IndexerClient, &acquirer_over(&relay))
+            .await
+            .map(|birth| birth.lease.node().clone());
+
+        assert!(matches!(
+            refusal,
+            Err(acquire::TransportError::NoProvenExit {
+                probed: MAX_PROVING_BIRTHS,
+                ..
+            })
+        ));
+        assert_eq!(convictions(&pools), MAX_PROVING_BIRTHS);
+    }
+
+    #[tokio::test]
+    async fn a_birth_without_a_session_indexer_stands_on_a_sentinel_answer() {
+        let relay = Socks5Relay::launch().await;
+        let answers = answer_the_sentinel(&relay).await;
+        let pools = Pools::new();
+        pools.set_first_task(first_task::BirthTask::SentinelProbe);
+
+        let birth = pools
+            .acquire_for(Role::IndexerClient, &acquirer_over(&relay))
+            .await
+            .expect("the Sentinel answered, so the exit carries traffic");
+
+        assert!(relay.requested().contains(&sentinel_destination()));
+        assert_eq!(convictions(&pools), 0);
+        birth.transport.stop().await;
+        answers.abort();
+    }
+
+    #[tokio::test]
+    async fn a_birth_after_an_indexer_switch_opens_its_round_trip_to_the_new_indexer() {
+        let relay = Socks5Relay::launch().await;
+        let answers = answer_the_sentinel(&relay).await;
+        let abandoned: http::Uri = "https://abandoned.test:443"
+            .parse()
+            .expect("the literal is a well-formed https URI");
+        let switched: http::Uri = "https://switched.test:443"
+            .parse()
+            .expect("the literal is a well-formed https URI");
+        let pools = Pools::new();
+        pools.set_first_task(first_task::BirthTask::HealthRoundTrip(abandoned.clone()));
+        pools.follow_session_indexer(Some(switched.clone()));
+
+        let birth = pools
+            .acquire_for(Role::IndexerClient, &acquirer_over(&relay))
+            .await
+            .expect("the Sentinel answered, so the exit carries traffic");
+
+        let requested = relay.requested();
+        assert!(requested.contains(&destination_of(&switched)));
+        assert!(!requested.contains(&destination_of(&abandoned)));
+        birth.transport.stop().await;
+        answers.abort();
+    }
+
+    struct AddresslessTransport;
+
+    impl PoolTransport for AddresslessTransport {
+        fn socks5_addr(&self) -> Option<std::net::SocketAddr> {
+            None
+        }
+
+        fn stop(self) -> impl std::future::Future<Output = ()> + Send {
+            std::future::ready(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_member_without_an_address_retires_unconvicted() {
+        let pools = Pools::new();
+        let member = Member::new(
+            AddresslessTransport,
+            exit_pool::Reservation::dangling_for_test("exit-0"),
+        );
+
+        pools
+            .retire_arbitrated(member, pools.arbitration_end())
+            .await;
+
+        assert_eq!(convictions(&pools), 0);
+    }
+
+    struct RelayedTransport(std::net::SocketAddr);
+
+    impl PoolTransport for RelayedTransport {
+        fn socks5_addr(&self) -> Option<std::net::SocketAddr> {
+            Some(self.0)
+        }
+
+        fn stop(self) -> impl std::future::Future<Output = ()> + Send {
+            std::future::ready(())
+        }
+    }
+
+    fn member_over(relay: &Socks5Relay) -> Member<RelayedTransport> {
+        Member::new(
+            RelayedTransport(relay.addr()),
+            exit_pool::Reservation::dangling_for_test("exit-0"),
+        )
+    }
+
+    #[tokio::test]
+    async fn an_arbitration_convicts_on_a_silent_sentinel() {
+        let relay = Socks5Relay::launch().await;
+        let pools = Pools::new();
+
+        pools
+            .retire_arbitrated(member_over(&relay), pools.arbitration_end())
+            .await;
+
+        assert_eq!(convictions(&pools), 1);
+    }
+
+    #[tokio::test]
+    async fn an_ended_arbitration_convicts_nothing() {
+        let relay = Socks5Relay::launch().await;
+        let pools = Pools::new();
+        let ended = pools.arbitration_end();
+
+        pools.end_arbitrations();
+        pools.retire_arbitrated(member_over(&relay), ended).await;
+
+        assert_eq!(convictions(&pools), 0);
+    }
+
+    fn convictions(pools: &Pools) -> usize {
+        let exits = pools
+            .exits
+            .lock()
+            .expect("no test thread panicked while holding the exit pool");
+        let now = Instant::now();
+        census()
+            .iter()
+            .filter(|exit| exits.convicted(exit, now))
+            .count()
+    }
+
+    /// - Spawns a task that answers every Sentinel dial the relay forwards.
+    async fn answer_the_sentinel(relay: &Socks5Relay) -> tokio::task::JoinHandle<()> {
+        let sentinel = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("an ephemeral loopback port binds");
+        let (host, port) = sentinel_destination();
+        relay.route(
+            &format!("http://{host}:{port}/")
+                .parse()
+                .expect("the Sentinel's host and port form a URI"),
+            sentinel
+                .local_addr()
+                .expect("a bound listener has an address"),
+        );
+        tokio::spawn(async move {
+            while let Ok((mut probe, _)) = sentinel.accept().await {
+                let _ = tokio::io::AsyncWriteExt::write_all(&mut probe, SENTINEL_ANSWER).await;
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn a_lookup_birth_never_probes_the_sentinel() {
+        let relay = Socks5Relay::launch().await;
+        let pools = Pools::new();
+
+        let birth = pools
+            .acquire_for(Role::PriceFetch, &acquirer_over(&relay))
+            .await
+            .expect("a ready transport is a birth when the lookup is the first task");
+
+        assert!(!relay.requested().contains(&sentinel_destination()));
+        assert_eq!(convictions(&pools), 0);
+        birth.transport.stop().await;
+    }
+
+    #[tokio::test]
+    async fn an_answering_sentinel_charges_the_session_indexer() {
+        let relay = Socks5Relay::launch().await;
+        let answers = answer_the_sentinel(&relay).await;
+        let pools = pools_with_a_first_task();
+
+        let birth = pools
+            .acquire_for(Role::IndexerClient, &acquirer_over(&relay))
+            .await
+            .expect("the Sentinel answered, so the exit carries traffic");
+
+        assert!(relay.requested().contains(&sentinel_destination()));
+        assert_eq!(convictions(&pools), 0);
+        birth.transport.stop().await;
+        answers.abort();
+    }
+
+    #[tokio::test]
+    async fn a_silent_sentinel_convicts_the_exit() {
+        let relay = Socks5Relay::launch().await;
+        let pools = pools_with_a_first_task();
+
+        let refusal = pools
+            .acquire_for(Role::IndexerClient, &acquirer_over(&relay))
+            .await
+            .map(|birth| birth.lease.node().clone());
+
+        assert!(matches!(
+            refusal,
+            Err(acquire::TransportError::NoProvenExit {
+                probed: MAX_PROVING_BIRTHS,
+                ..
+            })
+        ));
+        assert_eq!(convictions(&pools), MAX_PROVING_BIRTHS);
     }
 }
