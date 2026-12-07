@@ -37,34 +37,35 @@ the generic OS sense and for the desktop-or-mobile provisioning axis
 
 **Exit-Proven** (ratified 2026-08-13):
 The one validation an Exit Node carries: a completed round trip
-through it — it answered the Sentinel (`proves_the_exit`), or it
-carried a task. The only rung; readiness proves nothing about the
-exit.
+through it — it carried a task, or it answered the Sentinel
+(`proves_the_exit`) when a failed task called for an arbiter. The only
+rung; readiness proves nothing about the exit.
 _Avoid_: "Exit-Bound" as a validation rung (deleted); "healthy" for
 this fact
 
-**EpochProven** (ratified 2026-08-14):
-The Exit-Proven fact bounded by the epoch it survives: the
-`ExitNodeHealthVerdict` a round trip earns, trusted until one Nym
-epoch after the observation instant and stale after.
-_Avoid_: bare "Proven" (the pre-epoch name, upgraded)
+**EpochProven** (retired 2026-12-02):
+Named the Exit-Proven fact as a stored verdict, trusted for one Nym
+epoch, that ordered later draws and let a later client inherit it. The
+session now remembers convictions only, so a completed round trip is
+a present fact about one client and is stored nowhere.
+_Avoid_: the term for any live verdict; bare "Proven"
 
-**PreviouslyProvenThisEpoch** (ratified 2026-08-14):
-The Mixnet Mode of a Standing Client up on stale proof: born trusting
-an EpochProven observation an earlier client earned, unconfirmed by
-any round trip of its own; routes exactly as Ready, promoted by the
-first confirmed round trip, demoted through ProofAcquisition.
+**PreviouslyProvenThisEpoch** (retired 2026-12-02):
+Named the Mixnet Mode of a Standing Client born trusting an earlier
+client's proof. No proof is inherited, so no client is ever up on a
+proof it did not earn.
+_Avoid_: the term for any live mode
 
-**ProofAcquisition** (ratified 2026-08-14):
+**ProofAcquisition** (ratified 2026-08-14; amended 2026-12-02):
 One adjudication of the Standing Client's exit: an arbiter Sentinel
-exchange dialed into its tunnel, promotion on an answer, and on
-silence a conviction followed by the two-layer failover; fired by
-suspicion (an exit-implicating failure) or by the proof deadline
-lapsing, whichever comes first.
+exchange dialed into its tunnel, and on silence a conviction followed
+by a fresh birth. Fired by suspicion alone: an exit-implicating
+failure. No deadline fires it, because no proof lapses.
 
-**Proven Client** (ratified 2026-08-13):
-A client whose exit is Exit-Proven — by its own birth probe, or by
-drawing an exit whose fresh proof is trusted.
+**Proven Client** (ratified 2026-08-13; amended 2026-12-02):
+A client whose exit is Exit-Proven by its own completed round trip:
+its first task, or an arbiter Sentinel's answer. Proof is never
+inherited from an earlier client.
 _Avoid_: "ShownHealthy", "ProvenHealthy"
 
 **Standing Client** (ratified 2026-08-14):
@@ -74,17 +75,17 @@ holding its bound exit's lease for its life.
 _Avoid_: "session tunnel", "slot tunnel" for the client itself; "the
 tunnel" names only its local SOCKS5 face
 
-**Observation** (ratified 2026-08-13; amended 2026-08-14):
-One exit's most recent verdict — EpochProven or Failed
-(`ExitNodeHealthVerdict`) — with its timestamp; a later verdict for
-the same exit supersedes it, and both lapse after one Nym epoch, so a
+**Observation** (ratified 2026-08-13; amended 2026-12-02):
+One exit's conviction with its timestamp: the arbiter Sentinel met
+silence through it. A conviction lapses after one Nym epoch, so a
 convicted node stands trial again once the topology that convicted it
-has rotated away.
+has rotated away. The role an exit last carried is a separate record
+(see Exit Role in the wallet-library glossary).
 
-**NodeHealthIndex** (ratified 2026-08-13):
-The session's memory of Observations, one per Exit Node, remembered
-only through the Exit Pool's own draws and consulted to order
-sampling: fresh-Proven first, then unknown, Failed only at exhaustion.
+**NodeHealthIndex** (ratified 2026-08-13; amended 2026-12-02):
+The session's memory of convictions, one per Exit Node, consulted
+only to exclude: the draw is uniform over unconvicted exits and
+reaches a convicted exit only at exhaustion.
 
 **Indexer classification** (retired 2026-10-13):
 Named the role, trust, and location every indexer carried so a draw could pick Destinations. A session now holds one Session Indexer, so nothing is classified.
