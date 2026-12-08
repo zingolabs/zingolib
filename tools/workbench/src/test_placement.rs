@@ -1,5 +1,7 @@
 const TEST_ATTRIBUTE_PATHS: [&str; 2] = ["test", "tokio::test"];
 
+const TEST_MACRO_PATHS: [&str; 2] = ["proptest", "proptest::proptest"];
+
 // Keywords that open an item other than a function, and so end the reach
 // of the attributes read since the last item.
 const ITEM_KEYWORDS: [&str; 10] = [
@@ -101,7 +103,7 @@ fn opens_character_literal(chars: &[char], at: usize) -> bool {
 
 // The source with every comment, string and character literal replaced by
 // spaces, newlines kept, so the item pass sees code alone.
-fn code_only(source: &str) -> String {
+pub(crate) fn code_only(source: &str) -> String {
     let chars: Vec<char> = source.chars().collect();
     let mut out = String::with_capacity(source.len());
     let mut region = Region::Code;
@@ -255,6 +257,7 @@ fn tokens(code: &str) -> Vec<String> {
 enum Scope {
     Module(String),
     Body,
+    TestMacro,
 }
 
 // The index just past the `]` that closes the attribute whose `[` sits at `open`.
@@ -308,7 +311,7 @@ pub fn functions(source: &str) -> Vec<Function> {
                             .iter()
                             .filter_map(|scope| match scope {
                                 Scope::Module(name) => Some(name.clone()),
-                                Scope::Body => None,
+                                Scope::Body | Scope::TestMacro => None,
                             })
                             .collect(),
                         enclosing_bodies: scopes
@@ -325,6 +328,15 @@ pub fn functions(source: &str) -> Vec<Function> {
             "mod" => {
                 pending_module = next.map(str::to_string);
                 test_attribute = false;
+            }
+            path if TEST_MACRO_PATHS.contains(&path)
+                && next == Some("!")
+                && tokens.get(at + 2).map(String::as_str) == Some("{") =>
+            {
+                scopes.push(Scope::TestMacro);
+                test_attribute = false;
+                at += 3;
+                continue;
             }
             "{" => {
                 scopes.push(match pending_module.take() {
@@ -347,6 +359,139 @@ pub fn functions(source: &str) -> Vec<Function> {
         at += 1;
     }
     functions
+}
+
+const CONFIGURATION_PATH: &str = "cfg";
+const TEST_PREDICATE: &str = "test";
+const NEGATION: &str = "not";
+const MODULE_KEYWORD: &str = "mod";
+
+fn words(code: &str) -> Vec<&str> {
+    code.split(|character| !is_identifier_character(character))
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+fn is_test_configuration(attribute: &str) -> bool {
+    let words = words(attribute);
+    words.first() == Some(&CONFIGURATION_PATH)
+        && words.contains(&TEST_PREDICATE)
+        && !words.contains(&NEGATION)
+}
+
+fn past_whitespace(code: &[char], from: usize) -> usize {
+    code.iter()
+        .skip(from)
+        .position(|character| !character.is_whitespace())
+        .map_or(code.len(), |offset| from + offset)
+}
+
+fn matching_close(code: &[char], open: usize, opener: char, closer: char) -> Option<usize> {
+    let mut depth = 0usize;
+    for (index, &character) in code.iter().enumerate().skip(open) {
+        if character == opener {
+            depth += 1;
+        } else if character == closer {
+            depth = depth.checked_sub(1)?;
+            if depth == 0 {
+                return Some(index);
+            }
+        }
+    }
+    None
+}
+
+struct Attribute {
+    open: usize,
+    end: usize,
+    inner: bool,
+}
+
+fn attribute_at(code: &[char], hash: usize) -> Option<Attribute> {
+    let inner = code.get(hash + 1) == Some(&'!');
+    let open = past_whitespace(code, hash + 1 + usize::from(inner));
+    (code.get(open) == Some(&'[')).then_some(())?;
+    let close = matching_close(code, open, '[', ']')?;
+    Some(Attribute {
+        open,
+        end: close + 1,
+        inner,
+    })
+}
+
+fn past_attributes(code: &[char], from: usize) -> usize {
+    let mut at = past_whitespace(code, from);
+    while let Some(attribute) = (code.get(at) == Some(&'#'))
+        .then(|| attribute_at(code, at))
+        .flatten()
+    {
+        at = past_whitespace(code, attribute.end);
+    }
+    at
+}
+
+fn module_end(code: &[char], attributes_end: usize) -> Option<usize> {
+    let item = past_attributes(code, attributes_end);
+    let open = item
+        + code
+            .iter()
+            .skip(item)
+            .position(|&character| character == '{' || character == ';')?;
+    let header: String = code[item..open].iter().collect();
+    let declares_module = words(&header).iter().rev().nth(1) == Some(&MODULE_KEYWORD);
+    (declares_module && code[open] == '{').then_some(())?;
+    matching_close(code, open, '{', '}').map(|close| close + 1)
+}
+
+fn enclosing_end(code: &[char], from: usize) -> usize {
+    let mut depth = 0usize;
+    for (index, &character) in code.iter().enumerate().skip(from) {
+        match (character, depth) {
+            ('{', _) => depth += 1,
+            ('}', 0) => return index,
+            ('}', _) => depth -= 1,
+            _ => {}
+        }
+    }
+    code.len()
+}
+
+fn test_region_end(code: &[char], attribute: &Attribute) -> Option<usize> {
+    let text: String = code[attribute.open..attribute.end].iter().collect();
+    if !is_test_configuration(&text) {
+        None
+    } else if attribute.inner {
+        Some(enclosing_end(code, attribute.end))
+    } else {
+        module_end(code, attribute.end)
+    }
+}
+
+pub(crate) fn without_test_modules(source: &str) -> String {
+    let code: Vec<char> = code_only(source).chars().collect();
+    let mut kept: Vec<char> = source.chars().collect();
+    let mut at = 0;
+    while let Some(hash) = code
+        .iter()
+        .skip(at)
+        .position(|&character| character == '#')
+        .map(|offset| at + offset)
+    {
+        at = hash + 1;
+        let Some(attribute) = attribute_at(&code, hash) else {
+            continue;
+        };
+        at = attribute.end;
+        if let Some(end) = test_region_end(&code, &attribute) {
+            for character in kept.iter_mut().take(end).skip(hash) {
+                if *character != '\n' {
+                    *character = ' ';
+                }
+            }
+            at = end;
+        }
+    }
+    kept.into_iter().collect()
 }
 
 pub fn placement(source: &str, name: &str) -> TestPlacement {
@@ -372,6 +517,64 @@ mod tests {
             .collect()
     }
 
+    fn shipped_names(source: &str) -> Vec<String> {
+        names(&without_test_modules(source))
+    }
+
+    #[test]
+    fn a_test_module_is_blanked_and_the_code_around_it_is_kept() {
+        let source = "fn before() {}\n#[cfg(test)]\nmod tests {\n    fn helper() {}\n}\n\
+                      fn after() {}\n";
+        assert_eq!(shipped_names(source), ["before", "after"]);
+    }
+
+    #[test]
+    fn blanking_a_test_module_keeps_every_line_where_it_was() {
+        let source = "#[cfg(test)]\nmod tests {\n    fn helper() {}\n}\nfn after() {}\n";
+        assert_eq!(
+            without_test_modules(source).lines().count(),
+            source.lines().count()
+        );
+    }
+
+    #[test]
+    fn a_brace_in_a_string_does_not_end_a_test_module() {
+        let source = "#[cfg(test)]\nmod tests {\n    const CLOSE: &str = \"}\";\n    \
+                      fn helper() {}\n}\nfn after() {}\n";
+        assert_eq!(shipped_names(source), ["after"]);
+    }
+
+    #[test]
+    fn a_test_module_under_further_attributes_and_a_compound_predicate_is_blanked() {
+        let source = "#[cfg(all(test, feature = \"x\"))]\n#[allow(dead_code)]\n\
+                      pub(crate) mod tests {\n    fn helper() {}\n}\nfn after() {}\n";
+        assert_eq!(shipped_names(source), ["after"]);
+    }
+
+    #[test]
+    fn a_module_that_is_compiled_outside_tests_is_kept() {
+        let source = "#[cfg(not(test))]\nmod shipped {\n    fn kept() {}\n}\n";
+        assert_eq!(shipped_names(source), ["kept"]);
+    }
+
+    #[test]
+    fn a_test_module_declared_without_a_body_blanks_nothing() {
+        let source = "#[cfg(test)]\nmod tests;\nfn after() {}\n";
+        assert_eq!(shipped_names(source), ["after"]);
+    }
+
+    #[test]
+    fn an_inner_test_attribute_blanks_the_rest_of_its_module() {
+        let source = "mod inner {\n    #![cfg(test)]\n    fn helper() {}\n}\nfn after() {}\n";
+        assert_eq!(shipped_names(source), ["after"]);
+    }
+
+    #[test]
+    fn an_inner_test_attribute_at_the_top_blanks_the_whole_file() {
+        let source = "#![cfg(test)]\nfn helper() {}\nmod deeper {\n    fn nested() {}\n}\n";
+        assert_eq!(shipped_names(source), Vec::<String>::new());
+    }
+
     #[test]
     fn every_fn_item_is_read_whatever_its_modifiers_and_generics() {
         let source = "fn plain() {}\npub fn public() {}\npub(crate) async fn crate_async() {}\n\
@@ -388,6 +591,20 @@ mod tests {
                 "scoped"
             ]
         );
+    }
+
+    #[test]
+    fn a_test_inside_a_proptest_block_is_a_harness_test_under_its_bare_name() {
+        let source = "mod generated {\n    proptest! {\n        \
+                      #![proptest_config(ProptestConfig::with_cases(4))]\n        #[test]\n        \
+                      fn holds(steps in any_steps()) {\n            fn inner() {}\n        }\n    }\n\
+                      }\nfn proptest() {\n    #[test]\n    fn hidden() {}\n}\n";
+        let functions = functions(source);
+        assert_eq!(names(source), ["holds", "inner", "proptest", "hidden"]);
+        assert!(functions[0].is_harness_test());
+        assert_eq!(functions[0].nextest_name(), "generated::holds");
+        assert!(!functions[1].is_harness_test());
+        assert!(!functions[3].is_harness_test());
     }
 
     #[test]

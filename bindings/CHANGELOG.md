@@ -17,6 +17,422 @@ publish workflow recorded them from `cargo metadata`; each section names them
 in its `Audited` line. A change in another crate of this repository appears
 only where one of those changelogs records it.
 
+## 846ae80a36629b04dbc2e0a04d2867779d249693
+
+Since bb149ecae37607151c6c51ef186880dcb884a0b9.
+
+Audited `zingolib-ffi`, `zingolib`, `zingolib-nym-proxy-ffi`, `zl-netutils`.
+
+### zingolib-ffi
+
+#### [Unreleased]
+
+##### Added
+- `mixnet_fetch(url, timeout_ms)` GETs one `https` URL on port 443 over the
+  mixnet and answers `{ status, body, via_socks5, rtt_ms }`. Every HTTP
+  status is a response, so the caller reads `status`. The call makes one
+  attempt, and `timeout_ms` is the deadline of the whole call, client
+  creation included. A session that can create clients uses a client
+  created for this call, so the fetch does not share the client that
+  carries wallet traffic. A URL outside that shape or a zero timeout is an
+  `InvalidInput` error. A transport that is not ready, a missed deadline, a
+  failed request, or a body over 1 MiB is a `Mixnet` error. No nakednet leg
+  exists.
+  `resolved` addresses the probe used, looked up over DNS-over-HTTPS or
+  DNS-over-TLS. `noAnswer` names the bound that fired
+
+##### Changed
+  `https://zec.global:443`; a chain without one fails
+- Indexer connections and the untunneled price fetch resolve host names over
+  DNS-over-HTTPS and DNS-over-TLS, where they asked the operating system's
+  resolver, so no lookup goes out as plaintext DNS.
+
+##### Fixed
+- An error message no longer repeats a cause that an outer error prints
+  before other text of its own. It already did not repeat a cause printed at
+  the end of the outer text.
+
+### zingolib
+
+#### [Unreleased]
+
+##### Added
+- `testnet` feature, off by default. It turns on `nym` and builds the
+  testnet cells of `tests/testnet.rs`, which moved here from the
+  `libtonode-tests` crate. The cells dial the public testnet, spend from
+  one shared testnet wallet, and wait for real blocks, so no consumer has
+  a reason to turn the feature on.
+- `LightClient::fetch_over_mixnet(url, timeout)` GETs one `https` URL on
+  port 443 over the mixnet and returns `mixnet::fetch::MixnetFetch`: the
+  HTTP status, the body as text, the local SOCKS5 endpoint it traveled
+  through, and the round trip. Every HTTP status is a response, so the
+  caller reads the status. The call makes one attempt and refuses in every
+  mixnet state but ready, with no nakednet leg. A session that can create
+  clients uses a client created for the call. `timeout` is the deadline of
+  the whole call, client creation included. A consumer fetches its own
+  third-party data (a forex table) through it instead of asking this crate
+  for more currencies.
+- `mixnet::fetch::MixnetFetchError` and `LightClientError::MixnetFetch` type
+  the fetch's failures: `Ineligible` for a URL outside the exit policy's
+  shape, `ZeroTimeout`, `DeadlineExceeded` for a deadline that elapsed
+  before the request started, `Transport` for a client that could not be
+  acquired, `Request` for a request that failed at a typed stage, and
+  `BodyTooLarge` for a body over `mixnet::fetch::FETCH_BODY_LIMIT` (1 MiB).
+- `UnifiedKeyStore::determine_nth_valid_sapling_diversifier` is public.
+- `price` module, built with the `nym` feature: `PriceError`, `PriceSource`,
+  `RACED_SOURCES`, `get_source_price`, `first_quote`, `RacedPrice`,
+  `PriceRaceFailure`, `REQUEST_TIMEOUT` and `CONNECT_TIMEOUT`, the ZEC price
+  fetch. The items came from the `zl-price` crate (released as
+  `zingo-price` 0.3.0), which is retired, so `zingolib` no longer depends on
+  it. `zingolib` enables the `socks5-fetch` feature of `zl-netutils`
+  under `nym`.
+- `netutils::dns`, the `zl-netutils` resolver that answers over
+  DNS-over-HTTPS and DNS-over-TLS alone, so a consumer's own lookups take the
+  same path as the wallet's.
+
+##### Changed
+- Indexer connections, the untunneled price fetch and the sync-server
+  probe resolve host names over DNS-over-HTTPS and DNS-over-TLS through
+  `netutils::dns`, where they asked the operating system's resolver. No
+  lookup the wallet makes goes out as plaintext DNS.
+- **Breaking:** the pepper-sync type `WalletTransaction` is renamed to
+  `TransactionRecord`, and every zingolib signature that named it names
+  `TransactionRecord` now, the `LightWallet::wallet_transactions` field
+  included. A consumer replaces the type name; no field or method changes.
+- **Breaking:** `mixnet::speed::WAVE_WIDTH` is
+  `mixnet::speed::MAX_CONCURRENT_REQUESTS`. The value is unchanged: four
+  requests in flight through one Nym client.
+- `ChainType`, `InvalidChainType`, `ReadableWriteable`, `UnifiedKeyStore`,
+  `UnifiedAddressId`, `ReceiverSelection`, `encode_ufvk` and `KeyError` come
+  from the new `zl-common` crate. `WalletSettings`, `RecoveryInfo`,
+  `ChainMismatch`, `read_string` and `write_string` come from the new
+  `zl-file-format` crate, which also holds the wallet file reader and
+  writer that `LightWallet` calls. `zingolib` re-exports each item at its old
+  path.
+- `wallet::utils::write_string` takes `&str` where it took `&String`.
+- **Breaking:** `sync::ConfirmationStatus` re-exports
+  `zl_common::status::ConfirmationStatus` where it re-exported
+  `zingo_status::confirmation_status::ConfirmationStatus`, and the
+  `LightWallet::price_list` field is a `zl_common::price::PriceList` where
+  it was a `zingo_price::PriceList`. The wallet's memo is written with
+  `zl_common::memo`, whose encoding is the one `zingo-memo` 0.3.0 wrote. A
+  consumer that names either type through `zingo-status` or `zingo-price`
+  names it through `zingolib` or `zl-common`.
+
+##### Removed
+- **Breaking:** the `wallet::keys::legacy` module, which held the key
+  readers of the wallet file layouts below version 32, and the
+  `ReadableWriteable` impls for
+  `zingo_status::confirmation_status::ConfirmationStatus`,
+  `sapling_crypto::Note` and `orchard::note::Note`, which read the records of
+  those layouts. The `legacy` feature of `zl-file-format` holds these
+  readers as private functions, and `zingolib` exposes them at no path.
+- The `append-only-vec`, `bip32`, `bs58`, `prost`, `zingo-memo` and
+  `zingo-status` dependencies.
+
+### zl-netutils
+
+#### [Unreleased]
+
+##### Added
+- The `wire` module. The trait `wire::Vocabulary` names the type a consumer
+  receives for a reply, and one total function maps the generated reply to
+  that type. Its first reply is the tree state. `wire::Generated` is the
+  vocabulary that returns each generated type unchanged. `GrpcIndexer` takes
+  a vocabulary as a type parameter, which defaults to `wire::Generated`.
+  `GrpcIndexer::with_vocabulary` returns the same connection with another
+  vocabulary.
+- `ConduitDial::fetch_response`, under the `socks5-fetch` feature, GETs a
+  URL through the conduit and returns `socks5_fetch::HttpResponse`: the HTTP
+  status code and the body as text. Every status is a response. A body over
+  the caller's limit is `socks5_fetch::HttpResponseError::BodyTooLarge`, and
+  a request that fails at a typed stage is `Transport`.
+- The `diag` module, the network failure taxonomy: `NetOpStage`,
+  `NetOpFailure` and `chain_texts`, moved from the `zl-net-diag` crate
+  (released as `zingo-net-diag` 0.1.0), which no longer exists. It is
+  compiled in every build, and the `diag-serde` feature derives serde's
+  `Serialize` and `Deserialize` on the two types.
+- The `dns` module. `dns::lookup(host)` resolves a host name over
+  DNS-over-HTTPS and DNS-over-TLS alone, against Cloudflare and Quad9 dialed
+  by IP address, with one answer cache shared by the process. It never asks
+  the system resolver and has no plaintext fallback. IP literals, `localhost`
+  and hosts-file names answer without a query. `dns::hyper_resolver(resolver)`
+  is the lookup as a hyper resolver. `dns::EncryptedResolver`, under the
+  `socks5-fetch` feature, is the encrypted lookup as a reqwest resolver.
+- `dns::Resolver`, with the variants `Encrypted` and `System`. `Encrypted` is
+  the default. `System` is an opt-in that sends a lookup to the operating
+  system's resolver, as plaintext DNS, so that a host name only the local
+  network can answer resolves. `dns::lookup_through(resolver, host)` looks a
+  name up through either. `GrpcIndexer::new_with_resolver` and
+  `GrpcIndexer::new_lazy_with_resolver` take the resolver for one indexer
+  connection; `GrpcIndexer::new` and `GrpcIndexer::new_lazy` keep `Encrypted`.
+- `request` module: `block_id`, `block_range` and `tx_filter` build the
+  three requests that a caller made as struct literals.
+
+##### Changed
+- BREAKING: `Indexer` has the associated type `TreeState`.
+  `get_tree_state` and `get_latest_tree_state` return it in place of
+  `lightwallet_protocol::TreeState`. An out-of-tree `Indexer` implementor
+  must name the type.
+- Every host name netutils dials directly resolves through `dns`: the
+  `GrpcIndexer` connection and the untunneled `socks5_fetch` request.
+  Neither sends a plaintext DNS query, where both asked the operating
+  system's resolver before. Requests through the SOCKS5 conduit still
+  resolve at the exit. The crate depends on `hickory-resolver`.
+- BREAKING: a host name that only the local network can answer no longer
+  resolves. A LAN name, an mDNS `.local` name, a Tailscale MagicDNS name and
+  a Docker Compose service name all went to the operating system's resolver
+  before; each now goes to Cloudflare and Quad9, which answer that the name
+  is absent. Dial such an indexer by IP address, give the name an entry in
+  the hosts file, or build its `GrpcIndexer` with `dns::Resolver::System`.
+- BREAKING: `GrpcIndexer::get_clear_net_client` is renamed
+  `GrpcIndexer::get_nakednet_client`.
+- `GrpcIndexer` now connects to IPv6 literal hosts (`https://[::1]:9067`).
+
+##### Fixed
+- `GrpcIndexer` no longer resumes TLS sessions to prevent server from
+  fingerprinting across a wifi->cellular ip switch
+
+#### [7.0.0] - 2026-10-27
+
+##### Added
+  (`https://zec.global:443`) for mainnet and nothing for
+
+## bb149ecae37607151c6c51ef186880dcb884a0b9
+
+Since bb4b42def2f9be982f4bed4e231b8dd1148b2cd3.
+
+Audited `zingolib-ffi`, `pepper-sync`, `zingolib`, `zingolib-nym-proxy-ffi`, `zl-netutils`.
+
+### zingolib-ffi
+
+#### [Unreleased]
+
+##### Changed
+- **Breaking:** the package is `zingolib-ffi`, renamed from `zingo`, and its
+  proxy feature is `zingolib-nym-proxy-ffi`, renamed from `zingo-nym-proxy-ffi`.
+  The `[lib]` table pins the library name `zingo`, so the built libraries
+  (`libuniffi_zingo.so` on Android, `libzingo.a` on iOS), the UniFFI namespace
+  `zingo`, the Kotlin load name `uniffi_zingo`, the Kotlin package
+  `uniffi.zingo` and the Swift source `zingo.swift` with the `zingoFFI` module
+  are unchanged.
+- `default_indexer("mainnet")` moved from `mainnet.zainod.zingolabs.dev` to `zec.global`.
+
+### pepper-sync
+
+#### [Unreleased]
+
+##### Added
+- `pending_spends` reports the wallet's outputs that its pending transactions
+  spend, derived from each pending transaction's inputs every time it is
+  called.
+
+##### Changed
+- BREAKING: the crate depends on `zl-memo`, `zl-status` and
+  `zl-netutils`, renamed from `zingo-memo`, `zingo-status` and
+  `zingo-netutils`. A consumer that names a type of those crates moves to
+  the new package names.
+- `scan_pending_transaction` records no spend on the wallet's outputs. A
+  pending transaction's spends derive through `pending_spends` from its
+  inputs, so `set_transactions_failed` releases them by the record's status
+  alone, and only the scan that finds a mined block records a spend on an
+  output. Truncation still resets recorded spends: it rescans the affected
+  blocks.
+
+##### Fixed
+- A Sync Session with `shutdown_on_completion` set no longer runs forever
+  after its last scan range is scanned. The scanner set the loader's
+  loading flag after it sent the scan task, so a loader that finished the
+  task first left the flag set, and the scan never completed. The scanner
+  alone now records the load it awaits from the loader, and the loader is
+  loading until that load arrives. The scan workers follow the same rule
+  for the scan results the scanner awaits from each of them.
+
+### zingolib
+
+#### [Unreleased]
+
+##### Added
+- `LightWallet::invariant_violations` reports every violated wallet
+  invariant: outputs stored under foreign txids, spends recorded on
+  transactions that do not carry the input, spends released by failed
+  transactions, and balance lines that disagree with the raw notes. The
+  zingolib-cli `doctor` command prints the list and its remedy.
+- The `GetStandardFee` RPC: at every connect (`go_online`,
+  `set_indexer_uri`, and construction against a configured indexer) the
+  client fetches the backend's standard fee report once and caches it in
+  wallet state, and `LightClient::standard_fee` reads the report back, or
+  `None` before first contact. Every proposal, shield, OP_RETURN send, and
+  migration now prices with the effective fee rule, whose marginal fee is
+  the backend's reported standard fee clamped between the ZIP 317 standard
+  marginal fee in force at the expected mining height and the weight-ratio
+  cap over it, so the wallet never pays below the standard and never pays
+  past the point where extra fee stops buying inclusion. The revision in
+  force follows ZIP 2009: Revision 1 prices at 5,000 zatoshi per logical
+  action with a weight-ratio cap of 4 (20,000), and Revision 2 prices at
+  1,000 zatoshi with a cap of 10 (10,000) from Mainnet block 3,590,000
+  (expected 19 November 2026); Testnet and a regtest chain reduce with
+  NU7 itself. A wallet that cannot name the mining height, a report whose
+  fee-estimator version is not the static one, a backend that does not
+  answer `GetStandardFee` (an old lightwalletd answers `Unimplemented`),
+  and any fetch failure all keep the revision's standard rule, and where
+  8.0.0 priced every transaction by the standard rule alone this release
+  keeps that posture: the connect itself never fails on the fee, and
+  there is no retry loop, the next connect fetches again.
+  Where 8.0.0 priced by `FeeRule::standard()`, a backend reporting above
+  5,000 now raises the marginal fee to its report, at most to 20,000.
+
+##### Changed
+- **Breaking:** `wallet::migration::MigrationState::reserved_output_ids`
+  returns a `HashSet<OutputId>` in place of a `Vec<OutputId>`, so note
+  selection checks a reservation in constant time. A consumer that indexed
+  or sorted the vector collects the set first.
+- `InputSource::select_spendable_notes` on `LightWallet` returns each pool's
+  notes in the order note selection takes them, which depends only on the
+  notes' values and output ids. It followed the iteration order of the
+  wallet's transaction map, which differed from run to run. A consumer that
+  shows the notes of a proposal sees a stable order.
+  client holds a `zl_netutils::NetworkAccess`, which owns `indexer_uri`
+- A pending transaction's spends of the wallet's notes derive from the
+  transaction's inputs each time they are read (`pepper_sync::pending_spends`),
+  and `spending_transaction` on a note records only a spend the scanner saw
+  in a scanned block. Balances, note selection, and the spend-status listings
+  read the two together, so a pending send shows its inputs spent until the
+  transaction confirms or fails, where 8.0.0 stored the pending spend on the
+  notes and every failure path erased it again.
+- `default_indexer_for(Mainnet)` moved from `mainnet.zainod.zingolabs.dev` to `zec.global`.
+
+##### Fixed
+- A transaction the wallet believes failed, whose block later reaches the
+  wallet, lands as a spent note with no phantom unspent copy beside it: the
+  failure releases the input by status alone and the scan that sees the block
+  records the spend once. 8.0.0 reset the recorded spend on failure, so a
+  send mined at a height the wallet had already scanned (its block invisible
+  to a forward scan after a fork) left the spent note standing in the balance
+  as spendable.
+- Reading a wallet file below version 32 returns an `InvalidData` or
+  `UnexpectedEof` error where it panicked, when the file stores a corrupt
+  orchard nullifier, sapling rseed, sapling diversifier, address string or
+  witness-cache height, when a note is truncated, and when the wallet holds no
+  viewing key for a stored note's pool.
+
+### zingolib-nym-proxy-ffi
+
+#### [Unreleased]
+
+##### Changed
+- **Breaking:** the package is `zingolib-nym-proxy-ffi`, renamed from
+  `zingo-nym-proxy-ffi`. The `[lib]` table pins the library name
+  `zingo_nym_proxy_ffi`, so the Android library `libzingo_nym_proxy_ffi.so`, the
+  UniFFI namespace `zingo_nym_proxy_ffi`, the Kotlin package
+  `uniffi.zingo_nym_proxy_ffi` and the Swift source `zingo_nym_proxy_ffi.swift`
+  with the `zingo_nym_proxy_ffiFFI` module are unchanged.
+
+### zl-netutils
+
+#### [Unreleased]
+
+##### Added
+- `Indexer::get_standard_fee` and `Socks5Indexer::get_standard_fee`, the
+  `GetStandardFee` RPC beside `get_lightd_info` on both transport routes.
+  It returns the backend's `StandardFee`: the ZIP 317 marginal fee,
+  zatoshis per logical action, the backend's `getstandardfee` RPC reports,
+  with the fee-estimator version. Backends predating the RPC answer
+  `Unimplemented`. The trait method is new and required, so out-of-tree
+  `Indexer` implementors must add it.
+
+##### Changed
+- BREAKING: the package is `zl-netutils` and its library
+  `zl_netutils`, renamed from `zingo-netutils` and `zingo_netutils`.
+- `MAINNET_DEFAULT_INDEXER` moved from `mainnet.zainod.zingolabs.dev` to `zec.global`.
+
+## bb4b42def2f9be982f4bed4e231b8dd1148b2cd3
+
+Since 81d799775f11e882896e8710e8af12d6d4d29a41.
+
+Audited `zingo`, `pepper-sync`, `zingolib`, `zingo-nym-proxy-ffi`, `zingo-netutils`.
+
+### zingo
+
+#### [Unreleased]
+
+##### Added
+- `get_value_transfers` answers each value transfer with `op_return_data`, the
+  UTF-8 text of its transaction's OP_RETURN outputs.
+
+##### Changed
+- Testnet has a Default Indexer, `https://testnet.zec.rocks:443`.
+  `default_indexer` answers it for a testnet hint, where it answered nothing,
+  and `IndexerChoice::Default` on testnet attaches to it, where the four
+  `init_*` calls failed `Init` and `change_server` failed `InvalidInput`.
+  Regtest is the one chain left without a Default Indexer.
+
+### zingolib
+
+#### [Unreleased]
+
+##### Added
+- `ValueTransfer::op_return_data` and `TransactionSummary::op_return_data`
+  carry the UTF-8 text of each OP_RETURN output of the transaction, in output
+  order, and their JSON carries it as `op_return_data`. A Maya or THORChain
+  payout to a transparent address arrives with `OUT:<inbound hash>` there, and
+  a refund with `REFUND:<inbound hash>`.
+- `LightClient::is_online` reports whether the client's `NetworkAccess`
+  holds a live `indexer`, the one posture question.
+- `LightClient::connected_indexer_uri` reports the URI of the indexer the
+  client is connected to, or `None` while offline: what `indexer_uri`
+  answered before this release.
+- `LightClient::go_online` connects to the Session Indexer and returns the
+  URI it bound: the one the consumer named, else the chain's Default Indexer
+  (zingo-adrs zingolib/0063). A chain without a Default Indexer, and no
+  named URI, refuses with `ChooseIndexerError::NoDefaultIndexer`.
+
+##### Changed
+- Testnet has a Default Indexer, `https://testnet.zec.rocks:443`, so
+  `IndexerChoice::Default` resolves on testnet and an offline testnet client
+  that named no indexer holds it undialed for `go_online`.
+  `ChooseIndexerError::NoDefaultIndexer` is now reachable only on regtest.
+- BREAKING: `LightClient::indexer_uri` reports the Session Indexer URI the
+  client holds whether or not it is online, where it answered `None` for an
+  offline client. An offline mainnet client now answers the chain's Default
+  Indexer, undialed. Consumers that tested posture with `indexer_uri` read
+  `is_online` instead.
+- `LightClient::go_offline` drops `indexer` but keeps the Session
+  Indexer URI, so `go_online` dials the same indexer again, and
+  `choose_indexer(IndexerChoice::Offline)` is the same act. A failed
+  `set_indexer_uri` or `choose_indexer` leaves the client as it was. The
+  client holds a `zingo_netutils::NetworkAccess`, which owns `indexer_uri`
+  and `indexer` together.
+
+### zingo-netutils
+
+#### [Unreleased]
+
+##### Added
+- `NetworkAccess`, the wallet's access to the network as a type: the
+  Session Indexer URI (zingo-adrs zingolib/0063) a session attaches to
+  as `indexer_uri`, beside `indexer`, the live `GrpcIndexer`, which is
+  `Some` only while online. `offline(uri)` holds a URI without dialing,
+  `online(uri)` dials it, `go_online` dials the held `indexer_uri` and
+  returns it, `go_offline` drops `indexer` and keeps `indexer_uri`,
+  `connect_to` and `connect_to_lazy` replace both together, and
+  `is_online`, `indexer_uri`, `indexer` and `connected` read them.
+  `indexer_uri` and `indexer` change only together, and a failed dial
+  changes nothing.
+- `GetClientError::NoIndexerUri`, the refusal when a `NetworkAccess` that
+  holds no URI is asked to go online.
+- `TESTNET_DEFAULT_INDEXER`, `https://testnet.zec.rocks:443`: testnet's
+  Default Indexer, a zec.rocks host allowed until a zingolabs testnet host
+  exists (zingo-adrs zingolib/0063, amended 2026-11-06).
+
+##### Changed
+- BREAKING: `default_indexer` returns `http::Uri` in place of
+  `Option<http::Uri>`, since every `IndexerChain` now has a Default Indexer.
+- BREAKING: `GrpcIndexer` no longer carries the URI it was dialed from, so
+  `GrpcIndexer::uri` is removed. The value is connected by construction and
+  holds the live client alone; the URI lives in the `NetworkAccess` beside
+  it.
+
 ## 81d799775f11e882896e8710e8af12d6d4d29a41
 
 Since d496bea8c7c476f2dd54f437674f7b4d1cc19b87.
