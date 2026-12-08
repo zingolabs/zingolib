@@ -72,19 +72,19 @@ After the sync process is initialized, it will be in a state of verification, on
 - Scopes - whether external, internal and/or refund (a.k.a ephemeral) addresses will be discovered and relevant transactions scanned.
 
 ### Performance Level
-- Low
+- Low: for devices with very limited CPU and memory
 -- Scan load holds up to 2,048 outputs
 -- 2 scan workers
 -- Nullifier map only contains chain tip
-- Medium
+- Medium: for mobile phones
 -- Scan load holds up to 8,192 outputs
 -- 3 scan workers
 -- Nullifier map only contains chain tip
-- High
+- High: for desktop and laptop computers
 -- Scan load holds up to 16,384 outputs
 -- 6 scan workers
 -- Nullifier map has a large maximum size
-- Maximum
+- Maximum: for computers with a very large amount of memory, as the nullifiers of the whole chain above the wallet birthday are mapped into memory
 -- Scan load and scan workers as High
 -- Nullifier map has no maximum size
 
