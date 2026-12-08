@@ -291,15 +291,16 @@ fn retiring_a_task_drops_its_held_results() {
 /// the scanning workers and held results together stay within the pool.
 #[test]
 fn a_worker_takes_a_load_only_within_the_pool() {
+    const POOLSIZE: usize = 3;
     for (scanning_workers, held_results, admitted) in [
         (0, 0, true),
-        (MAX_WORKER_POOLSIZE - 1, 0, true),
-        (0, MAX_WORKER_POOLSIZE - 1, true),
-        (MAX_WORKER_POOLSIZE - 1, 1, false),
-        (0, MAX_WORKER_POOLSIZE, false),
+        (POOLSIZE - 1, 0, true),
+        (0, POOLSIZE - 1, true),
+        (POOLSIZE - 1, 1, false),
+        (0, POOLSIZE, false),
     ] {
         assert_eq!(
-            load_admitted(scanning_workers, held_results),
+            load_admitted(scanning_workers, held_results, POOLSIZE),
             admitted,
             "{scanning_workers} scanning, {held_results} held"
         );

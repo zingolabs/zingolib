@@ -73,14 +73,19 @@ After the sync process is initialized, it will be in a state of verification, on
 
 ### Performance Level
 - Low
--- Output budget per scan load is quartered
+-- Scan load holds up to 2,048 outputs
+-- 2 scan workers
 -- Nullifier map only contains chain tip
 - Medium
+-- Scan load holds up to 8,192 outputs
+-- 3 scan workers
 -- Nullifier map only contains chain tip
 - High
+-- Scan load holds up to 16,384 outputs
+-- 6 scan workers
 -- Nullifier map has a large maximum size
 - Maximum
--- Output budget per scan load is quadrupled
+-- Scan load and scan workers as High
 -- Nullifier map has no maximum size
 
 ## Sync Diagram

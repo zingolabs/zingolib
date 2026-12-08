@@ -33,7 +33,6 @@ use crate::{
 
 use super::{ScanResults, scan};
 
-const MAX_WORKER_POOLSIZE: usize = 2;
 const MAX_LOAD_NULLIFIERS: usize = 2usize.pow(14);
 
 use zl_netutils::time::SCANNER_SHUTDOWN_TIMEOUT;
@@ -52,6 +51,24 @@ impl ScanTaskRunnerActivity {
             (false, false) => Self::Idle,
             (false, true) => Self::Busy,
         }
+    }
+}
+
+// the most shielded outputs a load carries. a load's memory grows in step with this budget.
+fn max_load_outputs(performance_level: PerformanceLevel) -> usize {
+    match performance_level {
+        PerformanceLevel::Low => 2usize.pow(11),
+        PerformanceLevel::Medium => 2usize.pow(13),
+        PerformanceLevel::High | PerformanceLevel::Maximum => 2usize.pow(14),
+    }
+}
+
+// the number of scan workers, each of which holds one load in memory while it scans.
+fn max_worker_poolsize(performance_level: PerformanceLevel) -> usize {
+    match performance_level {
+        PerformanceLevel::Low => 2,
+        PerformanceLevel::Medium => 3,
+        PerformanceLevel::High | PerformanceLevel::Maximum => 6,
     }
 }
 
@@ -126,6 +143,7 @@ pub(crate) struct Scanner<P> {
     pub(crate) state: ScannerState,
     loader: Option<Loader<P>>,
     pub(crate) workers: Vec<ScanWorker<P>>,
+    max_worker_poolsize: usize,
     unique_id: usize,
     next_task_id: TaskId,
     in_flight_tasks: BTreeMap<TaskId, ScanRange>,
@@ -149,12 +167,11 @@ where
         ufvks: HashMap<AccountId, UnifiedFullViewingKey>,
         transparent_gap_limit: u32,
     ) -> Self {
-        let workers: Vec<ScanWorker<P>> = Vec::with_capacity(MAX_WORKER_POOLSIZE);
-
         Self {
             state: ScannerState::Verification,
             loader: None,
-            workers,
+            workers: Vec::new(),
+            max_worker_poolsize: 0,
             unique_id: 0,
             next_task_id: TaskId::first(),
             in_flight_tasks: BTreeMap::new(),
@@ -210,12 +227,8 @@ where
     }
 
     pub(crate) fn launch(&mut self, performance_level: PerformanceLevel) {
-        let max_outputs = match performance_level {
-            PerformanceLevel::Low => 2usize.pow(11),
-            PerformanceLevel::Medium => 2usize.pow(13),
-            PerformanceLevel::High => 2usize.pow(13),
-            PerformanceLevel::Maximum => 2usize.pow(15),
-        };
+        let max_outputs = max_load_outputs(performance_level);
+        self.max_worker_poolsize = max_worker_poolsize(performance_level);
 
         self.spawn_loader(max_outputs);
         self.spawn_workers(max_outputs);
@@ -277,9 +290,9 @@ where
 
     /// Spawns the initial pool of workers.
     ///
-    /// Poolsize is set by [`self::MAX_WORKER_POOLSIZE`].
+    /// Poolsize is set by the performance level the scanner was launched with.
     pub(crate) fn spawn_workers(&mut self, max_outputs: usize) {
-        for _ in 0..MAX_WORKER_POOLSIZE {
+        for _ in 0..self.max_worker_poolsize {
             self.spawn_worker(max_outputs);
         }
     }
@@ -368,7 +381,11 @@ where
             .iter()
             .filter(|worker| matches!(worker.activity(), ScanTaskRunnerActivity::Busy))
             .count();
-        if !load_admitted(scanning_workers, self.load_order.held()) {
+        if !load_admitted(
+            scanning_workers,
+            self.load_order.held(),
+            self.max_worker_poolsize,
+        ) {
             return;
         }
         let Some(worker) = self
@@ -970,8 +987,8 @@ pub(crate) struct ScanLoad {
 
 // a held result occupies the place of the compact blocks its lower load's worker still holds, so the loads in
 // memory never exceed the worker pool.
-fn load_admitted(scanning_workers: usize, held_results: usize) -> bool {
-    scanning_workers + held_results < MAX_WORKER_POOLSIZE
+fn load_admitted(scanning_workers: usize, held_results: usize, max_worker_poolsize: usize) -> bool {
+    scanning_workers + held_results < max_worker_poolsize
 }
 
 // the loads of a task are built in block height order and their results return in completion order. a task's
