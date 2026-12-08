@@ -1,5 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use futures::future;
 use tokio::sync::mpsc;
 
 use incrementalmerkletree::Position;
@@ -93,6 +94,28 @@ pub(crate) struct ScannedTransactions {
     pub(crate) dropped_targets: BTreeSet<ScanTarget>,
 }
 
+// the transactions requested to cover the scan targets, in block order: every transaction of each block of
+// `wallet_blocks` that holds a scan target.
+fn cover_txids(
+    scan_targets: &BTreeSet<ScanTarget>,
+    wallet_blocks: &BTreeMap<BlockHeight, WalletBlock>,
+) -> Vec<TxId> {
+    scan_targets
+        .iter()
+        .filter(|scan_target| scan_target.txid().is_some())
+        .map(|scan_target| scan_target.block_height())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter_map(|block_height| wallet_blocks.get(&block_height))
+        .flat_map(|block| block.txids().iter().copied())
+        .collect()
+}
+
+/// - Requests from the server every transaction of each block of `wallet_blocks` that holds a scan target. Each
+///   request is sent without waiting for the reply to the one before.
+/// - Requests from the server a scan target that these blocks do not list.
+/// - Requests from the server the block of a transaction the server reports at a height outside `wallet_blocks`.
+/// - Inserts the inputs of each scanned transaction into `outpoint_map`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn scan_transactions(
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
@@ -107,18 +130,50 @@ pub(crate) async fn scan_transactions(
     let mut transactions = HashMap::with_capacity(scan_targets.len());
     let mut dropped_targets = BTreeSet::new();
 
+    let target_txids = scan_targets
+        .iter()
+        .filter_map(|scan_target| scan_target.txid())
+        .collect::<HashSet<_>>();
+    let mut target_replies = HashMap::with_capacity(target_txids.len());
+    let cover_txids = cover_txids(&scan_targets, wallet_blocks);
+    // every request is sent before the first reply is awaited, so the requests share their round trips.
+    let cover_replies = future::join_all(
+        cover_txids
+            .iter()
+            .map(|txid| client::get_raw_transaction(fetch_request_sender.clone(), *txid)),
+    )
+    .await;
+    for (txid, reply) in cover_txids.into_iter().zip(cover_replies) {
+        if target_txids.contains(&txid) {
+            target_replies.insert(txid, reply);
+            continue;
+        }
+        match reply {
+            Ok(_) => {}
+            // the wallet has no use for a cover transaction, so one the server does not serve is passed over.
+            Err(ServerError::RequestFailed(status)) if !status_is_network_weather(&status) => {}
+            Err(e) => {
+                return Err(e.into());
+            }
+        }
+    }
+
     for scan_target in scan_targets {
         let Some(txid) = scan_target.txid() else {
             continue;
         };
 
-        let (transaction, block_height) = match client::get_transaction_and_block_height(
-            fetch_request_sender.clone(),
-            consensus_parameters,
-            txid,
-        )
-        .await
-        {
+        // a target the compact blocks do not list is requested on its own. this is a transparent-only transaction
+        // at or below the transparent scan floor, where compact blocks are fetched without their transparent data.
+        // the target was found by transparent address discovery, so the server already knows the transaction is
+        // relevant to the wallet from the address it was asked about.
+        let reply = match target_replies.remove(&txid) {
+            Some(reply) => reply,
+            None => client::get_raw_transaction(fetch_request_sender.clone(), txid).await,
+        };
+        let (transaction, block_height) = match reply.and_then(|raw_transaction| {
+            client::parse_raw_transaction(consensus_parameters, &raw_transaction)
+        }) {
             Ok(fetched) => fetched,
             // the server answered that it does not serve the transaction. a consumer's target may name a txid
             // that never existed, or one a re-org removed, and is dropped rather than failing every scan of its
@@ -156,15 +211,13 @@ pub(crate) async fn scan_transactions(
             });
         }
 
-        let wallet_block = if let Some(wallet_block) = wallet_blocks.get(&block_height) {
-            wallet_block.clone()
-        } else {
-            crate::wallet::wallet_block_from_compact_block(
-                consensus_parameters,
-                fetch_request_sender.clone(),
-                &client::get_compact_block(fetch_request_sender.clone(), block_height).await?,
-            )
-            .await?
+        let datetime = match wallet_blocks.get(&block_height).map(WalletBlock::time) {
+            Some(datetime) => datetime,
+            None => {
+                client::get_compact_block(fetch_request_sender.clone(), block_height)
+                    .await?
+                    .time
+            }
         };
 
         let confirmation_status = ConfirmationStatus::Confirmed(block_height);
@@ -178,7 +231,7 @@ pub(crate) async fn scan_transactions(
             &mut NullifierMap::new(),
             outpoint_map,
             &transparent_inuse_addresses,
-            wallet_block.time(),
+            datetime,
         )?;
         transactions.insert(txid, wallet_transaction);
     }
@@ -712,10 +765,15 @@ fn collect_outpoints<A: TransparentAuthorization>(
 
 #[cfg(test)]
 mod tests {
+    use zcash_primitives::block::BlockHash;
     use zcash_protocol::consensus::MAIN_NETWORK;
 
     use super::*;
-    use crate::{mocks, protocol};
+    use crate::{
+        engine::{WalletBlockOps as _, WalletBlockParts},
+        mocks, protocol,
+        wallet::TreeBounds,
+    };
 
     // A fetcher that answers every transaction request with `status`.
     fn fetcher_answering(status: protocol::Status) -> mpsc::UnboundedSender<FetchRequest> {
@@ -734,17 +792,151 @@ mod tests {
         scan_target: ScanTarget,
         status: protocol::Status,
     ) -> Result<ScannedTransactions, ScanError> {
-        scan_transactions(
+        scan_among(
             fetcher_answering(status),
+            BTreeSet::from([scan_target]),
+            &BTreeMap::new(),
+        )
+        .await
+    }
+
+    async fn scan_among(
+        fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
+        scan_targets: BTreeSet<ScanTarget>,
+        wallet_blocks: &BTreeMap<BlockHeight, WalletBlock>,
+    ) -> Result<ScannedTransactions, ScanError> {
+        scan_transactions(
+            fetch_request_sender,
             &MAIN_NETWORK,
             &HashMap::new(),
-            BTreeSet::from([scan_target]),
+            scan_targets,
             DecryptedNoteData::new(),
-            &BTreeMap::new(),
+            wallet_blocks,
             &mut BTreeMap::new(),
             HashMap::new(),
         )
         .await
+    }
+
+    const TXID_BYTES: usize = 32;
+    const HASH_BYTES: usize = 32;
+    const TRANSACTIONS_PER_BLOCK: u8 = 3;
+    const LOWER_TARGET_HEIGHT: u8 = 20;
+    const UNTARGETED_HEIGHT: u8 = 30;
+    const HIGHER_TARGET_HEIGHT: u8 = 40;
+    const UNHELD_HEIGHT: u8 = 50;
+
+    fn height(block_height: u8) -> BlockHeight {
+        BlockHeight::from_u32(block_height.into())
+    }
+
+    // Each block of these tests holds `TRANSACTIONS_PER_BLOCK` transactions, whose txids count up from the block
+    // height.
+    fn txids_of_block(block_height: u8) -> Vec<TxId> {
+        (block_height..block_height + TRANSACTIONS_PER_BLOCK)
+            .map(|txid_byte| TxId::from_bytes([txid_byte; TXID_BYTES]))
+            .collect()
+    }
+
+    fn wallet_blocks() -> BTreeMap<BlockHeight, WalletBlock> {
+        const EMPTY_TREE_SIZE: u32 = 0;
+        const UNIX_EPOCH: u32 = 0;
+
+        [LOWER_TARGET_HEIGHT, UNTARGETED_HEIGHT, HIGHER_TARGET_HEIGHT]
+            .into_iter()
+            .map(|block_height| {
+                (
+                    height(block_height),
+                    WalletBlock::from_parts(WalletBlockParts {
+                        block_height: height(block_height),
+                        block_hash: BlockHash([0; HASH_BYTES]),
+                        prev_hash: BlockHash([0; HASH_BYTES]),
+                        time: UNIX_EPOCH,
+                        txids: txids_of_block(block_height),
+                        tree_bounds: TreeBounds {
+                            sapling_initial_tree_size: EMPTY_TREE_SIZE,
+                            sapling_final_tree_size: EMPTY_TREE_SIZE,
+                            orchard_initial_tree_size: EMPTY_TREE_SIZE,
+                            orchard_final_tree_size: EMPTY_TREE_SIZE,
+                            ironwood_initial_tree_size: EMPTY_TREE_SIZE,
+                            ironwood_final_tree_size: EMPTY_TREE_SIZE,
+                        },
+                    }),
+                )
+            })
+            .collect()
+    }
+
+    // The target is the last transaction of the block at `block_height`.
+    fn target_in_block(block_height: u8) -> ScanTarget {
+        ScanTarget::internal(
+            height(block_height),
+            TxId::from_bytes([block_height + TRANSACTIONS_PER_BLOCK - 1; TXID_BYTES]),
+        )
+    }
+
+    fn covered(scan_targets: impl IntoIterator<Item = ScanTarget>) -> Vec<TxId> {
+        cover_txids(&scan_targets.into_iter().collect(), &wallet_blocks())
+    }
+
+    #[test]
+    fn a_target_is_covered_by_every_transaction_of_its_block() {
+        assert_eq!(
+            covered([target_in_block(LOWER_TARGET_HEIGHT)]),
+            txids_of_block(LOWER_TARGET_HEIGHT)
+        );
+    }
+
+    #[test]
+    fn targets_are_covered_in_block_order() {
+        assert_eq!(
+            covered([
+                target_in_block(HIGHER_TARGET_HEIGHT),
+                target_in_block(LOWER_TARGET_HEIGHT)
+            ]),
+            [
+                txids_of_block(LOWER_TARGET_HEIGHT),
+                txids_of_block(HIGHER_TARGET_HEIGHT)
+            ]
+            .concat()
+        );
+    }
+
+    #[test]
+    fn two_targets_of_a_block_cover_it_once() {
+        let first_of_block = ScanTarget::internal(
+            height(LOWER_TARGET_HEIGHT),
+            TxId::from_bytes([LOWER_TARGET_HEIGHT; TXID_BYTES]),
+        );
+
+        assert_eq!(
+            covered([first_of_block, target_in_block(LOWER_TARGET_HEIGHT)]),
+            txids_of_block(LOWER_TARGET_HEIGHT)
+        );
+    }
+
+    #[test]
+    fn a_target_whose_block_is_not_held_is_not_covered() {
+        assert!(covered([target_in_block(UNHELD_HEIGHT)]).is_empty());
+    }
+
+    #[tokio::test]
+    async fn every_transaction_of_a_target_block_is_requested_once() {
+        let (requested_txid_sender, requested_txids) = std::sync::mpsc::channel();
+        let fetch_request_sender = mocks::spawn_transaction_fetcher(move |txid| {
+            let _ignore_error = requested_txid_sender.send(txid);
+            Some(Err(protocol::Status::not_found("no such transaction")))
+        });
+        let target = target_in_block(LOWER_TARGET_HEIGHT);
+
+        assert!(matches!(
+            scan_among(fetch_request_sender, BTreeSet::from([target]), &wallet_blocks()).await,
+            Err(ScanError::TransactionNotServed { txid, .. }) if Some(txid) == target.txid()
+        ));
+        assert_eq!(
+            requested_txids.try_iter().collect::<Vec<_>>(),
+            txids_of_block(LOWER_TARGET_HEIGHT)
+        );
     }
 
     #[tokio::test]

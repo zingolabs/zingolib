@@ -90,6 +90,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for each role.
 
 ### Changed
+- A Sync Session requests a wallet transaction from the Indexer together
+  with every other transaction of its block. The Indexer learns which block
+  holds a wallet transaction and no longer learns which transaction it is. A
+  sync makes more transaction requests than at 8.0.0.
 - **Breaking:** `mixnet::Indicator::PreviouslyProvenThisEpoch` is removed,
   with its wire token `previously_proven_this_epoch`. `Indicator::ALL`
   holds five states. A client whose transport is ready reads
