@@ -268,6 +268,7 @@ where
     }
 
     tracing::info!("Starting sync...");
+    crate::phase_timings::reset();
 
     // transparent and ironwood data is required in compact blocks so the server must be checked before any tasks are
     // launched.
@@ -600,6 +601,7 @@ where
                 Some((load, scan_results)) = scan_results_receiver.recv() => {
                     for (load, scan_results) in scanner.admit_scan_results(load, scan_results) {
                         let mut wallet_guard = wallet.write().await;
+                        let wallet_update = crate::phase_timings::Phase::WalletUpdate.start();
                         let ProcessedScanResults {
                             new_transparent_inuse_addresses,
                             new_transparent_gap_addresses,
@@ -617,6 +619,7 @@ where
                             &mut nullifier_map_limit_exceeded,
                         )
                         .await?;
+                        drop(wallet_update);
                         scanner.retire_finished_tasks(
                             wallet_guard
                                 .get_sync_state()
@@ -788,6 +791,7 @@ where
         std::panic::resume_unwind(join_error.into_panic());
     }
     tracing::info!("Sync successfully shutdown.");
+    crate::phase_timings::log();
 
     // a session shut down before its first scan range was created ends where it started.
     let sync_end_height = sync_status
@@ -2159,6 +2163,7 @@ where
     for transaction in transactions.values() {
         discover_unified_addresses(wallet, ufvks, transaction).map_err(SyncError::WalletError)?;
     }
+    let shard_tree_insert = crate::phase_timings::Phase::ShardTreeInsert.start();
     wallet
         .update_shard_trees(
             consensus_parameters,
@@ -2172,6 +2177,7 @@ where
             ironwood_located_trees,
         )
         .await?;
+    drop(shard_tree_insert);
 
     let sync_state = wallet
         .get_sync_state_mut()

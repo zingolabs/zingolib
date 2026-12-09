@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Sync logs one `SYNC_PHASES client=v1` line at `info` when it shuts down,
+  summing the session's block stream wait, trial decryption, tree building,
+  shard tree insertion and wallet update times, in the format of
+  `pepper-sync-v2`'s line.
 - `pending_spends` reports the wallet's outputs that its pending transactions
   spend, derived from each pending transaction's inputs every time it is
   called.

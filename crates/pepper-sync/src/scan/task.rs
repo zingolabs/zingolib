@@ -513,6 +513,7 @@ where
                 };
 
                 loop {
+                    let fetch_wait = crate::phase_timings::Phase::FetchWait.start();
                     let msg_res: Result<Option<CompactBlock>, tonic::Status> =
                         match tokio::time::timeout(STREAM_MSG_TIMEOUT, block_stream.message()).await
                         {
@@ -521,6 +522,7 @@ where
                                 Err(tonic::Status::deadline_exceeded("stream message timeout"))
                             }
                         };
+                    drop(fetch_wait);
 
                     let maybe_block = match msg_res {
                         Ok(b) => b,

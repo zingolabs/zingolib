@@ -63,12 +63,14 @@ where
     )?;
 
     let scanning_keys = ScanningKeys::from_account_ufvks(ufvks.clone());
+    let trial_decryption = crate::phase_timings::Phase::TrialDecryption.start();
     let mut runners = trial_decrypt(
         consensus_parameters,
         &scanning_keys,
         &compact_blocks,
         output_decryptions_in_batch,
     )?;
+    drop(trial_decryption);
 
     let mut wallet_blocks: BTreeMap<BlockHeight, WalletBlock> = BTreeMap::new();
     let mut nullifiers = NullifierMap::new();

@@ -279,6 +279,7 @@ where
 
     let (sapling_located_trees, orchard_located_trees, ironwood_located_trees) =
         tokio::task::spawn_blocking(move || {
+            let _tree_build = crate::phase_timings::Phase::TreeBuild.start();
             (
                 witness::build_located_trees(
                     sapling_initial_position,
