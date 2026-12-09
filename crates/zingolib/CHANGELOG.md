@@ -225,6 +225,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   names it through `zingolib` or `zl-common`.
 
 ### Fixed
+- A memo-to-self value transfer of a send-to-self transaction has the value
+  of the notes that carry a memo. Its value added the shielded change, so a
+  0 ZEC memo-to-self read as nearly the whole spent note.
 - Step one of a send to a TEX address or of an OP_RETURN send, which pays
   one of the wallet's own refund (ephemeral) addresses, is a
   `SelfSendValueTransfer::TexDeshield` value transfer whose value is the

@@ -300,7 +300,8 @@ impl LightWallet {
                     // 1 migration transfer if this moved Orchard funds into the Ironwood
                     // pool (migration parts self-receive an empty Ironwood memo, so this must win
                     // over the memo check), else 1 memo-to-self if a sending transaction receives
-                    // any number of memos, otherwise 1 basic send-to-self so every transaction
+                    // any number of memos, valued at the notes that carry a memo so the change
+                    // is left out, otherwise 1 basic send-to-self so every transaction
                     // creates at least 1 value transfer.
                     // (deshield and other pool-movement kinds may join this list later.)
                     let memos = transaction.received_memos();
@@ -317,7 +318,7 @@ impl LightWallet {
                     } else if !memos.is_empty() {
                         (
                             SelfSendValueTransfer::MemoToSelf,
-                            transaction.self_received_value(),
+                            transaction.received_memo_value(),
                         )
                     } else {
                         (
