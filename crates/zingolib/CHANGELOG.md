@@ -225,11 +225,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   names it through `zingolib` or `zl-common`.
 
 ### Fixed
-- A memo-to-self value transfer of a send-to-self transaction has the value
-  of the notes that carry a memo. Its value added the shielded change, so a
+- A memo-to-self value transfer has the value of the external-scope coins
+  and notes the wallet received. Its value added the shielded change, so a
   0 ZEC memo-to-self read as nearly the whole spent note.
+- A memo-to-self, a send-to-self without a memo and a TEX deshield value
+  transfer list in `pools_received` the pools of the outputs their value
+  counts. They listed the pool of the change too.
 - A send-to-self value transfer without a memo has the value of the
-  transparent coins and the external-scope notes the wallet received. Its
+  external-scope coins and notes the wallet received. Its
   value added the internal-scope notes, which are change, so a 1 ZEC payment
   to the wallet's own address from a 10 ZEC note read as nearly 10 ZEC.
   Change that another wallet or an earlier version of this one sent to an

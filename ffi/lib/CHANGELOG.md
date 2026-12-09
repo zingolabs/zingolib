@@ -233,8 +233,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dedicated migration transmission endpoint to set.
 
 ### Fixed
-- `get_value_transfers` answers a memo-to-self with the value of the notes
-  that carry a memo. Its value added the shielded change.
+- `get_value_transfers` answers a memo-to-self with the value of the
+  external-scope coins and notes the wallet received. Its value added the
+  shielded change.
+- `get_value_transfers` answers a send-to-self with the pools its value
+  arrived into. It listed the pool of the change too.
 - `get_value_transfers` answers a send-to-self without a memo with a value
   that leaves out internal-scope notes, which are change.
 - `get_value_transfers` answers step one of a send to a TEX address or of an

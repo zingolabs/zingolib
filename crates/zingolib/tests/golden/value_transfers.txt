@@ -40,7 +40,7 @@
     value: 0
     recipient_address: not available
     pools_sent_from: 
-    pools_received: Ironwood
+    pools_received: 
     memos: 
     op_return_data: []
 }
