@@ -23,10 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `stop_sync()` asks the running session to stop after its next batch, without
   waiting for it; `poll_sync` tells when it has ended. Stopping when nothing
   runs answers "Sync already stopped." rather than failing.
-- `sync_caught_up()` answers `{ caught_up, percent }` from the engine's
-  published status alone: false with a null percent until the session has
-  published one. Unlike `status_sync`, it never reads a stale wallet as
-  complete.
+- `sync_caught_up()` returns the record `SyncCaughtUp { caught_up, percent }`
+  from the engine's published status alone. Until the session has published
+  one, `caught_up` is false and `percent` is absent. Unlike `status_sync`,
+  it never reads a stale wallet as complete.
 - `default_indexer(chain_hint)` answers the chain's Default Indexer as the URI
   text a consumer passes back as `IndexerChoice::Named`, or nothing for a chain
   without one (testnet, regtest). The hint takes the spellings
@@ -52,10 +52,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   leaves the refund index where it was, and the commit reserves it.
 - `status_sync` reports `total_blocks`, the block span from the wallet birthday
   to the last known chain height, beside the `total_blocks_scanned` count. The
-  `sync_complete` document of `poll_sync` reports `total_outputs_scanned` and
-  `total_outputs`, the session's final output totals. Every other key is
-  unchanged; both documents are now rendered by
-  `zingolib::perspective::sync_progress`.
+  report of a completed session that `poll_sync` returns holds
+  `total_outputs_scanned` and `total_outputs`, the session's final output
+  totals. `zingolib::perspective::sync_progress` computes both.
 - The committed `src/exported_surface.snapshot.txt` pins the exported surface: every
   uniffi item in the crate's sources, the `uniffi.toml` settings, the locked
   uniffi version and the package name. A test fails when the crate and the
@@ -72,9 +71,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `verified` report carries the server's `details` as an object with the
   fields `LightClient::info` reports. An address without a host is an
   `InvalidInput` error.
-- `read_wallet_chain` returns the chain a wallet file was written for
-  (`main`, `test` or `regtest`), so a consumer can compare it with the
-  server's before opening the wallet.
+- `read_wallet_chain` returns the chain a wallet file was written for as
+  the enum `Chain` (`Main`, `Test` or `Regtest`), so a consumer can compare
+  it with the server's before opening the wallet.
 - `FailureKind::WalletChainMismatch`: `init_from_bytes` returns a failure of
   this kind, in place of `Initialization`, when the wallet bytes were written
   for another chain.
@@ -91,6 +90,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   three proposing calls now say so.
 
 ### Changed
+- **Breaking:** `poll_sync` returns the enum `SyncPoll` in place of a
+  `String`. `NotLaunched` replaces the sentence "Sync task has not been
+  launched.", and `Running` replaces "Sync task is not complete.".
+  `Complete { report }` replaces the JSON document `{ sync_complete }`, and
+  `report` is the record `SyncSessionReport` with the fields that document
+  had. Its two heights are the record `BlockHeight { value }`.
 - **Breaking:** `ZingolibError` exposes its fields to Kotlin and Swift. Every
   variant that held a `String` is now the one variant `Failed`. `Failed` has
   two fields. `failure` is a value of the new enum `FailureKind`, and it names
@@ -151,9 +156,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   migration a beta build left in flight.
 - Sync is continuous: wallets are created and loaded with
   `shutdown_on_completion: false`, so a session launched by `run_sync` stays at
-  the chain tip and never ends on its own. `poll_sync` answers "Sync task is
-  not complete." for as long as it runs; relaunching on that answer is no
-  longer needed. Loading overrides the stored settings, so wallets saved by
+  the chain tip and never ends on its own. `poll_sync` returns
+  `SyncPoll::Running` for as long as it runs; relaunching on that answer is
+  no longer needed. Loading overrides the stored settings, so wallets saved by
   earlier releases sync continuously too.
 - Wallets are created and loaded with `TransparentAddressDiscovery::default()`
   (gap limit 10) in place of `minimal()` (gap limit 1), wallets saved by

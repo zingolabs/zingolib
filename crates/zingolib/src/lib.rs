@@ -36,7 +36,7 @@ pub use zl_netutils::ensure_default_crypto_provider;
 pub use pepper_sync::config::{PerformanceLevel, SyncConfig, TransparentAddressDiscovery};
 pub use pepper_sync::error::{SyncError, SyncModeError, SyncRecoveryObservables, SyncStatusError};
 pub use pepper_sync::keys::transparent;
-pub use pepper_sync::sync::SyncStatus;
+pub use pepper_sync::sync::{SyncResult, SyncStatus};
 pub use pepper_sync::wallet::{IronwoodNote, KeyIdInterface, OrchardNote, SaplingNote, SyncMode};
 
 // This line includes the generated `git_description()` function directly into this scope.
