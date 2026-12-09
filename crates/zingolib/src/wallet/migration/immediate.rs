@@ -166,16 +166,6 @@ impl crate::wallet::LightWallet {
     ///
     /// Errors below the NU6.3 activation height: there is no Ironwood pool to
     /// send to.
-    #[allow(dead_code, clippy::result_large_err)]
-    pub(crate) fn build_immediate_migration_transaction(
-        &mut self,
-        account: zip32::AccountId,
-        planned: &ImmediateMigrationTx,
-    ) -> Result<TxId, WalletError> {
-        let chain = crate::config::RuntimeChainType::from_base(self.chain_type);
-        self.build_immediate_migration_transaction_on_chain(account, planned, chain)
-    }
-
     #[allow(clippy::result_large_err)]
     pub(crate) fn build_immediate_migration_transaction_on_chain(
         &mut self,

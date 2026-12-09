@@ -42,7 +42,9 @@ use zl_common::chain::{
 use zl_netutils::Indexer as _;
 use zl_netutils::lightwallet_protocol::LightdInfo;
 
+use crate::lightclient::error::LightClientError;
 use crate::lightclient::{DEFAULT_REQUEST_TIMEOUT, LightClient};
+use crate::wallet::error::WalletError;
 use crate::wallet::expiry::{TX_EXPIRING_SOON_BLOCKS, next_activation_after};
 
 const MIN_PUBLIC_OPERATOR_AGREEMENT: usize = 2;
@@ -70,6 +72,30 @@ pub(crate) struct ResolvedSendNetwork {
     pub tip_height: Option<u32>,
 }
 
+/// Failure resolving a send-time network view for allowlisted unscheduled
+/// upgrades.
+#[derive(Clone, Debug, thiserror::Error, PartialEq, Eq)]
+pub(crate) enum RpcUpgradeError {
+    /// Mixnet transmit policy is active and the mixnet transport is not ready.
+    /// Fail-closed: never fall back to nakednet `GetLightdInfo`.
+    #[cfg(feature = "nym")]
+    #[error(transparent)]
+    MixnetNotReady(#[from] crate::mixnet::MixnetNotReady),
+    /// Indexer query, observation validation, or quorum verification failed.
+    #[error("{0}")]
+    Failed(String),
+}
+
+impl From<RpcUpgradeError> for LightClientError {
+    fn from(err: RpcUpgradeError) -> Self {
+        match err {
+            #[cfg(feature = "nym")]
+            RpcUpgradeError::MixnetNotReady(e) => LightClientError::MixnetNotReady(e),
+            RpcUpgradeError::Failed(msg) => WalletError::RpcUpgrade(msg).into(),
+        }
+    }
+}
+
 /// Outcome of checking a calculated transaction's consensus branch and expiry
 /// against a resolved chain view and tip height before `SendTransaction`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,10 +105,10 @@ pub(crate) enum PreTransmitCheckError {
     /// `tx-expiring-soon` / expired window. Callers should mark the
     /// transaction failed (`fail_unsent`) to unlock its spent notes.
     Expired(String),
-    /// Transaction targets a consensus branch not yet active at `tip + 1`
-    /// (F-163). Refuse before `SendTransaction` without permanently failing
-    /// the calculated transaction so it can be submitted once the upgrade
-    /// activates.
+    /// Transaction targets a consensus branch not yet active at `tip + 1`.
+    /// Callers transmitting pre-calculated offline transactions may retain
+    /// them as `Calculated` until activation; live sends fail them to unlock
+    /// spent notes.
     FutureBranch(String),
 }
 
@@ -463,6 +489,31 @@ where
     ))
 }
 
+/// Returns whether a peer's upgrade observation agrees with the selected
+/// server's observation, allowing a 1-block boundary transition where one
+/// server has crossed activation while the other still reports the same
+/// upgrade as pending at or before the active server's `tip + 1`.
+fn claims_agree(selected: ParsedObservation, peer: ParsedObservation) -> bool {
+    match (selected.claim, peer.claim) {
+        (a, b) if a == b => true,
+        (
+            UpgradeClaim::Active(sel_nu),
+            UpgradeClaim::Pending {
+                upgrade: peer_nu,
+                activation_height,
+            },
+        ) => sel_nu == peer_nu && activation_height <= selected.tip_height.saturating_add(1),
+        (
+            UpgradeClaim::Pending {
+                upgrade: sel_nu,
+                activation_height,
+            },
+            UpgradeClaim::Active(peer_nu),
+        ) => sel_nu == peer_nu && activation_height <= peer.tip_height.saturating_add(1),
+        _ => false,
+    }
+}
+
 async fn probe_operator_group<F, Fut>(
     chain_type: &ChainType,
     eligible: &[NetworkUpgrade],
@@ -474,8 +525,8 @@ where
     F: Fn(String) -> Fut + Copy,
     Fut: Future<Output = Result<LightdInfo, String>>,
 {
-    // F-164: iterate regional alternates for the same operator on error,
-    // staleness beyond MAX_QUORUM_TIP_DRIFT_BLOCKS, or disagreement.
+    // Iterate regional alternates for the same operator on error, staleness
+    // beyond MAX_QUORUM_TIP_DRIFT_BLOCKS, or disagreement.
     for url in urls {
         let Ok(info) = fetch_peer(url.clone()).await else {
             continue;
@@ -485,7 +536,7 @@ where
         };
         let tips_close =
             peer.tip_height.abs_diff(selected.tip_height) <= MAX_QUORUM_TIP_DRIFT_BLOCKS;
-        if tips_close && peer.claim == selected.claim {
+        if tips_close && claims_agree(selected, peer) {
             return true;
         }
     }
@@ -496,8 +547,8 @@ where
 /// against a resolved `chain` and fresh server `tip_height` before calling
 /// `SendTransaction`.
 ///
-/// - Refuses future-branch transactions (`FutureBranch`, F-163) so they are
-///   not broadcast into a node rejection before activation.
+/// - Refuses future-branch transactions (`FutureBranch`) so they are not
+///   broadcast into a node rejection before activation.
 /// - Refuses strictly older consensus branches (`branch_precedes`) as
 ///   `Expired` so the caller can mark them failed via `fail_unsent` and unlock
 ///   their spent notes.
@@ -513,8 +564,8 @@ pub(crate) fn check_pre_transmit_branch_and_expiry<P: Parameters>(
     let expected_branch = BranchId::for_height(chain, next_block);
     let tx_branch = tx.consensus_branch_id();
 
-    // F-163: refuse future-branch transactions against the fresh tip before
-    // calling SendTransaction.
+    // Refuse future-branch transactions against the fresh tip before calling
+    // SendTransaction.
     if tx_branch != expected_branch && !branch_precedes(tx_branch, expected_branch) {
         return Err(PreTransmitCheckError::FutureBranch(format!(
             "Transaction consensus branch ({tx_branch:?}) is not yet active at next block {next_height} (expected {expected_branch:?}); try again after activation or switch server"
@@ -546,13 +597,16 @@ pub(crate) fn check_pre_transmit_branch_and_expiry<P: Parameters>(
 impl LightClient {
     /// Returns whether mixnet or proxy privacy routing is active for this
     /// session, suppressing clearnet quorum probes.
+    ///
+    /// Under [`TransmitPolicy::Nakednet`] with no attached mixnet transport
+    /// (`Unattached` or `SwitchedOff`), clearnet quorum probes remain enabled.
     fn is_mixnet_or_proxied(&self) -> bool {
         #[cfg(feature = "nym")]
         {
             self.transmit_policy() != crate::mixnet::TransmitPolicy::Nakednet
                 || !matches!(
                     *self.mixnet_slot.lock().expect("mixnet slot mutex"),
-                    crate::mixnet::MixnetSlot::SwitchedOff
+                    crate::mixnet::MixnetSlot::Unattached | crate::mixnet::MixnetSlot::SwitchedOff
                 )
         }
         #[cfg(not(feature = "nym"))]
@@ -562,7 +616,7 @@ impl LightClient {
     }
 
     /// Resolves a stack-scoped [`RuntimeChainType`] for online send, proposal,
-    /// migration, or pre-transmit checks.
+    /// or pre-transmit checks.
     ///
     /// - Offline (`Indexerless`): returns `RuntimeChainType::from_base` with
     ///   `tip_height: None` and zero network I/O.
@@ -570,11 +624,32 @@ impl LightClient {
     ///   `RuntimeChainType::from_base` with `tip_height: None` and **zero
     ///   extra RPCs**.
     /// - Active allowlist: queries the session indexer's `GetLightdInfo` (over
-    ///   mixnet when active) and applies the public 2-of-3 quorum / pinned
-    ///   server policy.
-    pub(crate) async fn resolve_send_network(&self) -> Result<ResolvedSendNetwork, String> {
+    ///   mixnet when active, failing closed if the mixnet is not ready) and
+    ///   applies the public 2-of-3 quorum / pinned server policy.
+    pub(crate) async fn resolve_send_network(
+        &self,
+    ) -> Result<ResolvedSendNetwork, RpcUpgradeError> {
+        self.resolve_send_network_for_allowlist(RPC_UPGRADE_ALLOWLIST, true)
+            .await
+    }
+
+    /// Resolves a stack-scoped [`RuntimeChainType`] using only the session
+    /// indexer (never issuing third-party quorum probes), for privacy-sensitive
+    /// canonical migration transmission.
+    pub(crate) async fn resolve_send_network_pinned(
+        &self,
+    ) -> Result<ResolvedSendNetwork, RpcUpgradeError> {
+        self.resolve_send_network_for_allowlist(RPC_UPGRADE_ALLOWLIST, false)
+            .await
+    }
+
+    async fn resolve_send_network_for_allowlist(
+        &self,
+        allowlist: &[NetworkUpgrade],
+        allow_quorum: bool,
+    ) -> Result<ResolvedSendNetwork, RpcUpgradeError> {
         let chain_type = self.chain_type();
-        let eligible = unscheduled_allowlist(&chain_type, RPC_UPGRADE_ALLOWLIST);
+        let eligible = unscheduled_allowlist(&chain_type, allowlist);
         if eligible.is_empty() {
             return Ok(ResolvedSendNetwork {
                 chain: RuntimeChainType::from_base(chain_type),
@@ -593,7 +668,7 @@ impl LightClient {
             });
         };
 
-        let is_proxied = self.is_mixnet_or_proxied();
+        let is_proxied = !allow_quorum || self.is_mixnet_or_proxied();
         let info = self
             .fetch_session_lightd_info(indexer_uri.clone(), indexer)
             .await?;
@@ -608,38 +683,44 @@ impl LightClient {
             fetch_grpc_lightd_info,
         )
         .await
+        .map_err(RpcUpgradeError::Failed)
     }
 
     async fn fetch_session_lightd_info(
         &self,
         indexer_uri: Uri,
         mut indexer: zl_netutils::GrpcIndexer,
-    ) -> Result<LightdInfo, String> {
+    ) -> Result<LightdInfo, RpcUpgradeError> {
         #[cfg(feature = "nym")]
         {
-            if let Ok(crate::mixnet::MixnetRoute::Mixnet(conduit)) = self.send_route() {
-                #[cfg(any(test, feature = "testutils"))]
-                let mock_arms = matches!(
-                    *self.mixnet_slot.lock().expect("mixnet slot mutex"),
-                    crate::mixnet::MixnetSlot::AttachedForTests {
-                        mock_arms: true,
-                        ..
-                    }
-                );
-                #[cfg(not(any(test, feature = "testutils")))]
-                let mock_arms = false;
-
-                if !mock_arms {
-                    let dial = conduit.dial();
-                    let socks5 = zl_netutils::Socks5Indexer::new(
-                        dial.socks5(),
-                        indexer_uri,
-                        DEFAULT_REQUEST_TIMEOUT,
+            match self.send_route() {
+                Ok(crate::mixnet::MixnetRoute::Nakednet) => {}
+                Ok(crate::mixnet::MixnetRoute::Mixnet(conduit)) => {
+                    #[cfg(any(test, feature = "testutils"))]
+                    let mock_arms = matches!(
+                        *self.mixnet_slot.lock().expect("mixnet slot mutex"),
+                        crate::mixnet::MixnetSlot::AttachedForTests {
+                            mock_arms: true,
+                            ..
+                        }
                     );
-                    return socks5
-                        .get_lightd_info()
-                        .await
-                        .map_err(|e| format!("GetLightdInfo over mixnet failed: {e}"));
+                    #[cfg(not(any(test, feature = "testutils")))]
+                    let mock_arms = false;
+
+                    if !mock_arms {
+                        let dial = conduit.dial();
+                        let socks5 = zl_netutils::Socks5Indexer::new(
+                            dial.socks5(),
+                            indexer_uri,
+                            DEFAULT_REQUEST_TIMEOUT,
+                        );
+                        return socks5.get_lightd_info().await.map_err(|e| {
+                            RpcUpgradeError::Failed(format!("GetLightdInfo over mixnet failed: {e}"))
+                        });
+                    }
+                }
+                Err(not_ready) => {
+                    return Err(RpcUpgradeError::MixnetNotReady(not_ready));
                 }
             }
         }
@@ -647,7 +728,7 @@ impl LightClient {
         indexer
             .get_lightd_info(DEFAULT_REQUEST_TIMEOUT)
             .await
-            .map_err(|e| format!("GetLightdInfo failed: {e}"))
+            .map_err(|e| RpcUpgradeError::Failed(format!("GetLightdInfo failed: {e}")))
     }
 }
 
@@ -881,7 +962,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn quorum_enforces_two_operators_drift_and_regional_fallback_f164() {
+    async fn quorum_enforces_two_operators_drift_and_regional_fallback() {
         let tip = 3_500_000u32;
         let selected_active = info("main", u64::from(tip), BranchId::Nu7, "", 0);
         let selected_none = info("main", u64::from(tip), BranchId::Nu6_3, "", 0);
@@ -1046,7 +1127,7 @@ mod tests {
             .is_err()
         );
 
-        // F-164: Stale, offline, or disagreeing first regional URL falls back to
+        // Stale, offline, or disagreeing first regional URL falls back to
         // an agreeing alternate endpoint for the same operator.
         for first_url in [
             "https://stale.test:443",
@@ -1076,8 +1157,137 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn quorum_boundary_tolerance_avoids_activation_flapping() {
+        let activation = 3_500_000u32;
+        let selected_active = info("main", u64::from(activation), BranchId::Nu7, "", 0);
+        let selected_pending = info(
+            "main",
+            u64::from(activation - 1),
+            BranchId::Nu6_3,
+            "NU7",
+            u64::from(activation),
+        );
+        let selected_spoofed_early = info("main", u64::from(activation - 10), BranchId::Nu7, "", 0);
+        let selected_spoofed_late = info(
+            "main",
+            u64::from(activation - 1),
+            BranchId::Nu6_3,
+            "NU7",
+            u64::from(activation + 100),
+        );
+
+        let responses: Arc<HashMap<String, Result<LightdInfo, String>>> = Arc::new(HashMap::from([
+            (
+                "https://peer-pending.test:443".to_string(),
+                Ok(info(
+                    "main",
+                    u64::from(activation - 1),
+                    BranchId::Nu6_3,
+                    "NU7",
+                    u64::from(activation),
+                )),
+            ),
+            (
+                "https://peer-active.test:443".to_string(),
+                Ok(info("main", u64::from(activation), BranchId::Nu7, "", 0)),
+            ),
+            (
+                "https://peer-pending-far.test:443".to_string(),
+                Ok(info(
+                    "main",
+                    u64::from(activation - 10),
+                    BranchId::Nu6_3,
+                    "NU7",
+                    u64::from(activation),
+                )),
+            ),
+        ]));
+        let fetch_peer = |url: String| {
+            let responses = responses.clone();
+            async move {
+                responses
+                    .get(&url)
+                    .cloned()
+                    .unwrap_or_else(|| Err(format!("unknown peer {url}")))
+            }
+        };
+
+        // Selected at activation (Active) agrees with peer at activation - 1 (Pending at activation).
+        assert!(
+            resolve_with_policy(
+                selected_active,
+                "https://us.zec.stardust.rest:443",
+                ChainType::Mainnet,
+                false,
+                &[NetworkUpgrade::Nu7],
+                Some((
+                    EndpointTrust::ReviewedPublic(PublicOperator::Stardust),
+                    vec![vec!["https://peer-pending.test:443".to_string()]],
+                )),
+                fetch_peer,
+            )
+            .await
+            .is_ok()
+        );
+
+        // Selected at activation - 1 (Pending at activation) agrees with peer at activation (Active).
+        assert!(
+            resolve_with_policy(
+                selected_pending,
+                "https://us.zec.stardust.rest:443",
+                ChainType::Mainnet,
+                false,
+                &[NetworkUpgrade::Nu7],
+                Some((
+                    EndpointTrust::ReviewedPublic(PublicOperator::Stardust),
+                    vec![vec!["https://peer-active.test:443".to_string()]],
+                )),
+                fetch_peer,
+            )
+            .await
+            .is_ok()
+        );
+
+        // Premature Active claim 10 blocks before activation is NOT confirmed by Pending{activation}.
+        assert!(
+            resolve_with_policy(
+                selected_spoofed_early,
+                "https://us.zec.stardust.rest:443",
+                ChainType::Mainnet,
+                false,
+                &[NetworkUpgrade::Nu7],
+                Some((
+                    EndpointTrust::ReviewedPublic(PublicOperator::Stardust),
+                    vec![vec!["https://peer-pending-far.test:443".to_string()]],
+                )),
+                fetch_peer,
+            )
+            .await
+            .is_err()
+        );
+
+        // Spoofed far-future Pending height is NOT confirmed by Active peer at activation.
+        assert!(
+            resolve_with_policy(
+                selected_spoofed_late,
+                "https://us.zec.stardust.rest:443",
+                ChainType::Mainnet,
+                false,
+                &[NetworkUpgrade::Nu7],
+                Some((
+                    EndpointTrust::ReviewedPublic(PublicOperator::Stardust),
+                    vec![vec!["https://peer-active.test:443".to_string()]],
+                )),
+                fetch_peer,
+            )
+            .await
+            .is_err()
+        );
+    }
+
     #[test]
-    fn pre_transmit_branch_and_expiry_guard_enforces_stale_and_future_f163() {
+    fn pre_transmit_branch_and_expiry_guard_enforces_stale_and_future() {
         let regtest = ChainType::Regtest(crate::testutils::mock_activation_heights_with(|era| {
             era.set_nu6_3(Some(100)).set_nu7(None)
         }));
@@ -1096,7 +1306,7 @@ mod tests {
             Ok(())
         );
 
-        // F-163: future-branch NU7 tx before activation is refused as FutureBranch.
+        // Future-branch NU7 tx before activation is refused as FutureBranch.
         let future_tx = dummy_tx(BranchId::Nu7, activation + 40);
         assert!(matches!(
             check_pre_transmit_branch_and_expiry(&pending_nu7, &future_tx, activation - 2),
@@ -1142,5 +1352,60 @@ mod tests {
             before, after,
             "dormant allowlist must issue zero GetLightdInfo RPCs"
         );
+    }
+
+    #[cfg(feature = "nym")]
+    #[tokio::test]
+    async fn mixnet_policy_fails_closed_without_nakednet_rpc_and_nakednet_unattached_is_unproxied() {
+        use crate::mixnet::{MixnetNotReady, TransmitPolicy};
+        use crate::testutils::mock_indexer::{MockChain, MockNet};
+
+        let heights = crate::testutils::mock_activation_heights_with(|era| {
+            era.set_nu6_3(Some(100)).set_nu7(None)
+        });
+        let mut net = MockNet::launch_with(MockChain::with_activation_heights(heights)).await;
+        let mut client = net
+            .client(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED, None)
+            .await;
+
+        // Clear the mock test slot so the client exercises the unattached
+        // ground state under Mixnet policy.
+        *client.mixnet_slot.lock().expect("mixnet slot mutex") =
+            crate::mixnet::MixnetSlot::Unattached;
+        assert_eq!(client.transmit_policy(), TransmitPolicy::Mixnet);
+        assert!(client.is_mixnet_or_proxied());
+
+        let before = net.chain.read().await.serve_counts().reply_bytes;
+        let err = client
+            .resolve_send_network_for_allowlist(&[NetworkUpgrade::Nu7], true)
+            .await
+            .expect_err("Mixnet policy with Unattached slot must fail closed");
+        assert_eq!(err, RpcUpgradeError::MixnetNotReady(MixnetNotReady::Unattached));
+        let after = net.chain.read().await.serve_counts().reply_bytes;
+        assert_eq!(
+            before, after,
+            "Mixnet policy with Unattached slot must issue zero nakednet RPCs"
+        );
+
+        // SwitchedOff under Mixnet policy also fails closed with zero nakednet RPCs.
+        client.disable_mixnet().await;
+        let err = client
+            .resolve_send_network_for_allowlist(&[NetworkUpgrade::Nu7], true)
+            .await
+            .expect_err("Mixnet policy with SwitchedOff slot must fail closed");
+        assert_eq!(err, RpcUpgradeError::MixnetNotReady(MixnetNotReady::Unattached));
+        let after_off = net.chain.read().await.serve_counts().reply_bytes;
+        assert_eq!(
+            before, after_off,
+            "Mixnet policy with SwitchedOff slot must issue zero nakednet RPCs"
+        );
+
+        // Nakednet policy with Unattached or SwitchedOff slot is NOT proxied,
+        // restoring public operator quorum for Nakednet users in nym builds.
+        client.set_transmit_policy(TransmitPolicy::Nakednet);
+        assert!(!client.is_mixnet_or_proxied());
+        *client.mixnet_slot.lock().expect("mixnet slot mutex") =
+            crate::mixnet::MixnetSlot::Unattached;
+        assert!(!client.is_mixnet_or_proxied());
     }
 }

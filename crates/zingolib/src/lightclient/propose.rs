@@ -60,12 +60,12 @@ impl LightClient {
         let minted = self.hold_proposal_pause();
         let chain = match self.resolve_send_network().await {
             Ok(resolved) => resolved.chain,
-            Err(msg) => {
+            Err(err) => {
                 if minted {
                     self.release_proposal_pause(true);
                 }
                 return Err(ProposeSendError::Proposal(ProposalError::DataSource(
-                    WalletError::RpcUpgrade(msg),
+                    WalletError::RpcUpgrade(err.to_string()),
                 )));
             }
         };
@@ -100,12 +100,12 @@ impl LightClient {
         let minted = self.hold_proposal_pause();
         let chain = match self.resolve_send_network().await {
             Ok(resolved) => resolved.chain,
-            Err(msg) => {
+            Err(err) => {
                 if minted {
                     self.release_proposal_pause(true);
                 }
                 return Err(ProposeSendError::Proposal(ProposalError::DataSource(
-                    WalletError::RpcUpgrade(msg),
+                    WalletError::RpcUpgrade(err.to_string()),
                 )));
             }
         };
@@ -138,12 +138,12 @@ impl LightClient {
         let minted = self.hold_proposal_pause();
         let chain = match self.resolve_send_network().await {
             Ok(resolved) => resolved.chain,
-            Err(msg) => {
+            Err(err) => {
                 if minted {
                     self.release_proposal_pause(true);
                 }
                 return Err(ProposeShieldError::Component(ProposalError::DataSource(
-                    WalletError::RpcUpgrade(msg),
+                    WalletError::RpcUpgrade(err.to_string()),
                 )));
             }
         };
@@ -216,7 +216,15 @@ impl LightClient {
         let chain = self
             .resolve_send_network()
             .await
-            .map_err(|msg| SendError::OpReturn(WalletError::RpcUpgrade(msg)))?
+            .map_err(|err| match err {
+                #[cfg(feature = "nym")]
+                crate::lightclient::rpc_upgrades::RpcUpgradeError::MixnetNotReady(e) => {
+                    LightClientError::MixnetNotReady(e)
+                }
+                crate::lightclient::rpc_upgrades::RpcUpgradeError::Failed(msg) => {
+                    LightClientError::from(SendError::OpReturn(WalletError::RpcUpgrade(msg)))
+                }
+            })?
             .chain;
 
         let mut wallet = self.wallet().write().await;
@@ -307,8 +315,10 @@ impl LightClient {
         let chain = self
             .resolve_send_network()
             .await
-            .map_err(|msg| {
-                ProposeSendError::Proposal(ProposalError::DataSource(WalletError::RpcUpgrade(msg)))
+            .map_err(|err| {
+                ProposeSendError::Proposal(ProposalError::DataSource(WalletError::RpcUpgrade(
+                    err.to_string(),
+                )))
             })?
             .chain;
         self.preview(|wallet| wallet.create_send_proposal_on_chain(request, account_id, chain))
@@ -327,8 +337,10 @@ impl LightClient {
         let chain = self
             .resolve_send_network()
             .await
-            .map_err(|msg| {
-                ProposeSendError::Proposal(ProposalError::DataSource(WalletError::RpcUpgrade(msg)))
+            .map_err(|err| {
+                ProposeSendError::Proposal(ProposalError::DataSource(WalletError::RpcUpgrade(
+                    err.to_string(),
+                )))
             })?
             .chain;
         self.preview(|wallet| {
@@ -347,9 +359,9 @@ impl LightClient {
         let chain = self
             .resolve_send_network()
             .await
-            .map_err(|msg| {
+            .map_err(|err| {
                 ProposeShieldError::Component(ProposalError::DataSource(WalletError::RpcUpgrade(
-                    msg,
+                    err.to_string(),
                 )))
             })?
             .chain;

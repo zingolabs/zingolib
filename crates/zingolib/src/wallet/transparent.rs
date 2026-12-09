@@ -140,7 +140,7 @@ impl LightWallet {
     /// The upstream fee rule sizes the transaction from its input and
     /// output sizes. No keys are needed. A watch-only wallet can size the
     /// fee.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(crate) fn op_return_send_fee(
         &self,
         recipient: &TransparentAddress,
@@ -191,37 +191,11 @@ impl LightWallet {
     /// Builds and records the OP_RETURN send. The transaction spends
     /// `source_outpoint` to pay `amount` to `recipient` and carries `data`
     /// in a null-data output. The input value must equal `amount` plus the
-    /// fee from [`Self::op_return_send_fee`]. The transaction has no change
-    /// output. The builder rejects any other input value.
+    /// fee from [`Self::op_return_send_fee_on_chain`]. The transaction has no
+    /// change output. The builder rejects any other input value.
     ///
     /// Returns the txid. The transaction is recorded with `Calculated`
     /// status for `transmit_transactions`.
-    #[allow(dead_code, clippy::too_many_arguments)]
-    pub(crate) fn build_op_return_send(
-        &mut self,
-        account_id: zip32::AccountId,
-        source_address_id: TransparentAddressId,
-        source_outpoint: OutPoint,
-        source_txout: TxOut,
-        recipient: &TransparentAddress,
-        amount: Zatoshis,
-        data: &OpReturnData,
-        target_height: BlockHeight,
-    ) -> Result<TxId, WalletError> {
-        let chain = crate::config::RuntimeChainType::from_base(self.chain_type);
-        self.build_op_return_send_on_chain(
-            account_id,
-            source_address_id,
-            source_outpoint,
-            source_txout,
-            recipient,
-            amount,
-            data,
-            target_height,
-            chain,
-        )
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn build_op_return_send_on_chain(
         &mut self,
@@ -250,9 +224,9 @@ impl LightWallet {
     }
 
     /// Builds and signs the OP_RETURN send without recording it. Returns
-    /// the raw transaction bytes. [`Self::build_op_return_send`] adds
+    /// the raw transaction bytes. [`Self::build_op_return_send_on_chain`] adds
     /// persistence.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn build_op_return_send_raw(
         &self,

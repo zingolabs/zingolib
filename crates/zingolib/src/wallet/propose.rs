@@ -67,7 +67,7 @@ pub fn payment_pool(chain: &impl Parameters, chain_height: BlockHeight) -> Shiel
 
 impl LightWallet {
     /// Creates a proposal from a transaction request using the wallet's base chain parameters.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(crate) fn create_send_proposal(
         &mut self,
         request: TransactionRequest,
@@ -122,19 +122,6 @@ impl LightWallet {
             None,
         )
         .map_err(ProposeSendError::Proposal)
-    }
-
-    /// Creates a proposal that sends the whole shielded spendable balance,
-    /// less the fee, to `address`, using the wallet's base chain parameters.
-    #[allow(dead_code)]
-    pub(crate) fn create_send_all_proposal(
-        &mut self,
-        address: ZcashAddress,
-        memo: Option<MemoBytes>,
-        account_id: zip32::AccountId,
-    ) -> Result<ProportionalFeeProposal, ProposeSendError> {
-        let chain = RuntimeChainType::from_base(self.chain_type);
-        self.create_send_all_proposal_on_chain(address, memo, account_id, chain)
     }
 
     /// Creates a proposal that sends the whole shielded spendable balance,
@@ -227,7 +214,7 @@ impl LightWallet {
 
     /// The shield operation consumes a proposal that transfers value
     /// into the Orchard pool, using the wallet's base chain parameters.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(crate) fn create_shield_proposal(
         &mut self,
         account_id: zip32::AccountId,

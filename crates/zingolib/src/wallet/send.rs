@@ -22,7 +22,7 @@ use crate::wallet::{expiry::UpgradeHoldError, sapling_params, utils};
 
 impl LightWallet {
     /// Creates and stores transaction from the given `proposal` using the wallet's base chain parameters.
-    #[allow(dead_code)]
+    #[cfg(any(test, feature = "testutils"))]
     pub(crate) async fn calculate_transactions<NoteRef>(
         &mut self,
         proposal: Proposal<zip317::FeeRule, NoteRef>,
@@ -155,10 +155,19 @@ impl LightWallet {
                         step.is_canonical_crossing(&self.pool_migration_params(chain), canonical_fee)
                     })
                 });
+        let raw_expiry = crate::wallet::expiry::tx_expiry_height(chain, target_height.into());
         if holds_canonical_crossing {
+            if enforce_branch_cap {
+                // Enforce the pre-upgrade hold window before proving without
+                // altering the canonical ZIP 318 rolling expiry.
+                crate::wallet::expiry::cap_expiry_at_branch_end(
+                    chain,
+                    target_height.into(),
+                    raw_expiry,
+                )?;
+            }
             return Ok(None);
         }
-        let raw_expiry = crate::wallet::expiry::tx_expiry_height(chain, target_height.into());
         if enforce_branch_cap {
             crate::wallet::expiry::cap_expiry_at_branch_end(
                 chain,

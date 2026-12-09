@@ -644,7 +644,7 @@ impl crate::wallet::LightWallet {
     /// Builds, proves, signs and records one planned note-splitting
     /// transaction (Orchard→Orchard self-send). Returns its txid. Transmission
     /// is the caller's step.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     #[allow(clippy::result_large_err)]
     pub(crate) fn build_note_split_transaction(
         &mut self,

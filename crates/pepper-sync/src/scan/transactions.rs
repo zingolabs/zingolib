@@ -171,10 +171,8 @@ pub(crate) async fn scan_transactions(
             Some(reply) => reply,
             None => client::get_raw_transaction(fetch_request_sender.clone(), txid).await,
         };
-        let (transaction, block_height) = match reply.and_then(|raw_transaction| {
-            client::parse_raw_transaction(consensus_parameters, &raw_transaction)
-        }) {
-            Ok(fetched) => fetched,
+        let raw_transaction = match reply {
+            Ok(raw_transaction) => raw_transaction,
             // the server answered that it does not serve the transaction. a consumer's target may name a txid
             // that never existed, or one a re-org removed, and is dropped rather than failing every scan of its
             // range. a target the sync engine discovered came from the served data, so the same answer is an
@@ -203,6 +201,26 @@ pub(crate) async fn scan_transactions(
                 return Err(e.into());
             }
         };
+        let (transaction, block_height) =
+            match client::parse_raw_transaction(consensus_parameters, &raw_transaction) {
+                Ok(fetched) => fetched,
+                Err(ServerError::InvalidTransaction(err))
+                    if client::is_unsupported_future_tx_version(&raw_transaction.data) =>
+                {
+                    tracing::warn!(
+                        "skipping unparseable future-version transaction {txid} at block {} ({} bytes): {err}",
+                        raw_transaction.height,
+                        raw_transaction.data.len()
+                    );
+                    if matches!(scan_target.origin(), ScanTargetOrigin::External) {
+                        dropped_targets.insert(scan_target);
+                    }
+                    continue;
+                }
+                Err(e) => {
+                    return Err(e.into());
+                }
+            };
 
         if transaction.txid() != txid {
             return Err(ScanError::IncorrectTxid {
@@ -990,5 +1008,39 @@ mod tests {
 
         assert!(scanned.transactions.is_empty());
         assert!(scanned.dropped_targets.is_empty());
+    }
+
+    #[tokio::test]
+    async fn unparseable_v7_confirmed_transaction_is_skipped_without_failing_scan() {
+        let txid = TxId::from_bytes([7; 32]);
+        let internal_target = ScanTarget::internal(BlockHeight::from_u32(100), txid);
+        let fetcher = mocks::spawn_transaction_fetcher(move |_| {
+            Some(Ok(protocol::RawTransaction {
+                data: vec![0x07, 0x00, 0x00, 0x80, 0xaa, 0xbb],
+                height: 100,
+            }))
+        });
+
+        let scanned = scan_among(fetcher, BTreeSet::from([internal_target]), &BTreeMap::new())
+            .await
+            .expect("v7 transaction must be skipped rather than aborting scan");
+        assert!(scanned.transactions.is_empty());
+
+        // Non-v7 corrupt bytes still return InvalidTransaction.
+        let corrupt_fetcher = mocks::spawn_transaction_fetcher(move |_| {
+            Some(Ok(protocol::RawTransaction {
+                data: vec![0x05, 0x00, 0x00, 0x80, 0xff],
+                height: 100,
+            }))
+        });
+        assert!(matches!(
+            scan_among(
+                corrupt_fetcher,
+                BTreeSet::from([internal_target]),
+                &BTreeMap::new()
+            )
+            .await,
+            Err(ScanError::ServerError(ServerError::InvalidTransaction(_)))
+        ));
     }
 }
