@@ -30,6 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `PerformanceLevel::Maximum` runs 6 scan workers and its scan load holds
     up to 16,384 outputs, where it held 32,768. It differs from `High` only
     in its unbounded nullifier map.
+  - `PerformanceLevel::High` and `PerformanceLevel::Maximum` divide a scan
+    load into 16 batches for trial decryption and for building its shard
+    trees, where they divided it into 8. A batch holds up to 1,024 outputs.
   - `PerformanceLevel::Low` is unchanged.
 - A scan requests a wallet transaction from the server together with every
   other transaction of its block. At 0.7.0 a scan requested the wallet's
