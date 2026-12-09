@@ -56,19 +56,6 @@ pub enum LightClientError {
     #[cfg(feature = "nym")]
     #[error("Price fetch error.")]
     PriceError(#[from] PriceError),
-    /// A mixnet-covered surface was attempted while the mixnet was unavailable.
-    #[cfg(feature = "nym")]
-    #[error(transparent)]
-    MixnetNotReady(#[from] crate::mixnet::MixnetNotReady),
-    /// A probe target outside the one endpoint shape the mixnet exit
-    /// policy carries.
-    #[cfg(feature = "nym")]
-    #[error("probe targets must be https on port 443; got '{0}'")]
-    IneligibleProbeTarget(http::Uri),
-    /// A consumer's fetch over the mixnet returned no body.
-    #[cfg(feature = "nym")]
-    #[error(transparent)]
-    MixnetFetch(#[from] crate::mixnet::fetch::MixnetFetchError),
 }
 
 /// Errors from the Orchard→Ironwood migration entry points

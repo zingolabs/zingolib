@@ -44,13 +44,13 @@ use error::LightClientError;
 pub mod error;
 pub mod indexer_history;
 pub mod migrate;
-#[cfg(feature = "nym")]
-mod mixnet;
 pub mod offline;
 pub mod propose;
 pub mod save;
 pub mod send;
 pub mod sync;
+#[cfg(feature = "lcp-v2")]
+pub mod sync_lcp_v2;
 pub(crate) mod transmit;
 
 pub use save::SaveShutdown;
@@ -103,33 +103,13 @@ impl WalletMeta {
     }
 }
 
-/// A successfully fetched ZEC price with the route it traveled, the
-/// source whose answer won the race, and the time the answer took. The
-/// route rides the success value so every consumer of
-/// [`LightClient::update_current_price`] holds per-fetch evidence of it.
+/// Fetched ZEC price, the source that won the race, the time its answer took
 #[cfg(feature = "nym")]
 #[derive(Clone, Debug, PartialEq)]
-pub struct MixnetPriceFetch {
-    /// The current ZEC price in USD.
+pub struct PriceFetch {
     pub usd: f32,
-    /// The price source whose answer won the race.
     pub source: crate::price::PriceSource,
-    /// Wall-clock time from dispatching the race to the winning answer,
-    /// tunnel traversal included on the mixnet route.
     pub round_trip: std::time::Duration,
-    /// The route this fetch traveled.
-    pub route: PriceFetchRoute,
-}
-
-/// The route one price fetch traveled. The price fetch is mixnet-only.
-#[cfg(feature = "nym")]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PriceFetchRoute {
-    /// The mixnet tunnel, reached through its local SOCKS5 endpoint.
-    Mixnet {
-        /// The local SOCKS5 endpoint the fetch traveled through.
-        via_socks5: String,
-    },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -177,64 +157,6 @@ pub struct LightClient {
     /// The interval between transmit retries and queued-verdict probes, held
     /// here so a test can exhaust a probe budget without waiting it out.
     transmit_retry_interval: std::time::Duration,
-    /// The mixnet transport slot (ADR 0011, amendment 2026-07-28): the
-    /// explicit state Mixnet Mode is read from — unattached, switched off,
-    /// or an attached transport. Explicit rather than `Option` so a
-    /// deliberate disable stays distinguishable from a transport's absence.
-    #[cfg(feature = "nym")]
-    mixnet_slot: std::sync::Arc<std::sync::Mutex<crate::mixnet::MixnetSlot>>,
-    /// Whether transmissions take the mixnet route: the consumer's per-session
-    /// [`TransmitPolicy`](crate::mixnet::TransmitPolicy), held beside the
-    /// slot rather than in it so the transport never learns the send
-    /// setting and a price lookup cannot read it. Atomic so it flips through
-    /// `&self` while a send or a bootstrap is in flight.
-    #[cfg(feature = "nym")]
-    transmit_over_mixnet: std::sync::atomic::AtomicBool,
-    /// The expiry watchdog driving a new ProofAcquisition the moment the
-    /// Standing Client's proof stops being epoch-fresh.
-    #[cfg(feature = "nym")]
-    standing_watchdog: Option<tokio::task::JoinHandle<()>>,
-    /// The rotation watchdog handing the session to a fresh client on the
-    /// randomised cadence, where the platform affords one (ADR 0048).
-    #[cfg(feature = "nym")]
-    rotation_watchdog: Option<tokio::task::JoinHandle<()>>,
-    /// The session's exit authority: Reservations, the NodeHealthIndex, and
-    /// the acquirer Proven Clients are born from.
-    #[cfg(feature = "nym")]
-    exit_pools: std::sync::Arc<crate::mixnet::pools::Pools>,
-    /// The session-level Mixnet Mode status channel (ADR 0024, decision 2):
-    /// the one shared watch every subscriber reads. Transport transitions
-    /// publish from the supervisor's tasks, slot transitions from the
-    /// `&mut` methods here; the channel outlives any individual transport,
-    /// so an enable after a disable publishes into the same channel a
-    /// subscriber already holds.
-    #[cfg(feature = "nym")]
-    mixnet_status: crate::mixnet::StatusPublisher,
-    /// The in-flight failover birth, held so a vacate aborts it and a
-    /// consent revoked mid-birth is never raced by an untracked task.
-    #[cfg(feature = "nym")]
-    proof_acquisition: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
-}
-
-#[cfg(feature = "nym")]
-impl Drop for LightClient {
-    fn drop(&mut self) {
-        // A dropped session must strand no networking task: each held
-        // handle is aborted, without awaiting, so the drop stays sync.
-        for watchdog in [&mut self.standing_watchdog, &mut self.rotation_watchdog] {
-            if let Some(watchdog) = watchdog.take() {
-                watchdog.abort();
-            }
-        }
-        if let Some(task) = self
-            .proof_acquisition
-            .lock()
-            .expect("a task slot is never poisoned")
-            .take()
-        {
-            task.abort();
-        }
-    }
 }
 
 impl LightClient {
@@ -326,22 +248,6 @@ impl LightClient {
             transmit_progress: transmit::TransmitProgressHandle::default(),
             indexer_history: indexer_history::IndexerHistoryHandle::default(),
             transmit_retry_interval: zl_netutils::time::TRANSMIT_RETRY_INTERVAL,
-            #[cfg(feature = "nym")]
-            mixnet_slot: std::sync::Arc::new(std::sync::Mutex::new(
-                crate::mixnet::MixnetSlot::Unattached,
-            )),
-            #[cfg(feature = "nym")]
-            transmit_over_mixnet: std::sync::atomic::AtomicBool::new(true),
-            #[cfg(feature = "nym")]
-            standing_watchdog: None,
-            #[cfg(feature = "nym")]
-            rotation_watchdog: None,
-            #[cfg(feature = "nym")]
-            exit_pools: crate::mixnet::pools::Pools::new(),
-            #[cfg(feature = "nym")]
-            mixnet_status: crate::mixnet::status_publisher(),
-            #[cfg(feature = "nym")]
-            proof_acquisition: std::sync::Mutex::new(None),
         }
     }
 
@@ -530,12 +436,16 @@ impl LightClient {
     async fn network_access_from(
         config: &ClientConfig,
     ) -> Result<zl_netutils::NetworkAccess, zl_netutils::GetClientError> {
-        match config.indexer_uri() {
-            Some(uri) => zl_netutils::NetworkAccess::online(uri).await,
-            None => Ok(zl_netutils::NetworkAccess::offline(
-                crate::config::default_indexer_for(&config.chain_type()),
-            )),
+        let configured = config.indexer_uri();
+        let starts_online = configured.is_some();
+        let mut network = zl_netutils::NetworkAccess::offline(
+            configured.or_else(|| crate::config::default_indexer_for(&config.chain_type())),
+        );
+        network.set_nym(config.nym().cloned());
+        if starts_online {
+            network.go_online().await?;
         }
+        Ok(network)
     }
 
     pub fn indexer_uri(&self) -> Option<http::Uri> {
@@ -544,6 +454,29 @@ impl LightClient {
 
     pub fn is_online(&self) -> bool {
         self.network.is_online()
+    }
+
+    /// Uplink's derived status, `None` while offline (one subscription spans reconnects)
+    pub fn uplink_status(
+        &self,
+    ) -> tokio::sync::watch::Receiver<Option<zl_netutils::uplink::UplinkStatus>> {
+        self.network.status()
+    }
+
+    /// Host's report of a network change (Android: no route monitor there); no-op while offline
+    pub fn os_reported_change(&self) {
+        if let Some(uplink) = self.network.uplink() {
+            uplink.os_reported_change();
+        }
+    }
+
+    pub fn nym(&self) -> Option<&zl_netutils::uplink::NymConfig> {
+        self.network.nym()
+    }
+
+    /// Applies from the next connect (an open uplink keeps the setting it started with)
+    pub fn set_nym(&mut self, nym: Option<zl_netutils::uplink::NymConfig>) {
+        self.network.set_nym(nym);
     }
 
     pub fn connected_indexer_uri(&self) -> Option<http::Uri> {
@@ -643,12 +576,27 @@ impl LightClient {
 
     pub async fn go_offline(&mut self) {
         self.shutdown_sync().await;
-        #[cfg(feature = "nym")]
-        {
-            self.vacate_mixnet_slot().await;
-            self.publish_mixnet_slot_state();
+        self.network.go_offline().await;
+    }
+
+    /// Current ZEC price in USD from the first price source to answer
+    ///
+    /// - refused unless the uplink hides the sender (ADR 0011, amendment 2026-09-11: never over clearnet)
+    #[cfg(feature = "nym")]
+    pub async fn update_current_price(&self) -> Result<PriceFetch, LightClientError> {
+        use crate::wallet::error::PriceError;
+
+        let dispatched = std::time::Instant::now();
+        let uplink = self.network.uplink().ok_or(LightClientError::Offline)?;
+        if self.network.nym().is_none() {
+            return Err(PriceError::SenderExposed.into());
         }
-        self.network.go_offline();
+        let raced = crate::price::race(uplink).await.map_err(PriceError::from)?;
+        Ok(PriceFetch {
+            usd: raced.price.price_usd,
+            source: raced.source,
+            round_trip: dispatched.elapsed(),
+        })
     }
 
     fn require_indexer(&self) -> Result<&zl_netutils::GrpcIndexer, LightClientError> {
@@ -776,32 +724,6 @@ impl LightClient {
             .map_err(LightClientError::FileError)?;
 
         Ok(())
-    }
-
-    /// Record the deliberate nakednet consent for a test client: with the
-    /// mixnet compiled in, the transmit policy moves to
-    /// [`TransmitPolicy::Nakednet`](crate::mixnet::TransmitPolicy), so
-    /// scenario sends transmit over nakednet instead of refusing
-    /// `MixnetNotReady`. Without the `nym` feature the wallet has no mixnet
-    /// surface and this is a no-op.
-    ///
-    /// Deliberately unconditional, because a caller keying the consent on
-    /// its own feature set desyncs from zingolib's and compiles the consent
-    /// out exactly when the refusal is compiled in.
-    #[cfg(any(test, feature = "testutils"))]
-    pub async fn consent_to_nakednet_for_tests(&mut self) {
-        #[cfg(feature = "nym")]
-        self.set_transmit_policy(crate::mixnet::TransmitPolicy::Nakednet);
-    }
-
-    #[cfg(any(test, feature = "testutils"))]
-    pub async fn new_nakednet_consented(
-        config: ClientConfig,
-        overwrite: bool,
-    ) -> Result<Self, LightClientError> {
-        let mut client = Self::new(config, overwrite).await?;
-        client.consent_to_nakednet_for_tests().await;
-        Ok(client)
     }
 }
 

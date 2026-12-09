@@ -35,10 +35,9 @@
 //! schedule, accepting that the transfers are correlated and the amounts are
 //! the wallet's own.
 //!
-//! Part transmissions obey the Mixnet Mode policy (ADR 0011, amendment
-//! 2026-07-23): while the mode is on they travel only over the mixnet, fail
-//! closed while it is not ready, and never target the synchronization
-//! endpoint's host. See [`transmission_route`].
+//! Part transmissions → uplink's sending route (ADR 0011), see [`transmission_grpc`]
+//!
+//! - one Nym exit each where the transport has one, never a fallback, never the sync channel
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -61,7 +60,6 @@ use crate::wallet::migration::{
 };
 
 pub mod transmission_grpc;
-pub mod transmission_route;
 
 use zl_netutils::time::CONFIRMATION_POLL_INTERVAL;
 /// Give up waiting for a note-splitting round after this many polls.
@@ -950,29 +948,19 @@ impl LightClient {
             .ok_or(MigrationError::NoMigration)?
     }
 
+    /// Parts ride the uplink's sending route, as a send does (an Indexerless session refuses both).
     fn migration_transmission_client(
         &self,
-    ) -> Result<transmission_route::RoutedTransmissionClient, LightClientError> {
-        use transmission_route::MigrationWire;
-
-        // The same resolution the send path runs, so an Indexerless session
-        // and a not-ready mixnet refuse a part exactly as they refuse a send.
-        #[cfg(feature = "nym")]
-        let wire = {
-            use crate::lightclient::send;
-            match send::resolve_transmit_route(self.is_online(), self.send_route())? {
-                // The guard travels into the client, which dials on every
-                // submission long after this function returns.
-                Some(dial) => MigrationWire::Mixnet(dial),
-                None => MigrationWire::Nakednet,
-            }
-        };
-        #[cfg(not(feature = "nym"))]
-        let wire = MigrationWire::Nakednet;
-        let indexer = self
-            .connected_indexer_uri()
+    ) -> Result<transmission_grpc::GrpcTransmissionClient, LightClientError> {
+        let (uri, uplink) = self
+            .network
+            .indexer_uri()
+            .zip(self.network.uplink())
             .ok_or(LightClientError::Offline)?;
-        Ok(transmission_route::RoutedTransmissionClient { wire, indexer })
+        Ok(transmission_grpc::GrpcTransmissionClient::new(
+            uplink.clone(),
+            uri.clone(),
+        ))
     }
 
     /// Materializes and transmits every part whose bucket window is open.
@@ -5051,53 +5039,6 @@ mod tests {
         use crate::wallet::migration::TransmissionRoute;
         use zcash_primitives::transaction::TxId;
 
-        /// A client whose Mixnet Mode is Ready at the mock tunnel endpoint, with a
-        /// remote sync indexer that is never dialed.
-        #[cfg(feature = "nym")]
-        async fn ready_client(tip: u32) -> (LightClient, BoundNote) {
-            let (wallet, bound_note) = wallet_with_migration_note(tip);
-            let mut client = LightClient::new_for_test(wallet).await;
-            client
-                .set_indexer_uri_lazy("https://indexer.example:443".parse().expect("a static uri"))
-                .expect("a lazy indexer needs no connection");
-            client
-                .switch_on_mixnet_for_tests(crate::mocks::transmission::MOCK_SOCKS5_ADDR)
-                .await;
-            (client, bound_note)
-        }
-
-        /// HYPOTHESIS: the resolved transmission client is the mixnet
-        /// variant whenever Mixnet Mode is ready, so no migration part can
-        /// reach a nakednet wire without the deliberate opt-out. Falsified
-        /// if a ready session resolves anything else.
-        #[cfg(feature = "nym")]
-        #[tokio::test]
-        async fn a_ready_session_resolves_the_mixnet_wire() {
-            let (client, _) = ready_client(400).await;
-            let resolved = client
-                .migration_transmission_client()
-                .expect("a ready session resolves a wire");
-            assert!(
-                resolved.is_mixnet(),
-                "a ready session must resolve the mixnet wire"
-            );
-        }
-
-        /// HYPOTHESIS: while the mixnet is unavailable and the user has not
-        /// consented to nakednet, the seam refuses instead of resolving any
-        /// wire, so no part is emitted. Falsified if an unattached session
-        /// resolves a client at all.
-        #[cfg(feature = "nym")]
-        #[tokio::test]
-        async fn an_unattached_session_refuses_rather_than_resolving_nakednet() {
-            let (wallet, _) = wallet_with_migration_note(400);
-            let client = LightClient::new_for_test(wallet).await;
-            assert!(
-                client.migration_transmission_client().is_err(),
-                "absence of a mixnet is never consent to nakednet"
-            );
-        }
-
         /// HYPOTHESIS: every part the lifecycle transmits carries a mixnet
         /// route receipt, and the count of receipts equals the count of
         /// parts the schedule sent — no part reaches a wire outside the
@@ -5150,7 +5091,6 @@ mod tests {
         fn the_detector_can_see_a_nakednet_leak() {
             let mixnet = TransmissionRoute::Mixnet {
                 destination: "destination.example".to_string(),
-                via_socks5: "127.0.0.1:1".to_string(),
             };
             let nakednet = TransmissionRoute::Nakednet {
                 endpoint: "nakednet.example".to_string(),

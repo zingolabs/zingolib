@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 /// This name is a MINTED TOKEN and this constant is its sole production
 /// site: every consumer reads and writes the record through this module's
 /// functions, and none restates the file name in its own code. The
-/// enforcement is documentary, as with `NYM_PROXY_ENV` — no test can catch
+/// enforcement is documentary — no test can catch
 /// a restated name in an out-of-repo consumer, and importing the module is
 /// the whole fix.
 pub const CONNECTIVITY_CONSENT_FILE: &str = "connectivity-consent";
@@ -33,8 +33,7 @@ const STANDING_ONLINE_TOKEN: &str = "standing-online";
 
 /// The user's standing connectivity choice, as read from disk. The outer
 /// tier of the wallet's two consent tiers: persistable, in deliberate
-/// contrast to the per-session transport consent (Mixnet Mode's switched
-/// off), which never is.
+/// contrast to the per-session transport setting, which never is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectivityConsent {
     /// No standing choice is recorded. The ground state: the session starts

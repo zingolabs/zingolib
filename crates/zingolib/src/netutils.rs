@@ -32,3 +32,10 @@ pub use zl_netutils::time;
 // than a rendering of it. A consumer holding a typed rejection cannot reach
 // it without this, because the funnel is a consumer's only path to the crate.
 pub use zl_netutils::{Status, TimeoutExpired};
+
+// Uplink: the session's mixnet setting and its one derived status
+pub use zl_netutils::uplink::{NymConfig, Severity, UplinkStatus};
+
+// In-process Nym client: v2 retrieval connector
+#[cfg(feature = "nym")]
+pub use zl_netutils::nym;

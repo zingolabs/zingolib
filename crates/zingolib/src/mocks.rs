@@ -688,17 +688,6 @@ pub(crate) mod transmission {
         PartTransmissionError, TransmissionClient, TransmissionReceipt, TransmissionRoute,
     };
 
-    /// The port of the mock's stand-in tunnel endpoint, reserved by no
-    /// service the tests run.
-    pub const MOCK_SOCKS5_PORT: u16 = 1;
-
-    /// The mock's stand-in mixnet tunnel endpoint, the address a chain-mock
-    /// session reports as its SOCKS5 route and never dials.
-    pub const MOCK_SOCKS5_ADDR: std::net::SocketAddr = std::net::SocketAddr::new(
-        std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
-        MOCK_SOCKS5_PORT,
-    );
-
     /// The mock's stand-in Destination host.
     pub const MOCK_DESTINATION: &str = "mock.destination.indexer";
 
@@ -729,7 +718,6 @@ pub(crate) mod transmission {
                 fail_from: AtomicUsize::new(usize::MAX),
                 route: TransmissionRoute::Mixnet {
                     destination: MOCK_DESTINATION.to_string(),
-                    via_socks5: MOCK_SOCKS5_ADDR.to_string(),
                 },
             }
         }

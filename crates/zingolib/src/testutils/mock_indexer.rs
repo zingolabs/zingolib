@@ -2588,7 +2588,6 @@ impl MockNet {
             )
             .await
             .expect("sapling-only address generation succeeds");
-        attach_mock_mixnet(&mut lightclient).await;
         lightclient
     }
 
@@ -2605,28 +2604,10 @@ impl MockNet {
             .set_wallet_config(WalletConfig::Read)
             .build()
             .unwrap();
-        let mut lightclient = LightClient::new(config, true)
+        LightClient::new(config, true)
             .await
-            .expect("mock-net client construction succeeds");
-        attach_mock_mixnet(&mut lightclient).await;
-        lightclient
+            .expect("mock-net client construction succeeds")
     }
-}
-
-// Mock-net clients run with Mixnet Mode switched on, so every
-// chain-mock send walks the fail-closed route resolver and the
-// escalation orchestration instead of quietly consenting to nakednet.
-// The address is never dialed: the transmit path pairs this slot
-// state with arms that submit over the mock indexer's channel.
-// Without the nym feature there is no mixnet and sends stay
-// nakednet, so the same tests cover both routes across the
-// feature matrix.
-#[allow(unused_variables)]
-async fn attach_mock_mixnet(lightclient: &mut LightClient) {
-    #[cfg(feature = "nym")]
-    lightclient
-        .switch_on_mixnet_for_tests(crate::mocks::transmission::MOCK_SOCKS5_ADDR)
-        .await;
 }
 
 impl ConductChain for MockNet {

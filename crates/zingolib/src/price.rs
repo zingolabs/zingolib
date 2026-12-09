@@ -2,31 +2,34 @@
 
 //! Module for fetching ZEC prices.
 //!
-//! Currently only supports USD. The routing policy lives in the caller:
-//! `get_source_price` dials through a local SOCKS5 tunnel endpoint (the
-//! Nym mixnet transport), and `get_source_price_untunneled` takes the
-//! nakednet leg a switched-off Mixnet Mode consents to.
+//! - USD only
+//! - every request = one `Uplink::get`, one connection per source (routing policy: the caller's)
 
 use std::time::Duration;
 
+use futures::StreamExt as _;
+use futures::stream::FuturesUnordered;
 use serde::Deserialize;
 use zl_common::price::Price;
-use zl_netutils::diag::{NetOpFailure, chain_texts};
+use zl_netutils::diag::chain_texts;
+use zl_netutils::uplink::{Uplink, UplinkError};
 
 /// Errors with price requests and parsing.
 // TODO: remove unused when historical data is implemented
 #[derive(Debug, thiserror::Error)]
 pub enum PriceError {
     /// The HTTP request failed.
-    #[error("price request failed at {} to {}", failure.stage, failure.target)]
-    RequestFailed {
-        /// Which stage failed, against what target, with the cause chain
-        /// captured layer by layer.
-        failure: NetOpFailure,
-        /// The underlying transport failure, untouched.
-        #[source]
-        source: Box<zl_netutils::socks5_fetch::Socks5FetchError>,
-    },
+    #[error("price request failed")]
+    RequestFailed(#[from] UplinkError),
+    /// The source answered with an HTTP error status.
+    #[error("the price source answered {0}")]
+    Status(http::StatusCode),
+    /// The source's body is not UTF-8 text.
+    #[error("the price source's body is not utf-8")]
+    NotUtf8,
+    /// The source did not answer within [`REQUEST_TIMEOUT`].
+    #[error("the price source did not answer within {REQUEST_TIMEOUT:?}")]
+    TimedOut,
     /// The price source answered with fewer trades than requested, so the
     /// median position does not exist. A typed
     /// [`zl_netutils::diag::NetOpStage::PayloadDecode`]
@@ -77,18 +80,10 @@ const MEDIAN_INDEX: usize = TRADES_REQUESTED / 2;
 /// pair, requesting [`TRADES_REQUESTED`] trades.
 const GEMINI_ZECUSD_URL: &str = "https://api.gemini.com/v1/trades/zecusd?limit_trades=11";
 
-/// The client-side bound on the whole request. Twenty seconds keeps the
-/// native bound under the mobile UI's 25-second watchdog, so the native call
-/// ends (and releases whatever holds it) before or shortly after the UI
-/// gives up. A hang through a half-dead tunnel becomes a typed
-/// [`zl_netutils::diag::NetOpStage::TimedOut`] failure instead of an unbounded
-/// wait.
+/// One source's whole request (under the mobile UI's 25 s watchdog)
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// The client-side bound on establishing the connection alone.
-pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// The winning answer of the three-source race: the price and the source
+/// The winning answer of the race: the price and the source
 /// that answered first.
 #[derive(Debug, Clone, Copy)]
 pub struct RacedPrice {
@@ -135,16 +130,16 @@ impl PriceRaceFailure {
     }
 }
 
-/// The first quote among a driven race's outcomes, or the report naming
-/// every source's typed failure when none answered. The wallet's one
-/// speed-priority wave runs the race and turns its outcomes into the
-/// result through this, so the racing lives in one place and this crate
-/// says only what to fetch.
-pub fn first_quote(
-    outcomes: Vec<(PriceSource, Result<Price, PriceError>)>,
-) -> Result<RacedPrice, PriceRaceFailure> {
+/// Every [`RACED_SOURCES`] source at once over `uplink`, one connection each: first quote wins
+///
+/// - no answer at all → every source's typed failure
+pub async fn race(uplink: &Uplink) -> Result<RacedPrice, PriceRaceFailure> {
+    let mut running: FuturesUnordered<_> = RACED_SOURCES
+        .iter()
+        .map(|&source| async move { (source, get_source_price(source, uplink).await) })
+        .collect();
     let mut failures = Vec::new();
-    for (source, outcome) in outcomes {
+    while let Some((source, outcome)) = running.next().await {
         match outcome {
             Ok(price) => return Ok(RacedPrice { price, source }),
             Err(error) => failures.push((source, error)),
@@ -555,71 +550,22 @@ fn parse_kucoin_histories(body: &str) -> Result<Price, PriceError> {
     median_price(trades)
 }
 
-/// One source's price over the conduit.
-pub async fn get_source_price(
-    source: PriceSource,
-    dial: &zl_netutils::conduit::ConduitDial,
-    url: &str,
-    request_timeout: Duration,
-    connect_timeout: Duration,
-) -> Result<Price, PriceError> {
-    let body = dial
-        .fetch_text(url, request_timeout, connect_timeout)
+/// One source's price over `uplink`, within [`REQUEST_TIMEOUT`]
+pub async fn get_source_price(source: PriceSource, uplink: &Uplink) -> Result<Price, PriceError> {
+    let fetched = uplink.get(http::Uri::from_static(source.url()));
+    let response = tokio::time::timeout(REQUEST_TIMEOUT, fetched)
         .await
-        .map_err(|error| PriceError::RequestFailed {
-            failure: error.net_op_failure(),
-            source: Box::new(error),
-        })?;
-    source.parse(&body)
-}
-
-/// One source's price over an untunneled nakednet leg, which discloses
-/// the client IP: the route a switched-off Mixnet Mode consents to.
-pub async fn get_source_price_untunneled(
-    source: PriceSource,
-    url: &str,
-    request_timeout: Duration,
-    connect_timeout: Duration,
-) -> Result<Price, PriceError> {
-    let body =
-        zl_netutils::socks5_fetch::fetch_text_untunneled(url, request_timeout, connect_timeout)
-            .await
-            .map_err(|error| PriceError::RequestFailed {
-                failure: error.net_op_failure(),
-                source: Box::new(error),
-            })?;
-    source.parse(&body)
+        .map_err(|_| PriceError::TimedOut)??;
+    if !response.status.is_success() {
+        return Err(PriceError::Status(response.status));
+    }
+    let body = std::str::from_utf8(&response.body).map_err(|_| PriceError::NotUtf8)?;
+    source.parse(body)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
-    use zl_netutils::diag::NetOpStage;
-
-    /// Generous bounds for tests whose subject is not the timeout.
-    const TEST_TIMEOUT: Duration = Duration::from_secs(10);
-
-    /// One source's price through a conduit over `socks5`, for the tests
-    /// whose subject is the proxy leg itself.
-    async fn fetch_through_proxy(
-        source: PriceSource,
-        socks5: std::net::SocketAddr,
-        url: &str,
-        request_timeout: Duration,
-        connect_timeout: Duration,
-    ) -> Result<Price, PriceError> {
-        let conduit = zl_netutils::conduit::MixnetConduit::over(socks5);
-        get_source_price(
-            source,
-            &conduit.dial(),
-            url,
-            request_timeout,
-            connect_timeout,
-        )
-        .await
-    }
 
     /// HYPOTHESIS: the race report renders a source's two-link cause chain
     /// exactly as the one sanctioned chain walk joined by this module's
@@ -643,41 +589,11 @@ mod tests {
         assert_eq!(failure.report(), expected);
     }
 
-    const LOOPBACK_ANY_PORT: &str = "127.0.0.1:0";
-
-    async fn loopback_listener() -> std::io::Result<(TcpListener, std::net::SocketAddr)> {
-        let listener = TcpListener::bind(LOOPBACK_ANY_PORT).await?;
-        let address = listener.local_addr()?;
-        Ok((listener, address))
-    }
-
-    /// Serves exactly one Gemini-shaped trades response over plain HTTP and
-    /// returns the URL to hit it. One connection, then the socket closes.
-    async fn spawn_trades_server(body: &'static str) -> std::io::Result<String> {
-        let (listener, addr) = loopback_listener().await?;
-        tokio::spawn(async move {
-            let (mut sock, _) = listener.accept().await?;
-            // Drain the request headers; the content is irrelevant to the stub.
-            let mut buf = [0u8; 2048];
-            let _ = sock.read(&mut buf).await;
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            sock.write_all(response.as_bytes()).await?;
-            sock.flush().await
-        });
-        Ok(format!("http://{addr}/v1/trades/zecusd"))
-    }
-
-    /// The nakednet fetch (`socks5_proxy = None`) performs the real HTTP round
-    /// trip, deserializes the Gemini trades payload, and returns the median of
-    /// the eleven trades (index 5 of the sorted list). Eleven deliberately
-    /// out-of-order prices 100..=110 make the median 105 and prove the sort.
-    #[tokio::test]
-    async fn nakednet_fetch_returns_median_price() -> std::io::Result<()> {
-        let body = r#"[
+    /// Eleven out-of-order prices 100..=110: the median (index 5 of the sorted list) = 105;
+    /// two trades cannot yield it
+    #[test]
+    fn gemini_trades_parse_to_the_median_or_refuse_a_short_list() {
+        let eleven = r#"[
             {"price":"110","timestamp":1},
             {"price":"100","timestamp":2},
             {"price":"105","timestamp":3},
@@ -690,140 +606,17 @@ mod tests {
             {"price":"104","timestamp":10},
             {"price":"106","timestamp":11}
         ]"#;
-        let url = spawn_trades_server(body).await?;
+        let median = PriceSource::Gemini.parse(eleven).expect("eleven trades");
+        assert_eq!(median.price_usd, 105.0);
 
-        let price =
-            get_source_price_untunneled(PriceSource::Gemini, &url, TEST_TIMEOUT, TEST_TIMEOUT)
-                .await
-                .expect("the nakednet fetch parses a valid trades response");
-
-        assert_eq!(
-            price.price_usd, 105.0,
-            "the returned price is the median (index 5) of the eleven sorted trades"
-        );
-        Ok(())
-    }
-
-    /// Smoke test against a real price source over nakednet. Ignored by
-    /// default (needs network and a live third party); run with
-    /// `cargo test -p zl-price -- --ignored`. The race that once lived
-    /// here is the wallet's speed-priority wave, so this proves the fetch
-    /// this crate still owns.
-    #[tokio::test]
-    #[ignore = "hits a live price-source API over nakednet"]
-    async fn live_nakednet_price_fetch_smoke() {
-        let source = PriceSource::Kraken;
-        let price =
-            get_source_price_untunneled(source, source.url(), REQUEST_TIMEOUT, CONNECT_TIMEOUT)
-                .await
-                .expect("the live price fetch succeeds");
-        assert!(
-            price.price_usd > 0.0 && price.price_usd.is_finite(),
-            "a live ZEC/USD price is positive and finite, got {}",
-            price.price_usd
-        );
-    }
-
-    #[tokio::test]
-    async fn a_black_holed_server_times_out_typed_within_the_bound() -> std::io::Result<()> {
-        let (listener, address) = loopback_listener().await?;
-        let url = format!("http://{address}/v1/trades/zecusd");
-        // Keep the listener alive but never accept-and-answer.
-        let hold = tokio::spawn(async move {
-            let _sock = listener.accept().await;
-            std::future::pending::<()>().await;
-        });
-
-        let short = Duration::from_millis(300);
-        let error = get_source_price_untunneled(PriceSource::Gemini, &url, short, short)
-            .await
-            .expect_err("a silent server cannot serve a price");
-        match &error {
-            PriceError::RequestFailed { failure, source } => {
-                assert_eq!(failure.stage, NetOpStage::TimedOut { after_ms: 300 });
-                assert!(
-                    std::error::Error::source(source).is_some(),
-                    "the transport source keeps its own cause beneath it"
-                );
-                assert!(
-                    !failure.cause_chain.is_empty(),
-                    "the cause chain is captured layer by layer"
-                );
-            }
-            other => panic!("expected a typed RequestFailed, got {other}"),
-        }
-        hold.abort();
-        Ok(())
-    }
-
-    /// A dead SOCKS5 proxy (the port is closed when the fetch dials it)
-    /// surfaces as a typed connect-phase failure with the reqwest source
-    /// and the cause chain preserved whole, so a consumer distinguishes a
-    /// connect failure from a TLS or HTTP failure by fields instead of
-    /// parsing prose.
-    #[tokio::test]
-    async fn a_dead_proxy_failure_is_typed_with_its_source_intact() -> std::io::Result<()> {
-        // Bind then drop, so the port is closed when the fetch dials it.
-        let closed = std::net::TcpListener::bind(LOOPBACK_ANY_PORT)?.local_addr()?;
-
-        let short = Duration::from_millis(300);
-        let error = fetch_through_proxy(
-            PriceSource::Gemini,
-            closed,
-            "http://127.0.0.1:9/v1/trades/zecusd",
-            short,
-            short,
-        )
-        .await
-        .expect_err("a closed port cannot serve a price");
-        match &error {
-            PriceError::RequestFailed { failure, source } => {
-                assert!(
-                    std::error::Error::source(source).is_some(),
-                    "the transport failure must keep its own cause: {source}"
-                );
-                assert!(
-                    matches!(
-                        failure.stage,
-                        NetOpStage::LocalProxyConnect
-                            | NetOpStage::SocksHandshake
-                            | NetOpStage::RemoteConnect
-                    ),
-                    "a dead local proxy must classify as a connect-phase stage: {failure}"
-                );
-                assert!(
-                    !failure.cause_chain.is_empty(),
-                    "the cause chain is captured layer by layer"
-                );
-            }
-            other => panic!("expected a typed RequestFailed, got {other}"),
-        }
-        Ok(())
-    }
-
-    /// A structurally short trades response is a typed refusal, never an
-    /// index panic (the design's median-guard requirement).
-    #[tokio::test]
-    async fn fewer_trades_than_requested_is_a_typed_refusal() -> std::io::Result<()> {
-        let body = r#"[
-            {"price":"110","timestamp":1},
-            {"price":"100","timestamp":2}
-        ]"#;
-        let url = spawn_trades_server(body).await?;
-
-        let error =
-            get_source_price_untunneled(PriceSource::Gemini, &url, TEST_TIMEOUT, TEST_TIMEOUT)
-                .await
-                .expect_err("two trades cannot yield the median of eleven");
+        let two = r#"[{"price":"110","timestamp":1},{"price":"100","timestamp":2}]"#;
+        let error = PriceSource::Gemini.parse(two).expect_err("two trades");
         assert!(
             matches!(error, PriceError::InsufficientTrades { received: 2 }),
-            "the refusal must be typed with the received count: {error}"
+            "{error}"
         );
-        Ok(())
     }
 
-    /// Eleven Kraken-shaped trades around a 43.00 median. Trade entries are
-    /// [price, volume, time, buy/sell, market/limit, misc, id].
     const KRAKEN_ELEVEN_TRADES: &str = r#"{
         "error": [],
         "result": {
@@ -888,96 +681,5 @@ mod tests {
             matches!(error, PriceError::InvalidPrice),
             "the refusal must be the typed invalid-price arm: {error}"
         );
-    }
-
-    /// A server that answers every connection with this body, until dropped.
-    async fn spawn_answering_server(body: &'static str) -> std::io::Result<String> {
-        let (listener, address) = loopback_listener().await?;
-        tokio::spawn(async move {
-            while let Ok((mut sock, _)) = listener.accept().await {
-                let mut buf = [0u8; 2048];
-                let _ = sock.read(&mut buf).await;
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(),
-                    body
-                );
-                let _ = sock.write_all(response.as_bytes()).await;
-            }
-        });
-        Ok(format!("http://{address}/"))
-    }
-
-    /// A server that accepts and never answers, until dropped.
-    async fn spawn_silent_server() -> std::io::Result<String> {
-        let (listener, address) = loopback_listener().await?;
-        tokio::spawn(async move {
-            let _sock = listener.accept().await;
-            std::future::pending::<()>().await;
-        });
-        Ok(format!("http://{address}/"))
-    }
-
-    /// HYPOTHESIS: the first source that answered supplies the quote, and
-    /// the sources that failed before it are discarded rather than
-    /// reported. Falsified if a later answer wins or a failure survives a
-    /// success.
-    #[tokio::test]
-    async fn the_first_answer_supplies_the_quote() -> std::io::Result<()> {
-        let garbage = spawn_answering_server("not json at all").await?;
-        let kraken = spawn_answering_server(KRAKEN_ELEVEN_TRADES).await?;
-        let short = Duration::from_millis(500);
-
-        let refused =
-            get_source_price_untunneled(PriceSource::Gemini, &garbage, short, short).await;
-        let answered =
-            get_source_price_untunneled(PriceSource::Kraken, &kraken, short, short).await;
-        let won = first_quote(vec![
-            (PriceSource::Gemini, refused),
-            (PriceSource::Kraken, answered),
-        ])
-        .expect("one healthy source supplies the quote");
-        assert_eq!(won.source, PriceSource::Kraken);
-        assert_eq!(won.price.price_usd, 43.00);
-        Ok(())
-    }
-
-    /// HYPOTHESIS: when no source answered, the report carries every
-    /// source's typed failure and names each operator, so a total outage is
-    /// diagnosable per operator rather than as one opaque refusal.
-    /// Falsified if a failure or a name leaves the report.
-    #[tokio::test]
-    async fn a_run_where_every_source_fails_reports_them_all() -> std::io::Result<()> {
-        let garbage_one = spawn_answering_server("not json at all").await?;
-        let garbage_two = spawn_answering_server(r#"{"unexpected":true}"#).await?;
-        let silent = spawn_silent_server().await?;
-        let short = Duration::from_millis(300);
-
-        let mut outcomes = Vec::new();
-        for (source, url) in [
-            (PriceSource::Gemini, garbage_one),
-            (PriceSource::Kraken, garbage_two),
-            (PriceSource::CoinGecko, silent),
-        ] {
-            outcomes.push((
-                source,
-                get_source_price_untunneled(source, &url, short, short).await,
-            ));
-        }
-        let failure = first_quote(outcomes).expect_err("no source answered with a price");
-        let named: Vec<&str> = failure
-            .failures
-            .iter()
-            .map(|(source, _)| source.name())
-            .collect();
-        assert_eq!(failure.failures.len(), 3);
-        for name in ["gemini", "kraken", "coingecko"] {
-            assert!(named.contains(&name), "missing {name} in {named:?}");
-            assert!(
-                failure.to_string().contains(name),
-                "the rendered report must name {name}: {failure}"
-            );
-        }
-        Ok(())
     }
 }

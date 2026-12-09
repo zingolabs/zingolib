@@ -85,24 +85,9 @@ impl SubmitFailure for zl_netutils::Status {
     }
 }
 
-/// The mixnet path's failure type, carried whole. Only the variants that
-/// hold a server verdict offer text to classify; transport failures are
-/// transient by construction.
-#[cfg(feature = "nym")]
-impl SubmitFailure for zl_netutils::Socks5TransmitError {
-    fn rejection_text(&self) -> Option<&str> {
-        match self {
-            zl_netutils::Socks5TransmitError::Rejected(rejection) => Some(&rejection.message),
-            zl_netutils::Socks5TransmitError::Rpc { status, .. } => Some(status.message()),
-            _ => None,
-        }
-    }
-}
-
 /// A single transmission endpoint: submits a serialized transaction and can
 /// ask the server whether it already knows a txid. Implemented for the
-/// configured nakednet indexer and for a Nym Destination reached
-/// through the SOCKS5 proxy.
+/// Session Indexer over the uplink's sending route.
 pub(crate) trait TransmitTarget {
     /// The target's typed failure, preserved whole through the policy.
     type Failure: SubmitFailure + Send;

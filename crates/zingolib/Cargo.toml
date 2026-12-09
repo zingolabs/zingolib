@@ -14,11 +14,8 @@ default = []
 # that wants the editorial layer opts in, and the default build proves core
 # stands without it.
 perspective = []
-nym = [
-    "zl-netutils/socks5-fetch",
-    "zl-netutils/socks5-transmit",
-    "dep:serde_json",
-]
+# In-process Nym client: transmissions + the price fetch through Nym exits
+nym = ["zl-netutils/nym", "dep:serde_json"]
 testutils = [
     "perspective",
     "zl-netutils/testutils",
@@ -29,6 +26,11 @@ testutils = [
     "dep:zaino-proto",
     "dep:tokio-stream",
 ]
+# Light client protocol v2 sync client (`pepper-sync-v2`), `LightClient::sync_lcp_v2`
+lcp-v2 = ["dep:pepper-sync-v2"]
+# + `netutils::nym` (in-process Nym client): v2 `GetBlock` retrievals through exits
+# + v2 over Nym call framing straight to indexers' Nym addresses (no exit)
+lcp-v2-nym = ["lcp-v2", "nym", "pepper-sync-v2/nym"]
 
 [dependencies]
 bech32 = { workspace = true }
@@ -85,15 +87,10 @@ tokio-stream = { workspace = true, optional = true }
 # zcash_pool_migration drags git copies of zcash_primitives, zcash_protocol and
 # zcash_transparent that no version bump can unify with the registry stack.
 zcash_pool_migration = { version = "=0.2.0", default-features = false }
+pepper-sync-v2 = { workspace = true, optional = true }
 
 [build-dependencies]
 zcash_proofs = { workspace = true, features = ["download-params"] }
-
-# The live mixnet harnesses drive nym-gated API, so they build only with
-# the `nym` feature; every other test target stays auto-discovered.
-[[test]]
-name = "price_harness"
-required-features = ["nym"]
 
 [dev-dependencies]
 # Self dev-dependency: activates these features for every test target, so

@@ -1,14 +1,15 @@
 //! The production [`TransmissionClient`]: a dedicated gRPC connection for part
 //! submission.
 //!
-//! Lives outside `wallet::migration` on purpose: the migration modules must
-//! not depend on the network stack. Each submit builds a fresh connection to
-//! its own URI, so parts never travel over the synchronization channel.
+//! - outside `wallet::migration` (migration modules must not depend on the network stack)
+//! - fresh connection per submit from the uplink's sending route (own Nym exit where the transport
+//!   has one): parts never on the synchronization channel
 
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::consensus::BlockHeight;
 use zl_netutils::Indexer as _;
 use zl_netutils::lightwallet_protocol::RawTransaction;
+use zl_netutils::uplink::SendRoute;
 
 use crate::wallet::migration::transmission::{
     PartTransmissionError, TransmissionClient, TransmissionReceipt, TransmissionRoute,
@@ -18,14 +19,14 @@ pub(super) use zl_netutils::time::MIGRATION_SUBMIT_TIMEOUT;
 
 /// Submits parts over gRPC and can do nothing else.
 pub struct GrpcTransmissionClient {
+    uplink: zl_netutils::uplink::Uplink,
     uri: http::Uri,
 }
 
 impl GrpcTransmissionClient {
-    /// A client submitting to `uri`, ideally the dedicated
-    /// `migration_transmission_uri` rather than the synchronization endpoint.
-    pub fn new(uri: http::Uri) -> Self {
-        GrpcTransmissionClient { uri }
+    /// Submits to `uplink`'s indexer (`uri` = its name in receipts)
+    pub fn new(uplink: zl_netutils::uplink::Uplink, uri: http::Uri) -> Self {
+        GrpcTransmissionClient { uplink, uri }
     }
 }
 
@@ -35,10 +36,12 @@ impl TransmissionClient for GrpcTransmissionClient {
         raw_tx: Vec<u8>,
         expiry_height: BlockHeight,
     ) -> Result<TransmissionReceipt, PartTransmissionError> {
-        let mut indexer = zl_netutils::GrpcIndexer::new(self.uri.clone())
-            .await
+        let mut transmitter = self
+            .uplink
+            .transmitter()
             .map_err(|e| PartTransmissionError::Transport(e.to_string()))?;
-        let txid_hex = indexer
+        let txid_hex = transmitter
+            .indexer
             .send_transaction(
                 RawTransaction {
                     data: raw_tx,
@@ -52,10 +55,12 @@ impl TransmissionClient for GrpcTransmissionClient {
             crate::utils::conversion::txid_from_hex_encoded_str(&txid_hex).map_err(|e| {
                 PartTransmissionError::Rejected(format!("endpoint returned an invalid txid: {e}"))
             })?;
+        let host = host_of(&self.uri);
         Ok(TransmissionReceipt {
             txid,
-            route: TransmissionRoute::Nakednet {
-                endpoint: host_of(&self.uri),
+            route: match transmitter.route {
+                SendRoute::NymExit => TransmissionRoute::Mixnet { destination: host },
+                SendRoute::Clearnet => TransmissionRoute::Nakednet { endpoint: host },
             },
         })
     }

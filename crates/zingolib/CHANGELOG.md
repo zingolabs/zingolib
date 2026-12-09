@@ -8,22 +8,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- `LightClient::fetch_over_mixnet(url, timeout)` GETs one `https` URL on
-  port 443 over the mixnet and returns `mixnet::fetch::MixnetFetch`: the
-  HTTP status, the body as text, the local SOCKS5 endpoint it traveled
-  through, and the round trip. Every HTTP status is a response, so the
-  caller reads the status. The call makes one attempt and refuses in every
-  mixnet state but ready, with no nakednet leg. A session that can create
-  clients uses a client created for the call. `timeout` is the deadline of
-  the whole call, client creation included. A consumer fetches its own
-  third-party data (a forex table) through it instead of asking this crate
-  for more currencies.
-- `mixnet::fetch::MixnetFetchError` and `LightClientError::MixnetFetch` type
-  the fetch's failures: `Ineligible` for a URL outside the exit policy's
-  shape, `ZeroTimeout`, `DeadlineExceeded` for a deadline that elapsed
-  before the request started, `Transport` for a client that could not be
-  acquired, `Request` for a request that failed at a typed stage, and
-  `BodyTooLarge` for a body over `mixnet::fetch::FETCH_BODY_LIMIT` (1 MiB).
+- `LightClient::uplink_status` subscribes to the session's one
+  `netutils::uplink::UplinkStatus`, `None` while offline.
+  `LightClient::os_reported_change` passes a host's network change to the
+  uplink.
+- `LightClient::sync_lcp_v2_via(options, transport)` runs the v2 sync with
+  `GetBlock` retrievals over any `BlockTransport`. The `lcp-v2-nym` feature
+  adds `netutils::nym` so the retrievals leave through Nym exits.
+- `LightClient::sync_lcp_v2_via` saves the v2 store whenever the sync
+  reports more of the chain settled, not only at the end, so an interrupted
+  v2 sync resumes from the last save. `sync_lcp_v2` re-exports
+  `SessionInfo` (`SyncReport.session`: the server's ZIP 317 marginal fee
+  quote and whether it offers verification). It also re-exports `NoteWitness` and
+  `Spendability`: v2 notes carry their Merkle path at an anchor 3
+  confirmations deep.
+- The `lcp-v2` feature, off by default, adds `LightClient::sync_lcp_v2`,
+  which runs the light client protocol v2 sync client (`pepper-sync-v2`)
+  against the bound indexer and returns its report. It keeps its own note and
+  tree state and writes no wallet records. Block transparent filters are
+  matched against the wallet's transparent address scripts and unspent
+  transparent coins. `LightClient::sync_lcp_v2_with(SyncOptions)` sets the
+  retrieval delay bound and tip mode. The v2 state is saved beside the
+  wallet file (`LightClient::lcp_v2_store_path`, the wallet path with
+  `.lcp-v2` appended) and resumed by the next v2 sync;
+  `lcp_v2_store`, `lcp_v2_balance`, `lcp_v2_notes` and `lcp_v2_coins` read
+  it.
 - `LightWallet::invariant_violations` reports every violated wallet
   invariant: outputs stored under foreign txids, spends recorded on
   transactions that do not carry the input, spends released by failed
@@ -49,8 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `PriceRaceFailure`, `REQUEST_TIMEOUT` and `CONNECT_TIMEOUT`, the ZEC price
   fetch. The items came from the `zl-price` crate (released as
   `zingo-price` 0.3.0), which is retired, so `zingolib` no longer depends on
-  it. `zingolib` enables the `socks5-fetch` feature of `zl-netutils`
-  under `nym`.
+  it.
 - The `GetStandardFee` RPC: at every connect (`go_online`,
   `set_indexer_uri`, and construction against a configured indexer) the
   client fetches the backend's standard fee report once and caches it in
@@ -76,9 +84,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   5,000 now raises the marginal fee to its report, at most to 20,000.
 
 ### Changed
-- **Breaking:** `mixnet::speed::WAVE_WIDTH` is
-  `mixnet::speed::MAX_CONCURRENT_REQUESTS`. The value is unchanged: four
-  requests in flight through one Nym client.
+- **Breaking:** the `nym` feature builds the in-process nym-sdk 3.0 client
+  of `zl-netutils` in place of the 1.21.6 proxy. Every read, transmission
+  and price fetch goes through the session's `Uplink`.
+  `update_current_price` refuses with `PriceError::SenderExposed` unless
+  the uplink sends through Nym.
 - **Breaking:** `wallet::migration::MigrationState::reserved_output_ids`
   returns a `HashSet<OutputId>` in place of a `Vec<OutputId>`, so note
   selection checks a reservation in constant time. A consumer that indexed
@@ -145,6 +155,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 
 ### Removed
+- **Breaking:** the `mixnet` module and everything that drove the Nym
+  1.21.6 proxy: Mixnet Mode, the transport slot, the probes, the
+  attach calls, and `LightClient::fetch_over_mixnet`. The session's
+  `netutils::uplink::Uplink` replaces them.
 - **Breaking:** the `wallet::keys::legacy` module, which held the key
   readers of the wallet file layouts below version 32, and the
   `ReadableWriteable` impls for
