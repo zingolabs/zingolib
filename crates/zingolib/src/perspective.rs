@@ -48,12 +48,18 @@ impl TransactionSummary {
             .collect()
     }
 
-    /// The sum of every output this transaction delivered to the wallet's own
-    /// addresses: all wallet-received shielded notes plus transparent coins.
-    pub(crate) fn self_received_value(&self) -> u64 {
+    /// The sum of the outputs this transaction delivered to the wallet's own
+    /// addresses, leaving out shielded notes of internal scope, which are
+    /// change: external-scope shielded notes plus transparent coins.
+    ///
+    /// Change sent to an external address, as other wallets and earlier
+    /// versions of this one did, is still counted.
+    pub(crate) fn self_received_external_value(&self) -> u64 {
         self.shielded_notes_by_pool()
             .into_iter()
-            .flat_map(|(notes, _)| notes.iter().map(|note| note.value))
+            .flat_map(|(notes, _)| notes.iter())
+            .filter(|note| note.key_id.scope == zip32::Scope::External)
+            .map(|note| note.value)
             .chain(self.transparent_coins.iter().map(|coin| coin.value))
             .sum()
     }
@@ -302,7 +308,8 @@ impl LightWallet {
                     // over the memo check), else 1 memo-to-self if a sending transaction receives
                     // any number of memos, valued at the notes that carry a memo so the change
                     // is left out, otherwise 1 basic send-to-self so every transaction
-                    // creates at least 1 value transfer.
+                    // creates at least 1 value transfer, valued without the notes of internal
+                    // scope, which are change.
                     // (deshield and other pool-movement kinds may join this list later.)
                     let memos = transaction.received_memos();
                     let (self_send_kind, value) = if transaction.pays_refund_address() {
@@ -323,7 +330,7 @@ impl LightWallet {
                     } else {
                         (
                             SelfSendValueTransfer::Basic,
-                            transaction.self_received_value(),
+                            transaction.self_received_external_value(),
                         )
                     };
                     value_transfers.push(self_send_value_transfer(

@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - `value_transfers` lists a memo-to-self with the value of the notes that
   carry a memo. Its value added the shielded change.
+- `value_transfers` lists a send-to-self without a memo with a value that
+  leaves out internal-scope notes, which are change.
 - `value_transfers` lists step one of a send to a TEX address or of an
   OP_RETURN send with kind
   `tex-deshield` and the amount paid to the wallet's ephemeral address as its
