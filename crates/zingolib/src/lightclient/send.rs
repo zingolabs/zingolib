@@ -1515,6 +1515,83 @@ mod built_transaction_shape {
         assert_eq!(u64::from(tex_payment.value()), payment_value);
     }
 
+    /// Step one of a ZIP-320 pair moves only the payment plus step two's fee
+    /// to the wallet's ephemeral address; the rest of the spent note returns
+    /// as shielded change. Its value transfer must report the value moved to
+    /// the ephemeral address, not the change.
+    #[tokio::test]
+    async fn tex_step_one_value_transfer_excludes_change() {
+        use crate::perspective::value_transfer::{
+            SelfSendValueTransfer, SentValueTransfer, ValueTransferKind,
+        };
+        use zcash_client_backend::zip321::{Payment, TransactionRequest};
+        use zcash_protocol::value::Zatoshis;
+
+        let note_value = 1_000_000_000;
+        let payment_value = 100_000_000;
+        // One transparent input, one transparent output: the ZIP-317 fee
+        // is the two-action grace minimum, 10_000 zats.
+        let step_two_fee = 10_000;
+        // The builder's own notes carry fabricated nullifiers, which no built
+        // transaction reveals. Inject a note with its real nullifier so step
+        // one is recognised as spending it.
+        let tip = 20;
+        let mut wallet =
+            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
+                .tip(tip)
+                .build();
+        synthetic_wallet::inject_confirmed_orchard_notes(&mut wallet, 1, note_value, tip);
+        let mut client = LightClient::new_for_test(wallet).await;
+
+        let request =
+            TransactionRequest::new(vec![Payment::without_memo(
+                zcash_address::ZcashAddress::try_from_encoded(
+                    &synthetic_wallet::external_tex_address(),
+                )
+                .unwrap(),
+                Zatoshis::from_u64(payment_value).unwrap(),
+            )])
+            .unwrap();
+        let proposal = client
+            .propose_send(request, zip32::AccountId::ZERO)
+            .await
+            .unwrap();
+        let txids = client
+            .wallet()
+            .write()
+            .await
+            .calculate_transactions(proposal, zip32::AccountId::ZERO)
+            .await
+            .unwrap();
+        assert_eq!(txids.len(), 2, "the ZIP-320 pair builds as two steps");
+
+        let wallet = client.wallet();
+        let wallet = wallet.read().await;
+        let value_transfers = wallet.value_transfers(false).await.unwrap();
+        let step_one_transfers = value_transfers
+            .iter()
+            .filter(|value_transfer| value_transfer.txid == txids[0])
+            .collect::<Vec<_>>();
+        assert_eq!(
+            step_one_transfers.len(),
+            1,
+            "step one creates a single value transfer: {step_one_transfers:?}"
+        );
+        assert_eq!(
+            step_one_transfers[0].kind,
+            ValueTransferKind::Sent(SentValueTransfer::SendToSelf(
+                SelfSendValueTransfer::TexDeshield
+            )),
+        );
+        assert_eq!(
+            step_one_transfers[0].value,
+            payment_value + step_two_fee,
+            "step one's value transfer reports the value moved to the ephemeral address, \
+             not the shielded change: {:?}",
+            step_one_transfers[0]
+        );
+    }
+
     /// The boundary cell the tip_spend_rejection attribution isolated:
     /// a wallet synced to activation − 1 builds a transaction targeting
     /// the activation height, so it must commit to the POST-activation

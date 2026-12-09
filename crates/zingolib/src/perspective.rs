@@ -8,6 +8,7 @@ pub mod value_transfer;
 
 use std::collections::{HashMap, HashSet};
 
+use pepper_sync::keys::transparent::TransparentScope;
 use zcash_protocol::PoolType;
 
 use crate::lightclient::LightClient;
@@ -55,6 +56,25 @@ impl TransactionSummary {
             .flat_map(|(notes, _)| notes.iter().map(|note| note.value))
             .chain(self.transparent_coins.iter().map(|coin| coin.value))
             .sum()
+    }
+
+    /// The sum of the transparent coins this transaction delivered to the
+    /// wallet's own refund (ephemeral) addresses: the value step one of a
+    /// TEX or OP_RETURN send moves, excluding its shielded change.
+    pub(crate) fn refund_received_value(&self) -> u64 {
+        self.transparent_coins
+            .iter()
+            .filter(|coin| coin.key_id.scope() == TransparentScope::Refund)
+            .map(|coin| coin.value)
+            .sum()
+    }
+
+    /// Whether this transaction pays one of the wallet's own refund
+    /// (ephemeral) addresses, as step one of a TEX or OP_RETURN send does.
+    pub(crate) fn pays_refund_address(&self) -> bool {
+        self.transparent_coins
+            .iter()
+            .any(|coin| coin.key_id.scope() == TransparentScope::Refund)
     }
 
     pub(crate) fn ironwood_received_value(&self) -> u64 {
@@ -274,15 +294,22 @@ impl LightWallet {
                     ));
                 }
                 TransactionKind::Sent(SendType::SendToSelf) => {
-                    // create 1 migration transfer if this moved Orchard funds into the Ironwood
+                    // create 1 tex deshield transfer if this paid one of the wallet's refund
+                    // (ephemeral) addresses as step one of a TEX or OP_RETURN send, valued at the
+                    // refund coins alone so the shielded change is left out, else
+                    // 1 migration transfer if this moved Orchard funds into the Ironwood
                     // pool (migration parts self-receive an empty Ironwood memo, so this must win
                     // over the memo check), else 1 memo-to-self if a sending transaction receives
                     // any number of memos, otherwise 1 basic send-to-self so every transaction
                     // creates at least 1 value transfer.
                     // (deshield and other pool-movement kinds may join this list later.)
                     let memos = transaction.received_memos();
-                    let (self_send_kind, value) = if transaction.is_orchard_to_ironwood_migration()
-                    {
+                    let (self_send_kind, value) = if transaction.pays_refund_address() {
+                        (
+                            SelfSendValueTransfer::TexDeshield,
+                            transaction.refund_received_value(),
+                        )
+                    } else if transaction.is_orchard_to_ironwood_migration() {
                         (
                             SelfSendValueTransfer::Migration,
                             transaction.ironwood_received_value(),

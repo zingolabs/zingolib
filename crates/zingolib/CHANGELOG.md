@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `BasicNoteSummary::key_id` and `BasicCoinSummary::key_id` identify the key
+  each wallet-received output of a `TransactionSummary` belongs to: account
+  and scope for a note, and account, scope and address index for a coin.
+  Their JSON carries `account_id` and `scope`, and a coin's carries
+  `address_index`.
 - `testnet` feature, off by default. It turns on `nym` and builds the
   testnet cells of `tests/testnet.rs`, which moved here from the
   `libtonode-tests` crate. The cells dial the public testnet, spend from
@@ -101,6 +106,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `SaplingParamsError`.
 
 ### Changed
+- **Breaking:** `SelfSendValueTransfer::Refund` is renamed
+  `SelfSendValueTransfer::TexDeshield` and displays as `tex-deshield` in place
+  of `refund`. The old name read as receiving a refund, where the transfer
+  sends the wallet's own funds to one of its refund addresses.
+- **Breaking:** `BasicNoteSummary::from_parts` and
+  `BasicCoinSummary::from_parts` take the output's `key_id` as a last
+  argument.
 - A Sync Session requests a wallet transaction from the Indexer together
   with every other transaction of its block. The Indexer learns which block
   holds a wallet transaction and no longer learns which transaction it is. A
@@ -213,6 +225,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   names it through `zingolib` or `zl-common`.
 
 ### Fixed
+- Step one of a send to a TEX address or of an OP_RETURN send, which pays
+  one of the wallet's own refund (ephemeral) addresses, is a
+  `SelfSendValueTransfer::TexDeshield` value transfer whose value is the
+  amount paid to that address. It was a
+  `SelfSendValueTransfer::Basic` whose value added the shielded change, so a
+  1 ZEC send from a 10 ZEC note read as nearly 10 ZEC.
 - A transaction the wallet believes failed, whose block later reaches the
   wallet, lands as a spent note with no phantom unspent copy beside it: the
   failure releases the input by status alone and the scan that sees the block
