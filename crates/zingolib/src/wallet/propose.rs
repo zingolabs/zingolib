@@ -123,7 +123,11 @@ impl LightWallet {
         )
         .map_err(ProposeSendError::Proposal)?;
 
-        reject_zip219_sapling_deposit(&chain, &proposal)?;
+        reject_zip219_sapling_deposit(&chain, &proposal).map_err(|err| {
+            ProposeSendError::Proposal(zcash_client_backend::data_api::error::Error::DataSource(
+                err,
+            ))
+        })?;
         Ok(proposal)
     }
 
@@ -214,7 +218,11 @@ impl LightWallet {
         )
         .map_err(ProposeSendError::Proposal)?;
 
-        reject_zip219_sapling_deposit(&chain, &proposal)?;
+        reject_zip219_sapling_deposit(&chain, &proposal).map_err(|err| {
+            ProposeSendError::Proposal(zcash_client_backend::data_api::error::Error::DataSource(
+                err,
+            ))
+        })?;
         Ok(proposal)
     }
 
@@ -298,6 +306,12 @@ impl LightWallet {
             }
         }
 
+        reject_zip219_sapling_deposit(&chain, &proposed_shield).map_err(|err| {
+            ProposeShieldError::Component(zcash_client_backend::data_api::error::Error::DataSource(
+                err,
+            ))
+        })?;
+
         Ok(proposed_shield)
     }
 
@@ -369,56 +383,71 @@ impl LightWallet {
 }
 
 /// Enforces ZIP 219 (Sapling pool deposit closure) when NU8 is active at the
-/// proposal's target height: rejects any step whose Sapling outputs (recipient
-/// payments + Sapling change) exceed its Sapling inputs (`valueBalanceSapling < 0`).
+/// proposal's target height:
 ///
-/// Pure Sapling withdrawals (`sapling_outputs == 0`) and Sapling-to-Sapling
-/// transfers with no net external deposit (`sapling_outputs <= sapling_inputs`)
+/// 1. Consensus rule: rejects any step whose Sapling outputs (recipient
+///    payments + Sapling change) exceed its Sapling inputs
+///    (`valueBalanceSapling < 0`).
+/// 2. Wallet rule (ZIP 219): rejects any step that contains a Sapling output
+///    (payment or change) together with any Orchard, Ironwood, or transparent
+///    input — even if Sapling inputs alone exceed Sapling outputs.
+///
+/// Pure Sapling withdrawals (`sapling_outputs == 0`) and pure Sapling-to-Sapling
+/// spends (only Sapling inputs, with `sapling_outputs <= sapling_inputs`)
 /// remain permitted.
-fn reject_zip219_sapling_deposit(
+fn reject_zip219_sapling_deposit<NoteRef>(
     chain: &impl Parameters,
-    proposal: &ProportionalFeeProposal,
-) -> Result<(), ProposeSendError> {
+    proposal: &zcash_client_backend::proposal::Proposal<
+        zcash_primitives::transaction::fees::zip317::FeeRule,
+        NoteRef,
+    >,
+) -> Result<(), WalletError> {
     let target_height: BlockHeight = proposal.min_target_height().into();
     if !chain.is_nu_active(NetworkUpgrade::Nu8, target_height) {
         return Ok(());
     }
 
     for step in proposal.steps().iter() {
-        let sapling_inputs: u64 = step
+        let mut sapling_inputs: u64 = 0;
+        let mut has_non_sapling_input = !step.transparent_inputs().is_empty();
+        for note in step
             .shielded_inputs()
             .into_iter()
             .flat_map(|inputs| inputs.notes().iter())
-            .filter_map(|note| match note.note() {
-                zcash_client_backend::wallet::Note::Sapling(_) => Some(u64::from(note.note().value())),
-                _ => None,
-            })
-            .sum();
+        {
+            match note.note() {
+                zcash_client_backend::wallet::Note::Sapling(_) => {
+                    sapling_inputs = sapling_inputs.saturating_add(u64::from(note.note().value()));
+                }
+                _ => {
+                    has_non_sapling_input = true;
+                }
+            }
+        }
 
         let payment_pools = step.payment_pools();
-        let sapling_payments: u64 = step
-            .transaction_request()
-            .payments()
-            .iter()
-            .filter(|(idx, _)| payment_pools.get(idx) == Some(&zcash_protocol::PoolType::SAPLING))
-            .filter_map(|(_, payment)| payment.amount().map(u64::from))
-            .sum();
+        let mut has_sapling_output = false;
+        let mut sapling_payments: u64 = 0;
+        for (idx, payment) in step.transaction_request().payments() {
+            if payment_pools.get(idx) == Some(&zcash_protocol::PoolType::SAPLING) {
+                has_sapling_output = true;
+                if let Some(amount) = payment.amount() {
+                    sapling_payments = sapling_payments.saturating_add(u64::from(amount));
+                }
+            }
+        }
 
-        let sapling_change: u64 = step
-            .balance()
-            .proposed_change()
-            .iter()
-            .filter(|change| change.output_pool() == zcash_protocol::PoolType::SAPLING)
-            .map(|change| u64::from(change.value()))
-            .sum();
+        let mut sapling_change: u64 = 0;
+        for change in step.balance().proposed_change() {
+            if change.output_pool() == zcash_protocol::PoolType::SAPLING {
+                has_sapling_output = true;
+                sapling_change = sapling_change.saturating_add(u64::from(change.value()));
+            }
+        }
 
         let sapling_outputs = sapling_payments.saturating_add(sapling_change);
-        if sapling_outputs > sapling_inputs {
-            return Err(ProposeSendError::Proposal(
-                zcash_client_backend::data_api::error::Error::DataSource(
-                    WalletError::SaplingDepositsClosed,
-                ),
-            ));
+        if sapling_outputs > sapling_inputs || (has_sapling_output && has_non_sapling_input) {
+            return Err(WalletError::SaplingDepositsClosed);
         }
     }
 
@@ -697,6 +726,60 @@ mod test {
                 )
             )
         ));
+
+        // ZIP 219 wallet rule: 45k Sapling payment funded by 50k Sapling + 30k Ironwood
+        // inputs has consensus-valid net balance (valueBalanceSapling = +5k >= 0),
+        // but mixes a Sapling output with a non-Sapling input => rejected under NU8!
+        let mut wallet_rule_wallet =
+            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
+                .sapling_note(50_000)
+                .ironwood_note(30_000)
+                .build();
+        let nu8_wallet_rule = RuntimeChainType::with_upgrade_activation(
+            wallet_rule_wallet.chain_type,
+            NetworkUpgrade::Nu8,
+            BlockHeight::from_u32(1),
+        );
+        let wallet_rule_req =
+            transaction_request_from_send_inputs(vec![(sapling_dest.as_str(), 45_000, None)])
+                .unwrap();
+        let err = wallet_rule_wallet
+            .create_send_proposal_on_chain(
+                wallet_rule_req.clone(),
+                zip32::AccountId::ZERO,
+                nu8_wallet_rule,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ProposeSendError::Proposal(
+                    zcash_client_backend::data_api::error::Error::DataSource(
+                        WalletError::SaplingDepositsClosed
+                    )
+                )
+            ),
+            "expected ZIP 219 wallet rule rejection for 45k Sapling payment with 50k Sapling + 30k Ironwood inputs, got {err:?}"
+        );
+        // Confirm the exact same mixed-input proposal succeeds pre-NU8 so the test
+        // verifies ZIP 219 actually selected both pools rather than failing for insufficient funds.
+        let pre_nu8_wallet_rule = RuntimeChainType::from_base(wallet_rule_wallet.chain_type);
+        let pre_nu8_mixed = wallet_rule_wallet
+            .create_send_proposal_on_chain(
+                wallet_rule_req,
+                zip32::AccountId::ZERO,
+                pre_nu8_wallet_rule,
+            )
+            .expect("45k Sapling send from 50k Sapling + 30k Ironwood proposes pre-NU8");
+        let pre_step = pre_nu8_mixed.steps().first();
+        assert!(
+            pre_step
+                .shielded_inputs()
+                .into_iter()
+                .flat_map(|i| i.notes().iter())
+                .any(|n| !matches!(n.note(), zcash_client_backend::wallet::Note::Sapling(_))),
+            "test setup must pull the Ironwood note alongside the Sapling note"
+        );
 
         // Sapling -> Orchard/Ironwood withdrawal under NU8 succeeds (change routes to Ironwood).
         let mut sapling_wallet =

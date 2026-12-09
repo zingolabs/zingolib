@@ -10956,6 +10956,7 @@ dependencies = [
 [[package]]
 name = "zcash_primitives"
 version = "0.31.0"
+source = "git+https://github.com/zcashlabs/librustzcash.git?rev=261a2564098728cd9fa3466ad5cb310e5c9c4f33#261a2564098728cd9fa3466ad5cb310e5c9c4f33"
 dependencies = [
  "blake2b_simd",
  "corez",
@@ -11007,6 +11008,7 @@ dependencies = [
 [[package]]
 name = "zcash_protocol"
 version = "0.11.0"
+source = "git+https://github.com/zcashlabs/librustzcash.git?rev=261a2564098728cd9fa3466ad5cb310e5c9c4f33#261a2564098728cd9fa3466ad5cb310e5c9c4f33"
 dependencies = [
  "corez",
  "document-features",
