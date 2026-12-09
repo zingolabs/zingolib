@@ -100,11 +100,13 @@ crossbeam-channel = "0.5"
 rayon = "1"
 
 # Encoding
+base64 = "0.22"
 byteorder = "1"
 hex = "0.4"
 json = "0.12"
 serde = "1"
 serde_json = "1"
+unicode-segmentation = "1"
 
 ### Network
 http = "1"

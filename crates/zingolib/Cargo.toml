@@ -19,6 +19,11 @@ nym = [
     "zl-netutils/socks5-transmit",
     "dep:serde_json",
 ]
+uri-encapsulated-payments = [
+    "dep:base64",
+    "dep:serde_json",
+    "dep:unicode-segmentation",
+]
 testutils = [
     "perspective",
     "zl-netutils/testutils",
@@ -35,6 +40,7 @@ testutils = [
 testnet = ["nym"]
 
 [dependencies]
+base64 = { workspace = true, optional = true }
 bech32 = { workspace = true }
 bip0039.workspace = true
 blake2b_simd = { workspace = true }
@@ -62,6 +68,7 @@ tempfile = { workspace = true, optional = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
 tracing.workspace = true
+unicode-segmentation = { workspace = true, optional = true }
 zcash_address = { workspace = true }
 zcash_client_backend = { workspace = true, features = [
     "unstable",
@@ -107,7 +114,11 @@ required-features = ["testnet"]
 # Self dev-dependency: activates these features for every test target, so
 # the feature-gated integration tests always compile and run in
 # package-scoped invocations instead of silently building empty binaries.
-zingolib = { path = ".", features = ["perspective", "testutils"] }
+zingolib = { path = ".", features = [
+    "perspective",
+    "testutils",
+    "uri-encapsulated-payments",
+] }
 pepper-sync = { workspace = true, features = ["test-features"] }
 # The nym tests read their temporal parameters from `time::test`.
 zl-netutils = { workspace = true, features = ["testutils"] }
