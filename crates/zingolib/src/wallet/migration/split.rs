@@ -644,16 +644,29 @@ impl crate::wallet::LightWallet {
     /// Builds, proves, signs and records one planned note-splitting
     /// transaction (Orchard→Orchard self-send). Returns its txid. Transmission
     /// is the caller's step.
+    #[cfg_attr(not(test), allow(dead_code))]
     #[allow(clippy::result_large_err)]
     pub(crate) fn build_note_split_transaction(
         &mut self,
         account: zip32::AccountId,
         planned: &NoteSplitTx,
     ) -> Result<zcash_primitives::transaction::TxId, crate::wallet::error::WalletError> {
-        self.build_migration_transaction_inner(
+        let chain = crate::config::RuntimeChainType::from_base(self.chain_type);
+        self.build_note_split_transaction_on_chain(account, planned, chain)
+    }
+
+    #[allow(clippy::result_large_err)]
+    pub(crate) fn build_note_split_transaction_on_chain(
+        &mut self,
+        account: zip32::AccountId,
+        planned: &NoteSplitTx,
+        chain: crate::config::RuntimeChainType,
+    ) -> Result<zcash_primitives::transaction::TxId, crate::wallet::error::WalletError> {
+        self.build_migration_transaction_inner_on_chain(
             account,
             &planned.inputs,
             MigrationOutputs::Orchard(&planned.outputs),
+            chain,
         )
     }
 
@@ -674,11 +687,12 @@ impl crate::wallet::LightWallet {
     }
 
     #[allow(clippy::result_large_err)]
-    pub(in crate::wallet::migration) fn build_migration_transaction_inner(
+    pub(in crate::wallet::migration) fn build_migration_transaction_inner_on_chain(
         &mut self,
         account: zip32::AccountId,
         input_values: &[u64],
         outputs: MigrationOutputs<'_>,
+        chain: crate::config::RuntimeChainType,
     ) -> Result<zcash_primitives::transaction::TxId, crate::wallet::error::WalletError> {
         use pepper_sync::wallet::{NoteInterface as _, OutputInterface as _};
         use zcash_primitives::transaction::builder::{BuildConfig, Builder, BundlePadding};
@@ -774,10 +788,12 @@ impl crate::wallet::LightWallet {
             orchard_padding: BundlePadding::DEFAULT,
             ironwood_padding: BundlePadding::DEFAULT,
         };
+        let raw_expiry = crate::wallet::expiry::tx_expiry_height(&chain, target_height);
+        let expiry_height =
+            crate::wallet::expiry::cap_expiry_at_branch_end(&chain, target_height, raw_expiry)
+                .map_err(|e| WalletError::MigrationBuild(e.to_string()))?;
         let mut builder =
-            Builder::new(self.chain_type, target_height, build_config).with_expiry_height(
-                crate::wallet::expiry::tx_expiry_height(&self.chain_type, target_height),
-            );
+            Builder::new(chain, target_height, build_config).with_expiry_height(expiry_height);
         for (note, merkle_path) in notes.into_iter().zip(merkle_paths) {
             builder
                 .add_orchard_spend::<std::convert::Infallible>(
@@ -838,23 +854,24 @@ impl crate::wallet::LightWallet {
             .transaction()
             .write(&mut raw_tx)
             .map_err(WalletError::TransactionWrite)?;
-        self.record_migration_transaction(&raw_tx, target_height)
+        self.record_migration_transaction_on_chain(&raw_tx, target_height, chain)
     }
 
     /// Records a calculated migration transaction in the wallet (marks the
     /// spent notes, stores the tx for `transmit_transactions`), mirroring
     /// `store_transactions_to_be_sent`.
     #[allow(clippy::result_large_err)]
-    pub(in crate::wallet::migration) fn record_migration_transaction(
+    pub(in crate::wallet::migration) fn record_migration_transaction_on_chain(
         &mut self,
         raw_tx: &[u8],
         target_height: zcash_protocol::consensus::BlockHeight,
+        chain: crate::config::RuntimeChainType,
     ) -> Result<zcash_primitives::transaction::TxId, crate::wallet::error::WalletError> {
         use crate::wallet::error::WalletError;
 
         let transaction = zcash_primitives::transaction::Transaction::read(
             raw_tx,
-            zcash_protocol::consensus::BranchId::for_height(&self.chain_type, target_height),
+            zcash_protocol::consensus::BranchId::for_height(&chain, target_height),
         )
         .map_err(WalletError::TransactionRead)?;
         let txid = transaction.txid();
@@ -863,10 +880,9 @@ impl crate::wallet::LightWallet {
             .duration_since(std::time::UNIX_EPOCH)
             .expect("system clock after unix epoch")
             .as_secs() as u32;
-        let chain_type = self.chain_type;
         let ufvks = pepper_sync::wallet::traits::SyncWallet::get_unified_full_viewing_keys(self)?;
         match pepper_sync::scan_pending_transaction(
-            &chain_type,
+            &chain,
             &ufvks,
             self,
             transaction,

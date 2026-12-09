@@ -25,7 +25,7 @@ use super::{
     error::{ProposeSendError, ProposeShieldError, WalletError},
 };
 use crate::{
-    config::ChainType,
+    config::RuntimeChainType,
     data::{
         proposal::{ProportionalFeeProposal, ZingoProposal},
         receivers::{Receiver, transaction_request_from_receivers},
@@ -54,7 +54,7 @@ const SEND_ALL_PROPOSAL_ATTEMPTS: u32 = 4;
 /// assert_eq!(payment_pool(&ChainType::Testnet, activation), ShieldedPool::Ironwood);
 /// assert_eq!(payment_pool(&ChainType::Testnet, activation - 1), ShieldedPool::Orchard);
 /// ```
-pub fn payment_pool(chain: &ChainType, chain_height: BlockHeight) -> ShieldedPool {
+pub fn payment_pool(chain: &impl Parameters, chain_height: BlockHeight) -> ShieldedPool {
     if chain
         .activation_height(NetworkUpgrade::Nu6_3)
         .is_some_and(|ironwood_height| chain_height >= ironwood_height)
@@ -66,11 +66,23 @@ pub fn payment_pool(chain: &ChainType, chain_height: BlockHeight) -> ShieldedPoo
 }
 
 impl LightWallet {
-    /// Creates a proposal from a transaction request.
+    /// Creates a proposal from a transaction request using the wallet's base chain parameters.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn create_send_proposal(
         &mut self,
         request: TransactionRequest,
         account_id: zip32::AccountId,
+    ) -> Result<ProportionalFeeProposal, ProposeSendError> {
+        let chain = RuntimeChainType::from_base(self.chain_type);
+        self.create_send_proposal_on_chain(request, account_id, chain)
+    }
+
+    /// Creates a proposal from a transaction request against stack-scoped `chain` parameters.
+    pub(crate) fn create_send_proposal_on_chain(
+        &mut self,
+        request: TransactionRequest,
+        account_id: zip32::AccountId,
+        chain: RuntimeChainType,
     ) -> Result<ProportionalFeeProposal, ProposeSendError> {
         let memo = self.change_memo_from_transaction_request(&request);
         let input_selector = GreedyInputSelector::new();
@@ -83,14 +95,13 @@ impl LightWallet {
         let change_strategy = zcash_client_backend::fees::zip317::SingleOutputChangeStrategy::new(
             self.effective_fee_rule(),
             Some(memo),
-            payment_pool(&self.chain_type, chain_height),
+            payment_pool(&chain, chain_height),
             DustOutputPolicy::new(DustAction::AllowDustChange, None),
         );
-        let chain_type = self.chain_type;
 
         zcash_client_backend::data_api::wallet::propose_transfer::<
             LightWallet,
-            ChainType,
+            RuntimeChainType,
             GreedyInputSelector<LightWallet>,
             zcash_client_backend::fees::zip317::SingleOutputChangeStrategy<
                 zcash_primitives::transaction::fees::zip317::FeeRule,
@@ -99,7 +110,7 @@ impl LightWallet {
             WalletError,
         >(
             self,
-            &chain_type,
+            &chain,
             account_id,
             &input_selector,
             &change_strategy,
@@ -114,10 +125,23 @@ impl LightWallet {
     }
 
     /// Creates a proposal that sends the whole shielded spendable balance,
-    /// less the fee, to `address`.
+    /// less the fee, to `address`, using the wallet's base chain parameters.
+    #[allow(dead_code)]
+    pub(crate) fn create_send_all_proposal(
+        &mut self,
+        address: ZcashAddress,
+        memo: Option<MemoBytes>,
+        account_id: zip32::AccountId,
+    ) -> Result<ProportionalFeeProposal, ProposeSendError> {
+        let chain = RuntimeChainType::from_base(self.chain_type);
+        self.create_send_all_proposal_on_chain(address, memo, account_id, chain)
+    }
+
+    /// Creates a proposal that sends the whole shielded spendable balance,
+    /// less the fee, to `address`, against stack-scoped `chain` parameters.
     ///
     /// A send-max proposal over every spendable note sizes the send. The
-    /// proposal returned comes from [`Self::create_send_proposal`], the
+    /// proposal returned comes from [`Self::create_send_proposal_on_chain`], the
     /// path a plain send of the same amount takes, so the two agree on the
     /// fee and the send-all keeps the change memo.
     ///
@@ -128,13 +152,14 @@ impl LightWallet {
     /// out again, up to [`SEND_ALL_PROPOSAL_ATTEMPTS`] times.
     ///
     /// If the amount never balances, the send-max proposal is returned.
-    pub(crate) fn create_send_all_proposal(
+    pub(crate) fn create_send_all_proposal_on_chain(
         &mut self,
         address: ZcashAddress,
         memo: Option<MemoBytes>,
         account_id: zip32::AccountId,
+        chain: RuntimeChainType,
     ) -> Result<ProportionalFeeProposal, ProposeSendError> {
-        let sizing = self.propose_send_max(address.clone(), memo.clone(), account_id)?;
+        let sizing = self.propose_send_max(address.clone(), memo.clone(), account_id, chain)?;
         let mut amount = recipient_amount(&sizing);
 
         let request = |amount: Zatoshis| {
@@ -146,7 +171,7 @@ impl LightWallet {
         };
 
         for _ in 0..SEND_ALL_PROPOSAL_ATTEMPTS {
-            let attempt = self.create_send_proposal(request(amount)?, account_id);
+            let attempt = self.create_send_proposal_on_chain(request(amount)?, account_id, chain);
             let Err(ProposeSendError::Proposal(
                 zcash_client_backend::data_api::error::Error::InsufficientFunds {
                     required,
@@ -170,19 +195,19 @@ impl LightWallet {
         address: ZcashAddress,
         memo: Option<MemoBytes>,
         account_id: zip32::AccountId,
+        chain: RuntimeChainType,
     ) -> Result<ProportionalFeeProposal, ProposeSendError> {
-        let chain_type = self.chain_type;
         let confirmations_policy =
             ConfirmationsPolicy::new_symmetrical(self.wallet_settings.min_confirmations, false);
 
         propose_send_max_transfer::<
             LightWallet,
-            ChainType,
+            RuntimeChainType,
             zcash_primitives::transaction::fees::zip317::FeeRule,
             WalletError,
         >(
             self,
-            &chain_type,
+            &chain,
             account_id,
             &[
                 ShieldedPool::Ironwood,
@@ -201,16 +226,28 @@ impl LightWallet {
     }
 
     /// The shield operation consumes a proposal that transfers value
-    /// into the Orchard pool.
+    /// into the Orchard pool, using the wallet's base chain parameters.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn create_shield_proposal(
+        &mut self,
+        account_id: zip32::AccountId,
+    ) -> Result<crate::data::proposal::ProportionalFeeShieldProposal, ProposeShieldError> {
+        let chain = RuntimeChainType::from_base(self.chain_type);
+        self.create_shield_proposal_on_chain(account_id, chain)
+    }
+
+    /// The shield operation consumes a proposal that transfers value
+    /// into the Orchard pool, against stack-scoped `chain` parameters.
     ///
     /// The proposal is generated with this method, which operates on
     /// the balance transparent pool, without other input.
     /// In other words, shield does not take a user-specified amount
     /// to shield, rather it consumes all transparent value in the wallet that
     /// can be consumed without costing more in zip317 fees than is being transferred.
-    pub(crate) fn create_shield_proposal(
+    pub(crate) fn create_shield_proposal_on_chain(
         &mut self,
         account_id: zip32::AccountId,
+        chain: RuntimeChainType,
     ) -> Result<crate::data::proposal::ProportionalFeeShieldProposal, ProposeShieldError> {
         let input_selector = GreedyInputSelector::new();
         let change_strategy = zcash_client_backend::fees::zip317::SingleOutputChangeStrategy::new(
@@ -219,7 +256,6 @@ impl LightWallet {
             ShieldedPool::Orchard,
             DustOutputPolicy::new(DustAction::AllowDustChange, None),
         );
-        let chain_type = self.chain_type;
 
         // TODO: store t addrs as concrete types instead of encoded
         let transparent_addresses = self
@@ -227,7 +263,7 @@ impl LightWallet {
             .values()
             .map(|address| {
                 crate::wallet::keys::transparent_address_from_encoded(
-                    self.chain_type.network_type(),
+                    chain.network_type(),
                     address,
                 )
             })
@@ -235,7 +271,7 @@ impl LightWallet {
 
         let proposed_shield = zcash_client_backend::data_api::wallet::propose_shielding::<
             LightWallet,
-            ChainType,
+            RuntimeChainType,
             GreedyInputSelector<LightWallet>,
             zcash_client_backend::fees::zip317::SingleOutputChangeStrategy<
                 zcash_primitives::transaction::fees::zip317::FeeRule,
@@ -244,7 +280,7 @@ impl LightWallet {
             WalletError,
         >(
             self,
-            &chain_type,
+            &chain,
             &input_selector,
             &change_strategy,
             Zatoshis::const_from_u64(10_000),

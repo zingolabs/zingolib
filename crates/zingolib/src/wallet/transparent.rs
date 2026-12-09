@@ -140,11 +140,27 @@ impl LightWallet {
     /// The upstream fee rule sizes the transaction from its input and
     /// output sizes. No keys are needed. A watch-only wallet can size the
     /// fee.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn op_return_send_fee(
         &self,
         recipient: &TransparentAddress,
         data: &OpReturnData,
         target_height: BlockHeight,
+    ) -> Result<Zatoshis, WalletError> {
+        self.op_return_send_fee_on_chain(
+            recipient,
+            data,
+            target_height,
+            &crate::config::RuntimeChainType::from_base(self.chain_type),
+        )
+    }
+
+    pub(crate) fn op_return_send_fee_on_chain(
+        &self,
+        recipient: &TransparentAddress,
+        data: &OpReturnData,
+        target_height: BlockHeight,
+        chain: &crate::config::RuntimeChainType,
     ) -> Result<Zatoshis, WalletError> {
         use zcash_primitives::transaction::fees::FeeRule as _;
         use zcash_primitives::transaction::fees::transparent::{InputSize, OutputView as _};
@@ -160,7 +176,7 @@ impl LightWallet {
 
         self.effective_fee_rule()
             .fee_required(
-                &self.chain_type,
+                chain,
                 target_height,
                 [InputSize::STANDARD_P2PKH],
                 outputs.outputs().iter().map(|out| out.serialized_size()),
@@ -180,7 +196,7 @@ impl LightWallet {
     ///
     /// Returns the txid. The transaction is recorded with `Calculated`
     /// status for `transmit_transactions`.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(dead_code, clippy::too_many_arguments)]
     pub(crate) fn build_op_return_send(
         &mut self,
         account_id: zip32::AccountId,
@@ -192,7 +208,8 @@ impl LightWallet {
         data: &OpReturnData,
         target_height: BlockHeight,
     ) -> Result<TxId, WalletError> {
-        let raw_tx = self.build_op_return_send_raw(
+        let chain = crate::config::RuntimeChainType::from_base(self.chain_type);
+        self.build_op_return_send_on_chain(
             account_id,
             source_address_id,
             source_outpoint,
@@ -201,13 +218,41 @@ impl LightWallet {
             amount,
             data,
             target_height,
+            chain,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn build_op_return_send_on_chain(
+        &mut self,
+        account_id: zip32::AccountId,
+        source_address_id: TransparentAddressId,
+        source_outpoint: OutPoint,
+        source_txout: TxOut,
+        recipient: &TransparentAddress,
+        amount: Zatoshis,
+        data: &OpReturnData,
+        target_height: BlockHeight,
+        chain: crate::config::RuntimeChainType,
+    ) -> Result<TxId, WalletError> {
+        let raw_tx = self.build_op_return_send_raw_on_chain(
+            account_id,
+            source_address_id,
+            source_outpoint,
+            source_txout,
+            recipient,
+            amount,
+            data,
+            target_height,
+            chain,
         )?;
-        self.record_transparent_transaction(&raw_tx, target_height)
+        self.record_transparent_transaction(&raw_tx, target_height, chain)
     }
 
     /// Builds and signs the OP_RETURN send without recording it. Returns
     /// the raw transaction bytes. [`Self::build_op_return_send`] adds
     /// persistence.
+    #[cfg_attr(not(test), allow(dead_code))]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn build_op_return_send_raw(
         &self,
@@ -219,6 +264,32 @@ impl LightWallet {
         amount: Zatoshis,
         data: &OpReturnData,
         target_height: BlockHeight,
+    ) -> Result<Vec<u8>, WalletError> {
+        self.build_op_return_send_raw_on_chain(
+            account_id,
+            source_address_id,
+            source_outpoint,
+            source_txout,
+            recipient,
+            amount,
+            data,
+            target_height,
+            crate::config::RuntimeChainType::from_base(self.chain_type),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn build_op_return_send_raw_on_chain(
+        &self,
+        account_id: zip32::AccountId,
+        source_address_id: TransparentAddressId,
+        source_outpoint: OutPoint,
+        source_txout: TxOut,
+        recipient: &TransparentAddress,
+        amount: Zatoshis,
+        data: &OpReturnData,
+        target_height: BlockHeight,
+        chain: crate::config::RuntimeChainType,
     ) -> Result<Vec<u8>, WalletError> {
         let usk = self.unified_spending_key(account_id)?;
         let secret_key = usk
@@ -233,15 +304,14 @@ impl LightWallet {
         let mut signing_set = TransparentSigningSet::new();
         let pubkey = signing_set.add_key(secret_key);
 
-        let mut builder = Builder::new(
-            self.chain_type,
-            target_height,
-            transparent_only_build_config(),
-        )
-        .with_expiry_height(crate::wallet::expiry::tx_expiry_height(
-            &self.chain_type,
-            target_height,
-        ));
+        let raw_expiry = crate::wallet::expiry::tx_expiry_height(&chain, target_height);
+        let expiry_height =
+            crate::wallet::expiry::cap_expiry_at_branch_end(&chain, target_height, raw_expiry)
+                .map_err(|e| WalletError::TransparentBuild(e.to_string()))?;
+
+        let mut builder =
+            Builder::new(chain, target_height, transparent_only_build_config())
+                .with_expiry_height(expiry_height);
         builder
             .add_transparent_p2pkh_input(pubkey, source_outpoint, source_txout)
             .map_err(|e| WalletError::TransparentBuild(format!("input: {e:?}")))?;
@@ -306,22 +376,20 @@ impl LightWallet {
         &mut self,
         raw_tx: &[u8],
         target_height: BlockHeight,
+        chain: crate::config::RuntimeChainType,
     ) -> Result<TxId, WalletError> {
-        let transaction = Transaction::read(
-            raw_tx,
-            BranchId::for_height(&self.chain_type, target_height),
-        )
-        .map_err(WalletError::TransactionRead)?;
+        let transaction =
+            Transaction::read(raw_tx, BranchId::for_height(&chain, target_height))
+                .map_err(WalletError::TransactionRead)?;
         let txid = transaction.txid();
 
         let timestamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .expect("system clock after unix epoch")
             .as_secs() as u32;
-        let chain_type = self.chain_type;
         let ufvks = pepper_sync::wallet::traits::SyncWallet::get_unified_full_viewing_keys(self)?;
         match pepper_sync::scan_pending_transaction(
-            &chain_type,
+            &chain,
             &ufvks,
             self,
             transaction,

@@ -838,6 +838,11 @@ impl LightClient {
             return Ok(SplitStep::SplittingComplete);
         }
 
+        let chain = self
+            .resolve_send_network()
+            .await
+            .map_err(WalletError::RpcUpgrade)?
+            .chain;
         let round = plan
             .split_rounds
             .into_iter()
@@ -845,7 +850,7 @@ impl LightClient {
             .expect("unsplit plan has at least one round");
         let txids = self
             .build_transactions(&round, &(), |wallet, planned| {
-                wallet.build_note_split_transaction(account, planned)
+                wallet.build_note_split_transaction_on_chain(account, planned, chain)
             })
             .await?;
 
@@ -1016,6 +1021,12 @@ impl LightClient {
         type ProveHandle =
             tokio::task::JoinHandle<Result<(usize, ProvedPart), crate::wallet::error::WalletError>>;
 
+        let chain = self
+            .resolve_send_network()
+            .await
+            .map_err(WalletError::RpcUpgrade)?
+            .chain;
+
         // ── Phase A: prepare inputs under the wallet write lock ──────────
         // Each Assigned part produces an owned proving closure; already-Signed
         // parts yield their raw bytes directly. No expensive work happens here.
@@ -1046,7 +1057,12 @@ impl LightClient {
                         if state.parts[index].state == PartState::Assigned {
                             let account = state.account;
                             let params = state.params.clone();
-                            match wallet.prepare_part(account, &mut state.parts[index], &params)? {
+                            match wallet.prepare_part_on_chain(
+                                account,
+                                &mut state.parts[index],
+                                &params,
+                                chain,
+                            )? {
                                 PrepareResult::Ready { prove, .. } => {
                                     prove_handles.push(tokio::task::spawn_blocking(move || {
                                         prove.prove().map(|proved| (index, proved))
@@ -1121,13 +1137,14 @@ impl LightClient {
                         target_height,
                         expiry_height,
                     } = proved;
-                    wallet.record_part_result(
+                    wallet.record_part_result_on_chain(
                         &mut state.parts[index],
                         txid,
                         &raw_tx,
                         target_height,
                         expiry_height,
                         strategy,
+                        chain,
                     )?;
                     newly_proven_with_expiry.push((index, txid, raw_tx, expiry_height));
                 }
@@ -1767,9 +1784,14 @@ impl LightClient {
         let _scope = ImmediateMigrationProgressScope(self.immediate_migration_progress.clone());
         let progress = self.immediate_migration_progress.clone();
 
+        let chain = self
+            .resolve_send_network()
+            .await
+            .map_err(WalletError::RpcUpgrade)?
+            .chain;
         let txids = self
             .build_and_transmit(&plan.transactions, sync, &progress, |wallet, planned| {
-                wallet.build_immediate_migration_transaction(account, planned)
+                wallet.build_immediate_migration_transaction_on_chain(account, planned, chain)
             })
             .await?;
 
@@ -1925,9 +1947,14 @@ impl LightClient {
         let _scope = SplitProgressScope(self.split_progress.clone());
         let progress = self.split_progress.clone();
 
+        let chain = self
+            .resolve_send_network()
+            .await
+            .map_err(WalletError::RpcUpgrade)?
+            .chain;
         let txids = self
             .build_and_transmit(&round, sync, &progress, |wallet, planned| {
-                wallet.build_note_split_transaction(account, planned)
+                wallet.build_note_split_transaction_on_chain(account, planned, chain)
             })
             .await?;
 
@@ -2225,9 +2252,14 @@ impl LightClient {
                 .next()
                 .expect("unsplit plan has at least one round");
             let sync = self.pause_sync_scoped()?;
+            let chain = self
+                .resolve_send_network()
+                .await
+                .map_err(WalletError::RpcUpgrade)?
+                .chain;
             let round_txids = self
                 .build_and_transmit(&round, &sync, &(), |wallet, planned| {
-                    wallet.build_note_split_transaction(account, planned)
+                    wallet.build_note_split_transaction_on_chain(account, planned, chain)
                 })
                 .await?;
             // The confirmation wait syncs; release the pause first.
