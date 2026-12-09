@@ -18,7 +18,10 @@
 #[derive(uniffi::Enum)] IndexerChoice = Offline | Default | Named { uri: String }
 #[derive(uniffi::Record)] IndexerConnection { indexer: IndexerChoice, chain_hint: String, sync: SyncSettings }
 #[derive(uniffi::Record)] SyncSettings { performance_level: String, min_confirmations: u32 }
-#[derive(uniffi::Error)] #[uniffi(flat_error)] ZingolibError = LightclientNotInitialized | LightclientLockPoisoned | Panic(String) | Save(String) | Init(String) | Sync(String) | Rescan(String) | Read(String) | Send(String) | Shield(String) | SendAfterDeshield(String) | InvalidInput(String) | Wallet(String) | Indexer(String) | Offline | SideChannelPoisoned | MigrationNotInProgress | MigrationAlreadyInProgress | MigrationConsentStale(String) | MigrationCadenceFixed(String) | MigrationSplit(String) | Migration(String) | Mixnet(String) | WalletChainMismatch(String)
+#[derive(uniffi::Error)] #[uniffi(flat_error)] ZingolibError = LightclientNotInitialized | LightclientLockPoisoned | Panic(String) | Save(String) | Init(String) | Sync(String) | Rescan(String) | Read(String) | Send(String) | Shield(String) | SendAfterDeshield(String) | InvalidInput(String) | Wallet(String) | Indexer(String) | Offline | SideChannelPoisoned | MigrationNotInProgress | MigrationAlreadyInProgress | MigrationConsentStale(String) | MigrationCadenceFixed(String) | MigrationSplit(String) | Migration(String) | WalletChainMismatch(String)
+#[derive(uniffi::Enum)] UplinkSeverity = Good | Warn | Bad
+#[derive(uniffi::Enum)] UplinkStatus = Connecting | Fast | Connected | Degraded | Slow | Intermittent | ServerOverloaded | ServerOffline | NoConnection
+#[derive(uniffi::Record)] UplinkReport { status: UplinkStatus, label: String, severity: UplinkSeverity }
 init_logging() -> Result<String, ZingolibError>
 init_new(connection: IndexerConnection, birthday: u32) -> Result<String, ZingolibError>
 init_from_seed(seed: String, birthday: u32, connection: IndexerConnection) -> Result<String, ZingolibError>
@@ -98,12 +101,8 @@ cancel_ironwood_migration() -> Result<String, ZingolibError>
 #[cfg(feature = "unstable")] impl PrivateMigrationDriver::reschedule_parts(&self, per_bucket: u32) -> Result<String, ZingolibError>
 #[cfg(feature = "unstable")] impl PrivateMigrationDriver::window_timeline(&self) -> Result<String, ZingolibError>
 #[cfg(feature = "unstable")] impl PrivateMigrationDriver::execute_due_parts(&self, spacing_ms: u64) -> Result<String, ZingolibError>
-attach_mixnet(socks5_addr: String, exit_node: String) -> Result<String, ZingolibError>
-enable_mixnet(proxy_path: String) -> Result<String, ZingolibError>
-disable_mixnet() -> Result<String, ZingolibError>
-mixnet_indicator() -> Result<String, ZingolibError>
-mixnet_bootstrap_detail() -> Result<String, ZingolibError>
-mixnet_fetch(url: String, timeout_ms: u64) -> Result<String, ZingolibError>
+os_reported_change() -> Result<(), ZingolibError>
+uplink_status() -> Result<Option<UplinkReport>, ZingolibError>
 uniffi::setup_scaffolding!()
 uniffi.toml: [bindings.kotlin]
 uniffi.toml: cdylib_name = "uniffi_zingo"

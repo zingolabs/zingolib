@@ -19,15 +19,11 @@ group = "org.zingolabs"
 version = bindingLayerVersion.getOrElse(unversioned)
 
 val zingolibRoot: File = rootDir.resolve("../..")
-val proxyCrate: File = zingolibRoot.resolve("crates/netutils/nym-proxy-ffi")
-val contractTests: File = proxyCrate.resolve("contract-tests/kotlin")
-val goldenDir: File = proxyCrate.resolve("test-data/golden")
+val contractTests: File = zingolibRoot.resolve("bindings/contract-tests/kotlin")
 val testAnnotation = Regex("""@Test\b""")
 
-listOf(contractTests, goldenDir).forEach { directory ->
-    if (!directory.isDirectory) {
-        throw GradleException("the Kotlin wire-contract test reads ${directory.normalize()}, which is not a directory")
-    }
+if (!contractTests.isDirectory) {
+    throw GradleException("the Kotlin contract test reads ${contractTests.normalize()}, which is not a directory")
 }
 val contractTestCount: Int = contractTests.walk()
     .filter { it.extension == "kt" }
@@ -86,12 +82,6 @@ android {
         }
     }
 
-    testOptions {
-        unitTests.all {
-            it.systemProperty("zingo.golden.dir", goldenDir.normalize().absolutePath)
-        }
-    }
-
     packaging {
         jniLibs {
             keepDebugSymbols.add("**/*.so")
@@ -118,7 +108,7 @@ val verifyContractTestsRan by tasks.registering {
     val unitTests = tasks.withType<Test>()
     doLast {
         unitTests.firstOrNull { it.state.executed && !(it.state.didWork || it.state.upToDate) }?.let { idle ->
-            throw GradleException("${idle.name} ran no tests, and the Kotlin wire-contract suite holds $contractTestCount")
+            throw GradleException("${idle.name} ran no tests, and the Kotlin contract suite holds $contractTestCount")
         }
     }
 }
@@ -126,7 +116,7 @@ val verifyContractTestsRan by tasks.registering {
 tasks.withType<Test>().configureEach {
     afterSuite(KotlinClosure2<TestDescriptor, TestResult, Unit>({ suite, result ->
         if (suite.parent == null && result.testCount != contractTestCount.toLong()) {
-            throw GradleException("$name executed ${result.testCount} tests, and the Kotlin wire-contract suite holds $contractTestCount")
+            throw GradleException("$name executed ${result.testCount} tests, and the Kotlin contract suite holds $contractTestCount")
         }
     }))
     finalizedBy(verifyContractTestsRan)

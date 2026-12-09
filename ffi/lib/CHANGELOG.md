@@ -8,16 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- `mixnet_fetch(url, timeout_ms)` GETs one `https` URL on port 443 over the
-  mixnet and answers `{ status, body, via_socks5, rtt_ms }`. Every HTTP
-  status is a response, so the caller reads `status`. The call makes one
-  attempt, and `timeout_ms` is the deadline of the whole call, client
-  creation included. A session that can create clients uses a client
-  created for this call, so the fetch does not share the client that
-  carries wallet traffic. A URL outside that shape or a zero timeout is an
-  `InvalidInput` error. A transport that is not ready, a missed deadline, a
-  failed request, or a body over 1 MiB is a `Mixnet` error. No nakednet leg
-  exists.
+- `uplink_status()` answers the session's connection status as
+  `UplinkReport { status, label, severity }`, absent while offline.
+  `status` is an `UplinkStatus` (`Connecting`, `Fast`, `Connected`,
+  `Degraded`, `Slow`, `Intermittent`, `ServerOverloaded`, `ServerOffline`,
+  `NoConnection`), `label` its display text, and `severity` an
+  `UplinkSeverity` (`Good`, `Warn`, `Bad`).
+- `os_reported_change()` tells the uplink the host saw the network change.
+  An Android app calls it from its `ConnectivityManager` callback.
 - `get_value_transfers` answers each value transfer with `op_return_data`, the
   UTF-8 text of its transaction's OP_RETURN outputs.
 - `stop_sync()` asks the running session to stop after its next batch, without
@@ -183,6 +181,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Regtest is the one chain left without a Default Indexer.
 
 ### Removed
+- **Breaking:** `attach_mixnet`, `enable_mixnet`, `disable_mixnet`,
+  `mixnet_indicator`, `mixnet_bootstrap_detail`, `mixnet_fetch`,
+  `ZingolibError.Mixnet`, and the `zingolib-nym-proxy-ffi` feature with the
+  proxy crate's UniFFI surface. The library runs its Nym client in process,
+  so an app hosts no proxy.
 - BREAKING: `set_broadcast_candidates`. Migration parts go to the Session
   Indexer like every Transmission (zingo-adrs zingolib/0063), so there is no
   dedicated migration transmission endpoint to set.
