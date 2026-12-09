@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `SyncState::set_shard_ranges_for_test`.
 
 ### Changed
+- The chain tip is scanned as two ranges, split at the start of the latest
+  incomplete shard of the newest shielded pool. While nullifiers are mapped
+  the upper range is scanned first, so the nullifiers of the blocks nearest
+  the chain height are mapped before the nullifier map limit is reached. At
+  0.7.0 the chain tip was one range scanned from its lowest block.
 - A scan requests a wallet transaction from the server together with every
   other transaction of its block. At 0.7.0 a scan requested the wallet's
   transactions alone, which showed the server which transactions belong to

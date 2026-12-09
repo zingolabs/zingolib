@@ -47,7 +47,6 @@ where
     let scan_targets = sync_state.scan_targets().clone();
     sync_state.set_found_note_scan_ranges(consensus_parameters, scan_targets.into_iter());
     sync_state.set_chain_tip_scan_range(consensus_parameters, chain_height);
-    sync_state.merge_scan_ranges(ScanPriority::ChainTip);
     wallet.set_save_flag()?;
 
     Ok(())

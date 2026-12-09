@@ -85,6 +85,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sources of a crate call a shardtree boolean operation outside the wrapper.
 
 ### Changed
+- `SyncStateOps::set_chain_tip_scan_range` merges the adjacent chain tip
+  ranges and splits the chain tip at the start of the latest incomplete
+  shard of the newest shielded pool, leaving two `ChainTip` ranges. A
+  caller no longer merges the `ChainTip` ranges after it.
 
 ### Deprecated
 
