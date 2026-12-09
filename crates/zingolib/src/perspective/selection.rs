@@ -25,6 +25,21 @@ pub(crate) const fn coin_role(scope: TransparentScope) -> OutputRole {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Outputs {
+    InRole(OutputRole),
+    InPool(PoolType),
+}
+
+impl Outputs {
+    fn admits(self, role: OutputRole, pool: PoolType) -> bool {
+        match self {
+            Outputs::InRole(wanted) => role == wanted,
+            Outputs::InPool(wanted) => pool == wanted,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Selection {
     value: u64,
@@ -46,16 +61,16 @@ impl Selection {
     }
 }
 
-pub(crate) fn of(transaction: &data::TransactionSummary, role: OutputRole) -> Selection {
+pub(crate) fn of(transaction: &data::TransactionSummary, outputs: Outputs) -> Selection {
     let coins: Vec<&data::BasicCoinSummary> = transaction
         .transparent_coins
         .iter()
-        .filter(|coin| coin_role(coin.key_id.scope()) == role)
+        .filter(|coin| outputs.admits(coin_role(coin.key_id.scope()), PoolType::TRANSPARENT))
         .collect();
-    let [ironwood, orchard, sapling] = transaction.shielded_notes_by_pool().map(|(notes, _)| {
+    let [ironwood, orchard, sapling] = transaction.shielded_notes_by_pool().map(|(notes, pool)| {
         notes
             .iter()
-            .filter(|note| note_role(note.key_id.scope) == role)
+            .filter(|note| outputs.admits(note_role(note.key_id.scope), pool))
             .collect::<Vec<&data::BasicNoteSummary>>()
     });
     let notes = || ironwood.iter().chain(&orchard).chain(&sapling);
@@ -75,6 +90,30 @@ pub(crate) fn of(transaction: &data::TransactionSummary, role: OutputRole) -> Se
     }
 }
 
+pub(crate) fn of_outgoing(
+    notes: &[(&data::OutgoingNoteSummary, PoolType)],
+    coins: &[&data::OutgoingCoinSummary],
+) -> Selection {
+    let has_notes_in = |pool: PoolType| notes.iter().any(|&(_, note_pool)| note_pool == pool);
+    Selection {
+        value: notes
+            .iter()
+            .map(|&(note, _)| note.value)
+            .chain(coins.iter().map(|coin| coin.value))
+            .sum(),
+        pools: data::pools_present([
+            !coins.is_empty(),
+            has_notes_in(PoolType::SAPLING),
+            has_notes_in(PoolType::ORCHARD),
+            has_notes_in(PoolType::IRONWOOD),
+        ]),
+        memos: notes
+            .iter()
+            .filter_map(|&(note, _)| note.memo.clone())
+            .collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use pepper_sync::keys::KeyId;
@@ -83,7 +122,7 @@ mod tests {
     use zcash_transparent::keys::NonHardenedChildIndex;
     use zl_common::status::ConfirmationStatus;
 
-    use super::{OutputRole, Selection};
+    use super::{OutputRole, Outputs, Selection};
     use crate::wallet::output::SpendStatus;
     use crate::wallet::summary::data;
 
@@ -92,6 +131,7 @@ mod tests {
     const CHANGE_ZATS: u64 = 874_990_000;
     const MEMO_NOTE_ZATS: u64 = 0;
     const MEMO: &str = "note to self";
+    const RECIPIENT: &str = "recipient address";
     const HEIGHT: u32 = 10;
     const OUTPUT_INDEX: u32 = 0;
     const TXID_BYTES: [u8; 32] = [0; 32];
@@ -155,7 +195,7 @@ mod tests {
             vec![],
         );
         assert_eq!(
-            super::of(&transaction, OutputRole::Payment),
+            super::of(&transaction, Outputs::InRole(OutputRole::Payment)),
             Selection {
                 value: PAYMENT_ZATS + MEMO_NOTE_ZATS,
                 pools: vec![PoolType::SAPLING, PoolType::ORCHARD],
@@ -176,7 +216,7 @@ mod tests {
             vec![coin(COIN_ZATS, TransparentScope::External)],
         );
         assert_eq!(
-            super::of(&transaction, OutputRole::Payment),
+            super::of(&transaction, Outputs::InRole(OutputRole::Payment)),
             Selection {
                 value: PAYMENT_ZATS + COIN_ZATS,
                 pools: vec![PoolType::TRANSPARENT, PoolType::ORCHARD],
@@ -184,7 +224,7 @@ mod tests {
             }
         );
         assert_eq!(
-            super::of(&transaction, OutputRole::Refund),
+            super::of(&transaction, Outputs::InRole(OutputRole::Refund)),
             Selection {
                 value: 0,
                 pools: vec![],
@@ -192,8 +232,63 @@ mod tests {
             }
         );
         assert_eq!(
-            super::of(&transaction, OutputRole::Change).value(),
+            super::of(&transaction, Outputs::InRole(OutputRole::Change)).value(),
             CHANGE_ZATS
+        );
+    }
+
+    #[test]
+    fn pool_selection_takes_one_pool_whatever_the_role() {
+        let transaction = self_send(
+            vec![],
+            vec![note(CHANGE_ZATS, zip32::Scope::Internal, None)],
+            vec![
+                note(PAYMENT_ZATS, zip32::Scope::Internal, Some(MEMO)),
+                note(MEMO_NOTE_ZATS, zip32::Scope::External, None),
+            ],
+            vec![coin(COIN_ZATS, TransparentScope::Refund)],
+        );
+        assert_eq!(
+            super::of(&transaction, Outputs::InPool(PoolType::IRONWOOD)),
+            Selection {
+                value: PAYMENT_ZATS + MEMO_NOTE_ZATS,
+                pools: vec![PoolType::IRONWOOD],
+                memos: vec![MEMO.to_owned()],
+            }
+        );
+        assert_eq!(
+            super::of(&transaction, Outputs::InPool(PoolType::TRANSPARENT)),
+            Selection {
+                value: COIN_ZATS,
+                pools: vec![PoolType::TRANSPARENT],
+                memos: vec![],
+            }
+        );
+    }
+
+    #[test]
+    fn outgoing_selection_covers_the_notes_and_coins_it_is_given() {
+        let memo_note = data::OutgoingNoteSummary {
+            value: PAYMENT_ZATS,
+            memo: Some(MEMO.to_owned()),
+            recipient: RECIPIENT.to_owned(),
+            recipient_unified_address: None,
+            output_index: OUTPUT_INDEX,
+            account_id: zip32::AccountId::ZERO,
+            scope: data::Scope::External,
+        };
+        let outgoing_coin = data::OutgoingCoinSummary {
+            value: COIN_ZATS,
+            recipient: RECIPIENT.to_owned(),
+            output_index: OUTPUT_INDEX,
+        };
+        assert_eq!(
+            super::of_outgoing(&[(&memo_note, PoolType::SAPLING)], &[&outgoing_coin]),
+            Selection {
+                value: PAYMENT_ZATS + COIN_ZATS,
+                pools: vec![PoolType::TRANSPARENT, PoolType::SAPLING],
+                memos: vec![MEMO.to_owned()],
+            }
         );
     }
 }

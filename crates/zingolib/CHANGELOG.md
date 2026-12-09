@@ -231,6 +231,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A memo-to-self, a send-to-self without a memo and a TEX deshield value
   transfer list in `pools_received` the pools of the outputs their value
   counts. They listed the pool of the change too.
+- A migration value transfer lists Ironwood alone in `pools_received` and
+  carries the memos of its Ironwood notes. It listed every pool the wallet
+  received into and the memos of every received note, beside a value that
+  counted the Ironwood notes alone.
 - A send-to-self value transfer without a memo has the value of the
   external-scope coins and notes the wallet received. Its
   value added the internal-scope notes, which are change, so a 1 ZEC payment

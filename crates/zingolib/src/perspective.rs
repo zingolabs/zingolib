@@ -16,7 +16,7 @@ use crate::wallet::LightWallet;
 use crate::wallet::error::{KeyError, SummaryError};
 use crate::wallet::summary::data::{
     BasicNoteSummary, OutgoingCoinSummary, OutgoingNoteSummary, Scope, SendType, TransactionKind,
-    TransactionSummary, pools_present,
+    TransactionSummary,
 };
 
 use finsight::{
@@ -38,19 +38,6 @@ impl TransactionSummary {
             (self.sapling_notes.as_slice(), PoolType::SAPLING),
         ]
     }
-
-    /// All memos on this transaction's wallet-received shielded notes, in pool
-    /// order ironwood, orchard, sapling.
-    pub(crate) fn received_memos(&self) -> Vec<String> {
-        self.shielded_notes_by_pool()
-            .into_iter()
-            .flat_map(|(notes, _)| notes.iter().filter_map(|note| note.memo.clone()))
-            .collect()
-    }
-
-    pub(crate) fn ironwood_received_value(&self) -> u64 {
-        self.ironwood_notes.iter().map(|note| note.value).sum()
-    }
 }
 
 /// Creates one value transfer of `kind` for each shielded pool the transaction
@@ -63,14 +50,12 @@ fn shielded_pool_value_transfers(
         .shielded_notes_by_pool()
         .into_iter()
         .filter(|(notes, _)| !notes.is_empty())
-        .map(|(notes, pool)| {
+        .map(|(_, pool)| {
             ValueTransfer::from_summary(
                 transaction,
                 kind,
-                notes.iter().map(|output| output.value).sum(),
                 None,
-                vec![pool],
-                notes.iter().filter_map(|note| note.memo.clone()).collect(),
+                &selection::of(transaction, selection::Outputs::InPool(pool)),
             )
         })
         .collect()
@@ -84,33 +69,28 @@ fn self_send_value_transfer(
     ValueTransfer::from_summary(
         transaction,
         ValueTransferKind::Sent(SentValueTransfer::SendToSelf(kind)),
-        selected.value(),
         None,
-        selected.pools().to_vec(),
-        selected.memos().to_vec(),
-    )
-}
-
-fn migration_value_transfer(transaction: &TransactionSummary) -> ValueTransfer {
-    ValueTransfer::from_summary(
-        transaction,
-        ValueTransferKind::Sent(SentValueTransfer::SendToSelf(
-            SelfSendValueTransfer::Migration,
-        )),
-        transaction.ironwood_received_value(),
-        None,
-        transaction.pools_received(),
-        transaction.received_memos(),
+        selected,
     )
 }
 
 fn send_to_self_value_transfer(transaction: &TransactionSummary) -> ValueTransfer {
-    let refund = selection::of(transaction, selection::OutputRole::Refund);
-    let payment = selection::of(transaction, selection::OutputRole::Payment);
+    let refund = selection::of(
+        transaction,
+        selection::Outputs::InRole(selection::OutputRole::Refund),
+    );
+    let payment = selection::of(
+        transaction,
+        selection::Outputs::InRole(selection::OutputRole::Payment),
+    );
     if !refund.pools().is_empty() {
         self_send_value_transfer(transaction, SelfSendValueTransfer::TexDeshield, &refund)
     } else if transaction.is_orchard_to_ironwood_migration() {
-        migration_value_transfer(transaction)
+        self_send_value_transfer(
+            transaction,
+            SelfSendValueTransfer::Migration,
+            &selection::of(transaction, selection::Outputs::InPool(PoolType::IRONWOOD)),
+        )
     } else if payment.memos().is_empty() {
         self_send_value_transfer(transaction, SelfSendValueTransfer::Basic, &payment)
     } else {
@@ -184,33 +164,11 @@ fn create_send_value_transfers(
             .iter()
             .filter(|&coin| coin.recipient.clone() == address)
             .collect();
-        let value: u64 = outgoing_notes_to_address
-            .iter()
-            .map(|&(note, _)| note.value)
-            .chain(outgoing_coins_to_address.iter().map(|&coin| coin.value))
-            .sum();
-        let memos: Vec<String> = outgoing_notes_to_address
-            .iter()
-            .filter_map(|&(note, _)| note.memo.clone())
-            .collect();
-        let has_notes_in = |pool: PoolType| {
-            outgoing_notes_to_address
-                .iter()
-                .any(|&(_, note_pool)| note_pool == pool)
-        };
-        let pools_received = pools_present([
-            !outgoing_coins_to_address.is_empty(),
-            has_notes_in(PoolType::SAPLING),
-            has_notes_in(PoolType::ORCHARD),
-            has_notes_in(PoolType::IRONWOOD),
-        ]);
         value_transfers.push(ValueTransfer::from_summary(
             transaction,
             ValueTransferKind::Sent(SentValueTransfer::Send),
-            value,
             Some(address),
-            pools_received,
-            memos,
+            &selection::of_outgoing(&outgoing_notes_to_address, &outgoing_coins_to_address),
         ));
     }
 
@@ -260,7 +218,10 @@ impl LightWallet {
                     value_transfers.append(&mut create_send_value_transfers(self, &transaction)?);
 
                     // create 1 memo-to-self if any number of memos are received in the sending transaction
-                    let payment = selection::of(&transaction, selection::OutputRole::Payment);
+                    let payment = selection::of(
+                        &transaction,
+                        selection::Outputs::InRole(selection::OutputRole::Payment),
+                    );
                     if !payment.memos().is_empty() {
                         value_transfers.push(self_send_value_transfer(
                             &transaction,
@@ -291,18 +252,14 @@ impl LightWallet {
                         ValueTransferKind::Received,
                     ));
                     if !transaction.transparent_coins.is_empty() {
-                        let value: u64 = transaction
-                            .transparent_coins
-                            .iter()
-                            .map(|output| output.value)
-                            .sum();
                         value_transfers.push(ValueTransfer::from_summary(
                             &transaction,
                             ValueTransferKind::Received,
-                            value,
                             None,
-                            vec![PoolType::TRANSPARENT],
-                            Vec::new(),
+                            &selection::of(
+                                &transaction,
+                                selection::Outputs::InPool(PoolType::TRANSPARENT),
+                            ),
                         ));
                     }
                 }
