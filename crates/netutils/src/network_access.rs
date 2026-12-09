@@ -1,5 +1,9 @@
 use http::Uri;
 
+use tokio::sync::watch;
+use tokio::task::AbortHandle;
+
+use crate::uplink::{NymConfig, Transmitter, Uplink, UplinkConfig, UplinkStatus};
 use crate::{GetClientError, GrpcIndexer};
 
 /// ```
@@ -16,7 +20,7 @@ use crate::{GetClientError, GrpcIndexer};
 /// session.connect_to_lazy(named.clone()).expect("a lazy connect to an https URI dials nothing");
 /// assert!(session.is_online());
 ///
-/// session.go_offline();
+/// session.go_offline().await;
 /// assert!(!session.is_online());
 /// assert_eq!(session.indexer_uri(), Some(&named), "offline keeps the URI");
 ///
@@ -30,17 +34,38 @@ use crate::{GetClientError, GrpcIndexer};
 /// assert_eq!(bare.indexer_uri(), None, "a failed connect changes nothing");
 /// # });
 /// ```
-#[derive(Debug, Clone)]
+/// Session's network: the indexer it names and, while online, the [`Uplink`] every connection goes through
+///
+/// - `status`: `None` while offline; outlives each uplink, so one subscription spans reconnects
+#[derive(Debug)]
 pub struct NetworkAccess {
     indexer_uri: Option<Uri>,
-    indexer: Option<GrpcIndexer>,
+    nym: Option<NymConfig>,
+    online: Option<Online>,
+    status: watch::Sender<Option<UplinkStatus>>,
+}
+
+impl std::fmt::Debug for Online {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Online")
+            .field("indexer", &self.indexer)
+            .finish_non_exhaustive()
+    }
+}
+
+struct Online {
+    uplink: Uplink,
+    indexer: GrpcIndexer,
+    status_forward: AbortHandle,
 }
 
 impl NetworkAccess {
     pub fn offline(indexer_uri: Option<Uri>) -> Self {
         Self {
             indexer_uri,
-            indexer: None,
+            nym: None,
+            online: None,
+            status: watch::Sender::new(None),
         }
     }
 
@@ -51,7 +76,7 @@ impl NetworkAccess {
     }
 
     pub fn is_online(&self) -> bool {
-        self.indexer.is_some()
+        self.online.is_some()
     }
 
     pub fn indexer_uri(&self) -> Option<&Uri> {
@@ -59,11 +84,33 @@ impl NetworkAccess {
     }
 
     pub fn indexer(&self) -> Option<&GrpcIndexer> {
-        self.indexer.as_ref()
+        self.online.as_ref().map(|online| &online.indexer)
     }
 
     pub fn connected(&self) -> Option<(&Uri, &GrpcIndexer)> {
-        self.indexer_uri.as_ref().zip(self.indexer.as_ref())
+        self.indexer_uri.as_ref().zip(self.indexer())
+    }
+
+    pub fn uplink(&self) -> Option<&Uplink> {
+        self.online.as_ref().map(|online| &online.uplink)
+    }
+
+    pub fn nym(&self) -> Option<&NymConfig> {
+        self.nym.as_ref()
+    }
+
+    /// Applies from the next connect (an open uplink keeps the setting it started with)
+    pub fn set_nym(&mut self, nym: Option<NymConfig>) {
+        self.nym = nym;
+    }
+
+    pub fn status(&self) -> watch::Receiver<Option<UplinkStatus>> {
+        self.status.subscribe()
+    }
+
+    /// `None`: offline
+    pub fn transmitter(&self) -> Option<Result<Transmitter, GetClientError>> {
+        self.uplink().map(Uplink::transmitter)
     }
 
     pub async fn go_online(&mut self) -> Result<Uri, GetClientError> {
@@ -71,26 +118,85 @@ impl NetworkAccess {
             .indexer_uri
             .clone()
             .ok_or(GetClientError::NoIndexerUri)?;
-        self.indexer = Some(GrpcIndexer::new(uri.clone()).await?);
+        self.connect_to(uri.clone()).await?;
         Ok(uri)
     }
 
-    pub fn go_offline(&mut self) -> bool {
-        self.indexer.take().is_some()
+    pub async fn go_offline(&mut self) -> bool {
+        let Some(online) = self.online.take() else {
+            return false;
+        };
+        online.status_forward.abort();
+        online.uplink.shutdown().await;
+        self.status.send_replace(None);
+        true
     }
 
     pub async fn connect_to(&mut self, uri: Uri) -> Result<(), GetClientError> {
-        let indexer = GrpcIndexer::new(uri.clone()).await?;
-        self.indexer = Some(indexer);
+        let uplink = self.start_uplink(&uri)?;
+        match uplink.connect().await {
+            Ok(channel) => {
+                self.replace_online(uplink, GrpcIndexer::over(channel))
+                    .await;
+                self.indexer_uri = Some(uri);
+                Ok(())
+            }
+            Err(error) => {
+                uplink.shutdown().await;
+                Err(error)
+            }
+        }
+    }
+
+    /// As [`Self::connect_to`], dialling on first use; the previous uplink ends without its Nym
+    /// client's disconnect being awaited
+    pub fn connect_to_lazy(&mut self, uri: Uri) -> Result<(), GetClientError> {
+        let uplink = self.start_uplink(&uri)?;
+        let indexer = uplink.indexer()?;
+        if let Some(previous) = self.put_online(uplink, indexer) {
+            tokio::spawn(async move { previous.uplink.shutdown().await });
+        }
         self.indexer_uri = Some(uri);
         Ok(())
     }
 
-    pub fn connect_to_lazy(&mut self, uri: Uri) -> Result<(), GetClientError> {
-        let indexer = GrpcIndexer::new_lazy(uri.clone())?;
-        self.indexer = Some(indexer);
-        self.indexer_uri = Some(uri);
-        Ok(())
+    /// Scheme and authority checked before any task starts (a refused URI changes nothing)
+    fn start_uplink(&self, uri: &Uri) -> Result<Uplink, GetClientError> {
+        crate::indexer_endpoint(uri.clone(), crate::mozilla_roots())?;
+        Ok(Uplink::start(UplinkConfig {
+            indexer: uri.clone(),
+            nym: self.nym.clone(),
+        }))
+    }
+
+    async fn replace_online(&mut self, uplink: Uplink, indexer: GrpcIndexer) {
+        if let Some(previous) = self.put_online(uplink, indexer) {
+            previous.uplink.shutdown().await;
+        }
+    }
+
+    fn put_online(&mut self, uplink: Uplink, indexer: GrpcIndexer) -> Option<Online> {
+        let mut from = uplink.status();
+        let to = self.status.clone();
+        let status_forward = tokio::spawn(async move {
+            loop {
+                let status = *from.borrow_and_update();
+                to.send_replace(Some(status));
+                if from.changed().await.is_err() {
+                    return;
+                }
+            }
+        })
+        .abort_handle();
+        let previous = self.online.replace(Online {
+            uplink,
+            indexer,
+            status_forward,
+        });
+        if let Some(previous) = &previous {
+            previous.status_forward.abort();
+        }
+        previous
     }
 }
 
@@ -132,7 +238,7 @@ mod tests {
         session
             .connect_to_lazy(uri("https://named.test:443"))
             .expect("a lazy connect to an https URI dials nothing");
-        session.go_offline();
+        session.go_offline().await;
         assert!(!session.is_online());
         assert!(session.indexer().is_none());
         assert_eq!(session.indexer_uri(), Some(&uri("https://named.test:443")));
