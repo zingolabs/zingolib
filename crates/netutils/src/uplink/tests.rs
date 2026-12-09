@@ -425,3 +425,38 @@ async fn uplink_reports_a_good_status_for_the_default_indexer() {
     );
     uplink.shutdown().await;
 }
+
+/// Live: Nym mainnet + zec.global, mixnet on
+#[cfg(feature = "nym")]
+#[tokio::test(flavor = "multi_thread")]
+async fn live_nym_uplink_transmits_and_fetches_through_exits() {
+    use super::{NymConfig, SendRoute, Uplink, UplinkConfig};
+    use crate::Indexer as _;
+    use crate::default_indexer::MAINNET_DEFAULT_INDEXER;
+    use crate::time::ROUTED_RPC_TIMEOUT;
+
+    let _one_at_a_time = crate::nym::LIVE_TEST.lock().await;
+    let uplink = Uplink::start(UplinkConfig {
+        indexer: MAINNET_DEFAULT_INDEXER.parse().expect("uri"),
+        nym: Some(NymConfig::default()),
+    });
+
+    let mut transmitter = uplink.transmitter().expect("https URI");
+    let info = transmitter
+        .indexer
+        .get_lightd_info(ROUTED_RPC_TIMEOUT)
+        .await;
+    assert_eq!(
+        (
+            transmitter.route,
+            info.expect("answered through an exit").chain_name.as_str()
+        ),
+        (SendRoute::NymExit, "main")
+    );
+
+    let page = uplink
+        .get(MAINNET_DEFAULT_INDEXER.parse().expect("uri"))
+        .await;
+    assert!(page.is_ok(), "GET through a fresh exit: {page:?}");
+    uplink.shutdown().await;
+}
