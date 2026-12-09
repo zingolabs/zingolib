@@ -37,6 +37,12 @@ pub const MIXNET_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(60);
 /// Connect (incl. TLS, HTTP/2) over a routed connector: every exit's first-reply deadline + margin
 pub const ROUTED_CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// One dial attempt over a routed connector, then a fresh exit
+///
+/// - an exit that answers and then goes silent mid-handshake has no failover of its own (bytes already exchanged)
+/// - = one silent exit's [`EXIT_FIRST_REPLY_DEADLINE`] + a handshake (≤ 9 s of 40 on mainnet, 2026-12-09)
+pub const ROUTED_DIAL_ATTEMPT: Duration = Duration::from_secs(20);
+
 /// One unary RPC over a routed connector (mixnet round trip tails ≫ [`UNARY_RPC_TIMEOUT`])
 pub const ROUTED_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 

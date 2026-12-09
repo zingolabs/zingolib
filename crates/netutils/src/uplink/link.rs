@@ -158,6 +158,7 @@ impl Uplink {
             crate::mozilla_roots(),
             transport,
             connect_timeout,
+            connect_timeout,
         )?;
         let recorder = self.0.recorder.clone();
         let dial = tower::service_fn(move |uri: Uri| {

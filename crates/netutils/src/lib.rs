@@ -145,12 +145,14 @@ fn require_h2<T>(stream: MaybeHttpsStream<T>) -> Result<MaybeHttpsStream<T>, H2N
 }
 
 /// Endpoint + dial for `uri` over `transport`: TLS (resumption off, h2 required) wraps whatever byte
-/// stream `transport` yields, `connect_timeout` bounds the whole dial
+/// stream `transport` yields
+/// - `connect_timeout` bounds the whole dial; an attempt stalled past `attempt` is dropped for a fresh one
 fn indexer_endpoint_over<C, T>(
     uri: http::Uri,
     roots: rustls::RootCertStore,
     transport: C,
     connect_timeout: Duration,
+    attempt: Duration,
 ) -> Result<
     (
         Endpoint,
@@ -184,8 +186,16 @@ where
         .enable_http2()
         .wrap_connector(transport);
     let dial = tower::service_fn(move |_tonic_dial: http::Uri| {
-        let dialed = https.clone().oneshot(uri.clone());
-        async move { Ok(require_h2(dialed.await?)?) }
+        let (https, uri) = (https.clone(), uri.clone());
+        async move {
+            loop {
+                let dialing = https.clone().oneshot(uri.clone());
+                // tonic's `connect_timeout` ends the loop
+                if let Ok(dialed) = tokio::time::timeout(attempt, dialing).await {
+                    return Ok(require_h2(dialed?)?);
+                }
+            }
+        }
     });
     Ok((endpoint, dial))
 }
@@ -248,6 +258,7 @@ fn indexer_endpoint(
         roots,
         indexer_connector(),
         crate::time::INDEXER_CONNECT_TIMEOUT,
+        crate::time::INDEXER_CONNECT_TIMEOUT,
     )
 }
 
@@ -280,8 +291,11 @@ where
     let route = tower::ServiceBuilder::new()
         .map_response(hyper_util::rt::TokioIo::new)
         .service(route);
-    let timeout = crate::time::ROUTED_CONNECT_TIMEOUT;
-    let (endpoint, dial) = indexer_endpoint_over(uri, mozilla_roots(), route, timeout)?;
+    let (timeout, attempt) = (
+        crate::time::ROUTED_CONNECT_TIMEOUT,
+        crate::time::ROUTED_DIAL_ATTEMPT,
+    );
+    let (endpoint, dial) = indexer_endpoint_over(uri, mozilla_roots(), route, timeout, attempt)?;
     let channel = endpoint.connect_with_connector(dial).await?;
     Ok(IndexerChannel::unobserved(channel))
 }
@@ -494,6 +508,7 @@ impl GrpcIndexer {
             mozilla_roots(),
             nym_indexer_transport(&uri, nym)?,
             crate::time::ROUTED_CONNECT_TIMEOUT,
+            crate::time::ROUTED_DIAL_ATTEMPT,
         )?;
         let channel = endpoint.connect_with_connector_lazy(dial);
         Ok(Self::over(IndexerChannel::unobserved(channel)))
@@ -1283,6 +1298,57 @@ mod tests {
             matches!(outcome, Ok(Err(_))),
             "expected the call to fail within the connect bound, got {outcome:?}"
         );
+    }
+
+    /// Transport's first stream answers nothing, so its TLS handshake stalls (a mixnet exit gone quiet
+    /// mid-handshake); the attempt is dropped at its bound and the second transport call completes
+    #[tokio::test]
+    async fn a_dial_attempt_stalled_mid_handshake_gives_way_to_a_fresh_one() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let (answering, acceptor, uri) = localhost_h2_listener().await;
+        let answering_address = answering.local_addr().expect("bound");
+        let silent = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let silent_address = silent.local_addr().expect("bound");
+        let servers = tokio::spawn(async move {
+            let (held_silent, _) = silent.accept().await.expect("first attempt");
+            let (socket, _) = answering.accept().await.expect("second attempt");
+            let handshaken = acceptor.accept(socket).await.expect("h2 offered");
+            (held_silent, handshaken)
+        });
+
+        let transport_calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let calls = transport_calls.clone();
+        let transport = tower::service_fn(move |_: http::Uri| {
+            let address = match calls.fetch_add(1, Ordering::SeqCst) {
+                0 => silent_address,
+                _ => answering_address,
+            };
+            async move {
+                tokio::net::TcpStream::connect(address)
+                    .await
+                    .map(TokioIo::new)
+            }
+        });
+        let (_endpoint, mut dial) = indexer_endpoint_over(
+            uri.clone(),
+            with_localhost_cert(RootCertStore::empty()),
+            transport,
+            LOCAL_TLS_TEST_BOUND,
+            Duration::from_millis(200),
+        )
+        .expect("https URI");
+
+        let dialed = timeout(LOCAL_TLS_TEST_BOUND, tower::Service::call(&mut dial, uri)).await;
+        assert_eq!(
+            (
+                matches!(dialed, Ok(Ok(_))),
+                transport_calls.load(Ordering::SeqCst)
+            ),
+            (true, 2),
+            "second attempt completes the handshake"
+        );
+        servers.abort();
     }
 
     #[tokio::test]
