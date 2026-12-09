@@ -1336,22 +1336,147 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dormant_allowlist_makes_zero_rpcs_on_online_client() {
-        let mut net = crate::testutils::mock_indexer::MockNet::launch().await;
-        let client = net
-            .client(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED, None)
-            .await;
-        let before = net.chain.read().await.serve_counts().reply_bytes;
-
-        let resolved = client.resolve_send_network().await.unwrap();
-        assert_eq!(resolved.chain, RuntimeChainType::from_base(client.chain_type()));
-        assert_eq!(resolved.tip_height, None);
-
-        let after = net.chain.read().await.serve_counts().reply_bytes;
+    async fn testnet_nu8_is_statically_scheduled_and_takes_zero_rpc_fast_path() {
         assert_eq!(
-            before, after,
-            "dormant allowlist must issue zero GetLightdInfo RPCs"
+            ChainType::Testnet.activation_height(NetworkUpgrade::Nu8),
+            Some(BlockHeight::from_u32(4_726_000))
         );
+        assert!(unscheduled_allowlist(&ChainType::Testnet, RPC_UPGRADE_ALLOWLIST).is_empty());
+
+        let config = crate::config::ClientConfig::builder()
+            .set_chain_type(ChainType::Testnet)
+            .set_wallet_config(crate::config::WalletConfig::MnemonicPhrase {
+                mnemonic_phrase: zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED.to_string(),
+                no_of_accounts: 1.try_into().unwrap(),
+                birthday: 4_700_000,
+                wallet_settings: crate::testutils::default_test_wallet_settings(),
+            })
+            .build()
+            .unwrap();
+        let client = LightClient::new(config, true).await.unwrap();
+        let resolved = client.resolve_send_network().await.unwrap();
+        assert_eq!(
+            resolved.chain,
+            RuntimeChainType::from_base(ChainType::Testnet)
+        );
+        assert_eq!(resolved.tip_height, None);
+    }
+
+    #[test]
+    fn mainnet_statelessly_activates_allowlisted_nu8() {
+        let chain_type = ChainType::Mainnet;
+        let eligible = unscheduled_allowlist(&chain_type, RPC_UPGRADE_ALLOWLIST);
+        assert_eq!(eligible, vec![NetworkUpgrade::Nu8]);
+        assert_eq!(u32::from(BranchId::Nu8), 0x42e1_3092);
+
+        let nu7 = u32::from(chain_type.activation_height(NetworkUpgrade::Nu7).unwrap());
+        let nu8 = nu7 + 50_000;
+
+        // Pre-activation announcement via upgradeName + upgradeHeight.
+        let pending = parse_observation(
+            &chain_type,
+            &eligible,
+            &info("main", u64::from(nu8 - 100), BranchId::Nu7, "NU8", u64::from(nu8)),
+        )
+        .unwrap();
+        let pending_chain = apply_claim(chain_type, pending.claim).unwrap();
+        assert_eq!(
+            pending_chain.activation_height(NetworkUpgrade::Nu8),
+            Some(BlockHeight::from_u32(nu8))
+        );
+        assert_eq!(
+            BranchId::for_height(&pending_chain, BlockHeight::from_u32(nu8 - 1)),
+            BranchId::Nu7
+        );
+        assert_eq!(
+            BranchId::for_height(&pending_chain, BlockHeight::from_u32(nu8)),
+            BranchId::Nu8
+        );
+        // Expiry caps at nu8 - 1 before hold window, and holds in final 3 blocks.
+        assert_eq!(
+            cap_expiry_at_branch_end(
+                &pending_chain,
+                BlockHeight::from_u32(nu8 - 10),
+                BlockHeight::from_u32(nu8 + 110),
+            ),
+            Ok(BlockHeight::from_u32(nu8 - 1))
+        );
+        assert_eq!(
+            cap_expiry_at_branch_end(
+                &pending_chain,
+                BlockHeight::from_u32(nu8 - 2),
+                BlockHeight::from_u32(nu8 + 118),
+            ),
+            Err(UpgradeHoldError {
+                target_height: BlockHeight::from_u32(nu8 - 2),
+                activation_height: BlockHeight::from_u32(nu8),
+            })
+        );
+
+        // Cold-boot active consensusBranchId "42e13092" with no pending fields.
+        let active = parse_observation(
+            &chain_type,
+            &eligible,
+            &info("main", u64::from(nu8 + 5), BranchId::Nu8, "", 0),
+        )
+        .unwrap();
+        let active_chain = apply_claim(chain_type, active.claim).unwrap();
+        assert_eq!(
+            BranchId::for_height(&active_chain, BlockHeight::from_u32(nu8 + 6)),
+            BranchId::Nu8
+        );
+        // Base ChainType::Mainnet remains untouched.
+        assert_eq!(chain_type.activation_height(NetworkUpgrade::Nu8), None);
+    }
+
+    #[tokio::test]
+    async fn v6_nu8_transaction_builds_and_reads_under_unscheduled_mainnet() {
+        use crate::testutils::synthetic_wallet::{self, SyntheticWalletBuilder};
+
+        // Build a real v6 NU8 transaction via RuntimeChainType with NU8 active.
+        let mut wallet =
+            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
+                .ironwood_note(100_000)
+                .build();
+        let nu8_chain = RuntimeChainType::with_upgrade_activation(
+            wallet.chain_type(),
+            NetworkUpgrade::Nu8,
+            BlockHeight::from_u32(1),
+        );
+        let proposal = wallet
+            .create_send_all_proposal_on_chain(
+                synthetic_wallet::external_zcash_address(zcash_protocol::PoolType::ORCHARD),
+                None,
+                zip32::AccountId::ZERO,
+                nu8_chain,
+            )
+            .expect("NU8 send-all proposes cleanly");
+        let txids = wallet
+            .calculate_transactions_on_chain(proposal, zip32::AccountId::ZERO, nu8_chain, true)
+            .await
+            .expect("NU8 v6 transaction builds cleanly");
+        let tx = wallet
+            .wallet_transactions
+            .get(&txids[0])
+            .expect("built tx stored")
+            .transaction();
+        assert_eq!(tx.version(), TxVersion::V6);
+        assert_eq!(tx.consensus_branch_id(), BranchId::Nu8);
+
+        let mut raw = Vec::new();
+        tx.write(&mut raw).expect("v6 NU8 tx serializes");
+
+        // Now simulate cold-boot sync / TransactionRecord::read on ChainType::Mainnet
+        // where Nu8 => None so BranchId::for_height returns BranchId::Nu7.
+        let mainnet_height = BlockHeight::from_u32(4_000_000);
+        let fallback_branch = BranchId::for_height(&ChainType::Mainnet, mainnet_height);
+        assert_eq!(fallback_branch, BranchId::Nu7);
+
+        let parsed = Transaction::read(&raw[..], fallback_branch)
+            .expect("Transaction::read must parse v6 NU8 tx even when Mainnet passes Nu7");
+        assert_eq!(parsed.txid(), tx.txid());
+        assert_eq!(parsed.version(), TxVersion::V6);
+        assert_eq!(parsed.consensus_branch_id(), BranchId::Nu8);
     }
 
     #[cfg(feature = "nym")]

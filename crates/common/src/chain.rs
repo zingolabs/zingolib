@@ -8,9 +8,11 @@ pub use tree_state::{InvalidTreeState, Tree, TreeStateReply};
 /// Compiled-in unscheduled network upgrades eligible for stateless send-time
 /// activation from `GetLightdInfo`.
 ///
-/// Kept empty by default so callers take the zero-RPC fast path until an
-/// unscheduled upgrade is explicitly allowlisted.
-pub const RPC_UPGRADE_ALLOWLIST: &[NetworkUpgrade] = &[];
+/// Mainnet NU8 is unscheduled at build time and resolves statelessly from
+/// `GetLightdInfo` (with 2-of-3 public operator quorum); Testnet NU8 is
+/// statically scheduled at height 4,726,000 so Testnet takes the zero-RPC
+/// fast path.
+pub const RPC_UPGRADE_ALLOWLIST: &[NetworkUpgrade] = &[NetworkUpgrade::Nu8];
 
 /// The network types a lightclient can connect to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +88,7 @@ pub fn preceding_upgrade(nu: NetworkUpgrade) -> Option<NetworkUpgrade> {
         NetworkUpgrade::Nu6_2 => Some(NetworkUpgrade::Nu6_1),
         NetworkUpgrade::Nu6_3 => Some(NetworkUpgrade::Nu6_2),
         NetworkUpgrade::Nu7 => Some(NetworkUpgrade::Nu6_3),
+        NetworkUpgrade::Nu8 => Some(NetworkUpgrade::Nu7),
     }
 }
 
@@ -192,6 +195,7 @@ pub(crate) mod consealed {
                     NetworkUpgrade::Nu6_2 => activation_heights.nu6_2().map(BlockHeight::from_u32),
                     NetworkUpgrade::Nu6_3 => activation_heights.nu6_3().map(BlockHeight::from_u32),
                     NetworkUpgrade::Nu7 => activation_heights.nu7().map(BlockHeight::from_u32),
+                    NetworkUpgrade::Nu8 => None,
                 },
             }
         }
@@ -229,22 +233,31 @@ mod tests {
 
     #[test]
     fn runtime_chain_type_overrides_only_target_upgrade() {
-        assert!(RPC_UPGRADE_ALLOWLIST.is_empty());
+        assert_eq!(RPC_UPGRADE_ALLOWLIST, &[NetworkUpgrade::Nu8]);
+        assert_eq!(
+            ChainType::Mainnet.activation_height(NetworkUpgrade::Nu8),
+            None
+        );
+        assert_eq!(
+            ChainType::Testnet.activation_height(NetworkUpgrade::Nu8),
+            Some(BlockHeight::from_u32(4_726_000))
+        );
 
         let regtest = ChainType::Regtest(ActivationHeights::builder().set_nu7(None).build());
         assert_eq!(regtest.activation_height(NetworkUpgrade::Nu7), None);
+        assert_eq!(regtest.activation_height(NetworkUpgrade::Nu8), None);
 
         let override_height = BlockHeight::from_u32(12_345);
         let runtime =
-            RuntimeChainType::with_upgrade_activation(regtest, NetworkUpgrade::Nu7, override_height);
+            RuntimeChainType::with_upgrade_activation(regtest, NetworkUpgrade::Nu8, override_height);
         assert_eq!(runtime.network_type(), NetworkType::Regtest);
         assert_eq!(runtime.base(), regtest);
         assert_eq!(
             runtime.upgrade_override(),
-            Some((NetworkUpgrade::Nu7, override_height))
+            Some((NetworkUpgrade::Nu8, override_height))
         );
         assert_eq!(
-            runtime.activation_height(NetworkUpgrade::Nu7),
+            runtime.activation_height(NetworkUpgrade::Nu8),
             Some(override_height)
         );
         assert_eq!(
@@ -252,7 +265,7 @@ mod tests {
             regtest.activation_height(NetworkUpgrade::Nu6_3)
         );
         // Base ChainType remains completely immutable.
-        assert_eq!(regtest.activation_height(NetworkUpgrade::Nu7), None);
+        assert_eq!(regtest.activation_height(NetworkUpgrade::Nu8), None);
     }
 
     #[test]
@@ -262,18 +275,23 @@ mod tests {
             preceding_upgrade(NetworkUpgrade::Nu7),
             Some(NetworkUpgrade::Nu6_3)
         );
+        assert_eq!(
+            preceding_upgrade(NetworkUpgrade::Nu8),
+            Some(NetworkUpgrade::Nu7)
+        );
         assert!(branch_precedes(BranchId::Sprout, BranchId::Overwinter));
         assert!(branch_precedes(BranchId::Nu6_3, BranchId::Nu7));
-        assert!(!branch_precedes(BranchId::Nu7, BranchId::Nu7));
-        assert!(!branch_precedes(BranchId::Nu7, BranchId::Nu6_3));
+        assert!(branch_precedes(BranchId::Nu7, BranchId::Nu8));
+        assert!(!branch_precedes(BranchId::Nu8, BranchId::Nu7));
+        assert!(!branch_precedes(BranchId::Nu8, BranchId::Nu8));
         assert!(!branch_precedes(BranchId::Overwinter, BranchId::Sprout));
 
-        let nu6_3_main = ChainType::Mainnet
-            .activation_height(NetworkUpgrade::Nu6_3)
+        let nu7_main = ChainType::Mainnet
+            .activation_height(NetworkUpgrade::Nu7)
             .map(u32::from);
         assert_eq!(
-            highest_known_activation_before(&ChainType::Mainnet, NetworkUpgrade::Nu7),
-            nu6_3_main
+            highest_known_activation_before(&ChainType::Mainnet, NetworkUpgrade::Nu8),
+            nu7_main
         );
     }
 

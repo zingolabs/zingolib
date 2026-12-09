@@ -146,6 +146,11 @@ pub enum WalletError {
     /// Resolving an allowlisted network upgrade via `GetLightdInfo` failed.
     #[error("Network upgrade resolution failed: {0}")]
     RpcUpgrade(String),
+    /// ZIP 219 (NU8): net deposits into the Sapling pool are no longer permitted.
+    #[error(
+        "Deposits into the Sapling pool are closed under NU8 (ZIP 219); send to an Orchard/Ironwood or transparent address instead."
+    )]
+    SaplingDepositsClosed,
 }
 
 /// Price error. Exists only in nym builds: the fetch compiles only with

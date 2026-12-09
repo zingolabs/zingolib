@@ -99,7 +99,7 @@ impl LightWallet {
             DustOutputPolicy::new(DustAction::AllowDustChange, None),
         );
 
-        zcash_client_backend::data_api::wallet::propose_transfer::<
+        let proposal = zcash_client_backend::data_api::wallet::propose_transfer::<
             LightWallet,
             RuntimeChainType,
             GreedyInputSelector<LightWallet>,
@@ -121,7 +121,10 @@ impl LightWallet {
             None,
             None,
         )
-        .map_err(ProposeSendError::Proposal)
+        .map_err(ProposeSendError::Proposal)?;
+
+        reject_zip219_sapling_deposit(&chain, &proposal)?;
+        Ok(proposal)
     }
 
     /// Creates a proposal that sends the whole shielded spendable balance,
@@ -187,7 +190,7 @@ impl LightWallet {
         let confirmations_policy =
             ConfirmationsPolicy::new_symmetrical(self.wallet_settings.min_confirmations, false);
 
-        propose_send_max_transfer::<
+        let proposal = propose_send_max_transfer::<
             LightWallet,
             RuntimeChainType,
             zcash_primitives::transaction::fees::zip317::FeeRule,
@@ -209,7 +212,10 @@ impl LightWallet {
             &LockedInputPolicy::Exclude,
             None,
         )
-        .map_err(ProposeSendError::Proposal)
+        .map_err(ProposeSendError::Proposal)?;
+
+        reject_zip219_sapling_deposit(&chain, &proposal)?;
+        Ok(proposal)
     }
 
     /// The shield operation consumes a proposal that transfers value
@@ -360,6 +366,63 @@ impl LightWallet {
         };
         MemoBytes::from(Memo::Arbitrary(Box::new(uas_bytes)))
     }
+}
+
+/// Enforces ZIP 219 (Sapling pool deposit closure) when NU8 is active at the
+/// proposal's target height: rejects any step whose Sapling outputs (recipient
+/// payments + Sapling change) exceed its Sapling inputs (`valueBalanceSapling < 0`).
+///
+/// Pure Sapling withdrawals (`sapling_outputs == 0`) and Sapling-to-Sapling
+/// transfers with no net external deposit (`sapling_outputs <= sapling_inputs`)
+/// remain permitted.
+fn reject_zip219_sapling_deposit(
+    chain: &impl Parameters,
+    proposal: &ProportionalFeeProposal,
+) -> Result<(), ProposeSendError> {
+    let target_height: BlockHeight = proposal.min_target_height().into();
+    if !chain.is_nu_active(NetworkUpgrade::Nu8, target_height) {
+        return Ok(());
+    }
+
+    for step in proposal.steps().iter() {
+        let sapling_inputs: u64 = step
+            .shielded_inputs()
+            .into_iter()
+            .flat_map(|inputs| inputs.notes().iter())
+            .filter_map(|note| match note.note() {
+                zcash_client_backend::wallet::Note::Sapling(_) => Some(u64::from(note.note().value())),
+                _ => None,
+            })
+            .sum();
+
+        let payment_pools = step.payment_pools();
+        let sapling_payments: u64 = step
+            .transaction_request()
+            .payments()
+            .iter()
+            .filter(|(idx, _)| payment_pools.get(idx) == Some(&zcash_protocol::PoolType::SAPLING))
+            .filter_map(|(_, payment)| payment.amount().map(u64::from))
+            .sum();
+
+        let sapling_change: u64 = step
+            .balance()
+            .proposed_change()
+            .iter()
+            .filter(|change| change.output_pool() == zcash_protocol::PoolType::SAPLING)
+            .map(|change| u64::from(change.value()))
+            .sum();
+
+        let sapling_outputs = sapling_payments.saturating_add(sapling_change);
+        if sapling_outputs > sapling_inputs {
+            return Err(ProposeSendError::Proposal(
+                zcash_client_backend::data_api::error::Error::DataSource(
+                    WalletError::SaplingDepositsClosed,
+                ),
+            ));
+        }
+    }
+
+    Ok(())
 }
 
 /// The amount of the first payment in a proposal's last step.
@@ -564,5 +627,99 @@ mod test {
         wallet
             .create_send_proposal(request, zip32::AccountId::ZERO)
             .expect("can propose from existing data");
+    }
+
+    #[test]
+    fn zip219_rejects_sapling_deposits_under_nu8_and_allows_sapling_withdrawals() {
+        use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
+
+        use crate::config::RuntimeChainType;
+        use crate::wallet::error::{ProposeSendError, WalletError};
+
+        // Orchard -> Sapling is rejected when NU8 is active.
+        let mut orchard_wallet =
+            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
+                .orchard_note(100_000)
+                .build();
+        let nu8_active_chain = RuntimeChainType::with_upgrade_activation(
+            orchard_wallet.chain_type,
+            NetworkUpgrade::Nu8,
+            BlockHeight::from_u32(1),
+        );
+        let sapling_dest = synthetic_wallet::external_address(PoolType::SAPLING);
+        let request =
+            transaction_request_from_send_inputs(vec![(sapling_dest.as_str(), 10_000, None)])
+                .unwrap();
+
+        let err = orchard_wallet
+            .create_send_proposal_on_chain(request.clone(), zip32::AccountId::ZERO, nu8_active_chain)
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ProposeSendError::Proposal(
+                    zcash_client_backend::data_api::error::Error::DataSource(
+                        WalletError::SaplingDepositsClosed
+                    )
+                )
+            ),
+            "expected SaplingDepositsClosed under NU8, got {err:?}"
+        );
+
+        // Pre-NU8, the same Orchard -> Sapling send still proposes.
+        let pre_nu8_chain = RuntimeChainType::from_base(orchard_wallet.chain_type);
+        orchard_wallet
+            .create_send_proposal_on_chain(request, zip32::AccountId::ZERO, pre_nu8_chain)
+            .expect("pre-NU8 Orchard -> Sapling send still proposes");
+
+        // Mixed Sapling (50k) + Orchard (100k) -> Sapling (80k) is a net deposit (+30k) => rejected!
+        let mut mixed_wallet =
+            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
+                .sapling_note(50_000)
+                .orchard_note(100_000)
+                .build();
+        let nu8_mixed = RuntimeChainType::with_upgrade_activation(
+            mixed_wallet.chain_type,
+            NetworkUpgrade::Nu8,
+            BlockHeight::from_u32(1),
+        );
+        let mixed_req =
+            transaction_request_from_send_inputs(vec![(sapling_dest.as_str(), 80_000, None)])
+                .unwrap();
+        let err = mixed_wallet
+            .create_send_proposal_on_chain(mixed_req, zip32::AccountId::ZERO, nu8_mixed)
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            ProposeSendError::Proposal(
+                zcash_client_backend::data_api::error::Error::DataSource(
+                    WalletError::SaplingDepositsClosed
+                )
+            )
+        ));
+
+        // Sapling -> Orchard/Ironwood withdrawal under NU8 succeeds (change routes to Ironwood).
+        let mut sapling_wallet =
+            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
+                .sapling_note(100_000)
+                .build();
+        let nu8_sapling = RuntimeChainType::with_upgrade_activation(
+            sapling_wallet.chain_type,
+            NetworkUpgrade::Nu8,
+            BlockHeight::from_u32(1),
+        );
+        let orchard_dest = synthetic_wallet::external_address(PoolType::ORCHARD);
+        let withdraw_req =
+            transaction_request_from_send_inputs(vec![(orchard_dest.as_str(), 50_000, None)])
+                .unwrap();
+        let proposal = sapling_wallet
+            .create_send_proposal_on_chain(withdraw_req, zip32::AccountId::ZERO, nu8_sapling)
+            .expect("Sapling withdrawal under NU8 must succeed");
+        assert!(
+            proposal.steps().first().balance().proposed_change().iter().all(|c| {
+                c.output_pool() != PoolType::SAPLING
+            }),
+            "change from Sapling withdrawal under NU8 must not go back into Sapling"
+        );
     }
 }

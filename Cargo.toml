@@ -205,3 +205,8 @@ opt-level = "z"
 # crate.
 [patch.crates-io]
 rustls-platform-verifier = { path = "crates/netutils/webpki-verifier-shim" }
+# Emergency NU8 (0x42e13092) backport on top of zcash_protocol 0.11.0 / zcash_primitives 0.31.0.
+# Downstream embedders (e.g. zingo-mobile) MUST mirror these two lines in their own workspace root
+# Cargo.toml until zcash_protocol 0.11.1 / zcash_primitives 0.31.1 publish on crates.io.
+zcash_protocol = { path = "../zingolib-librustzcash-nu8/components/zcash_protocol" }
+zcash_primitives = { path = "../zingolib-librustzcash-nu8/zcash_primitives" }
