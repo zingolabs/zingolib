@@ -8,11 +8,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- `ConduitDial::fetch_response`, under the `socks5-fetch` feature, GETs a
-  URL through the conduit and returns `socks5_fetch::HttpResponse`: the HTTP
-  status code and the body as text. Every status is a response. A body over
-  the caller's limit is `socks5_fetch::HttpResponseError::BodyTooLarge`, and
-  a request that fails at a typed stage is `Transport`.
+- `uplink::Uplink`, the wallet's one connection to the network. Built from
+  `UplinkConfig { indexer, nym }`, it hands out indexer channels
+  (`channel`, `connect`, `indexer`), a `transmitter`, and `get` for one
+  HTTPS GET, and it publishes one `UplinkStatus` on a watch channel
+  (`status`): `Connecting`, `Fast`, `Connected`, `Degraded`, `Slow`,
+  `Intermittent`, `ServerOverloaded`, `ServerOffline` or `NoConnection`,
+  derived from what its own traffic saw. Reads go to the indexer directly.
+  With a `NymConfig` (`nym` feature), transmissions and GETs leave through
+  Nym exits and never fall back to clearnet; without one, `get` is refused.
+  Each `Transmitter` carries the `SendRoute` it was built over. After a
+  failed indexer contact the uplink opens a TCP connection to 1.1.1.1 and
+  8.8.8.8 (no bytes sent) to tell a dead server from a dead network. The
+  uplink watches the host's routes
+  itself, and `os_reported_change` takes the change from a host that
+  reports it.
+- `nym::NymClient`, under the `nym` feature (nym-sdk 3.0): one in-process
+  Nym client. It opens TCP streams to any host and port through public
+  exits, as a tonic and hyper connector, and it reaches an indexer's Nym
+  address with v2 call framing. An exit that refuses the connection or
+  sends nothing within `time::EXIT_FIRST_REPLY_DEADLINE` of the first
+  write is replaced by the next one. `NymConfig.cache` keeps the client's
+  keys and gateway registration on disk. New `time` constants:
+  `EXIT_FIRST_REPLY_DEADLINE`, `MIXNET_KEEPALIVE_INTERVAL`,
+  `ROUTED_CONNECT_TIMEOUT`, `ROUTED_RPC_TIMEOUT`.
 - `NetworkAccess`, the wallet's access to the network as a type: the
   Session Indexer URI (zingo-adrs zingolib/0063) a session attaches to
   as `indexer_uri`, beside `indexer`, the live `GrpcIndexer`, which is
@@ -33,8 +52,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (released as `zingo-net-diag` 0.1.0), which no longer exists. It is
   compiled in every build, and the `diag-serde` feature derives serde's
   `Serialize` and `Deserialize` on the two types.
-- `Indexer::get_standard_fee` and `Socks5Indexer::get_standard_fee`, the
-  `GetStandardFee` RPC beside `get_lightd_info` on both transport routes.
+- `Indexer::get_standard_fee`, the `GetStandardFee` RPC beside
+  `get_lightd_info`.
   It returns the backend's `StandardFee`: the ZIP 317 marginal fee,
   zatoshis per logical action, the backend's `getstandardfee` RPC reports,
   with the fee-estimator version. Backends predating the RPC answer
@@ -56,6 +75,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 
 ### Removed
+- BREAKING: the Nym 1.21.6 stack: the `nym-proxy` binary, the local SOCKS5
+  listener and its clients (`Socks5Indexer`, `ConduitDial`, the
+  `socks5-transmit` and `socks5-fetch` features), `ProxyHosting`, and the
+  `zingolib-nym-proxy-ffi` crate. The `nym` feature now builds nym-sdk 3.0
+  alone. `time` loses the constants that tuned the removed stack.
 
 ### Fixed
 - `GrpcIndexer` no longer resumes TLS sessions to prevent server from
