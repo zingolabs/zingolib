@@ -24,6 +24,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   truncated below it.
 
 ### Changed
+- A scan requests a wallet transaction from the server together with every
+  other transaction of its block. At 0.7.0 a scan requested the wallet's
+  transactions alone, which showed the server which transactions belong to
+  the wallet. The server still learns which block holds a wallet transaction.
+- Transaction requests are sent to the server without waiting for the reply
+  to the one before, with at most 16 awaiting a reply at a time. At 0.7.0
+  each request waited for the reply to the one before.
 - **Breaking:** `wallet::WalletTransaction` is renamed to
   `wallet::TransactionRecord`. The type holds the wallet's record of a
   transaction, whose status can be calculated, transmitted, in the mempool,

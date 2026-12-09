@@ -19,6 +19,10 @@ nym = [
     "zl-netutils/socks5-transmit",
     "dep:serde_json",
 ]
+# Reads the Sapling parameters at runtime from the directory the consumer sets
+# with `wallet::sapling_params::set_directory`. The build embeds and downloads
+# no parameters. The consumer fetches the files.
+runtime-sapling-params = []
 testutils = [
     "perspective",
     "zl-netutils/testutils",

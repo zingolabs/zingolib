@@ -88,8 +88,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Rejected` holds the second.
 - `mixnet::ROLE_EXIT_COUNT`, the number of Exit Nodes a boot proves, one
   for each role.
+- The `runtime-sapling-params` feature reads the Sapling proving parameters
+  from a directory the consumer names with `wallet::sapling_params::set_directory`
+  and checks each file's length and BLAKE2b digest. A mobile build ships
+  without the 51 MB of parameters and its build makes no network fetch. The
+  consumer fetches the files: `SaplingParamFile::ALL` lists them, `file_name`
+  names each and `verify` checks downloaded bytes before they are written.
+  `proves_sapling` tells the consumer whether a proposal needs the parameters,
+  to fetch them before it signs. A send that spends, pays or changes to
+  Sapling loads them first and reports a missing or altered file as
+  `CalculateTransactionError::SaplingParams`, which carries a
+  `SaplingParamsError`.
 
 ### Changed
+- A Sync Session requests a wallet transaction from the Indexer together
+  with every other transaction of its block. The Indexer learns which block
+  holds a wallet transaction and no longer learns which transaction it is. A
+  sync makes more transaction requests than at 8.0.0.
 - **Breaking:** `mixnet::Indicator::PreviouslyProvenThisEpoch` is removed,
   with its wire token `previously_proven_this_epoch`. `Indicator::ALL`
   holds five states. A client whose transport is ready reads
@@ -217,6 +232,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   orchard nullifier, sapling rseed, sapling diversifier, address string or
   witness-cache height, when a note is truncated, and when the wallet holds no
   viewing key for a stored note's pool.
+- **Breaking:** `CalculateTransactionError::SaplingParams` carries a
+  `wallet::sapling_params::SaplingParamsError` in place of a `String`.
 
 ### Deprecated
 
