@@ -39,14 +39,8 @@ shape a session.
 
 One procedure builds the CLI: the workspace's
 [cargo-make](https://github.com/sagiegurari/cargo-make) task `run-cli`. The task
-compiles `zingolib-cli` with the mixnet (Nym) transport, builds the `nym-proxy`
-binary, and places the proxy beside the CLI, where a session that goes online
-finds it.
-
-The proxy is the reason for the task. `nym-proxy` is a binary of
-`zl-netutils` behind its `nym` feature (ADR 0011), so a bare
-`cargo build -p zingolib-cli` never produces it, and a CLI that finds no proxy
-cannot go online.
+compiles `zingolib-cli` with the Nym transport, which runs inside the CLI
+process (the `nym` feature, on by default).
 
 ### Prerequisites
 
@@ -64,17 +58,17 @@ cannot go online.
 git clone https://github.com/zingolabs/zingolib.git
 cd zingolib
 
-# Build the release CLI, bundle nym-proxy beside it, and stop
+# Build the release CLI and stop
 makers run-cli --build-only
-# Binaries: ./target/release/zingolib-cli and ./target/release/nym-proxy
+# Binary: ./target/release/zingolib-cli
 ```
 
 The launcher consumes these flags itself, wherever they appear:
 
 | Launcher flag | Effect |
 | --- | --- |
-| `--build-only` | Stop after the build and the bundling; launch no session. |
-| `--debug` | Build the debug profile instead of the release profile. The binaries land in `./target/debug/`. |
+| `--build-only` | Stop after the build; launch no session. |
+| `--debug` | Build the debug profile instead of the release profile. The binary lands in `./target/debug/`. |
 | `--features <list>` | Add cargo features to the build (see [Build features](#build-features-that-change-how-it-launches)). |
 | `--target-dir <dir>` | Build into the named directory, so two differently-featured builds stand side by side without rebuilding each other. |
 
@@ -92,12 +86,12 @@ There are two ways to run the CLI, and both run the binary the
 
 ### 1. `makers run-cli`
 
-The task rebuilds whatever changed, bundles the proxy, and launches the CLI in
+The task rebuilds whatever changed and launches the CLI in
 one step. It forwards every argument that is not a launcher flag to `zingolib-cli`
 unchanged:
 
 ```bash
-# Build, bundle nym-proxy, and start the interactive prompt
+# Build and start the interactive prompt
 makers run-cli
 
 # Forward any session option / command to zingolib-cli
@@ -108,9 +102,8 @@ makers run-cli --data-dir ~/my-wallet --online
 
 Notes:
 
-- This task never launches the proxy itself. The CLI owns that lifecycle: it
-  spawns the proxy only at an online session's go-online moment, and an offline
-  session boots no proxy at all.
+- The Nym client starts only at an online session's go-online moment, and an
+  offline session starts none.
 - Launching with `makers run-cli` does **not** imply consent to go online. The
   session is offline until a consent act (see
   [Connectivity](#connectivity-offline-first-consent-to-go-online)).
@@ -138,12 +131,6 @@ Print the version or the full help without starting a session:
 ./target/release/zingolib-cli help          # same command surface, live posture
 ./target/release/zingolib-cli help send     # help for one command
 ```
-
-The CLI resolves the proxy by this precedence: `--nym-proxy`, then
-`$ZINGO_NYM_PROXY`, then a `nym-proxy` beside the CLI binary, then `nym-proxy`
-on `PATH`. The build places the proxy beside the binary, so the built pair needs
-no configuration. If you move the CLI elsewhere, move `nym-proxy` with it, or
-name the proxy's location with the flag or the variable.
 
 ---
 
@@ -352,7 +339,6 @@ you the corrected invocation.)
 | `--online` | Consent to go online for this session only (not persisted). |
 | `--remember-online` | Consent to go online and store a standing consent for future sessions. |
 | `--forget-online` | Remove the stored standing consent before deciding connectivity. |
-| `--nym-proxy <PATH>` | Path to the `nym-proxy` binary for Mixnet Mode (`nym` builds only). |
 | `--data-dir <PATH>` | Data directory for wallet + logs (default: `./wallets`). |
 | `--log-file <PATH>` | Log file path for interactive mode (default: `.zingo-cli/cli.log`). |
 | `-V`, `--version` | Print the version and exit. |
@@ -365,7 +351,6 @@ you the corrected invocation.)
 | Variable | Effect |
 | --- | --- |
 | `ZINGO_SEED` | Supplies the wallet seed phrase without putting it in the process list or shell history. The `--seed` flag overrides it. |
-| `ZINGO_NYM_PROXY` | Path to the `nym-proxy` binary. Consulted before the bundled/`PATH` proxy when `--nym-proxy` isn't given. |
 | `ZINGO_DISABLE_SAVER` | If set, the save task does not run and **nothing persists this session**. |
 | `RUST_LOG` | Standard tracing filter (e.g. `RUST_LOG=info`), applied to the log destination for the session's mode. |
 
@@ -375,14 +360,14 @@ you the corrected invocation.)
 
 | Feature | Default | Effect on launch |
 | --- | --- | --- |
-| `nym` | **on** | Compiles in the mixnet transport, so a session can go online. Opting out (`makers run-cli --nakednet`) builds without the transport and bundles no proxy, which makes **Offline Mode the only mode**: the online consent acts refuse loudly and a stored standing consent is reported as inert. |
+| `nym` | **on** | Compiles in the mixnet transport, so a session can go online. Opting out (`makers run-cli --nakednet`) builds without the transport, which makes **Offline Mode the only mode**: the online consent acts refuse loudly and a stored standing consent is reported as inert. |
 | `nakednet-test-mode` | off | Suspends the go-online refusal of a build without the mixnet, so a measurement can run an Online session with no mixnet beside it. A deliberate, review-gated test build — never for ordinary use. |
 
 The [build procedure](#the-build-procedure) selects features through its
 launcher flags, for example:
 
 ```bash
-# Nakednet-only build (no mixnet capability, no proxy bundled)
+# Nakednet-only build (no mixnet capability)
 makers run-cli --nakednet --build-only
 
 # Add cargo features to the build

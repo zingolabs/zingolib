@@ -506,7 +506,6 @@ mod communications {
 
     /// The per-session consent act: --online takes this session online and
     /// stores nothing, so the next default launch is offline again.
-    #[cfg(feature = "nym")]
     #[test]
     fn online_flag_consents_this_session_only() {
         let dir = scratch_dir();
@@ -520,7 +519,6 @@ mod communications {
 
     /// Naming an endpoint is consenting to connect to it: an explicit
     /// --server is a consent act (ADR 0025).
-    #[cfg(feature = "nym")]
     #[test]
     fn an_explicit_server_is_a_consent_act() {
         let dir = scratch_dir();
@@ -532,7 +530,6 @@ mod communications {
 
     /// The standing choice: --remember-online stores the consent, and a
     /// later launch with no acts attaches automatically.
-    #[cfg(feature = "nym")]
     #[test]
     fn remember_online_stores_the_standing_choice() {
         let dir = scratch_dir();
@@ -549,7 +546,6 @@ mod communications {
 
     /// --forget-online removes the standing choice: the forgetting session
     /// runs offline (no other act was expressed), and so does the next.
-    #[cfg(feature = "nym")]
     #[test]
     fn forget_online_returns_the_store_to_first_boot() {
         let dir = scratch_dir();
@@ -563,7 +559,6 @@ mod communications {
 
     /// Forgetting the store and consenting for the session compose: the
     /// launch goes online once while the standing choice dies.
-    #[cfg(feature = "nym")]
     #[test]
     fn forget_online_composes_with_a_session_act() {
         let dir = scratch_dir();
@@ -576,7 +571,6 @@ mod communications {
     }
 
     /// The deliberate --offline outranks even a stored standing choice.
-    #[cfg(feature = "nym")]
     #[test]
     fn offline_flag_wins_over_the_stored_choice() {
         let dir = scratch_dir();
@@ -585,60 +579,6 @@ mod communications {
             mode_with_dir(&dir, &["--offline"]),
             Communications::DeliberateOffline
         );
-    }
-
-    /// Without the mixnet capability, Offline Mode is the only mode (ADR
-    /// 0026): every online act refuses, a stored standing consent is
-    /// inert, and `--forget-online` still retires it.
-    #[cfg(not(feature = "nym"))]
-    mod offline_only {
-        use super::*;
-
-        #[test]
-        fn every_online_act_refuses() {
-            let dir = scratch_dir();
-            for act in [
-                vec!["--online"],
-                vec!["--remember-online"],
-                vec!["--server", examples::SERVER_URI],
-            ] {
-                let mut args = vec![
-                    examples::BIN_NAME,
-                    "--data-dir",
-                    dir.path().to_str().expect("utf-8 temp path"),
-                ];
-                args.extend(act.iter());
-                let err = get_communications(&parse(&args))
-                    .expect_err("an offline-only build must refuse every online act");
-                assert!(
-                    err.to_string().contains("Offline Mode is its only mode"),
-                    "{err}"
-                );
-            }
-        }
-
-        #[test]
-        fn a_stored_standing_consent_is_inert() {
-            let dir = scratch_dir();
-            zingolib::connectivity::store_standing_online(dir.path())
-                .expect("the store writes in a scratch directory");
-            assert_eq!(mode_with_dir(&dir, &[]), Communications::UnconsentedOffline);
-        }
-
-        #[test]
-        fn forget_online_still_retires_a_stored_consent() {
-            let dir = scratch_dir();
-            zingolib::connectivity::store_standing_online(dir.path())
-                .expect("the store writes in a scratch directory");
-            assert_eq!(
-                mode_with_dir(&dir, &["--forget-online"]),
-                Communications::UnconsentedOffline
-            );
-            assert!(matches!(
-                zingolib::connectivity::load_connectivity_consent(dir.path()),
-                zingolib::connectivity::ConnectivityConsent::Unrecorded
-            ));
-        }
     }
 
     #[test]
@@ -793,7 +733,6 @@ mod sync {
     }
 }
 
-#[cfg(feature = "nym")]
 mod sync_recovery {
     use pepper_sync::error::SyncRecoveryObservables;
 
@@ -986,14 +925,11 @@ mod config_template {
         use super::*;
         // Consumed only by the nym-gated `defaults` test: the offline-only
         // build never reaches an Online communication mode (ADR 0026).
-        #[cfg(feature = "nym")]
         use crate::Communications;
-        #[cfg(feature = "nym")]
         use zingolib::config::HTTPS_DEFAULT_PORT;
 
         /// An explicit `--server` is an online act, which only nym builds
         /// accept (ADR 0026).
-        #[cfg(feature = "nym")]
         #[test]
         fn defaults() {
             let config = fill(&[examples::BIN_NAME, "--server", examples::SERVER_URI]).unwrap();
@@ -1008,7 +944,6 @@ mod config_template {
             assert!(matches!(config.mode, Operations::Interactive));
         }
 
-        #[cfg(feature = "nym")]
         #[test]
         fn portless_server_completes_to_the_https_default_port() {
             let config = fill(&[examples::BIN_NAME, "--server", "https://example.com"])
@@ -1023,7 +958,6 @@ mod config_template {
         /// `--online` exists as a consented act only in nym builds; the
         /// offline-only build refuses it (ADR 0026), pinned in
         /// `online_acts_refuse_in_the_offline_only_build`.
-        #[cfg(feature = "nym")]
         #[test]
         fn nosync_flag() {
             // --online keeps this a test of the flag, not of the offline
@@ -1034,7 +968,6 @@ mod config_template {
 
         /// `--online` exists as a consented act only in nym builds; the
         /// offline-only build refuses it (ADR 0026).
-        #[cfg(feature = "nym")]
         #[test]
         fn waitsync_flag() {
             let config = fill(&[examples::BIN_NAME, "--online", "--waitsync"]).unwrap();
@@ -1122,7 +1055,6 @@ mod config_template {
 
         /// Consent without `--server` binds the chain's Default Indexer, and
         /// the resolved server pins the session (zingo-adrs zingolib/0063).
-        #[cfg(feature = "nym")]
         #[test]
         fn online_without_server_binds_the_default_indexer() {
             let config = fill(&[examples::BIN_NAME, "--online"])
@@ -1133,7 +1065,6 @@ mod config_template {
             );
         }
 
-        #[cfg(feature = "nym")]
         #[test]
         fn online_without_server_on_testnet_binds_the_default_indexer() {
             let config = fill(&[examples::BIN_NAME, "--online", "--chain", "testnet"])
@@ -1160,7 +1091,6 @@ mod config_template {
 
         /// Going online at all requires the mixnet capability (ADR 0026),
         /// so the propagation contract exists only in nym builds.
-        #[cfg(feature = "nym")]
         #[test]
         fn unpinned_online_configures_the_default_indexer() {
             // --online is the consent act; with no --server the chain's
@@ -1183,7 +1113,6 @@ mod config_template {
 
         /// Going online at all requires the mixnet capability (ADR 0026),
         /// so the propagation contract exists only in nym builds.
-        #[cfg(feature = "nym")]
         #[test]
         fn custom_server_is_propagated() {
             let zc = fill_and_build(&[
@@ -1201,26 +1130,6 @@ mod config_template {
                 "expected URI to start with {}, got: {uri}",
                 examples::SERVER_URI
             );
-        }
-
-        /// Without the mixnet capability, Offline Mode is the only mode
-        /// (ADR 0026): every online launch act refuses instead of
-        /// configuring a server.
-        #[cfg(not(feature = "nym"))]
-        #[test]
-        fn online_acts_refuse_in_the_offline_only_build() {
-            for act in [
-                vec!["--online"],
-                vec!["--remember-online"],
-                vec!["--server", examples::SERVER_URI],
-            ] {
-                let mut args = vec![examples::BIN_NAME];
-                args.extend(act.iter());
-                args.extend(["--seed", HOSPITAL_MUSEUM_SEED, "--birthday", "1"]);
-                let err =
-                    fill(&args).expect_err("an offline-only build must refuse every online act");
-                assert!(err.contains("Offline Mode is its only mode"), "{err}");
-            }
         }
 
         #[test]
@@ -1284,7 +1193,6 @@ mod config_template {
     /// requires online; an offline-capable command after `--online` is
     /// refused at fill, before any network or wallet work. The flag is an
     /// online consent act, which only nym builds accept (ADR 0026).
-    #[cfg(feature = "nym")]
     mod online_one_shot {
         use super::*;
 
@@ -1401,7 +1309,6 @@ mod offline_mode_pin {
                 .unwrap_or_else(|| panic!("`{}` must be refused under --offline", command.name()));
             let unconsented = offline_mode_refusal(Communications::UnconsentedOffline, &command)
                 .unwrap_or_else(|| panic!("`{}` must be refused without consent", command.name()));
-            #[cfg(feature = "nym")]
             {
                 assert!(
                     deliberate.contains("relaunch without --offline"),
@@ -1409,19 +1316,11 @@ mod offline_mode_pin {
                 );
                 assert!(unconsented.contains("`network on`"), "{unconsented}");
             }
-            #[cfg(not(feature = "nym"))]
-            for refusal in [&deliberate, &unconsented] {
-                assert!(
-                    refusal.contains("Rebuild with default features"),
-                    "{refusal}"
-                );
-            }
         }
     }
 
     /// HYPOTHESIS: the network family is suppressed only by the deliberate
     /// `--offline`; an unconsented session keeps `network on` as its act.
-    #[cfg(feature = "nym")]
     #[test]
     fn the_network_family_survives_only_where_consent_can_be_granted() {
         let network = CliCommand::Network { sub: None };

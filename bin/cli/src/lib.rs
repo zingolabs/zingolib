@@ -14,6 +14,8 @@
 
 mod commands;
 mod examples;
+#[cfg(feature = "lcp-v2")]
+mod lcp_v2;
 
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -23,13 +25,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use clap::{self, Arg};
 use log::{error, info};
-// The mixnet narration task is the only debug/warn logger; the imports
-// follow the feature.
-#[cfg(feature = "nym")]
-use log::{debug, warn};
 
 use pepper_sync::config::{PerformanceLevel, SyncConfig, TransparentAddressDiscovery};
-#[cfg(feature = "nym")]
 use pepper_sync::error::{SyncError, SyncRecoveryObservables};
 use zingolib::config::{ChainType, ClientConfig, DEFAULT_WALLET_NAME, WalletConfig};
 use zingolib::data::PollReport;
@@ -109,10 +106,6 @@ to the chain's Default Indexer.")
                 .long("forget-online")
                 .action(clap::ArgAction::SetTrue)
                 .help("Remove the stored standing Connectivity Consent before deciding this session's connectivity. Without another consent act the session then runs offline."))
-            .arg(Arg::new("nym-proxy")
-                .long("nym-proxy")
-                .value_name("PATH")
-                .help("Path to the nym-proxy binary spawned for Mixnet Mode. Without it: $ZINGO_NYM_PROXY, then a nym-proxy bundled beside this binary, then `nym-proxy` on PATH. Used only with the `nym` build feature."))
             .arg(Arg::new("data-dir")
                 .long("data-dir")
                 .value_name("data-dir")
@@ -269,13 +262,7 @@ async fn prompt_indicator(
             // string (itself prefixed "Error:") was interpolated after
             // "Sync error: ".
             eprintln!("Sync error: Error: {}", commands::render_error_chain(&e));
-            #[cfg(feature = "nym")]
             let recovered = attempt_sync_recovery(lightclient, sync_recovery, &e).await;
-            #[cfg(not(feature = "nym"))]
-            let recovered = {
-                let _ = &sync_recovery;
-                false
-            };
             if recovered {
                 syncing_indicator(scan_progress(lightclient).await)
             } else {
@@ -289,7 +276,6 @@ async fn prompt_indicator(
             " [Sync error]".to_string()
         }
         PollReport::Ready(Ok(sync_result)) => {
-            #[cfg(feature = "nym")]
             {
                 sync_recovery.attempts_left = SYNC_RECOVERY_ATTEMPT_BUDGET;
             }
@@ -538,7 +524,7 @@ fn start_interactive(cli_config: &CliConfigTemplate, ch: CommandChannel) -> Exit
     };
     // The prompt's chain label comes from local config, not the server. An
     // `info` round trip here blocked the first prompt behind the cold mixnet
-    // tunnel (up to MIXNET_ROUND_TRIP_BOUND), and an offline session got a
+    // tunnel, and an offline session got a
     // refusal instead of a name, leaving the prompt's parens empty.
     let chain_name = match cli_config.chaintype {
         ChainType::Mainnet => "main",
@@ -649,22 +635,15 @@ struct CommandChannel {
 
 /// How many automatic sync recoveries may run back-to-back before the
 /// session parks on the reported error and waits for `sync run`.
-#[cfg(feature = "nym")]
 const SYNC_RECOVERY_ATTEMPT_BUDGET: usize = 3;
 
 /// What the command loop needs to recover a dead sync without the user.
-#[cfg(feature = "nym")]
 pub(crate) struct SyncRecovery {
     /// The automatic recoveries left before the session parks.
     attempts_left: usize,
 }
 
-/// What the command loop needs to recover a dead sync without the user.
-#[cfg(not(feature = "nym"))]
-pub(crate) struct SyncRecovery;
-
 /// The move one automatic sync-recovery attempt makes.
-#[cfg(feature = "nym")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RecoveryAction {
     /// Report the error and wait for the user's `sync run`.
@@ -673,7 +652,6 @@ enum RecoveryAction {
     Relaunch,
 }
 
-#[cfg(feature = "nym")]
 fn plan_recovery(observable: SyncRecoveryObservables, attempts_left: usize) -> RecoveryAction {
     if attempts_left == 0 {
         return RecoveryAction::Park;
@@ -724,19 +702,10 @@ pub(crate) fn command_loop(
             // unconsented posture. A deliberate `--offline` never lifts.
             // Consent shows as a live Indexer connection, never as the
             // held Session Indexer URI, which `network off` keeps for
-            // `network on` to dial again. The non-Unattached mixnet slot arm is
-            // defensive: `network on` binds the Indexer before the mixnet
-            // and drops it again if the bootstrap fails, so a slot without
-            // an Indexer is not a posture the CLI reaches.
+            // `network on` to dial again.
             let live_mode = match communications {
                 Communications::DeliberateOffline => Communications::DeliberateOffline,
                 _ if lightclient.is_online() => Communications::Online,
-                #[cfg(feature = "nym")]
-                _ if lightclient.read_mixnet_indicator()
-                    != zingolib::mixnet::Indicator::Unattached =>
-                {
-                    Communications::Online
-                }
                 _ => Communications::UnconsentedOffline,
             };
             // `help` renders the live posture's surface: what a suppressed
@@ -812,6 +781,18 @@ pub(crate) enum Communications {
     UnconsentedOffline,
 }
 
+/// Whether this build may hold an Online session: with the mixnet, or with
+/// `nakednet-test-mode` suspending the refusal for a measurement (ADR 0026).
+pub(crate) const ONLINE_CAPABLE: bool = cfg!(any(feature = "nym", feature = "nakednet-test-mode"));
+
+/// `nym` builds: transmissions + price through Nym exits, never a fallback (ADR 0011)
+fn session_nym() -> Option<zingolib::netutils::NymConfig> {
+    #[cfg(feature = "nym")]
+    return Some(zingolib::netutils::NymConfig::default());
+    #[cfg(not(feature = "nym"))]
+    None
+}
+
 /// The minted launch notice for a `nakednet-test-mode` session that went
 /// online, naming what the build suspended and what it costs its user.
 #[cfg(all(not(feature = "nym"), feature = "nakednet-test-mode"))]
@@ -842,7 +823,6 @@ fn offline_mode_refusal(
 
 /// Renders the minted refusal for a suppressed command, naming the live
 /// remedy the posture leaves open.
-#[cfg(feature = "nym")]
 fn offline_refusal_text(communications: Communications, name: &str) -> String {
     match communications {
         Communications::DeliberateOffline => format!(
@@ -857,23 +837,11 @@ fn offline_refusal_text(communications: Communications, name: &str) -> String {
     }
 }
 
-/// Renders the minted refusal without the mixnet capability: Offline Mode
-/// is the only mode such a build can be in, so the remedy is a rebuild.
-#[cfg(not(feature = "nym"))]
-fn offline_refusal_text(_communications: Communications, name: &str) -> String {
-    format!(
-        "Error: `{name}` requires network access, and this build has no mixnet \
-         capability, so Offline Mode is its only mode. Rebuild with default \
-         features (plain `cargo build`, or `makers run-cli`) to go online."
-    )
-}
-
 /// One session's connectivity verdict (ADR 0025): how the launch acts and
 /// the stored standing choice combine. Pure, so the precedence is pinned
 /// by unit tests without touching a filesystem. Exists only with the
 /// mixnet capability: without it there is no verdict to reach, because
 /// Offline Mode is the only mode (ADR 0026).
-#[cfg(feature = "nym")]
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum ConnectivityDecision {
     /// `--offline`: the deliberate zero-traffic session contract.
@@ -891,7 +859,6 @@ enum ConnectivityDecision {
 /// deliberate `--offline` wins over everything, a launch act (`--online`,
 /// `--remember-online`, an explicit `--server`) over the store, the store
 /// alone sustains the connection, and nothing else goes online.
-#[cfg(feature = "nym")]
 fn decide_connectivity(
     offline: bool,
     online: bool,
@@ -933,7 +900,6 @@ fn data_dir_from(matches: &clap::ArgMatches) -> PathBuf {
 /// `--forget-online` removes the record before the decision,
 /// `--remember-online` stores it, and a session with no consent anywhere
 /// runs offline behind a notice naming the ways online.
-#[cfg(feature = "nym")]
 fn get_communications(matches: &clap::ArgMatches) -> std::io::Result<Communications> {
     let data_dir = data_dir_from(matches);
     if matches.get_flag("forget-online") {
@@ -954,7 +920,25 @@ fn get_communications(matches: &clap::ArgMatches) -> std::io::Result<Communicati
             eprintln!("{DELIBERATE_OFFLINE_NOTICE}");
             Communications::DeliberateOffline
         }
+        ConnectivityDecision::Online { .. } if !ONLINE_CAPABLE => {
+            if matches.get_flag("online") || matches.get_flag("remember-online") || explicit_server
+            {
+                return Err(std::io::Error::other(
+                    "this build has no mixnet capability, so Offline Mode is its only mode; \
+                     going online is not possible. Rebuild with default features (plain \
+                     `cargo build`, or `makers run-cli`) to go online.",
+                ));
+            }
+            eprintln!(
+                "A standing Connectivity Consent is recorded, but this build has no mixnet \
+                 capability: Offline Mode is its only mode, so the session runs offline. \
+                 Rebuild with default features to honor the standing consent."
+            );
+            Communications::UnconsentedOffline
+        }
         ConnectivityDecision::Online { store } => {
+            #[cfg(all(not(feature = "nym"), feature = "nakednet-test-mode"))]
+            eprintln!("{NAKEDNET_TEST_MODE_NOTICE}");
             if store {
                 zingolib::connectivity::store_standing_online(&data_dir)?;
                 eprintln!(
@@ -981,57 +965,6 @@ fn get_communications(matches: &clap::ArgMatches) -> std::io::Result<Communicati
     })
 }
 
-/// The communication mode without the mixnet capability: Offline Mode is
-/// the only mode such a build can be in (ADR 0026). The online consent
-/// acts refuse loudly rather than silently degrade, and a stored standing
-/// consent is reported as inert. `--forget-online` still works, so an
-/// opt-out build can retire a stored consent.
-#[cfg(not(feature = "nym"))]
-fn get_communications(matches: &clap::ArgMatches) -> std::io::Result<Communications> {
-    let data_dir = data_dir_from(matches);
-    if matches.get_flag("forget-online") {
-        zingolib::connectivity::forget_connectivity_consent(&data_dir)?;
-        eprintln!("Standing Connectivity Consent forgotten; future sessions start offline again.");
-    }
-    let explicit_server =
-        matches.value_source("server") == Some(clap::parser::ValueSource::CommandLine);
-    if matches.get_flag("online") || matches.get_flag("remember-online") || explicit_server {
-        // `nakednet-test-mode` suspends the refusal so a measurement can run
-        // the arm the product does not otherwise offer: an Online session
-        // with no mixnet beside it. Without it there is no way to separate
-        // the mixnet's cost from the scan's, because ADR 0026 makes the
-        // mixnet a default capability and ADR 0024 forces Mixnet Mode on at
-        // the go-online moment, leaving every online session carrying both.
-        #[cfg(feature = "nakednet-test-mode")]
-        {
-            eprintln!("{NAKEDNET_TEST_MODE_NOTICE}");
-            return Ok(Communications::Online);
-        }
-        #[cfg(not(feature = "nakednet-test-mode"))]
-        return Err(std::io::Error::other(
-            "this build has no mixnet capability, so Offline Mode is its only mode; \
-             going online is not possible. Rebuild with default features (plain \
-             `cargo build`, or `makers run-cli`) to go online.",
-        ));
-    }
-    if matches!(
-        zingolib::connectivity::load_connectivity_consent(&data_dir),
-        zingolib::connectivity::ConnectivityConsent::StandingOnline
-    ) {
-        eprintln!(
-            "A standing Connectivity Consent is recorded, but this build has no mixnet \
-             capability: Offline Mode is its only mode, so the session runs offline. \
-             Rebuild with default features to honor the standing consent."
-        );
-    }
-    Ok(if matches.get_flag("offline") {
-        eprintln!("{DELIBERATE_OFFLINE_NOTICE}");
-        Communications::DeliberateOffline
-    } else {
-        Communications::UnconsentedOffline
-    })
-}
-
 /// All CLI-derived configuration needed to create a [`LightClient`] and
 /// start the command loop.
 ///
@@ -1051,10 +984,6 @@ pub(crate) struct CliConfigTemplate {
     sync: bool,
     waitsync: bool,
     chaintype: ChainType,
-    /// `--nym-proxy`: an explicit path to the nym-proxy binary. Read only by
-    /// the forced-on policy, which the `nym` feature gates.
-    #[cfg_attr(not(feature = "nym"), allow(dead_code))]
-    nym_proxy_path: Option<String>,
 }
 
 /// A refusal to fill the launch configuration template.
@@ -1178,7 +1107,6 @@ impl CliConfigTemplate {
         }
         let sync = !matches.get_flag("nosync") && communications == Communications::Online;
         let waitsync = matches.get_flag("waitsync");
-        let nym_proxy_path = matches.get_one::<String>("nym-proxy").cloned();
         Ok(Self {
             mode,
             communications,
@@ -1190,7 +1118,6 @@ impl CliConfigTemplate {
             sync,
             waitsync,
             chaintype,
-            nym_proxy_path,
         })
     }
 }
@@ -1264,6 +1191,7 @@ async fn build_zingo_config(filled_template: &CliConfigTemplate) -> std::io::Res
 
     let builder = ClientConfig::builder()
         .set_chain_type(filled_template.chaintype)
+        .set_nym(session_nym())
         .set_wallet_dir(filled_template.data_dir.clone())
         .set_wallet_config(wallet_config);
     // In Offline mode no Indexer URI is configured: the client starts (and
@@ -1307,84 +1235,18 @@ async fn startup_async(
         }
     }
 
-    // The session driver call at the go-online moment (ADR 0024, decision
-    // 2): zingolib owns the forced-on policy and the provisioning
-    // precedence; this consumer supplies only its platform hints. The
-    // mixnet is unconditional for a connected session — nakednet carries
-    // sync alone (2026-08-06 ruling) — so a provisioning failure fails
-    // closed: the session aborts rather than quietly transmitting over
-    // nakednet. Offline sessions never transmit and skip the driver
-    // entirely.
-    #[cfg(feature = "nym")]
-    if filled_template.communications == Communications::Online {
-        use zingolib::mixnet::{MixnetStartPolicy, ProvisionStrategy};
-        info!(
-            "Mixnet Mode enabling; the nym proxy is bootstrapping. Send and price-fetch \
-             become available once it is ready (see `network status`)."
-        );
-        // Narrate Mixnet Mode transitions from the session's status
-        // subscription (push, not poll): mode changes at info/warn through
-        // the standard log path, bootstrap progress at debug. Rendering is
-        // this consumer's own (ADR 0024, decision 8) — variant matching,
-        // never prose matching. The subscription precedes the blocking
-        // enable so the startup birth itself is narrated, and the seed is
-        // Bootstrapping because the line above already announced it.
-        let mut status_rx = lightclient.subscribe_mixnet_status();
-        tokio::spawn(async move {
-            let mut last_mode = zingolib::mixnet::Indicator::Bootstrapping;
-            while status_rx.changed().await.is_ok() {
-                let status = status_rx.borrow_and_update().clone();
-                if status.mode == last_mode {
-                    if let Some(detail) = &status.bootstrap_detail {
-                        debug!("nym bootstrap: {detail}");
-                    }
-                    continue;
-                }
-                last_mode = status.mode;
-                match status.mode {
-                    zingolib::mixnet::Indicator::Ready
-                    | zingolib::mixnet::Indicator::PreviouslyProvenThisEpoch => info!(
-                        "Mixnet Mode ready; send and price-fetch route over the mixnet \
-                         (see `network status`).{}",
-                        commands::render_exit_nodes(&status.exits)
-                    ),
-                    zingolib::mixnet::Indicator::Died => {
-                        let cause = status
-                            .death
-                            .as_ref()
-                            .and_then(|death| death.detail.as_ref())
-                            .map(|detail| format!(": {detail}"))
-                            .unwrap_or_default();
-                        warn!(
-                            "The mixnet transport died{cause}. Send and price-fetch refuse \
-                             until you re-enable it with `network on`."
-                        );
-                    }
-                    other => info!("Mixnet Mode is now {other}."),
-                }
+    // Uplink status transitions, narrated from the subscription (push, not poll)
+    let mut uplink_status = lightclient.uplink_status();
+    tokio::spawn(async move {
+        while uplink_status.changed().await.is_ok() {
+            match *uplink_status.borrow_and_update() {
+                Some(status) => info!("Uplink: {status}."),
+                None => info!("Uplink: offline."),
             }
-        });
-        // The session's Spawned resolution is the proof the mixnet came up
-        // through the bundled binary; the Session Indexer was bound at
-        // config time, so nothing here selects one (zingo-adrs zingolib/0063).
-        lightclient
-            .start_mixnet_session(
-                ProvisionStrategy::Spawn(commands::spawn_hints(
-                    filled_template.nym_proxy_path.as_deref(),
-                )),
-                MixnetStartPolicy::ForcedOn,
-            )
-            .await
-            .map_err(|source| commands::NetworkCommandError::ProxyStart { source })
-            .and_then(commands::spawned_resolution)
-            .map_err(|failure| {
-                commands::io_error_with_chain(
-                    "Mixnet Mode is required for a connected session:",
-                    &failure,
-                )
-            })?;
-    }
+        }
+    });
 
+    #[cfg(not(feature = "lcp-v2"))]
     if filled_template.sync {
         let sync_run = commands::CliCommand::Sync {
             sub: commands::SyncSubCommand::Run,
@@ -1393,6 +1255,10 @@ async fn startup_async(
             Ok(update) => eprintln!("{update}"),
             Err(e) => eprintln!("Error: {}", commands::render_error_chain(&e)),
         }
+    }
+    #[cfg(feature = "lcp-v2")]
+    if filled_template.sync {
+        lcp_v2::sync(&lightclient).await;
     }
 
     if std::env::var_os("ZINGO_DISABLE_SAVER").is_none() {
@@ -1410,6 +1276,7 @@ async fn startup_async(
         );
     }
 
+    #[cfg(not(feature = "lcp-v2"))]
     if filled_template.sync
         && filled_template.waitsync
         && let Err(e) = lightclient.await_sync().await
@@ -1417,19 +1284,15 @@ async fn startup_async(
         eprintln!("error: {}", commands::render_error_chain(&e));
     }
 
-    #[cfg(feature = "nym")]
     let sync_recovery = SyncRecovery {
         attempts_left: SYNC_RECOVERY_ATTEMPT_BUDGET,
     };
-    #[cfg(not(feature = "nym"))]
-    let sync_recovery = SyncRecovery;
 
     Ok((lightclient, sync_recovery))
 }
 
 /// Attempts one automatic recovery of a dead sync, returning whether a new
 /// sync task is running.
-#[cfg(feature = "nym")]
 async fn attempt_sync_recovery<E: std::fmt::Debug + std::fmt::Display>(
     lightclient: &mut LightClient,
     recovery: &mut SyncRecovery,
@@ -1574,7 +1437,6 @@ pub fn init_tracing(matches: &clap::ArgMatches) {
 /// Reads the posture the parsed arguments imply without performing any
 /// consent act, for surfaces that render before startup.
 fn posture_preview(matches: &clap::ArgMatches) -> Communications {
-    #[cfg(feature = "nym")]
     {
         let explicit_server =
             matches.value_source("server") == Some(clap::parser::ValueSource::CommandLine);
@@ -1586,16 +1448,10 @@ fn posture_preview(matches: &clap::ArgMatches) -> Communications {
             zingolib::connectivity::load_connectivity_consent(&data_dir_from(matches)),
         ) {
             ConnectivityDecision::DeliberateOffline => Communications::DeliberateOffline,
-            ConnectivityDecision::Online { .. } => Communications::Online,
-            ConnectivityDecision::UnconsentedOffline => Communications::UnconsentedOffline,
-        }
-    }
-    #[cfg(not(feature = "nym"))]
-    {
-        if matches.get_flag("offline") {
-            Communications::DeliberateOffline
-        } else {
-            Communications::UnconsentedOffline
+            ConnectivityDecision::Online { .. } if ONLINE_CAPABLE => Communications::Online,
+            ConnectivityDecision::Online { .. } | ConnectivityDecision::UnconsentedOffline => {
+                Communications::UnconsentedOffline
+            }
         }
     }
 }

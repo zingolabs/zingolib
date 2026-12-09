@@ -8,8 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- The `lcp-v2-nym` feature: the `lcp-v2` sync sends its `GetBlock`
+  retrievals through Nym exits.
+- The `lcp-v2` feature, off by default: the startup sync runs the light
+  client protocol v2 client in place of pepper-sync and prints its report.
 
 ### Changed
+- A `nym` build sends transactions and fetches the price through Nym exits
+  and reads the chain from the indexer directly. A build without `nym`
+  uses clearnet for all of it.
 - **Breaking.** The package and its binary are `zingolib-cli`, renamed from
   `zingo-cli`, and the library is `zingolib_cli`, renamed from `zingo_cli`.
 - `--online --chain testnet`, and `network on` in a testnet session, bind
@@ -21,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 
 ### Removed
+- **Breaking.** `--nym-proxy`, `ZINGO_NYM_PROXY`, the proxy path argument of
+  `network on`, and `network probe`. The `nym` build runs its Nym client in
+  process, so no `nym-proxy` binary exists to bundle or name.
 
 ### Fixed
 - `network on` binds the Session Indexer before it bootstraps the mixnet,

@@ -28,6 +28,12 @@ nym = ["zingolib/nym"]
 # mixnet beside it, and a measurement that separates the mixnet's cost from
 # the scan's needs exactly that arm.
 nakednet-test-mode = []
+# Startup sync runs the light client protocol v2 client (zingolib `lcp-v2`) in
+# place of pepper-sync and prints its report.
+lcp-v2 = ["zingolib/lcp-v2"]
+# + `ZINGO_LCP_V2_MIXNET=1`: v2 `GetBlock` retrievals through Nym exits
+# + `ZINGO_LCP_V2_NYM=<addresses>`: the whole v2 sync over Nym call framing (no exit)
+lcp-v2-nym = ["lcp-v2", "zingolib/lcp-v2-nym"]
 
 [dependencies]
 pepper-sync = { workspace = true }

@@ -75,8 +75,6 @@ struct ProgressPeek {
     batch: zingolib::lightclient::migrate::BatchProgressHandle,
     drain: zingolib::lightclient::migrate::ImmediateMigrationProgressHandle,
     split: zingolib::lightclient::migrate::SplitProgressHandle,
-    #[cfg(feature = "nym")]
-    mixnet: tokio::sync::watch::Receiver<zingolib::mixnet::MixnetStatus>,
 }
 
 impl ProgressPeek {
@@ -86,8 +84,6 @@ impl ProgressPeek {
             batch: lightclient.batch_progress_handle(),
             drain: lightclient.immediate_migration_progress_handle(),
             split: lightclient.split_progress_handle(),
-            #[cfg(feature = "nym")]
-            mixnet: lightclient.subscribe_mixnet_status(),
         }
     }
 
@@ -103,10 +99,6 @@ impl ProgressPeek {
         }
         if let Some(status) = self.split.status() {
             return Some(split_progress_line(&status));
-        }
-        #[cfg(feature = "nym")]
-        if let Some(detail) = self.mixnet.borrow().bootstrap_detail.clone() {
-            return Some(detail);
         }
         None
     }
@@ -132,7 +124,6 @@ async fn transmit_txids<T: ToString, E: std::error::Error + Send + Sync + 'stati
 pub enum CommandError {
     #[error(transparent)]
     Migration(#[from] MigrationCommandError),
-    #[cfg(feature = "nym")]
     #[error(transparent)]
     Network(#[from] NetworkCommandError),
     #[error("the `{0}` command runs only at the interactive prompt")]
@@ -325,17 +316,12 @@ async fn decline(lightclient: &mut LightClient) -> Result<String, CommandError> 
 #[cfg(feature = "nym")]
 async fn current_price(lightclient: &mut LightClient) -> Result<String, CommandError> {
     match lightclient.update_current_price().await {
-        Ok(fetch) => {
-            let zingolib::lightclient::PriceFetchRoute::Mixnet { via_socks5 } = &fetch.route;
-            let route = format!("over the mixnet via {via_socks5}");
-            Ok(format!(
-                "current price: {} USD (source: {}, rtt: {} ms, fetched {})",
-                fetch.usd,
-                fetch.source.name(),
-                fetch.round_trip.as_millis(),
-                route
-            ))
-        }
+        Ok(fetch) => Ok(format!(
+            "current price: {} USD (source: {}, rtt: {} ms, fetched over the mixnet)",
+            fetch.usd,
+            fetch.source.name(),
+            fetch.round_trip.as_millis(),
+        )),
         Err(e) => Err(not_yet_typed(e)),
     }
 }
@@ -1180,7 +1166,6 @@ async fn split(
     Ok(run_split(sub, lightclient).await?)
 }
 
-#[cfg(feature = "nym")]
 async fn network(
     sub: Option<NetworkSubCommand>,
     lightclient: &mut LightClient,
@@ -1188,145 +1173,40 @@ async fn network(
     Ok(network_command(sub.unwrap_or(NetworkSubCommand::Status), lightclient).await?)
 }
 
-/// This consumer's platform hints for provisioning the `nym-proxy` binary:
-/// the explicit flag value and the executable-sibling bundled directory
-/// (where the `bundle-nym-proxy` workbench tool places the binary).
-/// [`zingolib::mixnet::provision`] owns the precedence rule and its tests
-/// (ADR 0024); this names only what zingolib cannot know by itself. Shared
-/// by the session driver call at startup and the `network on` command.
-#[cfg(feature = "nym")]
-pub(crate) fn spawn_hints(explicit: Option<&str>) -> zingolib::mixnet::provision::SpawnHints<'_> {
-    use zingolib::mixnet::provision::{self, SpawnHints};
-    SpawnHints {
-        explicit,
-        bundled_dir: provision::executable_sibling_dir(),
-    }
-}
-
-#[cfg(feature = "nym")]
-pub(crate) fn spawned_resolution(
-    started: zingolib::mixnet::SessionStarted,
-) -> Result<zingolib::mixnet::provision::ProxyResolution, NetworkCommandError> {
-    use zingolib::mixnet::SessionStarted;
-    match started {
-        SessionStarted::Spawned { resolution } => Ok(resolution),
-        other @ (SessionStarted::OptedOut | SessionStarted::Attached { .. }) => {
-            Err(NetworkCommandError::NotSpawned { started: other })
-        }
-    }
-}
-
-#[cfg(feature = "nym")]
-fn provisioning_remedy(failure: &zingolib::mixnet::SessionStartError) -> String {
-    use zingolib::mixnet::SessionStartError;
-    use zingolib::mixnet::provision::{NYM_PROXY_ENV, ProxySource};
-    match failure {
-        SessionStartError::Spawn { resolution, .. } => match &resolution.source {
-            ProxySource::Explicit => {
-                ". Check the path given to --nym-proxy or `network on`".to_string()
-            }
-            ProxySource::Environment => format!(". Check the path in ${NYM_PROXY_ENV}"),
-            ProxySource::Bundled => {
-                ". The bundled binary did not start; rebuild it with `makers bundle-nym-proxy`"
-                    .to_string()
-            }
-            ProxySource::PathLookup { .. } => format!(
-                ". A plain cargo build never produces nym-proxy: run `makers bundle-nym-proxy` \
-                 (with --release for a release build) to place it beside the wallet, or pass \
-                 --nym-proxy <path>, or set ${NYM_PROXY_ENV}"
-            ),
-        },
-        SessionStartError::Attach { .. } => String::new(),
-    }
-}
-
-/// Typed failure of the `network` command family. The family exists only
-/// with the mixnet capability compiled in: a build without it has no
-/// `network` command, because Offline Mode is the only mode such a build
-/// can be in (ADR 0026).
-#[cfg(feature = "nym")]
 #[derive(Debug, thiserror::Error)]
 pub enum NetworkCommandError {
-    /// `network probe` runs only over the mixnet route; this carries the
-    /// typed refusal naming the transport state and its remedy.
-    #[error(transparent)]
-    Probe(#[from] zingolib::lightclient::error::LightClientError),
-    #[error("Mixnet Mode could not start{}", provisioning_remedy(.source))]
-    ProxyStart {
-        source: zingolib::mixnet::SessionStartError,
-    },
-    #[error("the session driver reported {started} where a spawned nym-proxy was expected")]
-    NotSpawned {
-        started: zingolib::mixnet::SessionStarted,
-    },
-    /// The proxy spawned but its bootstrap reached a terminal failure while
-    /// the command waited; re-enabling spawns a fresh proxy.
-    #[error("the mixnet bootstrap failed: {report}. Re-enable with `network on`.")]
-    Bootstrap { report: String },
     #[error("no Session Indexer could be bound")]
     Indexer {
         #[source]
         source: zingolib::lightclient::ChooseIndexerError,
     },
+    #[error(
+        "this build has no mixnet capability, so Offline Mode is its only mode. Rebuild with \
+         default features (plain `cargo build`, or `makers run-cli`) to go online."
+    )]
+    NoMixnet,
 }
 
 /// A parsed `network` command, its arguments parsed completely at the clap
 /// derive grammar before any wallet access.
 #[derive(clap::Subcommand, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum NetworkSubCommand {
-    #[command(about = "Report the mixnet state: off, bootstrapping, or ready")]
+    #[command(about = "Report the uplink's status and the transport it runs over")]
     Status,
     #[command(
         about = "Bind the Session Indexer (the one named at launch or by `change_server`, else \
-                 the chain's Default Indexer), then start the nym-proxy child and route \
-                 transmissions through the mixnet"
+                 the chain's Default Indexer) and connect over the build's transport"
     )]
-    On {
-        #[arg(value_name = "proxy_path")]
-        path: Option<String>,
-    },
+    On,
     #[command(
         about = "Disconnect every network capability of the session, keeping any stored consent"
     )]
     Off,
-    #[command(about = "Probe indexer liveness over the mixnet route")]
-    Probe {
-        #[arg(value_name = "indexer_uri", value_parser = parse_probe_target)]
-        target: Option<http::Uri>,
-    },
     #[command(about = "Show per-indexer attempts across sessions")]
     History,
 }
 
-/// https on port 443 only in a mixnet build — the one endpoint shape the
-/// exit policy carries — so the grammar refuses anything else up front,
-/// while a build without the feature defers to the typed refusal.
-fn parse_probe_target(raw: &str) -> Result<http::Uri, String> {
-    let uri = raw
-        .parse::<http::Uri>()
-        .map_err(|_| "not a valid indexer uri to probe".to_string())?;
-    #[cfg(feature = "nym")]
-    if !zingolib::mixnet::probe::probe_eligible(&uri) {
-        return Err("probe targets must be https on port 443".to_string());
-    }
-    Ok(uri)
-}
-
-#[cfg(feature = "nym")]
-use zingolib::netutils::time::PROBE_LEG_TIMEOUT;
-
-/// Render one mixnet liveness probe. Pure, pinned by unit tests.
-#[cfg(feature = "nym")]
-fn render_mixnet_probe(probe: &zingolib::mixnet::probe::MixnetProbe) -> String {
-    let leg = |leg: &zingolib::mixnet::probe::ProbeLeg| match &leg.outcome {
-        Ok(success) => format!("ok in {}ms: height {}", leg.millis, success.height),
-        Err(failure) => format!("FAILED after {}ms: {failure}", leg.millis),
-    };
-    format!("{}\n  mixnet:   {}", probe.host, leg(&probe.leg))
-}
-
 /// Renders this session's accumulated per-indexer record for `network history`.
-#[cfg(feature = "nym")]
 fn nym_history_command(lightclient: &LightClient) -> String {
     render_history(
         &lightclient.indexer_history_handle().load(),
@@ -1340,7 +1220,6 @@ fn nym_history_command(lightclient: &LightClient) -> String {
 /// Render this session's per-indexer history as per-host, per-route
 /// aggregates, most-attempted hosts first. Pure over the loaded attempts and
 /// a caller-supplied "now" so tests pin the ages.
-#[cfg(feature = "nym")]
 fn render_history(
     attempts: &[zingolib::lightclient::indexer_history::IndexerAttempt],
     now_unix_secs: u64,
@@ -1412,58 +1291,21 @@ fn render_history(
     lines.join("\n")
 }
 
-/// Render the `network status` line for a Mixnet Mode, the live bootstrap
-/// progress while bootstrapping, and the local SOCKS5 address when ready.
-/// Pure, so the user-facing mode strings are pinned by unit tests and
-/// reusable by any other frontend.
-#[cfg(feature = "nym")]
-fn render_status(
-    mode: zingolib::mixnet::Indicator,
-    socks5_addr: Option<&str>,
-    bootstrap_detail: Option<&str>,
-) -> String {
-    use zingolib::mixnet::Indicator;
-
-    match mode {
-        Indicator::Unattached => "Mixnet Mode: unattached. The mixnet has not been enabled: \
-             price-fetch refuses, and send refuses under the mixnet transmit policy. Run \
-             `network on` to enable the mixnet."
-            .to_string(),
-        Indicator::SwitchedOff => {
-            "Mixnet Mode: switched off (price-fetch refuses; send follows the transmit policy)"
-                .to_string()
-        }
-        Indicator::Bootstrapping => match bootstrap_detail {
-            Some(detail) => format!(
-                "Mixnet Mode: bootstrapping, {detail} (send and price-fetch are unavailable \
-                 until ready)"
-            ),
-            None => "Mixnet Mode: bootstrapping (send and price-fetch are unavailable until ready)"
-                .to_string(),
-        },
-        Indicator::Ready => match socks5_addr {
-            Some(addr) => format!("Mixnet Mode: ready (SOCKS5 {addr})"),
-            None => "Mixnet Mode: ready".to_string(),
-        },
-        Indicator::PreviouslyProvenThisEpoch => match socks5_addr {
-            Some(addr) => format!(
-                "Mixnet Mode: previously proven this epoch (SOCKS5 {addr}; the exit's \
-                 proof is stale until a round trip of this session confirms it)"
-            ),
-            None => "Mixnet Mode: previously proven this epoch".to_string(),
-        },
-        Indicator::Died => "Mixnet Mode: died. The proxy exited unexpectedly. Send and \
-             price-fetch refuse and will not fall back to nakednet. Run `network on` to \
-             restart the proxy."
-            .to_string(),
+/// Uplink status line + the route transmissions take
+fn render_status(status: Option<zingolib::netutils::UplinkStatus>, mixnet: bool) -> String {
+    let route = match mixnet {
+        true => "transmissions and price-fetch travel the Nym mixnet",
+        false => "nakednet only: transmissions show the indexer this machine's IP",
+    };
+    match status {
+        None => format!("Uplink: offline. Run `network on` to connect ({route})."),
+        Some(status) => format!("Uplink: {status} ({route})"),
     }
 }
 
-/// The IP-correlation disclaimer this frontend shows alongside every Mixnet
-/// Mode status.
-#[cfg(feature = "nym")]
+/// Shown alongside every uplink status
 const IP_CORRELATION_DISCLAIMER: &str = "\
-IP-correlation risk: Mixnet Mode covers only transaction transmission and \
+IP-correlation risk: the mixnet covers only transaction transmission and \
 price-fetch. Wallet synchronization always uses the ordinary connection, so \
 the sync indexer (and any network operator on that path) sees your IP \
 address and can correlate it with the transactions you transmit; reusing the \
@@ -1471,210 +1313,52 @@ same IP across sessions can reveal your wallet's total balance to that \
 operator. To hide your IP during synchronization as well, route the wallet \
 through a system-level VPN or NymVPN. See ZIP-0318.";
 
-/// Render the Mixnet Mode status line followed by the IP-correlation
-/// disclaimer.
-#[cfg(feature = "nym")]
-fn render_status_with_disclaimer(
-    mode: zingolib::mixnet::Indicator,
-    socks5_addr: Option<&str>,
-    bootstrap_detail: Option<&str>,
-) -> String {
-    format!(
-        "{}\n\n{}",
-        render_status(mode, socks5_addr, bootstrap_detail),
-        IP_CORRELATION_DISCLAIMER,
-    )
-}
-
-/// The terminal readings of one bootstrap wait.
-#[cfg(feature = "nym")]
-#[derive(Debug, PartialEq, Eq)]
-enum BootstrapOutcome {
-    Ready {
-        exits: Vec<zingolib::mixnet::ExitNodeId>,
-    },
-    Failed {
-        report: String,
-    },
-}
-
-/// Renders the bound Exit Nodes for the `network on` success report,
-/// shortening each identity for the terminal.
-#[cfg(feature = "nym")]
-pub(crate) fn render_exit_nodes(exits: &[zingolib::mixnet::ExitNodeId]) -> String {
-    fn shorten(identity: &str) -> String {
-        if identity.chars().count() > 15 {
-            let head: String = identity.chars().take(12).collect();
-            format!("{head}…")
-        } else {
-            identity.to_string()
-        }
-    }
-    let named: Vec<String> = exits.iter().map(|exit| shorten(exit.as_str())).collect();
-    match named.len() {
-        0 => String::new(),
-        1 => format!(" Exit Node bound: {}.", named[0]),
-        _ => format!(" Exit Nodes bound: {}.", named.join(", ")),
-    }
-}
-
-/// Waits on the status subscription until the bootstrap reaches a terminal
-/// mode, so `network on` reports an outcome instead of a promise to poll.
-#[cfg(feature = "nym")]
-async fn await_bootstrap_outcome(
-    mut rx: tokio::sync::watch::Receiver<zingolib::mixnet::MixnetStatus>,
-) -> BootstrapOutcome {
-    use zingolib::mixnet::Indicator;
-    let mut was_bootstrapping = false;
-    loop {
-        let status = rx.borrow_and_update().clone();
-        match status.mode {
-            Indicator::Ready | Indicator::PreviouslyProvenThisEpoch => {
-                return BootstrapOutcome::Ready {
-                    exits: status.exits.clone(),
-                };
-            }
-            Indicator::Died => {
-                let cause = status
-                    .death
-                    .as_ref()
-                    .and_then(|death| death.detail.as_ref())
-                    .map(|detail| format!(": {detail}"))
-                    .unwrap_or_default();
-                return BootstrapOutcome::Failed {
-                    report: format!("the mixnet transport died{cause}"),
-                };
-            }
-            Indicator::Bootstrapping => was_bootstrapping = true,
-            Indicator::Unattached | Indicator::SwitchedOff if was_bootstrapping => {
-                return BootstrapOutcome::Failed {
-                    report: format!("the bootstrap ended in mode {}", status.mode),
-                };
-            }
-            Indicator::Unattached | Indicator::SwitchedOff => {}
-        }
-        if rx.changed().await.is_err() {
-            return BootstrapOutcome::Failed {
-                report: "the mixnet status channel closed".to_string(),
-            };
-        }
-    }
-}
-
-/// The body of the `network` command; the command exists only with the
-/// mixnet transport compiled in (ADR 0026).
-#[cfg(feature = "nym")]
 async fn network_command(
     sub: NetworkSubCommand,
     lightclient: &mut LightClient,
 ) -> Result<String, NetworkCommandError> {
     match sub {
-        NetworkSubCommand::Status => {
-            let socks5 = lightclient
-                .mixnet_socks5_addr()
-                .map(|addr| addr.to_string());
-            Ok(render_status_with_disclaimer(
-                lightclient.read_mixnet_indicator(),
-                socks5.as_deref(),
-                lightclient.mixnet_bootstrap_detail().as_deref(),
-            ))
-        }
-        NetworkSubCommand::On { path } => {
-            // In an offline session, `network on` is itself the
-            // Connectivity Consent act (ADR 0026, amending ADR 0025's
-            // act list): the session switches to Online Mode for this
-            // session only. It binds the Session Indexer choice the client
-            // holds: the `--server` named at launch or the last
-            // `change_server`, which `network off` keeps, else the chain's
-            // Default Indexer as `--online` binds at launch (zingo-adrs
-            // zingolib/0063). Only then does it bootstrap the mixnet. A
-            // session that already holds an Indexer keeps it.
-            let (indexer, bound_here) = match lightclient.connected_indexer_uri() {
-                Some(held) => (held, false),
-                None => {
-                    let bound = lightclient
-                        .go_online()
-                        .await
-                        .map_err(|source| NetworkCommandError::Indexer { source })?;
-                    (bound, true)
-                }
-            };
-            // `network on` waits out the standing client's proven birth: the
-            // command returns with a client whose exit carried a round trip.
-            // The enable itself waited out the proven birth — the six-birth
-            // budget bounds the wait, the supervisor's lifecycle timeout
-            // bounds each bootstrap inside it, and the dispatch seam's
-            // progress heartbeat narrates it — so the session channel holds
-            // the settled outcome and reading it does not block.
-            let bootstrap = async {
-                let started = lightclient
-                    .start_mixnet_session(
-                        zingolib::mixnet::ProvisionStrategy::Spawn(spawn_hints(path.as_deref())),
-                        zingolib::mixnet::MixnetStartPolicy::ForcedOn,
-                    )
+        NetworkSubCommand::Status => Ok(format!(
+            "{}\n\n{IP_CORRELATION_DISCLAIMER}",
+            render_status(
+                *lightclient.uplink_status().borrow(),
+                lightclient.nym().is_some()
+            ),
+        )),
+        NetworkSubCommand::On => {
+            // In an offline session `network on` is itself the Connectivity
+            // Consent act (ADR 0026), for this session only. A session that
+            // already holds an Indexer keeps it (zingo-adrs zingolib/0063).
+            let indexer = match lightclient.connected_indexer_uri() {
+                Some(held) => held,
+                None if !crate::ONLINE_CAPABLE => return Err(NetworkCommandError::NoMixnet),
+                None => lightclient
+                    .go_online()
                     .await
-                    .map_err(|source| NetworkCommandError::ProxyStart { source })?;
-                let resolution = spawned_resolution(started)?;
-                match await_bootstrap_outcome(lightclient.subscribe_mixnet_status()).await {
-                    BootstrapOutcome::Ready { exits } => Ok((resolution, exits)),
-                    BootstrapOutcome::Failed { report } => {
-                        Err(NetworkCommandError::Bootstrap { report })
-                    }
-                }
+                    .map_err(|source| NetworkCommandError::Indexer { source })?,
             };
-            match bootstrap.await {
-                Ok((resolution, exits)) => Ok(format!(
-                    "Session Indexer {indexer}. Mixnet Mode ready; the nym proxy at \
-                     {resolution} serves send and price-fetch over the mixnet.{}",
-                    render_exit_nodes(&exits)
-                )),
-                Err(error) => {
-                    // Fail closed, as the launch path does: a consent act
-                    // whose mixnet never came up leaves no Indexer behind
-                    // it, so the session returns to the unconsented posture.
-                    // `go_offline` also vacates the mixnet slot, death report
-                    // included, and that is deliberate: the command loop
-                    // reads any non-Unattached slot as consent, so a slot
-                    // left in the died state would keep the session in
-                    // Online Mode with no Indexer. The failure is reported
-                    // once, here, in this command's own error; a later
-                    // `network status` shows plain off. A session that
-                    // brought its own Indexer keeps everything, including
-                    // the died slot, because nothing of its consent is
-                    // being undone.
-                    if bound_here {
-                        lightclient.go_offline().await;
-                    }
-                    Err(error)
-                }
-            }
+            Ok(format!(
+                "Session Indexer {indexer}. {}",
+                render_status(
+                    *lightclient.uplink_status().borrow(),
+                    lightclient.nym().is_some()
+                ),
+            ))
         }
         NetworkSubCommand::Off => {
             // Zero-emission teardown: the session drops to the unconsented
-            // posture, never to nakednet transmit, and the stored standing
-            // consent is untouched (`--forget-online` is the erasure act).
+            // posture, and the stored standing consent is untouched
+            // (`--forget-online` is the erasure act).
             lightclient.go_offline().await;
             Ok(
-                "Network off: the nym proxy is stopped, the Indexer connection is dropped \
-                 (its choice is kept for `network on` to rebind), and in-flight sync is \
+                "Network off: the uplink is closed (the Indexer choice is kept for \
+                 `network on` to rebind), and in-flight sync is \
                  stopped. Nothing network-visible is emitted until \
                  `network on` re-consents for this session. The stored Connectivity \
                  Consent record is untouched: a standing consent, if recorded, attaches \
                  the next launch again (`--forget-online` erases it)."
                     .to_string(),
             )
-        }
-        NetworkSubCommand::Probe { target } => {
-            // Probing runs only over the mixnet route; the typed refusal
-            // below names the transport state and its remedy.
-            let probes = lightclient
-                .probe_destinations(target, PROBE_LEG_TIMEOUT)
-                .await?;
-            Ok(probes
-                .iter()
-                .map(render_mixnet_probe)
-                .collect::<Vec<_>>()
-                .join("\n"))
         }
         NetworkSubCommand::History => Ok(nym_history_command(lightclient)),
     }
@@ -1692,14 +1376,10 @@ fn render_transmit_report(report: &zingolib::lightclient::send::TransmitReport) 
             "destination" => destination.clone(),
             "rtt_ms" => rtt_ms,
         },
-        TransmitRoute::Mixnet {
-            destination,
-            via_socks5,
-        } => object! {
+        TransmitRoute::Mixnet { destination } => object! {
             "txid" => report.txid.to_string(),
             "over_mixnet" => true,
             "destination" => destination.clone(),
-            "via_socks5" => via_socks5.clone(),
             "rtt_ms" => rtt_ms,
         },
     }
@@ -2237,9 +1917,9 @@ pub(crate) enum CliCommand {
             coingecko) through the tunnel and reports the first answer,
             naming the winning source and the round-trip time.
 
-            Price travels only over the mixnet (ADR 0011): the fetch runs while
-            Mixnet Mode is ready and refuses in every other state, including
-            switched off — the nakednet consent covers sends, never price,
+            Price travels only over the mixnet (ADR 0011): the fetch refuses
+            whenever the session's transport would show the price source this
+            machine's IP — the nakednet consent covers sends, never price,
             because the price source is a third party outside the Zcash
             ecosystem. A build without the `nym` feature has no price fetch.
         "}
@@ -2408,38 +2088,30 @@ pub(crate) enum CliCommand {
     // Without the mixnet capability there is no `network` command at all:
     // Offline Mode is the only mode such a build can be in (ADR 0026), so
     // no command may exist that could change the session's posture.
-    #[cfg(feature = "nym")]
     #[command(
         about = "Control the network posture and mixnet transport; `network on` switches an \
                  unconsented offline session to ONLINE MODE.",
         long_about = indoc! {r"
-            Control the session's network posture and its mixnet transport
+            Control the session's network posture and report its uplink
             (the mixnet is Nym; the name is implicit).
 
-            With Mixnet Mode on, send and price-fetch route over the mixnet and
-            fail closed while it bootstraps, never falling back to nakednet.
+            In a build with the mixnet, send and price-fetch route over it and
+            never fall back to nakednet.
 
             WARNING: in an unconsented offline session, `network on` is itself
             the consent act: it switches the session to ONLINE MODE, for this
             session only. The session binds the indexer it was given, by
             `--server` at launch or by `change_server`, which `network off`
             remembers; without one it binds the chain's Default Indexer, as
-            `--online` does at launch. Only then does it bootstrap the
-            mixnet (ADR 0026); a session that already holds an indexer keeps
-            it. A bootstrap that fails after a fresh bind drops the indexer
-            again and reports the failure once, in this command's output:
-            the session is unconsented afterwards, so `network status` says
-            off without the cause. A deliberate --offline session does not
+            `--online` does at launch (ADR 0026); a session that already holds
+            an indexer keeps it. A deliberate --offline session does not
             offer this command; relaunch without --offline instead.
 
-            `status` reports off, bootstrapping or ready. `on` starts the
-            nym-proxy child, taking the binary from the given path, else
-            $ZINGO_NYM_PROXY, else one bundled beside this binary, else PATH.
+            `status` reports the uplink's status and the route transmissions
+            take. `on` binds the indexer and connects.
             `off` disconnects every network capability of the session, keeping
             any stored standing consent; `network on` re-consents (ADR 0032).
-            `probe` runs GetLatestBlock over the mixnet route to establish an
-            indexer's liveness; it requires the mixnet and touches no
-            nakednet endpoint. `history` shows the indexer attempts this
+            `history` shows the indexer attempts this
             session recorded; nothing survives the session that made it.
         "}
     )]
@@ -2812,7 +2484,6 @@ impl CliCommand {
             CliCommand::Messages { .. } => "Messages",
             CliCommand::Migrate => "Migrate",
             CliCommand::Migration { .. } => "Migration",
-            #[cfg(feature = "nym")]
             CliCommand::Network { .. } => "Network",
             CliCommand::NewAddress { .. } => "NewAddress",
             CliCommand::NewTaddress => "NewTaddress",
@@ -2878,7 +2549,6 @@ impl CliCommand {
             | CliCommand::ParseViewkey { .. }
             | CliCommand::Servers
             | CliCommand::Version => false,
-            #[cfg(feature = "nym")]
             CliCommand::Network { .. } => true,
             CliCommand::Addresses
             | CliCommand::Balance
@@ -2928,8 +2598,8 @@ impl CliCommand {
     }
 
     /// True when executing the command reaches a transmit seam — a
-    /// transaction Transmission, the price fetch, or the mixnet probe — the
-    /// class the Online consent covers and the readiness gate holds.
+    /// transaction Transmission or the price fetch — the class the Online
+    /// consent covers.
     pub(crate) fn transmits(&self) -> bool {
         match self {
             CliCommand::Doctor => false,
@@ -2939,8 +2609,7 @@ impl CliCommand {
             | CliCommand::Quicksend { .. }
             | CliCommand::Quickshield
             | CliCommand::Transmit { .. } => true,
-            #[cfg(feature = "nym")]
-            CliCommand::Network { sub } => matches!(sub, Some(NetworkSubCommand::Probe { .. })),
+            CliCommand::Network { .. } => false,
             CliCommand::Drain { sub } => matches!(sub, DrainSubCommand::Now),
             CliCommand::Split { sub } => matches!(sub, SplitSubCommand::Now),
             CliCommand::Migration { sub } => matches!(
@@ -3022,14 +2691,12 @@ impl CliCommand {
         match mode {
             crate::Communications::Online => false,
             crate::Communications::DeliberateOffline => {
-                #[cfg(feature = "nym")]
                 if matches!(self, CliCommand::Network { .. }) {
                     return true;
                 }
                 self.transmits() || self.requires_indexer()
             }
             crate::Communications::UnconsentedOffline => {
-                #[cfg(feature = "nym")]
                 if matches!(self, CliCommand::Network { .. }) {
                     return false;
                 }
@@ -3124,7 +2791,6 @@ fn every_command() -> Vec<CliCommand> {
         CliCommand::Migration {
             sub: MigrationSubCommand::Plan,
         },
-        #[cfg(feature = "nym")]
         CliCommand::Network { sub: None },
         CliCommand::NewAddress {
             receivers: ReceiverSelection {
@@ -3252,10 +2918,6 @@ pub(crate) async fn dispatch_parsed(
     command: CliCommand,
     lightclient: &mut LightClient,
 ) -> Result<String, CommandError> {
-    #[cfg(feature = "nym")]
-    if command.transmits() {
-        wait_out_bootstrap(lightclient).await;
-    }
     let label = command.name();
     let peek = ProgressPeek::from_client(lightclient);
     with_heartbeat(
@@ -3267,37 +2929,6 @@ pub(crate) async fn dispatch_parsed(
         run_parsed(command, lightclient),
     )
     .await
-}
-
-/// While Mixnet Mode is Bootstrapping, wait for it to leave that state
-/// within the transmit readiness budget, reporting a heartbeat at each
-/// interval; every other mode returns at once, leaving the route
-/// resolver at the transmit seam as the sole refusal authority.
-#[cfg(feature = "nym")]
-async fn wait_out_bootstrap(lightclient: &LightClient) {
-    use zingolib::mixnet::Indicator;
-    use zingolib::netutils::time::{TRANSMIT_HEARTBEAT_INTERVAL, TRANSMIT_READINESS_BUDGET};
-
-    let mut status_rx = lightclient.subscribe_mixnet_status();
-    let started = tokio::time::Instant::now();
-    let deadline = started + TRANSMIT_READINESS_BUDGET;
-    while status_rx.borrow_and_update().mode == Indicator::Bootstrapping {
-        tokio::select! {
-            changed = status_rx.changed() => {
-                if changed.is_err() {
-                    return;
-                }
-            }
-            _ = tokio::time::sleep(TRANSMIT_HEARTBEAT_INTERVAL) => {
-                eprintln!(
-                    "the mixnet is bootstrapping ({}s of the {}s readiness budget)",
-                    started.elapsed().as_secs(),
-                    TRANSMIT_READINESS_BUDGET.as_secs(),
-                );
-            }
-            _ = tokio::time::sleep_until(deadline) => return,
-        }
-    }
 }
 
 /// The exhaustive match every frontend reaches, whether it parsed its
@@ -3336,7 +2967,6 @@ async fn run_parsed(
         CliCommand::NewTaddress => taddress(lightclient, true).await,
         CliCommand::NewTaddressAllowGap => taddress(lightclient, false).await,
         CliCommand::Notes { scope } => notes(scope, lightclient).await,
-        #[cfg(feature = "nym")]
         CliCommand::Network { sub } => network(sub, lightclient).await,
         CliCommand::ParseAddress { address } => parse_address(&address),
         CliCommand::ParseViewkey { viewkey } => parse_viewkey(&viewkey),
