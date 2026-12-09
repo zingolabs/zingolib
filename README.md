@@ -11,8 +11,7 @@ zingodisclosure@proton.me
 ## Zingo CLI
 `zingolib-cli` is a command line indexer client. Its own README,
 [bin/cli/README.md](bin/cli/README.md), holds everything specific to it:
-the one procedure that builds it, which bundles the `nym-proxy` binary beside
-it, and how to launch it, take it online, choose a network (regtest included),
+the one procedure that builds it, and how to launch it, take it online, choose a network (regtest included),
 create or restore a wallet, and set its session options. Releases are currently
 only provisional, we will update the README as releases come out.
 

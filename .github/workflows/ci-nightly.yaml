@@ -105,11 +105,10 @@ jobs:
             sync-ab.log
             sync-ab.json
 
-  # The testnet cells and the live staged probe, which no pull request
-  # runs: the one end-to-end mixnet send in the repository, the ten cells
-  # beside it that spend from the shared GloryGoddess wallet against the
-  # testnet indexer the suite names, and the nakednet probe of the
-  # mainnet Default Indexer. They reach networks the repository does not
+  # The testnet cells, which no pull request runs: the one end-to-end
+  # mixnet send in the repository and the ten cells beside it that spend
+  # from the shared GloryGoddess wallet against the testnet indexer the
+  # suite names. They reach networks the repository does not
   # operate, so the run may fail without failing the nightly (ruled
   # 2026-10-22); the step summary names each cell's outcome and the log
   # is the artifact. The cells run one at a time through the nextest
@@ -118,7 +117,7 @@ jobs:
   # since the committed snapshot; on a miss the environment seeds the
   # wallet from that snapshot.
   testnet-cells:
-    name: Testnet cells and the live probe
+    name: Testnet cells
     runs-on: ${{ vars.CI_LINUX_RUNNER || 'warp-ubuntu-2404-x64-16x' }}
     timeout-minutes: 90
     if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
@@ -143,29 +142,21 @@ jobs:
           key: testnet-faucet-${{ github.run_id }}
           restore-keys: testnet-faucet-
 
-      # The mixnet cell spawns the proxy that the provisioning precedence
-      # resolves (ADR 0024): the environment names the binary, and nothing
-      # is copied onto PATH.
-      - name: Build the proxy
-        run: cargo build --release --package zl-netutils --features nym --bin nym-proxy
-
-      - name: Run the cells and the probe
+      - name: Run the cells
         continue-on-error: true
-        env:
-          ZINGO_NYM_PROXY: ${{ github.workspace }}/target/release/nym-proxy
         run: |
           cargo nextest run --verbose --profile ci --retries 0 \
             --package libtonode-tests --package zingolib \
             --features libtonode-tests/testnet,zingolib/nym \
             --run-ignored all \
-            -E 'binary(testnet) | test(live_staged_probe_smoke)' \
+            -E 'binary(testnet)' \
             2>&1 | tee testnet-cells.log
 
       - name: Summarize each cell
         if: ${{ always() }}
         run: |
           {
-            echo '## Testnet cells and the live probe'
+            echo '## Testnet cells'
             echo
             echo '```'
             grep -E '^\s+(PASS|FAIL|TIMEOUT|SIGSEGV|SIGABRT|ABORT|LEAK) ' testnet-cells.log || echo 'no cell ran'

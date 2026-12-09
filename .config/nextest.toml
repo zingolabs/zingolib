@@ -1,6 +1,8 @@
 [test-groups]
 # The testnet tests spend from one shared wallet, so they never overlap.
 testnet = { max-threads = 1 }
+# Nym clients started side by side lose their gateway connections.
+live-nym = { max-threads = 1 }
 
 [profile.default]
 fail-fast = false
@@ -12,6 +14,10 @@ slow-timeout = { period = "60s", terminate-after = 10, grace-period = "30s" }
 filter = 'binary(testnet)'
 test-group = 'testnet'
 slow-timeout = { period = "60s", terminate-after = 60, grace-period = "30s" }
+
+[[profile.default.overrides]]
+filter = 'test(~live_nym)'
+test-group = 'live-nym'
 
 # Long-chain heavies run close to the default limit.
 [[profile.default.overrides]]
@@ -39,6 +45,10 @@ slow-timeout = { period = "60s", terminate-after = 10, grace-period = "30s" }
 filter = 'binary(testnet)'
 test-group = 'testnet'
 slow-timeout = { period = "60s", terminate-after = 60, grace-period = "30s" }
+
+[[profile.ci.overrides]]
+filter = 'test(~live_nym)'
+test-group = 'live-nym'
 
 # Long-chain heavies run close to the default limit.
 [[profile.ci.overrides]]

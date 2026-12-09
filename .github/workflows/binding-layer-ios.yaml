@@ -112,9 +112,8 @@ jobs:
             "CXXFLAGS_aarch64_apple_ios_sim=$flags" \
             >> "$GITHUB_ENV"
 
-      # The wallet library carries the proxy crate under the wallet crate's
-      # `zingolib-nym-proxy-ffi` feature, so the one archive holds one Rust std
-      # and the app links one `rust_eh_personality` beside its C++ and
+      # The one archive holds one Rust std, so the app links one
+      # `rust_eh_personality` beside its C++ and
       # Objective-C ones: compact unwind encodes three routines at most.
       - name: Build the wallet library for the target
         run: |
@@ -207,10 +206,9 @@ jobs:
 
       # The plan first requires every slice's archive and the device's
       # descriptor, so a missing download fails by name before any build.
-      # The plan ends with the Swift wire-contract test of the proxy crate,
-      # which compiles against the Swift Binding Set the package ships and
-      # asserts it against the crate's golden pins, which the Rust and
-      # Kotlin suites share. The test binary also links a C++ throw and an
+      # The plan ends with the Swift contract test under
+      # bindings/contract-tests, which compiles against the Swift Binding
+      # Set the package ships. The test binary also links a C++ throw and an
       # Objective-C throw, so it carries the personality routines an app
       # brings and fails here if the bundle brings more than one of its
       # own. The XCFramework holds iOS slices only, so the builder runs the

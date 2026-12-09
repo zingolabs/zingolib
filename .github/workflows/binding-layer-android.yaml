@@ -21,15 +21,13 @@ on:
         type: string
       # The runner of the per-ABI build job: the Linux runner that the
       # CI_LINUX_RUNNER repository variable names, falling back to
-      # WarpBuild's sixteen-core label. Each ABI compiles the wallet, the
-      # proxy and the bindgen for its target, all under the mobile profile.
+      # WarpBuild's sixteen-core label. Each ABI compiles the wallet and the
+      # bindgen for its target, all under the mobile profile.
       # cargo compiles independent crates in parallel. The profile sets
       # codegen-units to 1, which keeps each crate's own codegen serial.
-      # Measured on 2026-10-16, when the wallet built under the mobile
-      # profile and the proxy under a plain release profile with the
-      # default codegen units: the x86_64 build took 7.3 minutes on sixteen
-      # cores against 11 to 17 on four. The proxy's share of that time
-      # under the mobile profile is unmeasured.
+      # Measured on 2026-10-16, with a second crate in the build: the
+      # x86_64 build took 7.3 minutes on sixteen cores against 11 to 17 on
+      # four.
       runner:
         required: false
         type: string
@@ -99,9 +97,9 @@ jobs:
       # The action installs the toolchain rust-toolchain.toml pins, with
       # its components; the image holds that toolchain until the pin moves,
       # and the builder adds the ABI's target to it itself. The cache holds
-      # the dependencies of the wallet, the proxy, and the bindgen, built
-      # once for this ABI into the one target directory the wallet and the
-      # proxy share, and the workbench's own build. The image already
+      # the dependencies of the wallet and the bindgen, built once for this
+      # ABI into one target directory, and the workbench's own build. The
+      # image already
       # holds the cargo-installed tools, so the cache leaves CARGO_HOME/bin
       # out. The builder's plan clears only its output directory, never
       # target/binding-layer, so a restored cache stays usable.
@@ -169,10 +167,8 @@ jobs:
           set -eu
           for abi in $ABIS; do
             test -f "$OUTPUT/jniLibs/$abi/libuniffi_zingo.so"
-            test -f "$OUTPUT/jniLibs/$abi/libzingo_nym_proxy_ffi.so"
           done
           test -f "$OUTPUT/kotlin/uniffi/zingo/zingo.kt"
-          test -f "$OUTPUT/kotlin/uniffi/zingo_nym_proxy_ffi/zingo_nym_proxy_ffi.kt"
           test -f "$OUTPUT/descriptor.txt"
 
       - name: Setup Gradle
@@ -181,16 +177,15 @@ jobs:
           gradle-version: '8.14.3'
 
       # One Gradle invocation publishes the AAR and its POM into the Maven
-      # repository directory and runs the Kotlin wire-contract test of the
-      # proxy crate in one task graph. The test compiles against the Kotlin
-      # Binding Set that the AAR ships and asserts it against the crate's
-      # golden pins, which the Rust and Swift suites share. The runner image
+      # repository directory and runs the Kotlin contract test in one task
+      # graph. The test compiles against the Kotlin Binding Set that the AAR
+      # ships. The runner image
       # preinstalls the platform and the build tools the library compiles
       # against; sdkDownload=false makes the Android Gradle plugin fail on a
       # missing component instead of downloading it, so a bump of
       # bindingCompileSdk past the image shows as a missing component, never
       # as a download that corrupts or rate-limits on every pull request.
-      - name: Package the Maven layout and run the Kotlin wire-contract test
+      - name: Package the Maven layout and run the Kotlin contract test
         run: |
           gradle --project-dir bindings/android \
             -Pandroid.builder.sdkDownload=false \
@@ -209,9 +204,7 @@ jobs:
           grep --quiet '<artifactId>jna</artifactId>' "$pom"
           entries="$(unzip -Z1 "$aar")"
           for abi in $ABIS; do
-            for library in libuniffi_zingo.so libzingo_nym_proxy_ffi.so; do
-              echo "$entries" | grep --quiet --line-regexp "jni/$abi/$library"
-            done
+            echo "$entries" | grep --quiet --line-regexp "jni/$abi/libuniffi_zingo.so"
           done
 
       # The publish workflow archives this directory, with the descriptor
