@@ -90,6 +90,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for each role.
 
 ### Changed
+- `PerformanceLevel::Medium` syncs with 3 scan workers and
+  `PerformanceLevel::High`, the default, with 6 scan workers and a scan load
+  of up to 16,384 outputs. At 8.0.0 both ran 2 scan workers on a scan load
+  of up to 8,192 outputs. A sync at `High` is faster and uses more memory
+  than at 8.0.0. `PerformanceLevel::Maximum` takes the scan load and scan
+  workers of `High`, where its scan load held up to 32,768 outputs.
 - A Sync Session requests a wallet transaction from the Indexer together
   with every other transaction of its block. The Indexer learns which block
   holds a wallet transaction and no longer learns which transaction it is. A

@@ -12,16 +12,30 @@ use byteorder::{ReadBytesExt, WriteBytesExt};
 // TODO: revisit after implementing nullifier refetching
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PerformanceLevel {
-    /// - output budget per scan load is quartered
+    /// For devices with very limited CPU and memory.
+    ///
+    /// - scan load holds up to 2,048 outputs
+    /// - 2 scan workers
     /// - nullifier map only contains chain tip
     Low,
+    /// For mobile phones.
+    ///
+    /// - scan load holds up to 8,192 outputs
+    /// - 3 scan workers
     /// - nullifier map has a small maximum size
     /// - nullifier map only contains chain tip
     Medium,
+    /// For desktop and laptop computers.
+    ///
+    /// - scan load holds up to 16,384 outputs
+    /// - 6 scan workers
     /// - nullifier map has a large maximum size
     #[default]
     High,
-    /// - output budget per scan load is quadrupled
+    /// For computers with a very large amount of memory, as the nullifiers of the whole chain above the wallet
+    /// birthday are mapped into memory.
+    ///
+    /// - scan load and scan workers as [`PerformanceLevel::High`]
     /// - nullifier map has no maximum size
     ///
     /// WARNING: this may cause the wallet to become less responsive on slower systems and may use a lot of memory for

@@ -142,7 +142,7 @@ pub(crate) async fn scan<P>(
     consensus_parameters: &P,
     ufvks: &HashMap<AccountId, UnifiedFullViewingKey>,
     scan_task: ScanTask,
-    max_outputs: usize,
+    batch_outputs: usize,
     transparent_gap_limit: u32,
 ) -> Result<ScanResults, ScanError>
 where
@@ -229,7 +229,7 @@ where
             &consensus_parameters_clone,
             &ufvks_clone,
             initial_scan_data_clone,
-            max_outputs / 8,
+            batch_outputs,
             transparent_inuse_addresses_clone,
             transparent_gap_addresses,
             transparent_gap_limit,
@@ -284,17 +284,17 @@ where
                 witness::build_located_trees(
                     sapling_initial_position,
                     sapling_leaves_and_retentions,
-                    max_outputs / 8,
+                    batch_outputs,
                 ),
                 witness::build_located_trees(
                     orchard_initial_position,
                     orchard_leaves_and_retentions,
-                    max_outputs / 8,
+                    batch_outputs,
                 ),
                 witness::build_located_trees(
                     ironwood_initial_position,
                     ironwood_leaves_and_retentions,
-                    max_outputs / 8,
+                    batch_outputs,
                 ),
             )
         })
