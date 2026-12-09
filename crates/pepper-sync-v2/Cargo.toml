@@ -1,0 +1,47 @@
+[package]
+name = "pepper-sync-v2"
+description = "Shielded sync client for the Zcash light client protocol v2 (`zcash.lightclient.v2`)."
+authors = ["<zingo@zingolabs.org>"]
+version = "0.1.0"
+edition = "2024"
+repository = "https://github.com/zingolabs/zingolib"
+homepage = "https://github.com/zingolabs/zingolib"
+license = "MIT"
+
+[dependencies]
+byteorder.workspace = true
+futures.workspace = true
+http.workspace = true
+hyper-util = { workspace = true, features = ["client-legacy", "tokio"] }
+incrementalmerkletree.workspace = true
+lcpv2.workspace = true
+orchard.workspace = true
+prost.workspace = true
+rand.workspace = true
+rayon.workspace = true
+sapling-crypto.workspace = true
+shardtree.workspace = true
+siphasher = "1"
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+tonic.workspace = true
+tower = { version = "0.5", features = ["util"] }
+tracing.workspace = true
+zcash_encoding.workspace = true
+zcash_keys.workspace = true
+zcash_note_encryption.workspace = true
+zcash_primitives.workspace = true
+zcash_protocol.workspace = true
+zip32.workspace = true
+zl-common = { workspace = true, features = ["serialization"] }
+zl-netutils.workspace = true
+
+[features]
+# `IndexService` over Nym call framing (draft ZIP `TRANSPORT_NYM`): `IndexerServer`
+nym = ["zl-netutils/nym"]
+
+[dev-dependencies]
+bitcoin = { version = "0.32", default-features = false, features = ["std"] }
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "test-util"] }

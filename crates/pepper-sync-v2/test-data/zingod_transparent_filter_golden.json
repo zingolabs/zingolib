@@ -1,0 +1,19 @@
+{
+  "generator": "rust-bitcoin 0.32.102 bip158::GcsFilterWriter (independent of zingod's encoder)",
+  "p": 28,
+  "m": 401884653,
+  "block_hash_internal": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "siphash_k0": "0x0706050403020100",
+  "siphash_k1": "0x0f0e0d0c0b0a0908",
+  "items": [
+    "1076a914111111111111111111111111111111111111111188ac",
+    "10a914222222222222222222222222222222222222222287",
+    "11abababababababababababababababababababababababababababababababab00000000",
+    "11abababababababababababababababababababababababababababababababab01000000",
+    "11cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdffffffff"],
+  "filter": "05e1dcb0f05739f16b4852e6016648894e0e70b8",
+  "empty_filter": "00",
+  "members_match": [true, true, true, true, true],
+  "absent_item": "11abababababababababababababababababababababababababababababababab02000000",
+  "absent_matches": false
+}

@@ -2,29 +2,22 @@
 members = [
   "libtonode-tests",
   "crates/pepper-sync",
+  "crates/pepper-sync-v2",
   "bin/cli",
   "crates/common",
   "crates/file-format",
   "crates/zingolib",
   "crates/netutils",
   "crates/netutils/webpki-verifier-shim",
-  "crates/netutils/nym-proxy-ffi",
   "ffi/lib",
   "ffi/uniffi-bindgen",
 ]
-# zl-netutils, its verifier shim, and the proxy crate are members since
-# PR #3037. The nym-sdk stack once needed `crypto-common ^0.2` while
-# zcash_primitives 0.29 and 0.30 pinned `=0.2.0-rc.1`, which kept netutils in
-# a workspace of its own with a second lockfile (zingo-adrs zingolib/0011,
-# amended 2026-10-21). The 0.31 cohort resolves to a 0.2 release, so one
-# lockfile now holds both stacks. Members consume netutils with `nym` off;
-# only the proxy crate turns it on, and ci-pr.yaml's nym feature job builds
-# the two with every feature.
 resolver = "2"
 
 [workspace.dependencies]
 ### Workspace
 pepper-sync = { version = "0.7.0", path = "crates/pepper-sync" }
+pepper-sync-v2 = { version = "0.1.0", path = "crates/pepper-sync-v2" }
 zl-common = { version = "0.1.0", path = "crates/common", default-features = false }
 zl-file-format = { version = "0.1.0", path = "crates/file-format", default-features = false }
 zingolib = { version = "8.0.0", path = "crates/zingolib" }
@@ -53,7 +46,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 zl-netutils = { version = "7.0.0", path = "crates/netutils", features = [
   "globally-public-transparent",
 ] }
-zingolib-nym-proxy-ffi = { version = "0.1.0", path = "crates/netutils/nym-proxy-ffi" }
 zingo_common_components = "0.4.0"
 tokio-stream = "0.1"
 
@@ -156,6 +148,8 @@ tokio-rustls = { version = "0.26", default-features = false, features = [
 # whose regenerated proto adds GetStandardFee/StandardFee). Convert to
 # `= "0.5.0"` the moment the crate publishes.
 lightwallet-protocol = { git = "https://github.com/zingolabs/lightwallet-protocol-rust", rev = "554197558c1fac19554c8c38d01479d2b82b9a38" }
+# `zcash.lightclient.v2` bindings, branch feat/lcpv2 (unreleased)
+lcpv2 = { git = "https://github.com/zingolabs/lightwallet-protocol-rust", rev = "db2eb8ce875ee81b061f344316c467d110f4cbfc" }
 hyper-rustls = { version = "0.27", default-features = false, features = [
   "aws-lc-rs",
   "tls12",
@@ -171,19 +165,9 @@ x509-parser = "0.18"
 [profile.test]
 opt-level = 3
 
-# The one profile of the Binding Layer: the wallet library on both
-# platforms, the proxy library on Android, and the iOS archive that carries
-# both crates under the wallet crate's `zingolib-nym-proxy-ffi` feature. The
-# nym stack beneath the proxy therefore compiles with the same size
-# optimization and overflow checks on both platforms. Ruled 2026-10-22:
-# the proxy once kept a plain release profile of its own, inherited from
-# the standalone zingo-netutils workspace and never measured, and the
-# one-archive iOS build left the two platforms running the proxy under two
-# profiles, so the profile the wallet ships under is the profile for all.
-# The panic strategy is unwind: a panic inside a tokio task of the proxy
-# ends that task and leaves the process running, where an abort runtime
-# ended the app (issue #2926). The workbench test `panic_strategy` holds
-# the profile to it.
+# Binding Layer profile, both platforms
+# - panic = unwind: a panic inside a tokio task ends that task, not the app (issue #2926)
+# - workbench test `panic_strategy` holds the profile to it
 [profile.mobile]
 inherits = "release"
 debug = 1
