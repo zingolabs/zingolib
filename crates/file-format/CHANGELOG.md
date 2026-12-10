@@ -62,11 +62,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **Breaking:** the transparent addresses of a wallet file are
   `zcash_transparent::address::TransparentAddress` values, where they were
-  encoded strings. The bytes of the file are unchanged.
+  encoded strings. This change leaves the bytes of the file unchanged.
 - **Breaking:** the Zcash stack moves to the librustzcash NU8 pre-release
   cohort `zl-common` pins. Every type these crates export through this
-  crate's API is the type of that cohort. The wallet file format is
-  unchanged.
+  crate's API is the type of that cohort.
+- The wallet file changes in one embedded record. `zl-common` stores a
+  transparent output as version 2, which leaves out the encoded address. A
+  version 1 record still reads. An earlier release refuses a file that this
+  release has written. The Wallet Version stays at 45, because the reader of
+  an embedded record refuses a newer layout by itself.
 
 ### Deprecated
 
