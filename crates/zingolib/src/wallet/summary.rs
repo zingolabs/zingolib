@@ -460,6 +460,75 @@ mod tests {
         assert_eq!(recorded, [FROM_THIS_WALLET]);
     }
 
+    #[test]
+    fn tex_recipients_are_read_only_for_a_spend_of_refund_coins_alone() {
+        use pepper_sync::keys::transparent::{TransparentAddressId, TransparentScope};
+        use pepper_sync::wallet::TransparentCoin;
+        use zcash_protocol::value::Zatoshis;
+        use zcash_transparent::address::Script;
+        use zcash_transparent::keys::NonHardenedChildIndex;
+        use zl_common::memo;
+
+        use crate::wallet::transaction::SpendsByPool;
+
+        const RECORDED: memo::TexHash = [2; memo::TEX_HASH_LEN];
+        const COIN_VALUE: Zatoshis = Zatoshis::const_from_u64(10_000);
+        let mut wallet = regtest_wallet(seeds::HOSPITAL_MUSEUM_SEED);
+        let funding_txid = TxId::from_bytes([1; 32]);
+        let change_memo = memo::create_wallet_internal_memo(
+            &wallet.chain_type(),
+            &[memo::Recipient::Tex(RECORDED)],
+        )
+        .expect("a TEX address encodes");
+        let change = IronwoodNote::new_for_test(
+            OutputId::new(funding_txid, 0),
+            zip32::AccountId::ZERO,
+            zip32::Scope::Internal,
+            OrchardCryptoNoteBuilder::default().build(),
+            Memo::Arbitrary(Box::new(change_memo.bytes)),
+            None,
+        );
+        wallet.wallet_transactions.insert(
+            funding_txid,
+            TransactionRecord::new_for_test_with_ironwood_notes(
+                funding_txid,
+                ConfirmationStatus::Confirmed(10.into()),
+                vec![change],
+                vec![],
+            ),
+        );
+        let coin = |scope, output_index| {
+            TransparentCoin::new_for_test(
+                OutputId::new(funding_txid, output_index),
+                TransparentAddressId::new(
+                    zip32::AccountId::ZERO,
+                    scope,
+                    NonHardenedChildIndex::ZERO,
+                ),
+                String::new(),
+                Script::default(),
+                COIN_VALUE,
+            )
+        };
+        let refund_coin = coin(TransparentScope::Refund, 1);
+        let external_coin = coin(TransparentScope::External, 2);
+        let spends = |transparent| SpendsByPool {
+            transparent,
+            sapling: Vec::new(),
+            orchard: Vec::new(),
+            ironwood: Vec::new(),
+        };
+
+        assert_eq!(
+            wallet.tex_recipients(&spends(vec![&refund_coin])),
+            [RECORDED]
+        );
+        assert_eq!(
+            wallet.tex_recipients(&spends(vec![&refund_coin, &external_coin])),
+            Vec::<memo::TexHash>::new()
+        );
+    }
+
     /// Migrated from libtonode
     /// `fast::spendable_balance_includes_notes_in_incomplete_shards`: the
     /// property is spendable-balance composition over wallet state: a
