@@ -1097,7 +1097,7 @@ where
         .get_transparent_addresses()
         .map_err(SyncError::WalletError)?
         .iter()
-        .map(|(id, address)| (address.clone(), *id))
+        .map(|(id, address)| (*address, *id))
         .collect();
     let mut pending_transaction_nullifiers = NullifierMap::new();
     let mut pending_transaction_outpoints = BTreeMap::new();
@@ -2265,7 +2265,7 @@ where
         .get_transparent_addresses_mut()
         .map_err(SyncError::WalletError)?;
     for (address, id) in new_transparent_inuse_addresses {
-        wallet_transparent_addresses.insert(*id, address.clone());
+        wallet_transparent_addresses.insert(*id, *address);
     }
 
     Ok(())

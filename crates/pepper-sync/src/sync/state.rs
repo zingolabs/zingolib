@@ -218,7 +218,7 @@ where
                 wallet
                     .get_transparent_addresses()?
                     .iter()
-                    .map(|(id, address)| (address.clone(), *id))
+                    .map(|(id, address)| (*address, *id))
                     .collect();
 
             Ok(Some(ScanTask::from_parts(

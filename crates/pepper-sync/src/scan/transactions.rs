@@ -506,21 +506,21 @@ fn scan_incoming_transparent_outputs(
     txouts: &[zcash_transparent::bundle::TxOut<Zatoshis>],
 ) {
     for (output_index, output) in txouts.iter().enumerate() {
-        if let Some(address) = output.recipient_address() {
-            if let Some(key_id) = transparent_inuse_addresses.get(&address) {
-                let output_id = OutputId::new(
-                    txid,
-                    output_index
-                        .try_into()
-                        .expect("output indexes should be valid u32"),
-                );
+        if let Some(address) = output.recipient_address()
+            && let Some(key_id) = transparent_inuse_addresses.get(&address)
+        {
+            let output_id = OutputId::new(
+                txid,
+                output_index
+                    .try_into()
+                    .expect("a transaction holds fewer than 2^32 outputs"),
+            );
 
-                transparent_outputs.push(TransparentOutput::from_parts(
-                    output_id,
-                    *key_id,
-                    output.clone(),
-                ));
-            }
+            transparent_outputs.push(TransparentOutput::from_parts(
+                output_id,
+                *key_id,
+                output.clone(),
+            ));
         }
     }
 }
