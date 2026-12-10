@@ -563,4 +563,34 @@ mod test {
             .create_send_proposal(request, zip32::AccountId::ZERO)
             .expect("can propose from existing data");
     }
+
+    #[test]
+    fn an_overflowing_change_memo_keeps_the_later_tex_recipient() {
+        use zcash_protocol::memo::Memo;
+        use zl_common::memo;
+
+        const LATER_TEX_RECIPIENT: memo::TexHash = [7; memo::TEX_HASH_LEN];
+        const OVERFLOWING_PAYMENT_COUNT: usize = 16;
+        const PAYMENT: u64 = 10_000;
+        let wallet =
+            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED).build();
+        let unified_address = synthetic_wallet::external_address(PoolType::ORCHARD);
+        let request =
+            transaction_request_from_send_inputs(vec![
+                (unified_address.as_str(), PAYMENT, None);
+                OVERFLOWING_PAYMENT_COUNT
+            ])
+            .expect("payments of a valid amount to a valid address form a request");
+
+        let change_memo =
+            wallet.change_memo_from_transaction_request(&request, vec![LATER_TEX_RECIPIENT]);
+
+        let Ok(Memo::Arbitrary(encoded)) = Memo::try_from(&change_memo) else {
+            panic!("the wallet's encoded memo is an arbitrary memo")
+        };
+        let parse =
+            || memo::parse_zingo_memo(*encoded).expect("the wallet reads the memo it wrote");
+        assert!(parse().into_unified_addresses().len() < OVERFLOWING_PAYMENT_COUNT);
+        assert_eq!(parse().into_tex_recipients(), [LATER_TEX_RECIPIENT]);
+    }
 }
