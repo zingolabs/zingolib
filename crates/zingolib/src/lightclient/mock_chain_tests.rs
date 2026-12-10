@@ -3830,6 +3830,38 @@ mod strict_chain {
         assert_eq!(net.chain.read().await.mempool_len(), 0);
     }
 
+    async fn outgoing_coin_recipients(sender: &LightClient, txid: &TxId) -> Vec<String> {
+        sender
+            .transaction_summaries(false)
+            .await
+            .unwrap()
+            .iter()
+            .find(|summary| summary.txid == *txid)
+            .unwrap()
+            .outgoing_transparent_coins
+            .iter()
+            .map(|coin| coin.recipient.clone())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn tex_send_shows_the_tex_recipient_across_a_rescan() {
+        let mut net = MockNet::launch().await;
+        let mut sender = funded_sender(&mut net).await;
+        let steps = confirmed_tex_send(&net, &mut sender).await;
+        let tex_recipient = vec![synthetic_wallet::external_tex_address()];
+        assert_eq!(
+            outgoing_coin_recipients(&sender, steps.last()).await,
+            tex_recipient
+        );
+
+        sender.rescan_and_await().await.unwrap();
+        assert_eq!(
+            outgoing_coin_recipients(&sender, steps.last()).await,
+            tex_recipient
+        );
+    }
+
     #[tokio::test]
     async fn failed_send_in_one_account_keeps_refund_addresses_of_other_accounts() {
         let mut net = MockNet::launch().await;

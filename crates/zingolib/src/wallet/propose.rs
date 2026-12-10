@@ -19,6 +19,7 @@ use zcash_protocol::{
     memo::{Memo, MemoBytes},
     value::Zatoshis,
 };
+use zl_common::memo::{Recipient, TexHash};
 
 use super::{
     LightWallet,
@@ -72,7 +73,19 @@ impl LightWallet {
         request: TransactionRequest,
         account_id: zip32::AccountId,
     ) -> Result<ProportionalFeeProposal, ProposeSendError> {
-        let memo = self.change_memo_from_transaction_request(&request);
+        self.create_send_proposal_for_tex(request, account_id, Vec::new())
+    }
+
+    /// Creates a proposal from a transaction request whose change memo also
+    /// records `later_tex_recipients`, the TEX addresses a later transaction
+    /// pays with the funds this request moves.
+    pub(crate) fn create_send_proposal_for_tex(
+        &mut self,
+        request: TransactionRequest,
+        account_id: zip32::AccountId,
+        later_tex_recipients: Vec<TexHash>,
+    ) -> Result<ProportionalFeeProposal, ProposeSendError> {
+        let memo = self.change_memo_from_transaction_request(&request, later_tex_recipients);
         let input_selector = GreedyInputSelector::new();
         let chain_height =
             self.sync_state
@@ -292,8 +305,12 @@ impl LightWallet {
         }
     }
 
-    fn change_memo_from_transaction_request(&self, request: &TransactionRequest) -> MemoBytes {
-        let recipient_uas = request
+    fn change_memo_from_transaction_request(
+        &self,
+        request: &TransactionRequest,
+        later_tex_recipients: Vec<TexHash>,
+    ) -> MemoBytes {
+        let recipients = request
             .payments()
             .values()
             .filter_map(|payment| {
@@ -306,22 +323,26 @@ impl LightWallet {
                     .ok()
             })
             .filter_map(|address| match address {
-                zcash_keys::address::Address::Unified(unified_address) => Some(*unified_address),
+                zcash_keys::address::Address::Unified(unified_address) => {
+                    Some(Recipient::Unified(unified_address))
+                }
+                zcash_keys::address::Address::Tex(hash) => Some(Recipient::Tex(hash)),
                 _ => None,
             })
+            .chain(later_tex_recipients.into_iter().map(Recipient::Tex))
             .collect::<Vec<_>>();
         let uas_bytes = match zl_common::memo::create_wallet_internal_memo(
             &self.chain_type,
-            recipient_uas.as_slice(),
+            recipients.as_slice(),
         ) {
             Ok(packed) => {
-                if packed.recorded < recipient_uas.len() {
+                if packed.recorded < recipients.len() {
                     log::error!(
                         "The memo field holds {} of the {} recipient addresses of this send. \
                          After a rescan the wallet will not display the sent-to address of the \
                          rest. This is a visual error only. The correct addresses were sent to.",
                         packed.recorded,
-                        recipient_uas.len()
+                        recipients.len()
                     );
                 }
                 packed.bytes
