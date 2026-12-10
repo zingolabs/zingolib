@@ -261,6 +261,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   viewing key for a stored note's pool.
 - **Breaking:** `CalculateTransactionError::SaplingParams` carries a
   `wallet::sapling_params::SaplingParamsError` in place of a `String`.
+- A send to a TEX address shows the `tex1…` address the user paid as the
+  recipient in the transaction summaries and the value transfers. 8.0.0
+  showed the `t1…` address of the same key. The change memo of the
+  transaction that funds the refund address records the TEX address in a
+  version 3 memo, so the recipient is read back after a rescan or a restore
+  from seed. An OP_RETURN send to a TEX address is recorded the same way.
+  Every other send keeps writing the memo versions 8.0.0 reads. 8.0.0 cannot
+  read a version 3 memo, so it shows the bare receiver of a unified address
+  paid in the same send as a TEX address. A TEX send made with 8.0.0 keeps
+  showing the `t1…` address.
 
 ### Deprecated
 
