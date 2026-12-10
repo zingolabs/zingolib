@@ -26,6 +26,7 @@ use crate::{
         WalletBlockParts, WalletNoteOps, empty_shard_tree,
     },
     keys::{KeyId, transparent::TransparentAddressId},
+    memo::ParsedMemo,
     witness,
 };
 
@@ -497,6 +498,23 @@ impl TransactionRecord {
     #[must_use]
     pub fn outgoing_ironwood_notes(&self) -> &[OutgoingIronwoodNote] {
         &self.outgoing_ironwood_notes
+    }
+
+    /// The wallet's encoded memos on the change notes of every pool. A
+    /// change note is one received on an internal key, which only this
+    /// wallet can pay, so a memo here was written by this wallet.
+    #[must_use]
+    pub fn change_memos(&self) -> Vec<ParsedMemo> {
+        fn change<N: NoteInterface<KeyId = KeyId>>(notes: &[N]) -> impl Iterator<Item = &N> {
+            notes
+                .iter()
+                .filter(|note| note.key_id().scope == zip32::Scope::Internal)
+        }
+        parse_encoded_memos(change(&self.sapling_notes))
+            .into_iter()
+            .chain(parse_encoded_memos(change(&self.orchard_notes)))
+            .chain(parse_encoded_memos(change(&self.ironwood_notes)))
+            .collect()
     }
 
     /// Returns nullifers from sapling bundle.
@@ -1038,6 +1056,29 @@ impl OutputInterface for TransparentOutput {
     fn transaction_outputs(transaction: &TransactionRecord) -> &[Self] {
         &transaction.transparent_outputs
     }
+}
+
+/// The wallet's encoded memos among the memos of `notes`. A memo that fails
+/// to decode is logged and left out.
+pub fn parse_encoded_memos<'a, N: NoteInterface + 'a>(
+    notes: impl IntoIterator<Item = &'a N>,
+) -> Vec<ParsedMemo> {
+    notes
+        .into_iter()
+        .filter_map(|note| {
+            if let Memo::Arbitrary(encoded_memo_bytes) = note.memo() {
+                match crate::memo::parse_zingo_memo(*encoded_memo_bytes.as_ref()) {
+                    Ok(encoded_memo) => Some(encoded_memo),
+                    Err(e) => {
+                        tracing::error!("Failed to decode memo data. {e}");
+                        None
+                    }
+                }
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 /// The network upgrade at which a shielded pool begins to exist.

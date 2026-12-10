@@ -31,8 +31,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ParsedMemo`, `PackedMemo`, `MEMO_LEN`, `create_wallet_internal_memo`, the
   deprecated `create_wallet_internal_memo_version_1`, `parse_zingo_memo`
   and the readers and writers of the raw unified address encodings, which
-  were the whole of `zingo-memo` 0.3.0. That crate is retired. The memo bytes are
-  unchanged.
+  were the whole of `zingo-memo` 0.3.0. That crate is retired. The bytes of
+  memo versions 0, 1 and 2 are unchanged. The module adds memo version 3,
+  a list of tagged records with one record per recipient, where a reader
+  skips a record whose typecode it does not know. A record holds a unified
+  address or a TEX address: `Recipient`, `ParsedMemo::Version3`,
+  `ParsedMemo::into_tex_recipients`, `TexHash` and `TEX_HASH_LEN`.
+  `create_wallet_internal_memo` takes a list of `Recipient` in place of a
+  list of unified addresses, and writes version 3 when the list holds a TEX
+  address.
 - `price` module: `Price` and `PriceList` with the codec of the price list,
   which were part of `zingo-price` 0.3.0. The price fetch is the
   `price` module of `zingolib`, built with its `nym` feature.
@@ -47,6 +54,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `keys::transparent` module with `TransparentAddressId`, `TransparentScope`
   and `derive_address`. The `shardtree_ext` module holds the domain-typed
   wrappers over the boolean operations of shardtree.
+  `wallet::parse_encoded_memos` reads the wallet's encoded memos from a list
+  of notes, and `TransactionRecord::change_memos` reads them from the
+  notes of a transaction that were received on an internal key.
 - `sync` module: the progress record of the sync engine of `pepper-sync`,
   split out of `pepper-sync`, which re-exports each item at its old path. It
   holds `SyncState` with its scan-range logic, `InitialSyncState`,

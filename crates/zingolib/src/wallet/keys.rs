@@ -314,7 +314,9 @@ impl LightWallet {
             Address::Transparent(transparent) => {
                 self.is_transparent_wallet_address(transparent).is_some()
             }
-            Address::Tex(_) => false,
+            Address::Tex(hash) => self
+                .is_transparent_wallet_address(&TransparentAddress::PublicKeyHash(*hash))
+                .is_some(),
         }
     } // sapling detection = external scope only (https://github.com/zcash/sapling-crypto/issues/160)
     pub fn address_ownership(
@@ -340,7 +342,14 @@ impl LightWallet {
                     address_index: address_id.address_index(),
                     encoded_address: address.to_string(),
                 }),
-            Address::Tex(_) => None,
+            Address::Tex(hash) => self
+                .is_transparent_wallet_address(&TransparentAddress::PublicKeyHash(hash))
+                .map(|address_id| AddressOwnership::Transparent {
+                    account_id: address_id.account_id(),
+                    scope: address_id.scope(),
+                    address_index: address_id.address_index(),
+                    encoded_address: address.to_string(),
+                }),
         })
     }
 

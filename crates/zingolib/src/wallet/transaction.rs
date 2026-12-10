@@ -37,7 +37,7 @@ impl SpendsByPool<'_> {
     }
 
     /// Whether the transaction spends none of the wallet's shielded notes.
-    fn spends_no_shielded(&self) -> bool {
+    pub(crate) fn spends_no_shielded(&self) -> bool {
         self.sapling.is_empty() && self.orchard.is_empty() && self.ironwood.is_empty()
     }
 }
