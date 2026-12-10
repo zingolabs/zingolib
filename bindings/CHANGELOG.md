@@ -17,6 +17,311 @@ publish workflow recorded them from `cargo metadata`; each section names them
 in its `Audited` line. A change in another crate of this repository appears
 only where one of those changelogs records it.
 
+## 2e639c63f853059febf88cd0afe0c4b2877d98aa
+
+Since 846ae80a36629b04dbc2e0a04d2867779d249693.
+
+Audited `zingolib-ffi`, `zingolib`, `zingolib-nym-proxy-ffi`, `zl-netutils`.
+
+### zingolib-ffi
+
+#### [Unreleased]
+
+##### Added
+  `IndexerConnection.chain_hint` takes, and an unknown hint is an
+  `Initialization` failure.
+  step failed, it answers a `SendAfterDeshield` failure and the proposal
+- `Failure::SendAfterDeshield`, the kind of the answer above. Its `detail`
+- `FailureKind::WalletChainMismatch`: `init_from_bytes` returns a failure of
+  this kind, in place of `Initialization`, when the wallet bytes were written
+  for another chain.
+
+##### Changed
+- **Breaking:** `ZingolibError` exposes its fields to Kotlin and Swift. Every
+  variant that held a `String` is now the one variant `Failed`. `Failed` has
+  two fields. `failure` is a value of the new enum `FailureKind`, and it names
+  the kind of failure with the name the variant had, such as `Sync`, `Read`
+  or `InvalidInput`. `detail` is the `String`. A consumer that caught
+  `InvalidInput` catches `Failed` and reads `failure`. The variants that
+  held no `String`, such as `Offline`, are unchanged. The method `text()`
+  gives the whole text, such as `Error: send: ...`, in Kotlin and in Swift.
+  That text is unchanged for every error except a failed transmission. The
+  next entry gives the new text of a failed transmission.
+  - `message` in Kotlin was the whole text. It is `failure=..., detail=...`
+    for `Failed`, and the empty string for a variant with no field, such as
+    `Offline`. `toString()` in Kotlin is the exception class and `message`.
+  - In Swift, `localizedDescription`, string interpolation and
+    `String(describing:)` give the case and its fields.
+- **Breaking:** a failed transmission gives
+  `ZingolibError::Transmission { detail, reject }`, where it gave `Failed`
+  with the `failure` `Send`. Its `text()` is `Error: transmission: ...`,
+  where it was `Error: send: ...`. A consumer that matched the prefix
+  `Error: send:` to find a failed transmission catches the variant
+  `Transmission`. `reject` is a `NodeReject { code, reason }` when
+  the indexer answers the send with a reply that holds a nonzero
+  `error_code`. zingod and lightwalletd refuse a transaction with such a
+  reply. `code` is that `error_code`, which zingod fills with the JSON-RPC
+  code of the node, such as `-25`. `reason` is the `error_message`. The
+  wallet sends a transaction more than once, and `reject` is the latest
+  refusal of any attempt. A send whose attempts all end in a gRPC status,
+  a transport failure or a timeout gives a `Transmission` with no `reject`.
+  The text of `detail` changes for a refusal by reply: its cause reads
+  `code -25: <message>`, where it read as a gRPC status with the code
+  `Unknown`. A consumer reads `reject.code` and `reject.reason` and does
+  not parse `detail`.
+  Two errors of the transmit step are not a `Transmission`. A transaction
+  that the wallet holds in the wrong state gives `Failed` with the
+  `failure` `Wallet`, and the wallet sent nothing. A txid from the indexer
+  that differs from the txid of the wallet gives `Failed` with the
+  `failure` `Indexer`. The indexer accepted that transaction, so a
+  consumer must not send it again.
+  `Default` attaches to the chain's Default Indexer, failing
+  `Initialization` on a chain without one; `chain_hint`; and `sync`) in
+  place of the four loose arguments, and `set_config_wallet_to_prod` takes
+  one `SyncSettings` record
+  `init_*` calls failed `Initialization` and `change_server` failed
+  `InvalidInput`.
+
+##### Fixed
+- `get_value_transfers` answers a memo-to-self with the value of the notes
+  that carry a memo. Its value added the shielded change.
+- `get_value_transfers` answers a send-to-self without a memo with a value
+  that leaves out internal-scope notes, which are change.
+- `get_value_transfers` answers step one of a send to a TEX address or of an
+  OP_RETURN send with kind
+  `tex-deshield` and the amount paid to the wallet's ephemeral address as its
+  value. It answered `send-to-self` with a value that added the shielded
+  change.
+- `run_sync` gives `Offline` for a wallet with no indexer, and `Panic` when
+  the sync task panics at launch. `run_sync` gave `Sync` for both, so a
+  handler for `Offline` or `Panic` never ran.
+- `run_rescan` gives `Offline` for a wallet with no indexer. It gave
+  `Rescan`, so a handler for `Offline` never ran.
+
+### zingolib
+
+#### [Unreleased]
+
+##### Added
+- `BasicNoteSummary::key_id` and `BasicCoinSummary::key_id` identify the key
+  each wallet-received output of a `TransactionSummary` belongs to: account
+  and scope for a note, and account, scope and address index for a coin.
+  Their JSON carries `account_id` and `scope`, and a coin's carries
+  `address_index`.
+- `netutils::SendTransactionError` and `netutils::SendRejection`, the
+  `zl-netutils` types of a send that failed.
+  `netutils::Indexer::send_transaction` gives the first, and its variant
+  `Rejected` holds the second.
+- `mixnet::ROLE_EXIT_COUNT`, the number of Exit Nodes a boot proves, one
+  for each role.
+- The `runtime-sapling-params` feature reads the Sapling proving parameters
+  from a directory the consumer names with `wallet::sapling_params::set_directory`
+  and checks each file's length and BLAKE2b digest. A mobile build ships
+  without the 51 MB of parameters and its build makes no network fetch. The
+  consumer fetches the files: `SaplingParamFile::ALL` lists them, `file_name`
+  names each and `verify` checks downloaded bytes before they are written.
+  `proves_sapling` tells the consumer whether a proposal needs the parameters,
+  to fetch them before it signs. A send that spends, pays or changes to
+  Sapling loads them first and reports a missing or altered file as
+  `CalculateTransactionError::SaplingParams`, which carries a
+  `SaplingParamsError`.
+
+##### Changed
+- **Breaking:** `SelfSendValueTransfer::Refund` is renamed
+  `SelfSendValueTransfer::TexDeshield` and displays as `tex-deshield` in place
+  of `refund`. The old name read as receiving a refund, where the transfer
+  sends the wallet's own funds to one of its refund addresses.
+- **Breaking:** `BasicNoteSummary::from_parts` and
+  `BasicCoinSummary::from_parts` take the output's `key_id` as a last
+  argument.
+- A Sync Session requests a wallet transaction from the Indexer together
+  with every other transaction of its block. The Indexer learns which block
+  holds a wallet transaction and no longer learns which transaction it is. A
+  sync makes more transaction requests than at 8.0.0.
+- **Breaking:** `mixnet::Indicator::PreviouslyProvenThisEpoch` is removed,
+  with its wire token `previously_proven_this_epoch`. `Indicator::ALL`
+  holds five states. A client whose transport is ready reads
+  `Indicator::Ready`, and a parser refuses the retired token.
+- The Standing Client's exit is no longer probed when its proof is one Nym
+  epoch old. The Sentinel is probed only after a task through the exit
+  fails.
+- A client birth no longer probes the Sentinel, and no birth trusts an exit
+  that an earlier client proved. The first task of a client proves its
+  exit. For the client that `enable_mixnet` births for the Session Indexer,
+  the first task is a health round trip to that indexer. A later birth
+  opens its round trip to the indexer that the session is bound to at that
+  time. When the session has no indexer, the first task is a Sentinel
+  probe. For a price or `fetch_over_mixnet` client, it is the lookup.
+- The health round trip of a birth makes one attempt. The Sentinel is
+  probed when that attempt fails, or when it has run for
+  `EXIT_ANNOUNCEMENT_GRACE`. An attempt that completes while the Sentinel
+  is probed proves the exit. A Sentinel answer lets the birth stand at
+  once, and Sentinel silence convicts the exit at once.
+- The Sentinel arbitrates a failed task. An answer charges the Destination
+  and leaves the exit unconvicted. A birth logs a warning when it charges
+  the Session Indexer. Silence convicts the exit for one Nym epoch. A
+  failed price run or fetch no longer convicts its exit without that
+  probe. A fetch is arbitrated only when its request failed in transit. A
+  client that has no local address is retired with its exit unconvicted. A birth draws a convicted exit only when no other unissued
+  exit is left.
+- Enabling Mixnet Mode proves two Exit Nodes, one for each role. The
+  spare client that boot proved and held is removed. The client proven for
+  the price fetch stays held until a price fetch takes it. A session whose
+  directory answer holds two Exit Nodes can now enable Mixnet Mode. A role
+  whose exit fails takes one fresh birth, and that birth draws an Exit
+  Node that no client of the session holds.
+- **Breaking:** `mixnet::acquire::ProxyHosting::start_transport` takes one
+  `&ExitNodeId` in place of a slice. A host binds the one Exit Node it is
+  given. The spawned `nym-proxy` child receives one `--exit` argument.
+- **Breaking:** `TransmissionError::TransmissionFailed` holds the fields
+  `detail` and `reject`, where it held one `String`. `reject` is a
+  `netutils::SendRejection`. Its fields `code` and `message` carry the
+  `error_code` and the `error_message` of the indexer's reply. `reject` is
+  `Some` when the indexer answers the send with a reply that holds a
+  nonzero `error_code`, on the nakednet and on the mixnet. zingod refuses
+  a transaction with such a reply. The wallet sends a transaction more
+  than once, and `reject` is the latest refusal of any attempt. A send
+  whose attempts all end in a gRPC status, a transport failure or a
+  timeout gives `None`. The text of `detail` changes for a refusal by
+  reply: its cause reads `code -25: <message>`, where it read as a gRPC
+  status with the code `Unknown`. The text of every other failure is the
+  same. A caller reads `reject` and does not parse `detail`.
+
+##### Fixed
+- The spendable balance no longer drops to zero, and a proposal no longer
+  fails for lack of funds, each time a block is mined while the wallet is
+  syncing. A newly mined block made every note and coin unspendable until it
+  was scanned. A block mined after the wallet scanned the chain tip now
+  counts against an output only once it is scanned and holds a spend of it.
+  This covers at most 10 unscanned blocks above the height the wallet caught
+  up to, and never a block mined while the wallet was not syncing.
+- A memo-to-self value transfer of a send-to-self transaction has the value
+  of the notes that carry a memo. Its value added the shielded change, so a
+  0 ZEC memo-to-self read as nearly the whole spent note.
+- A send-to-self value transfer without a memo has the value of the
+  transparent coins and the external-scope notes the wallet received. Its
+  value added the internal-scope notes, which are change, so a 1 ZEC payment
+  to the wallet's own address from a 10 ZEC note read as nearly 10 ZEC.
+  Change that another wallet or an earlier version of this one sent to an
+  external address is still counted.
+- Step one of a send to a TEX address or of an OP_RETURN send, which pays
+  one of the wallet's own refund (ephemeral) addresses, is a
+  `SelfSendValueTransfer::TexDeshield` value transfer whose value is the
+  amount paid to that address. It was a
+  `SelfSendValueTransfer::Basic` whose value added the shielded change, so a
+  1 ZEC send from a 10 ZEC note read as nearly 10 ZEC.
+- **Breaking:** `CalculateTransactionError::SaplingParams` carries a
+  `wallet::sapling_params::SaplingParamsError` in place of a `String`.
+- A send to a TEX address shows the `tex1…` address the user paid as the
+  recipient in the transaction summaries and the value transfers. 8.0.0
+  showed the `t1…` address of the same key. The change memo of the
+  transaction that funds the refund address records the TEX address in a
+  version 3 memo, so the recipient is read back after a rescan or a restore
+  from seed. An OP_RETURN send to a TEX address is recorded the same way.
+  Every other send keeps writing the memo versions 8.0.0 reads. 8.0.0 cannot
+  read a version 3 memo, so it shows the bare receiver of a unified address
+  paid in the same send as a TEX address. A TEX send made with 8.0.0 keeps
+  showing the `t1…` address.
+
+### zingolib-nym-proxy-ffi
+
+#### [Unreleased]
+
+##### Added
+- `discover_exit_nodes` returns the identities of the Exit Nodes that the
+  Nym directory declares. A host passes one of them to
+  `MixnetProxyHandle::start`.
+
+##### Changed
+- **Breaking:** `MixnetProxyHandle::start` takes the Exit Node to bind as
+  its first argument, `exit_node`. It no longer queries the Nym directory
+  and no longer races several Exit Nodes. A bind that fails raises
+  `ProxyFfiError::Connect` after one attempt. A blank `exit_node` raises
+  the new `ProxyFfiError::BlankExitNode`. An `exit_node` that is not a Nym
+  address raises the new `ProxyFfiError::MalformedExitNode`.
+- **Breaking:** `ProxyFfiError` gains the variants `Directory`,
+  `BlankExitNode` and `MalformedExitNode`.
+
+### zl-netutils
+
+#### [Unreleased]
+
+##### Added
+- `NymProxy::bind(exit_node)` connects a proxy to one Exit Node, bounded
+  by `time::PER_ATTEMPT_CONNECT_TIMEOUT`. A bind that fails returns
+  `NymProxyError::ExitNodeBind`, which carries one `diag::NetOpFailure`:
+  the stage, the shortened Exit Node name and the cause chain. An identity
+  that is not a Nym address returns the new
+  `NymProxyError::MalformedExitNode` before any network use.
+
+##### Changed
+- The `nym` feature builds on the Nym 3.0.1 release. `nym-sdk` and its
+  thirteen pinned sibling crates move from 1.21.6 to 3.0.1. No public
+  item of this crate changes.
+- `time::SENTINEL_BUDGET` falls from 3500 milliseconds to 2555. The
+  `birth-trial` workbench tool measured 130 births against mainnet on
+  2026-12-02, in four runs. The 123 Sentinel round trips averaged 1043
+  milliseconds with a standard deviation of 378, and the slowest took
+  2455. The budget is the mean plus four deviations, with no rounding.
+  The new constants `time::OBSERVED_SENTINEL_MEAN`,
+  `time::OBSERVED_SENTINEL_DEVIATION` and `time::SENTINEL_DEVIATIONS`
+  record the measurement.
+- `time::OBSERVED_ANNOUNCEMENT_MEAN` is 5142 milliseconds, and
+  `time::OBSERVED_ANNOUNCEMENT_DEVIATION` is 516, from the same births
+  over 128 announcements. `time::EXIT_ANNOUNCEMENT_GRACE` rises from 7000
+  milliseconds to 7206, which is the mean plus four deviations, with no
+  rounding. The slowest announcement took 6805 milliseconds.
+- `time::SPEED_ACQUISITION_DEADLINE` falls from 105 seconds to 72.06. It
+  counts ten births, each one grace long, and no longer adds a Sentinel
+  budget to each.
+- BREAKING: `Indexer::send_transaction` gives the new
+  `SendTransactionError`, where it gave `tonic::Status`. The variant
+  `Rejected` holds a `SendRejection`. Its fields `code` and `message`
+  carry the `error_code` and the `error_message` of a reply that refuses
+  the transaction. The variant `Rpc` holds the `tonic::Status` of a call
+  that ended in a gRPC status. A refusal that an indexer sends as a gRPC
+  status is an `Rpc`. `tonic::Status::from` gives the status that the
+  method gave before.
+- BREAKING: `NymProxy::discover_exit_nodes` returns `Vec<exit::ExitNodeId>`
+  in place of `Vec<String>`, and `NymProxy::exit_node` returns
+  `&exit::ExitNodeId` in place of `&str`. Each identity renders as the
+  address the string held.
+- BREAKING: `exit::NodeHealthIndex` holds convictions only. `convict` and
+  `convicted` replace `remember`, `epoch_proven`, `epoch_failed` and
+  `proven_until`, on `exit::ExitPool` too. A conviction lasts one
+  `time::NYM_EPOCH`.
+- `exit::ExitPool::draw_exit` draws uniformly from the Exit Nodes that are
+  neither issued nor convicted, where it preferred proven nodes. It draws
+  a convicted node only when no other unissued node is left.
+- BREAKING: `provider::ProxyHosting::start_transport` and
+  `provider::HostedProvider::start_transport` take one `&ExitNodeId` in
+  place of a slice. A host binds the one Exit Node it is given.
+- BREAKING: the `nym-proxy` binary takes exactly one `--exit <identity>`.
+  It refuses a spawn that names no exit, where it drew its own, and a
+  spawn that names two, where it raced them. `--discover` is unchanged. Its
+  status narration is the one line `binding the drawn exit`.
+
+##### Removed
+- BREAKING: every `NymProxy` constructor but `NymProxy::bind`:
+  `start`, `start_observed`, `start_over`, `start_over_observed`,
+  `start_with_exit_node` and `start_with_config`. A proxy binds one Exit
+  Node that its caller names, and it races nothing. Pass `NymProxy::bind`
+  an identity that `NymProxy::discover_exit_nodes` returned.
+- BREAKING: `NymProxy::reconnect` and `NymProxy::reconnect_observed`. A
+  caller that wants another Exit Node disconnects and binds a new proxy.
+- BREAKING: `BootstrapEvent`, the `arm_race` module, `time::HEDGE_INTERVAL`
+  and `time::test::PLANNER_HEDGE`, which served the race.
+- BREAKING: `NymProxyError::AttemptsExhausted`.
+  `NymProxyError::ExitNodeBind` replaces it.
+- BREAKING: `exit::ExitNodeHealthVerdict` and `exit::Observation`. No
+  record says that an Exit Node is proven.
+
+##### Fixed
+- Exit Node discovery admits only nodes that declare the exit role with a
+  network requester. Every node publishes a network requester address, so
+  discovery formerly admitted nodes that declare only mixing or entry, and
+  those nodes carry no exit traffic.
+
 ## 846ae80a36629b04dbc2e0a04d2867779d249693
 
 Since bb149ecae37607151c6c51ef186880dcb884a0b9.
