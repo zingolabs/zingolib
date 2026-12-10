@@ -323,7 +323,14 @@ impl LightWallet {
                     address_index: address_id.address_index(),
                     encoded_address: encoded_address.to_string(),
                 }),
-            zcash_keys::address::Address::Tex(_) => None,
+            zcash_keys::address::Address::Tex(hash) => self
+                .is_transparent_wallet_address(&TransparentAddress::PublicKeyHash(hash))
+                .map(|address_id| WalletAddressRef::Transparent {
+                    account_id: address_id.account_id(),
+                    scope: address_id.scope(),
+                    address_index: address_id.address_index(),
+                    encoded_address: encoded_address.to_string(),
+                }),
         })
     }
 
