@@ -101,7 +101,7 @@
       "transaction_fee": 0,
       "zec_price": null,
       "kind": "send-to-self",
-      "value": 800000,
+      "value": 0,
       "recipient_address": null,
       "pools_sent_from": [],
       "pools_received": [

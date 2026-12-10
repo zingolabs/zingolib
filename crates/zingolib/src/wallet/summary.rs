@@ -66,6 +66,7 @@ impl LightWallet {
                             spend_status,
                             output.output_id().output_index(),
                             memo,
+                            output.key_id(),
                         )
                     })
                     .collect::<Vec<_>>();
@@ -86,6 +87,7 @@ impl LightWallet {
                             spend_status,
                             output.output_id().output_index(),
                             memo,
+                            output.key_id(),
                         )
                     })
                     .collect::<Vec<_>>();
@@ -106,6 +108,7 @@ impl LightWallet {
                             spend_status,
                             output.output_id().output_index(),
                             memo,
+                            output.key_id(),
                         )
                     })
                     .collect::<Vec<_>>();
@@ -119,6 +122,7 @@ impl LightWallet {
                             output.value(),
                             spend_status,
                             output.output_id().output_index(),
+                            output.key_id(),
                         )
                     })
                     .collect::<Vec<_>>();
