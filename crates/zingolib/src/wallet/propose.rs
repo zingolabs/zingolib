@@ -310,7 +310,7 @@ impl LightWallet {
         request: &TransactionRequest,
         later_tex_recipients: Vec<TexHash>,
     ) -> MemoBytes {
-        let recipients = request
+        let (tex_recipients, unified_recipients): (Vec<_>, Vec<_>) = request
             .payments()
             .values()
             .filter_map(|payment| {
@@ -329,7 +329,12 @@ impl LightWallet {
                 zcash_keys::address::Address::Tex(hash) => Some(Recipient::Tex(hash)),
                 _ => None,
             })
-            .chain(later_tex_recipients.into_iter().map(Recipient::Tex))
+            .partition(|recipient| matches!(recipient, Recipient::Tex(_)));
+        let recipients = later_tex_recipients
+            .into_iter()
+            .map(Recipient::Tex)
+            .chain(tex_recipients)
+            .chain(unified_recipients)
             .collect::<Vec<_>>();
         let uas_bytes = match zl_common::memo::create_wallet_internal_memo(
             &self.chain_type,

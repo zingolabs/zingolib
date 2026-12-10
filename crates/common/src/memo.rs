@@ -43,8 +43,8 @@ pub enum ParsedMemo {
         /// the list of unified addresses
         uas: Vec<UnifiedAddress>,
     },
-    /// the memo as a list of tagged records, one per recipient, in payment
-    /// order. A record of a kind this release does not know is skipped.
+    /// the memo as a list of tagged records, one per recipient. A record of
+    /// a kind this release does not know is skipped.
     Version3 {
         /// the recipients this release can read
         recipients: Vec<Recipient>,
