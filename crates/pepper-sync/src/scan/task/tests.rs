@@ -1,7 +1,7 @@
 use std::sync::atomic;
 
+use zcash_keys::keys::transparent::NonHardenedChildIndex;
 use zcash_protocol::consensus::{MAIN_NETWORK, MainNetwork};
-use zcash_transparent::keys::NonHardenedChildIndex;
 
 use crate::{keys::transparent::TransparentScope, mocks};
 

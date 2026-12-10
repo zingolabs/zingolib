@@ -24,10 +24,11 @@ use zcash_protocol::{
     ShieldedPool,
     consensus::{self, BlockHeight, NetworkConstants},
     memo::Memo,
+    value::Zatoshis,
 };
 
 use zcash_transparent::bundle::{
-    Authorization as TransparentAuthorization, Bundle as TransparentBundle, TxIn,
+    Authorization as TransparentAuthorization, Bundle as TransparentBundle,
 };
 use zip32::AccountId;
 use zl_common::memo::ParsedMemo;
@@ -341,13 +342,13 @@ pub(crate) fn scan_transaction(
     }
 
     if let Some(bundle) = transaction.transparent_bundle() {
-        let transparent_outputs = &bundle.vout;
+        // `vout()` = legacy outputs (`pq_outputs()` pay keys this wallet never derives)
         scan_incoming_coins(
             consensus_parameters,
             &mut transparent_coins,
             txid,
             transparent_inuse_addresses,
-            transparent_outputs,
+            bundle.vout(),
         );
 
         collect_outpoints(outpoint_map, txid, block_height, bundle);
@@ -502,7 +503,7 @@ fn scan_incoming_coins<P: consensus::Parameters>(
     transparent_coins: &mut Vec<TransparentCoin>,
     txid: TxId,
     transparent_inuse_addresses: &HashMap<String, TransparentAddressId>,
-    transparent_outputs: &[zcash_transparent::bundle::TxOut],
+    transparent_outputs: &[zcash_transparent::bundle::TxOut<Zatoshis>],
 ) {
     for (output_index, output) in transparent_outputs.iter().enumerate() {
         if let Some(address) = output.recipient_address() {
@@ -745,22 +746,18 @@ fn collect_nullifiers(
 }
 
 /// Adds the outpoints from a transparent bundle to the outpoint map.
-fn collect_outpoints<A: TransparentAuthorization>(
+fn collect_outpoints<A: TransparentAuthorization, V>(
     outpoint_map: &mut BTreeMap<OutputId, ScanTarget>,
     txid: TxId,
     block_height: BlockHeight,
-    transparent_bundle: &TransparentBundle<A>,
+    transparent_bundle: &TransparentBundle<A, V>,
 ) {
-    transparent_bundle
-        .vin
-        .iter()
-        .map(TxIn::prevout)
-        .for_each(|outpoint| {
-            outpoint_map.insert(
-                OutputId::from(outpoint),
-                ScanTarget::internal(block_height, txid),
-            );
-        });
+    transparent_bundle.prevouts().for_each(|outpoint| {
+        outpoint_map.insert(
+            OutputId::from(outpoint),
+            ScanTarget::internal(block_height, txid),
+        );
+    });
 }
 
 #[cfg(test)]

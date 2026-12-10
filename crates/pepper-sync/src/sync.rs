@@ -2866,6 +2866,7 @@ mod test {
             nu6_2: activation,
             nu6_3: activation,
             nu7: activation,
+            nu8: activation,
         }
     }
 
@@ -3935,7 +3936,10 @@ mod test {
         }
 
         pub(super) fn funding_transaction(spending_transaction: Option<TxId>) -> TransactionRecord {
-            let (_, recipient) = spending_key().sapling().default_address();
+            let (_, recipient) = spending_key()
+                .sapling()
+                .expect("a key derived from a seed holds every component")
+                .default_address();
             let crypto_note = sapling_crypto::Note::from_parts(
                 recipient,
                 NoteValue::from_raw(100_000),
@@ -4131,9 +4135,10 @@ mod test {
 
         use crate::protocol;
         use tokio::sync::mpsc;
+        use zcash_keys::keys::transparent::NonHardenedChildIndex;
         use zcash_primitives::{block::BlockHash, transaction::TxId};
         use zcash_protocol::{consensus::BlockHeight, value::Zatoshis};
-        use zcash_transparent::{address::Script, keys::NonHardenedChildIndex};
+        use zcash_transparent::address::Script;
         use zl_common::status::ConfirmationStatus;
 
         use crate::{
@@ -4785,9 +4790,9 @@ mod test {
         use std::collections::{BTreeMap, BTreeSet, HashMap};
 
         use tokio::sync::mpsc;
+        use zcash_keys::keys::transparent::NonHardenedChildIndex;
         use zcash_primitives::block::BlockHash;
         use zcash_protocol::consensus::BlockHeight;
-        use zcash_transparent::keys::NonHardenedChildIndex;
 
         use crate::{
             config::PerformanceLevel,

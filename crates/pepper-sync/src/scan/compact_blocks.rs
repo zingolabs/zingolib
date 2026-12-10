@@ -1094,14 +1094,15 @@ mod tests {
         ufvk: &UnifiedFullViewingKey,
         index: u32,
     ) -> zcash_transparent::address::TransparentAddress {
-        use zcash_transparent::keys::IncomingViewingKey as _;
+        use zcash_keys::keys::transparent::{IncomingViewingKey as _, NonHardenedChildIndex};
 
         ufvk.p2pkh()
             .expect("the test key has a transparent component")
             .derive_external_ivk()
             .unwrap()
             .derive_address(
-                zcash_transparent::keys::NonHardenedChildIndex::from_index(index).unwrap(),
+                NonHardenedChildIndex::from_index(index)
+                    .expect("the test indexes are non-hardened"),
             )
             .unwrap()
     }
@@ -1122,7 +1123,8 @@ mod tests {
                     TransparentAddressId::new(
                         AccountId::ZERO,
                         TransparentScope::External,
-                        zcash_transparent::keys::NonHardenedChildIndex::from_index(index).unwrap(),
+                        zcash_keys::keys::transparent::NonHardenedChildIndex::from_index(index)
+                            .expect("the test indexes are non-hardened"),
                     ),
                 )
             })

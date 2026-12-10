@@ -499,7 +499,7 @@ async fn propose_and_send_with_op_return_confirms_on_chain(
     assert_null_data_send(bundle, PAYLOAD);
     assert!(
         bundle
-            .vout
+            .vout()
             .iter()
             .any(|out| out.value() == OP_RETURN_PAYMENT),
         "a recipient output pays the amount"

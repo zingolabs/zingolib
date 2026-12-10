@@ -24,6 +24,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   truncated below it.
 
 ### Changed
+- **Breaking:** the Zcash stack moves to the librustzcash NU8 pre-release
+  cohort: `zcash_keys` 0.18.0-pre.0, `zcash_primitives` 0.32.0-pre.0,
+  `zcash_proofs` 0.32.0-pre.0, `zcash_protocol` 0.12.0-pre.0, `zcash_address`
+  0.15.0-pre.0, `zcash_transparent` 0.13.0-pre.0, `zcash_encoding`
+  0.6.0-pre.0, `orchard` 0.17.0-pre.0, `sapling-crypto` 0.10.0-pre.0, and
+  the unreleased `zcash_client_backend` built beside them. Every type these
+  crates export through this crate's API is the type of that cohort.
+  `LocalNetwork` gains its `nu8` field, and the transparent key types
+  (`AccountPubKey`, `NonHardenedChildIndex`, `TransparentKeyScope`) come from
+  `zcash_keys::keys::transparent`.
+- A scan reads a transaction's incoming transparent coins from its legacy
+  outputs alone. An output that pays a post-quantum key (ZIP 273) is never a
+  wallet coin, because the wallet derives no such key. Spend detection reads
+  every outpoint the transaction spends.
 - A scan requests a wallet transaction from the server together with every
   other transaction of its block. At 0.7.0 a scan requested the wallet's
   transactions alone, which showed the server which transactions belong to

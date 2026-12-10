@@ -3447,7 +3447,7 @@ wallet_report!(
 #[cfg(test)]
 mod refund_address_tests {
     use super::*;
-    use zcash_transparent::keys::NonHardenedChildIndex;
+    use zcash_keys::keys::transparent::NonHardenedChildIndex;
 
     #[test]
     fn a_reserved_refund_address_reports_the_refund_scope() {

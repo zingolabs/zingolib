@@ -1235,9 +1235,9 @@ mod built_transaction_shape {
         let transparent = transaction
             .transparent_bundle()
             .expect("a shield spends transparent coins");
-        assert_eq!(transparent.vin.len(), 4, "all four coins consumed");
+        assert_eq!(transparent.input_count(), 4, "all four coins consumed");
         assert!(
-            transparent.vout.is_empty(),
+            transparent.output_count() == 0,
             "a shield pays no transparent outputs"
         );
         let ironwood = transaction
@@ -1475,10 +1475,10 @@ mod built_transaction_shape {
             .transaction()
             .transparent_bundle()
             .expect("the transparent leg carries a transparent bundle");
-        assert_eq!(step_two_transparent.vin.len(), 1);
-        let prevout = step_two_transparent.vin[0].prevout();
+        assert_eq!(step_two_transparent.input_count(), 1);
+        let prevout = step_two_transparent.vin()[0].prevout();
         assert_eq!(
-            *prevout.txid(),
+            zcash_primitives::transaction::TxId::from_bytes(*prevout.hash()),
             txids[0],
             "step two's sole input spends step one"
         );
@@ -1487,11 +1487,11 @@ mod built_transaction_shape {
             .transparent_bundle()
             .expect("the shield leg pays out an ephemeral transparent output");
         let ephemeral_output = step_one_bundle
-            .vout
+            .vout()
             .get(prevout.n() as usize)
             .expect("the spent index exists among step one's outputs");
         assert_eq!(
-            step_two_transparent.vout.len(),
+            step_two_transparent.output_count(),
             1,
             "the transparent leg pays the TEX destination and nothing else"
         );
@@ -1508,7 +1508,7 @@ mod built_transaction_shape {
                 .script()
                 .into();
         let tex_payment = step_two_transparent
-            .vout
+            .vout()
             .iter()
             .find(|out| *out.script_pubkey() == expected_script)
             .expect("one of step two's outputs pays the TEX-decoded p2pkh");

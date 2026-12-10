@@ -188,7 +188,7 @@ impl LightWallet {
         } else if transaction
             .transaction()
             .transparent_bundle()
-            .is_none_or(|bundle| bundle.vout.len() == transaction.transparent_coins().len())
+            .is_none_or(|bundle| bundle.output_count() == transaction.transparent_coins().len())
             && transaction
                 .outgoing_sapling_notes()
                 .iter()

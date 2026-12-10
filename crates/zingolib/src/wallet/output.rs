@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use pepper_sync::sync::ScanRange;
 use pepper_sync::wallet::KeyIdInterface;
-use zcash_primitives::transaction::TxId;
+use zcash_primitives::transaction::{TxId, coinbase};
 use zcash_protocol::PoolType;
 use zcash_protocol::ShieldedPool;
 use zcash_protocol::consensus::BlockHeight;
@@ -392,16 +392,11 @@ impl LightWallet {
         self.wallet_transactions
             .values()
             .flat_map(|transaction| {
-                let additional_confirmations = transaction
-                    .transaction()
-                    .transparent_bundle()
-                    .map_or(0, |bundle| {
-                        if bundle.is_coinbase() {
-                            zcash_protocol::consensus::COINBASE_MATURITY_BLOCKS
-                        } else {
-                            0
-                        }
-                    });
+                let additional_confirmations = if coinbase::is_coinbase(transaction.transaction()) {
+                    zcash_protocol::consensus::COINBASE_MATURITY_BLOCKS
+                } else {
+                    0
+                };
 
                 if transaction
                     .status()

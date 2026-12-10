@@ -237,7 +237,7 @@ impl std::fmt::Display for OutputId {
 
 impl From<&OutPoint> for OutputId {
     fn from(value: &OutPoint) -> Self {
-        OutputId::new(*value.txid(), value.n())
+        OutputId::new(TxId::from_bytes(*value.hash()), value.n())
     }
 }
 
@@ -546,13 +546,7 @@ impl TransactionRecord {
     pub fn outpoints(&self) -> Vec<&OutPoint> {
         self.transaction
             .transparent_bundle()
-            .map_or_else(Vec::new, |bundle| {
-                bundle
-                    .vin
-                    .iter()
-                    .map(zcash_transparent::bundle::TxIn::prevout)
-                    .collect::<Vec<_>>()
-            })
+            .map_or_else(Vec::new, |bundle| bundle.prevouts().collect())
     }
 
     /// Updates transaction status if `status` is a valid update for the current transaction status.
@@ -628,11 +622,10 @@ impl TransactionRecord {
         status: ConfirmationStatus,
         expiry_height: BlockHeight,
     ) -> Self {
-        use zcash_primitives::transaction::{TransactionData, TxVersion};
+        use zcash_primitives::transaction::TransactionData;
         use zcash_protocol::consensus::BranchId;
 
-        let transaction = TransactionData::from_parts(
-            TxVersion::V6,
+        let transaction = TransactionData::from_parts_v6(
             BranchId::Nu6_3,
             0,
             expiry_height,
@@ -817,11 +810,7 @@ impl TransactionRecord {
             .transaction
             .transparent_bundle()
             .map_or(0, |bundle| {
-                bundle
-                    .vout
-                    .iter()
-                    .map(|output| output.value().into_u64())
-                    .sum()
+                bundle.output_values().map(Zatoshis::into_u64).sum::<u64>()
             })
             .saturating_sub(self.total_output_value::<TransparentCoin>());
 

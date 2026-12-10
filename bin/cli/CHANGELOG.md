@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   transparent coin.
 
 ### Changed
+- **Breaking.** Moves to the librustzcash NU8 pre-release cohort zingolib
+  pins. No command changes its behavior: NU8 has no activation height on
+  mainnet or testnet.
 - **Breaking.** The package and its binary are `zingolib-cli`, renamed from
   `zingo-cli`, and the library is `zingolib_cli`, renamed from `zingo_cli`.
 - `--online --chain testnet`, and `network on` in a testnet session, bind

@@ -506,6 +506,7 @@ mod tests {
         nu6_2: Some(BlockHeight::from_u32(ORCHARD_ACTIVATION)),
         nu6_3: Some(BlockHeight::from_u32(IRONWOOD_ACTIVATION)),
         nu7: Some(BlockHeight::from_u32(IRONWOOD_ACTIVATION)),
+        nu8: None,
     };
 
     /// Answers tree state requests with an empty tree for every pool except `omitted_pool`, whose tree state field

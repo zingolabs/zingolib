@@ -1,10 +1,10 @@
 //! Transparent keys and addresses
 
+use zcash_keys::keys::transparent::{
+    AccountPubKey, IncomingViewingKey as _, NonHardenedChildIndex,
+};
 use zcash_protocol::consensus;
 use zcash_transparent::address::TransparentAddress;
-use zcash_transparent::keys::NonHardenedChildIndex;
-
-use zcash_transparent::keys::{AccountPubKey, IncomingViewingKey as _};
 
 pub use zl_common::keys::transparent::{TransparentAddressId, TransparentScope, encode_address};
 

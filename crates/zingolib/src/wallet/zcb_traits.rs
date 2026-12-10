@@ -24,7 +24,10 @@ use zcash_client_backend::{
         WalletTransparentOutput,
     },
 };
-use zcash_keys::{address::UnifiedAddress, keys::UnifiedFullViewingKey};
+use zcash_keys::{
+    address::UnifiedAddress,
+    keys::{UnifiedFullViewingKey, transparent::TransparentKeyScope},
+};
 use zcash_primitives::{
     block::BlockHash,
     transaction::{Transaction, TxId},
@@ -36,7 +39,6 @@ use zcash_protocol::{
 };
 use zcash_transparent::address::TransparentAddress;
 use zcash_transparent::bundle::{OutPoint, TxOut};
-use zcash_transparent::keys::TransparentKeyScope;
 
 use super::note_selection::{self, Selection};
 use super::{LightWallet, error::WalletError, migration, output::OutputRef};
@@ -588,7 +590,8 @@ impl WalletWrite for LightWallet {
         &mut self,
         _from_state: &zcash_client_backend::data_api::chain::ChainState,
         _blocks: Vec<zcash_client_backend::data_api::ScannedBlock<<Self as WalletRead>::AccountId>>,
-    ) -> Result<(), <Self as WalletRead>::Error> {
+    ) -> Result<(), zcash_client_backend::data_api::PutBlocksError<<Self as WalletRead>::Error>>
+    {
         unimplemented!()
     }
 

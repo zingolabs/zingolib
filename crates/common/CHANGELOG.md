@@ -88,6 +88,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and is not written to the wallet file.
 
 ### Changed
+- **Breaking:** the Zcash stack moves to the librustzcash NU8 pre-release
+  cohort: `zcash_keys` 0.18.0-pre.0, `zcash_primitives` 0.32.0-pre.0,
+  `zcash_protocol` 0.12.0-pre.0, `zcash_address` 0.15.0-pre.0,
+  `zcash_transparent` 0.13.0-pre.0, `zcash_encoding` 0.6.0-pre.0, `orchard`
+  0.17.0-pre.0, `sapling-crypto` 0.10.0-pre.0, and the unreleased
+  `zcash_client_backend` built beside them. Every type these crates export
+  through this crate's API is the type of that cohort.
+- `ChainType` answers `None` for the activation height of
+  `NetworkUpgrade::Nu8` on every chain. Mainnet and testnet name no NU8
+  height, and a regtest chain cannot set one, because
+  `zingo_common_components` 0.4.0 `ActivationHeights` ends at NU7.
+- The memo codec reads a receiver of typecode `0x04` as
+  `Receiver::PqP2sh`, the ZIP 273 post-quantum receiver, where it read
+  `Receiver::Unknown`. The bytes written for it are unchanged.
+- A unified spending key that lacks a pool's key converts to
+  `KeyError::NoSpendCapability` for that pool.
 
 ### Deprecated
 

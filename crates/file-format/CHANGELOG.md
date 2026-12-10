@@ -60,6 +60,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `MAX_RECOVERABLE_BIRTHDAY` constants.
 
 ### Changed
+- **Breaking:** the Zcash stack moves to the librustzcash NU8 pre-release
+  cohort `zl-common` pins. Every type these crates export through this
+  crate's API is the type of that cohort. The wallet file format is
+  unchanged.
 
 ### Deprecated
 

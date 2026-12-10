@@ -15,19 +15,20 @@ use shardtree::{
 };
 use zcash_client_backend::serialization::shardtree::{read_shard, write_shard};
 use zcash_encoding::{Optional, Vector};
+use zcash_keys::keys::transparent::NonHardenedChildIndex;
 use zcash_primitives::{
     block::BlockHash,
     merkle_tree::HashSer,
-    transaction::{Transaction, TxId},
+    transaction::{
+        Transaction, TxId,
+        components::transparent::{read_script, write_script},
+    },
 };
 use zcash_protocol::{
     consensus::{self, BlockHeight},
     memo::Memo,
     value::Zatoshis,
 };
-use zcash_transparent::address::Script;
-
-use zcash_transparent::keys::NonHardenedChildIndex;
 
 use crate::{
     engine::{KeyIdOps, ScanTargetOps, ScanTargetOrigin},
@@ -441,7 +442,7 @@ impl TransparentCoin {
         let address_index = reader.read_u32::<LittleEndian>()?;
 
         let address = read_string(&mut reader)?;
-        let script = Script::read(&mut reader)?;
+        let script = read_script(&mut reader)?;
         let value = Zatoshis::from_u64(reader.read_u64::<LittleEndian>()?)
             .expect("only valid values written");
         let spending_transaction = Optional::read(&mut reader, TxId::read)?;
@@ -473,7 +474,7 @@ impl TransparentCoin {
         writer.write_u32::<LittleEndian>(self.key_id.address_index().index())?;
 
         write_string(&mut writer, &self.address)?;
-        self.script.write(&mut writer)?;
+        write_script(&mut writer, &self.script)?;
         writer.write_u64::<LittleEndian>(self.value())?;
         Optional::write(&mut writer, self.spending_transaction, |w, txid| {
             txid.write(w)

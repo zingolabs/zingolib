@@ -208,7 +208,7 @@ impl LightWallet {
                         .transparent_bundle()
                         .map_or(Vec::new(), |bundle| {
                             bundle
-                                .vout
+                                .vout()
                                 .iter()
                                 .enumerate()
                                 .filter_map(|(output_index, transparent_output)| {

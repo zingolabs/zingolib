@@ -5,8 +5,8 @@ use std::sync::Arc;
 use tokio::sync::{RwLock, mpsc};
 
 use zcash_keys::keys::UnifiedFullViewingKey;
+use zcash_keys::keys::transparent::NonHardenedChildIndex;
 use zcash_protocol::consensus::{self, BlockHeight};
-use zcash_transparent::keys::NonHardenedChildIndex;
 use zip32::AccountId;
 
 use crate::client::{self, FetchRequest};

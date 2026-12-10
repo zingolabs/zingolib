@@ -10,9 +10,9 @@ use log::info;
 use bip0039::Mnemonic;
 
 use zcash_encoding::{CompactSize, Optional, Vector};
+use zcash_keys::keys::transparent::NonHardenedChildIndex;
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::consensus::{self, BlockHeight};
-use zcash_transparent::keys::NonHardenedChildIndex;
 
 use zingo_common_components::protocol::ActivationHeights;
 use zl_common::price::PriceList;
