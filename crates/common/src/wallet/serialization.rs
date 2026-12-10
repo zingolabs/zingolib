@@ -1986,4 +1986,84 @@ mod tests {
             "the scan ranges read back are {recovered:?}"
         );
     }
+
+    const PREVIOUS_TRANSPARENT_OUTPUT_VERSION: u8 = 1;
+
+    fn written_transparent_output() -> Vec<u8> {
+        use zcash_transparent::address::TransparentAddress;
+
+        use crate::engine::TransparentOutputOps as _;
+
+        const VALUE: Zatoshis = Zatoshis::const_from_u64(10_000);
+        let output = TransparentOutput::from_parts(
+            OutputId::new(TxId::from_bytes([7; 32]), 3),
+            TransparentAddressId::new(
+                zip32::AccountId::ZERO,
+                TransparentScope::External,
+                NonHardenedChildIndex::ZERO,
+            ),
+            TxOut::new(
+                VALUE,
+                TransparentAddress::PublicKeyHash([9; 20]).script().into(),
+            ),
+        );
+        let mut bytes = Vec::new();
+        output
+            .write(&mut bytes)
+            .expect("writing to a vec cannot fail");
+        bytes
+    }
+
+    #[test]
+    fn a_version_1_transparent_output_is_rewritten_without_its_address() {
+        const VERSION_LEN: usize = 1;
+        const TXID_LEN: usize = 32;
+        const OUTPUT_INDEX_LEN: usize = size_of::<u32>();
+        const ACCOUNT_ID_LEN: usize = size_of::<u32>();
+        const SCOPE_LEN: usize = 1;
+        const ADDRESS_INDEX_LEN: usize = size_of::<u32>();
+        const ADDRESS_OFFSET: usize = VERSION_LEN
+            + TXID_LEN
+            + OUTPUT_INDEX_LEN
+            + ACCOUNT_ID_LEN
+            + SCOPE_LEN
+            + ADDRESS_INDEX_LEN;
+        const STRING_LEN_PREFIX_LEN: usize = size_of::<u64>();
+        const ENCODED_ADDRESS: &str = "the version 1 reader discards this string";
+        let current = written_transparent_output();
+        let mut version_1 = vec![PREVIOUS_TRANSPARENT_OUTPUT_VERSION];
+        version_1.extend_from_slice(&current[VERSION_LEN..ADDRESS_OFFSET]);
+        write_string(&mut version_1, ENCODED_ADDRESS).expect("writing to a vec cannot fail");
+        version_1.extend_from_slice(&current[ADDRESS_OFFSET..]);
+
+        let mut rewritten = Vec::new();
+        TransparentOutput::read(version_1.as_slice())
+            .expect("this build reads the version 1 layout")
+            .write(&mut rewritten)
+            .expect("writing to a vec cannot fail");
+
+        assert_eq!(rewritten, current);
+        assert_eq!(
+            rewritten.first(),
+            Some(&TransparentOutput::ADDRESS_FROM_SCRIPT_VERSION)
+        );
+        assert_eq!(
+            version_1.len() - rewritten.len(),
+            STRING_LEN_PREFIX_LEN + ENCODED_ADDRESS.len()
+        );
+    }
+
+    #[test]
+    fn the_previous_reader_refuses_a_transparent_output_this_build_writes() {
+        let refusal = read_version(
+            written_transparent_output().as_slice(),
+            "TransparentCoin",
+            PREVIOUS_TRANSPARENT_OUTPUT_VERSION,
+        );
+
+        assert_eq!(
+            refusal.map_err(|error| error.kind()),
+            Err(std::io::ErrorKind::InvalidData)
+        );
+    }
 }
