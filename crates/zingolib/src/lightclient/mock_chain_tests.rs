@@ -502,6 +502,7 @@ async fn self_send_to_t_displays_as_one_transaction() {
 /// protects.
 #[tokio::test]
 async fn send_to_transparent_and_sapling_maintain_balance() {
+    use pepper_sync::keys::KeyId;
     use zcash_protocol::consensus::BlockHeight;
     use zingo_test_vectors::TEST_TXID;
     use zl_common::status::ConfirmationStatus;
@@ -551,6 +552,10 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
             SpendStatus::Spent(placeholder_txid),
             0,
             None,
+            KeyId {
+                account_id: zip32::AccountId::ZERO,
+                scope: zip32::Scope::External,
+            },
         )],
         orchard_notes: vec![],
         sapling_notes: vec![],
@@ -587,6 +592,10 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
             SpendStatus::TransmittedSpent(placeholder_txid),
             0,
             None,
+            KeyId {
+                account_id: zip32::AccountId::ZERO,
+                scope: zip32::Scope::Internal,
+            },
         )],
         orchard_notes: vec![],
         sapling_notes: vec![],
@@ -624,6 +633,10 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
             SpendStatus::Unspent,
             0,
             None,
+            KeyId {
+                account_id: zip32::AccountId::ZERO,
+                scope: zip32::Scope::Internal,
+            },
         )],
         orchard_notes: vec![],
         sapling_notes: vec![],
@@ -712,6 +725,10 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
             SpendStatus::Spent(placeholder_txid),
             0,
             Some("Second wave incoming".to_string()),
+            KeyId {
+                account_id: zip32::AccountId::ZERO,
+                scope: zip32::Scope::External,
+            },
         )],
         orchard_notes: vec![],
         sapling_notes: vec![],
@@ -756,6 +773,10 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
             SpendStatus::Spent(placeholder_txid),
             0,
             None,
+            KeyId {
+                account_id: zip32::AccountId::ZERO,
+                scope: zip32::Scope::Internal,
+            },
         )],
         orchard_notes: vec![],
         sapling_notes: vec![],
@@ -781,6 +802,10 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
             SpendStatus::Unspent,
             0,
             None,
+            KeyId {
+                account_id: zip32::AccountId::ZERO,
+                scope: zip32::Scope::Internal,
+            },
         )],
         orchard_notes: vec![],
         sapling_notes: vec![],
@@ -825,6 +850,10 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
             SpendStatus::Unspent,
             0,
             None,
+            KeyId {
+                account_id: zip32::AccountId::ZERO,
+                scope: zip32::Scope::Internal,
+            },
         )],
         orchard_notes: vec![],
         sapling_notes: vec![],
