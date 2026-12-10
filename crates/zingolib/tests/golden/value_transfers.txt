@@ -37,7 +37,7 @@
     transaction fee: 0
     zec price: not available
     kind: send-to-self
-    value: 800000
+    value: 0
     recipient_address: not available
     pools_sent_from: 
     pools_received: Ironwood

@@ -8,6 +8,7 @@ pub mod value_transfer;
 
 use std::collections::{HashMap, HashSet};
 
+use pepper_sync::keys::transparent::TransparentScope;
 use zcash_protocol::PoolType;
 
 use crate::lightclient::LightClient;
@@ -47,14 +48,39 @@ impl TransactionSummary {
             .collect()
     }
 
-    /// The sum of every output this transaction delivered to the wallet's own
-    /// addresses: all wallet-received shielded notes plus transparent coins.
-    pub(crate) fn self_received_value(&self) -> u64 {
+    /// The sum of the outputs this transaction delivered to the wallet's own
+    /// addresses, leaving out shielded notes of internal scope, which are
+    /// change: external-scope shielded notes plus transparent coins.
+    ///
+    /// Change sent to an external address, as other wallets and earlier
+    /// versions of this one did, is still counted.
+    pub(crate) fn self_received_external_value(&self) -> u64 {
         self.shielded_notes_by_pool()
             .into_iter()
-            .flat_map(|(notes, _)| notes.iter().map(|note| note.value))
+            .flat_map(|(notes, _)| notes.iter())
+            .filter(|note| note.key_id.scope == zip32::Scope::External)
+            .map(|note| note.value)
             .chain(self.transparent_coins.iter().map(|coin| coin.value))
             .sum()
+    }
+
+    /// The sum of the transparent coins this transaction delivered to the
+    /// wallet's own refund (ephemeral) addresses: the value step one of a
+    /// TEX or OP_RETURN send moves, excluding its shielded change.
+    pub(crate) fn refund_received_value(&self) -> u64 {
+        self.transparent_coins
+            .iter()
+            .filter(|coin| coin.key_id.scope() == TransparentScope::Refund)
+            .map(|coin| coin.value)
+            .sum()
+    }
+
+    /// Whether this transaction pays one of the wallet's own refund
+    /// (ephemeral) addresses, as step one of a TEX or OP_RETURN send does.
+    pub(crate) fn pays_refund_address(&self) -> bool {
+        self.transparent_coins
+            .iter()
+            .any(|coin| coin.key_id.scope() == TransparentScope::Refund)
     }
 
     pub(crate) fn ironwood_received_value(&self) -> u64 {
@@ -274,15 +300,24 @@ impl LightWallet {
                     ));
                 }
                 TransactionKind::Sent(SendType::SendToSelf) => {
-                    // create 1 migration transfer if this moved Orchard funds into the Ironwood
+                    // create 1 tex deshield transfer if this paid one of the wallet's refund
+                    // (ephemeral) addresses as step one of a TEX or OP_RETURN send, valued at the
+                    // refund coins alone so the shielded change is left out, else
+                    // 1 migration transfer if this moved Orchard funds into the Ironwood
                     // pool (migration parts self-receive an empty Ironwood memo, so this must win
                     // over the memo check), else 1 memo-to-self if a sending transaction receives
-                    // any number of memos, otherwise 1 basic send-to-self so every transaction
-                    // creates at least 1 value transfer.
+                    // any number of memos, valued at the notes that carry a memo so the change
+                    // is left out, otherwise 1 basic send-to-self so every transaction
+                    // creates at least 1 value transfer, valued without the notes of internal
+                    // scope, which are change.
                     // (deshield and other pool-movement kinds may join this list later.)
                     let memos = transaction.received_memos();
-                    let (self_send_kind, value) = if transaction.is_orchard_to_ironwood_migration()
-                    {
+                    let (self_send_kind, value) = if transaction.pays_refund_address() {
+                        (
+                            SelfSendValueTransfer::TexDeshield,
+                            transaction.refund_received_value(),
+                        )
+                    } else if transaction.is_orchard_to_ironwood_migration() {
                         (
                             SelfSendValueTransfer::Migration,
                             transaction.ironwood_received_value(),
@@ -290,12 +325,12 @@ impl LightWallet {
                     } else if !memos.is_empty() {
                         (
                             SelfSendValueTransfer::MemoToSelf,
-                            transaction.self_received_value(),
+                            transaction.received_memo_value(),
                         )
                     } else {
                         (
                             SelfSendValueTransfer::Basic,
-                            transaction.self_received_value(),
+                            transaction.self_received_external_value(),
                         )
                     };
                     value_transfers.push(self_send_value_transfer(
