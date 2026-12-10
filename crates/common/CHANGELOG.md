@@ -83,6 +83,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   types and of `SyncState`, the `*_for_test` methods and
   `shardtree_ext::assert_raw_boolean_calls_confined`, which fails when the
   sources of a crate call a shardtree boolean operation outside the wrapper.
+- `SyncState::caught_up_height` reports the chain height the wallet last
+  caught up to during the current sync session. It is held in memory only
+  and is not written to the wallet file.
 
 ### Changed
 
