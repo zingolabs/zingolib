@@ -336,6 +336,18 @@ pub(crate) async fn get_raw_transaction(
     }
 }
 
+/// Returns `true` when `raw_bytes` begins with an overwintered Zcash
+/// transaction header declaring a version newer than v6 (e.g. v7).
+pub(crate) fn is_unsupported_future_tx_version(raw_bytes: &[u8]) -> bool {
+    const OVERWINTERED_FLAG: u32 = 1 << 31;
+    const MAX_SUPPORTED_VERSION: u32 = 6;
+    if raw_bytes.len() < 4 {
+        return false;
+    }
+    let header = u32::from_le_bytes([raw_bytes[0], raw_bytes[1], raw_bytes[2], raw_bytes[3]]);
+    (header & OVERWINTERED_FLAG) != 0 && (header & !OVERWINTERED_FLAG) > MAX_SUPPORTED_VERSION
+}
+
 pub(crate) fn parse_raw_transaction(
     consensus_parameters: &impl consensus::Parameters,
     raw_transaction: &protocol::RawTransaction,
@@ -430,24 +442,39 @@ pub(crate) async fn get_transparent_address_transactions(
         break 'retry;
     }
 
-    let transactions = raw_transactions
+    Ok(decode_transparent_address_transactions(
+        consensus_parameters,
+        raw_transactions,
+    ))
+}
+
+fn decode_transparent_address_transactions(
+    consensus_parameters: &impl consensus::Parameters,
+    raw_transactions: Vec<protocol::RawTransaction>,
+) -> Vec<(BlockHeight, Transaction)> {
+    raw_transactions
         .into_iter()
-        .map(|raw_transaction| {
+        .filter_map(|raw_transaction| {
             let block_height = BlockHeight::from_u32(
                 u32::try_from(raw_transaction.height).expect("should be valid u32"),
             );
 
-            let transaction = Transaction::read(
+            match Transaction::read(
                 &raw_transaction.data[..],
                 consensus::BranchId::for_height(consensus_parameters, block_height),
-            )
-            .map_err(ServerError::InvalidTransaction)?;
-
-            Ok((block_height, transaction))
+            ) {
+                Ok(transaction) => Some((block_height, transaction)),
+                Err(err) => {
+                    tracing::warn!(
+                        "skipping unparseable transparent address transaction at height {} ({} bytes): {err}",
+                        block_height,
+                        raw_transaction.data.len()
+                    );
+                    None
+                }
+            }
         })
-        .collect::<Result<Vec<(BlockHeight, Transaction)>, ServerError>>()?;
-
-    Ok(transactions)
+        .collect()
 }
 
 /// Gets stream of mempool transactions until the next block is mined.
@@ -769,5 +796,53 @@ mod tests {
                 "{version}"
             );
         }
+    }
+
+    #[test]
+    fn future_tx_version_detection() {
+        // v5 (0x80000005) and v6 (0x80000006) are supported.
+        assert!(!is_unsupported_future_tx_version(&0x8000_0005u32.to_le_bytes()));
+        assert!(!is_unsupported_future_tx_version(&0x8000_0006u32.to_le_bytes()));
+        // v7 (0x80000007) and higher overwintered versions are unsupported future formats.
+        assert!(is_unsupported_future_tx_version(&0x8000_0007u32.to_le_bytes()));
+        assert!(is_unsupported_future_tx_version(&0x8000_0008u32.to_le_bytes()));
+        // Non-overwintered or short payloads are not classified as future versions.
+        assert!(!is_unsupported_future_tx_version(&7u32.to_le_bytes()));
+        assert!(!is_unsupported_future_tx_version(&[0x07, 0x00, 0x80]));
+    }
+
+    #[test]
+    fn transparent_address_transactions_skip_unparseable_future_version_txs() {
+        use zcash_primitives::transaction::{Authorized, TransactionData, TxVersion};
+
+        let valid_tx = TransactionData::<Authorized>::from_parts(
+            TxVersion::V5,
+            consensus::BranchId::Nu5,
+            0,
+            BlockHeight::from_u32(ORCHARD_ACTIVATION + 20),
+            None,
+            None,
+            None,
+            None,
+        )
+        .freeze()
+        .expect("empty v5 tx freezes");
+        let mut valid_bytes = Vec::new();
+        valid_tx.write(&mut valid_bytes).unwrap();
+
+        let v7_raw = protocol::RawTransaction {
+            data: vec![0x07, 0x00, 0x00, 0x80, 0x01, 0x02, 0x03],
+            height: u64::from(ORCHARD_ACTIVATION + 1),
+        };
+        let valid_raw = protocol::RawTransaction {
+            data: valid_bytes,
+            height: u64::from(ORCHARD_ACTIVATION + 2),
+        };
+
+        let transactions = decode_transparent_address_transactions(&NETWORK, vec![v7_raw, valid_raw]);
+
+        assert_eq!(transactions.len(), 1);
+        assert_eq!(transactions[0].0, BlockHeight::from_u32(ORCHARD_ACTIVATION + 2));
+        assert_eq!(transactions[0].1.txid(), valid_tx.txid());
     }
 }

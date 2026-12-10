@@ -17,19 +17,44 @@ use zcash_protocol::{ShieldedPool, TxId};
 
 use super::LightWallet;
 use super::error::{CalculateTransactionError, KeyError};
-use crate::wallet::{sapling_params, utils};
+use crate::config::RuntimeChainType;
+use crate::wallet::{expiry::UpgradeHoldError, sapling_params, utils};
 
 impl LightWallet {
-    /// Creates and stores transaction from the given `proposal`, returning the txids for each calculated transaction.
+    /// Creates and stores transaction from the given `proposal` using the wallet's base chain parameters.
+    #[cfg(any(test, feature = "testutils"))]
     pub(crate) async fn calculate_transactions<NoteRef>(
         &mut self,
         proposal: Proposal<zip317::FeeRule, NoteRef>,
         sending_account: zip32::AccountId,
     ) -> Result<NonEmpty<TxId>, CalculateTransactionError<NoteRef>> {
+        let chain = RuntimeChainType::from_base(self.chain_type);
+        self.calculate_transactions_on_chain(proposal, sending_account, chain, false)
+            .await
+    }
+
+    /// Creates and stores transactions from the given `proposal` against stack-scoped `chain` parameters.
+    ///
+    /// When `enforce_branch_cap` is `true`, non-canonical-crossing expiry is capped at the end
+    /// of the active consensus branch (`next_activation - 1`) and refused inside the pre-upgrade
+    /// `TX_EXPIRING_SOON_BLOCKS` hold window. Offline-retargeted proposals pass `false` because
+    /// their target height is already lifted to the end of the epoch.
+    pub(crate) async fn calculate_transactions_on_chain<NoteRef>(
+        &mut self,
+        proposal: Proposal<zip317::FeeRule, NoteRef>,
+        sending_account: zip32::AccountId,
+        chain: RuntimeChainType,
+        enforce_branch_cap: bool,
+    ) -> Result<NonEmpty<TxId>, CalculateTransactionError<NoteRef>> {
         let calculated_txids = match proposal.steps().len() {
             1 => {
-                self.create_proposed_transactions(proposal, sending_account)
-                    .await?
+                self.create_proposed_transactions(
+                    proposal,
+                    sending_account,
+                    chain,
+                    enforce_branch_cap,
+                )
+                .await?
             }
             2 if proposal.steps()[1]
                 .transaction_request()
@@ -41,14 +66,19 @@ impl LightWallet {
                             .recipient_address()
                             .clone()
                             .convert_if_network::<zcash_keys::address::Address>(
-                                self.chain_type.network_type()
+                                chain.network_type()
                             ),
                         Ok(zcash_keys::address::Address::Tex(_))
                     )
                 }) =>
             {
-                self.create_proposed_transactions(proposal, sending_account)
-                    .await?
+                self.create_proposed_transactions(
+                    proposal,
+                    sending_account,
+                    chain,
+                    enforce_branch_cap,
+                )
+                .await?
             }
             _ => return Err(CalculateTransactionError::NonTexMultiStep),
         };
@@ -61,8 +91,9 @@ impl LightWallet {
         &mut self,
         proposal: Proposal<zcash_primitives::transaction::fees::zip317::FeeRule, NoteRef>,
         sending_account: zip32::AccountId,
+        chain: RuntimeChainType,
+        enforce_branch_cap: bool,
     ) -> Result<NonEmpty<TxId>, CalculateTransactionError<NoteRef>> {
-        let chain_type = self.chain_type;
         let usk: zcash_keys::keys::UnifiedSpendingKey = self
             .unified_key_store
             .get(&sending_account)
@@ -75,11 +106,12 @@ impl LightWallet {
             utils::LazySaplingProver::default()
         };
 
-        let expiry_height = self.proposal_expiry_height(&proposal);
+        let expiry_height =
+            self.proposal_expiry_height_on_chain(&proposal, &chain, enforce_branch_cap)?;
 
         zcash_client_backend::data_api::wallet::create_proposed_transactions(
             self,
-            &chain_type,
+            &chain,
             &SystemClock,
             &mut crate::utils::system_rng(),
             &sapling_prover,
@@ -100,26 +132,52 @@ impl LightWallet {
     /// and the backend refuses any other. A proposal holding one therefore
     /// leaves the expiry to the backend. Every other proposal takes the
     /// wallet's delta for its target height.
+    #[cfg(test)]
     pub(crate) fn proposal_expiry_height<NoteRef>(
         &self,
         proposal: &Proposal<zip317::FeeRule, NoteRef>,
     ) -> Option<BlockHeight> {
+        self.proposal_expiry_height_on_chain(proposal, &self.chain_type, true)
+            .expect("test proposal is outside any pre-upgrade hold window")
+    }
+
+    pub(crate) fn proposal_expiry_height_on_chain<NoteRef, P: Parameters>(
+        &self,
+        proposal: &Proposal<zip317::FeeRule, NoteRef>,
+        chain: &P,
+        enforce_branch_cap: bool,
+    ) -> Result<Option<BlockHeight>, UpgradeHoldError> {
         let target_height = proposal.min_target_height();
-        let holds_canonical_crossing = zcash_client_backend::fees::canonical_crossing_fee(
-            &self.chain_type,
-            target_height.into(),
-        )
-        .is_ok_and(|canonical_fee| {
-            proposal.steps().iter().any(|step| {
-                step.is_canonical_crossing(
-                    &self.pool_migration_params(&self.chain_type),
-                    canonical_fee,
-                )
-            })
-        });
-        (!holds_canonical_crossing).then(|| {
-            crate::wallet::expiry::tx_expiry_height(&self.chain_type, target_height.into())
-        })
+        let holds_canonical_crossing =
+            zcash_client_backend::fees::canonical_crossing_fee(chain, target_height.into())
+                .is_ok_and(|canonical_fee| {
+                    proposal.steps().iter().any(|step| {
+                        step.is_canonical_crossing(&self.pool_migration_params(chain), canonical_fee)
+                    })
+                });
+        let raw_expiry = crate::wallet::expiry::tx_expiry_height(chain, target_height.into());
+        if holds_canonical_crossing {
+            if enforce_branch_cap {
+                // Enforce the pre-upgrade hold window before proving without
+                // altering the canonical ZIP 318 rolling expiry.
+                crate::wallet::expiry::cap_expiry_at_branch_end(
+                    chain,
+                    target_height.into(),
+                    raw_expiry,
+                )?;
+            }
+            return Ok(None);
+        }
+        if enforce_branch_cap {
+            crate::wallet::expiry::cap_expiry_at_branch_end(
+                chain,
+                target_height.into(),
+                raw_expiry,
+            )
+            .map(Some)
+        } else {
+            Ok(Some(raw_expiry))
+        }
     }
 
     /// Whether the witness of a note at `note_height` can be built as of `anchor_height`: the note's shard holds

@@ -25,7 +25,7 @@ use super::{
     error::{ProposeSendError, ProposeShieldError, WalletError},
 };
 use crate::{
-    config::ChainType,
+    config::RuntimeChainType,
     data::{
         proposal::{ProportionalFeeProposal, ZingoProposal},
         receivers::{Receiver, transaction_request_from_receivers},
@@ -54,7 +54,7 @@ const SEND_ALL_PROPOSAL_ATTEMPTS: u32 = 4;
 /// assert_eq!(payment_pool(&ChainType::Testnet, activation), ShieldedPool::Ironwood);
 /// assert_eq!(payment_pool(&ChainType::Testnet, activation - 1), ShieldedPool::Orchard);
 /// ```
-pub fn payment_pool(chain: &ChainType, chain_height: BlockHeight) -> ShieldedPool {
+pub fn payment_pool(chain: &impl Parameters, chain_height: BlockHeight) -> ShieldedPool {
     if chain
         .activation_height(NetworkUpgrade::Nu6_3)
         .is_some_and(|ironwood_height| chain_height >= ironwood_height)
@@ -66,11 +66,23 @@ pub fn payment_pool(chain: &ChainType, chain_height: BlockHeight) -> ShieldedPoo
 }
 
 impl LightWallet {
-    /// Creates a proposal from a transaction request.
+    /// Creates a proposal from a transaction request using the wallet's base chain parameters.
+    #[cfg(test)]
     pub(crate) fn create_send_proposal(
         &mut self,
         request: TransactionRequest,
         account_id: zip32::AccountId,
+    ) -> Result<ProportionalFeeProposal, ProposeSendError> {
+        let chain = RuntimeChainType::from_base(self.chain_type);
+        self.create_send_proposal_on_chain(request, account_id, chain)
+    }
+
+    /// Creates a proposal from a transaction request against stack-scoped `chain` parameters.
+    pub(crate) fn create_send_proposal_on_chain(
+        &mut self,
+        request: TransactionRequest,
+        account_id: zip32::AccountId,
+        chain: RuntimeChainType,
     ) -> Result<ProportionalFeeProposal, ProposeSendError> {
         let memo = self.change_memo_from_transaction_request(&request);
         let input_selector = GreedyInputSelector::new();
@@ -83,14 +95,13 @@ impl LightWallet {
         let change_strategy = zcash_client_backend::fees::zip317::SingleOutputChangeStrategy::new(
             self.effective_fee_rule(),
             Some(memo),
-            payment_pool(&self.chain_type, chain_height),
+            payment_pool(&chain, chain_height),
             DustOutputPolicy::new(DustAction::AllowDustChange, None),
         );
-        let chain_type = self.chain_type;
 
-        zcash_client_backend::data_api::wallet::propose_transfer::<
+        let proposal = zcash_client_backend::data_api::wallet::propose_transfer::<
             LightWallet,
-            ChainType,
+            RuntimeChainType,
             GreedyInputSelector<LightWallet>,
             zcash_client_backend::fees::zip317::SingleOutputChangeStrategy<
                 zcash_primitives::transaction::fees::zip317::FeeRule,
@@ -99,7 +110,7 @@ impl LightWallet {
             WalletError,
         >(
             self,
-            &chain_type,
+            &chain,
             account_id,
             &input_selector,
             &change_strategy,
@@ -110,14 +121,21 @@ impl LightWallet {
             None,
             None,
         )
-        .map_err(ProposeSendError::Proposal)
+        .map_err(ProposeSendError::Proposal)?;
+
+        reject_zip219_sapling_deposit(&chain, &proposal).map_err(|err| {
+            ProposeSendError::Proposal(zcash_client_backend::data_api::error::Error::DataSource(
+                err,
+            ))
+        })?;
+        Ok(proposal)
     }
 
     /// Creates a proposal that sends the whole shielded spendable balance,
-    /// less the fee, to `address`.
+    /// less the fee, to `address`, against stack-scoped `chain` parameters.
     ///
     /// A send-max proposal over every spendable note sizes the send. The
-    /// proposal returned comes from [`Self::create_send_proposal`], the
+    /// proposal returned comes from [`Self::create_send_proposal_on_chain`], the
     /// path a plain send of the same amount takes, so the two agree on the
     /// fee and the send-all keeps the change memo.
     ///
@@ -128,13 +146,14 @@ impl LightWallet {
     /// out again, up to [`SEND_ALL_PROPOSAL_ATTEMPTS`] times.
     ///
     /// If the amount never balances, the send-max proposal is returned.
-    pub(crate) fn create_send_all_proposal(
+    pub(crate) fn create_send_all_proposal_on_chain(
         &mut self,
         address: ZcashAddress,
         memo: Option<MemoBytes>,
         account_id: zip32::AccountId,
+        chain: RuntimeChainType,
     ) -> Result<ProportionalFeeProposal, ProposeSendError> {
-        let sizing = self.propose_send_max(address.clone(), memo.clone(), account_id)?;
+        let sizing = self.propose_send_max(address.clone(), memo.clone(), account_id, chain)?;
         let mut amount = recipient_amount(&sizing);
 
         let request = |amount: Zatoshis| {
@@ -146,7 +165,7 @@ impl LightWallet {
         };
 
         for _ in 0..SEND_ALL_PROPOSAL_ATTEMPTS {
-            let attempt = self.create_send_proposal(request(amount)?, account_id);
+            let attempt = self.create_send_proposal_on_chain(request(amount)?, account_id, chain);
             let Err(ProposeSendError::Proposal(
                 zcash_client_backend::data_api::error::Error::InsufficientFunds {
                     required,
@@ -170,19 +189,19 @@ impl LightWallet {
         address: ZcashAddress,
         memo: Option<MemoBytes>,
         account_id: zip32::AccountId,
+        chain: RuntimeChainType,
     ) -> Result<ProportionalFeeProposal, ProposeSendError> {
-        let chain_type = self.chain_type;
         let confirmations_policy =
             ConfirmationsPolicy::new_symmetrical(self.wallet_settings.min_confirmations, false);
 
-        propose_send_max_transfer::<
+        let proposal = propose_send_max_transfer::<
             LightWallet,
-            ChainType,
+            RuntimeChainType,
             zcash_primitives::transaction::fees::zip317::FeeRule,
             WalletError,
         >(
             self,
-            &chain_type,
+            &chain,
             account_id,
             &[
                 ShieldedPool::Ironwood,
@@ -197,20 +216,39 @@ impl LightWallet {
             &LockedInputPolicy::Exclude,
             None,
         )
-        .map_err(ProposeSendError::Proposal)
+        .map_err(ProposeSendError::Proposal)?;
+
+        reject_zip219_sapling_deposit(&chain, &proposal).map_err(|err| {
+            ProposeSendError::Proposal(zcash_client_backend::data_api::error::Error::DataSource(
+                err,
+            ))
+        })?;
+        Ok(proposal)
     }
 
     /// The shield operation consumes a proposal that transfers value
-    /// into the Orchard pool.
+    /// into the Orchard pool, using the wallet's base chain parameters.
+    #[cfg(test)]
+    pub(crate) fn create_shield_proposal(
+        &mut self,
+        account_id: zip32::AccountId,
+    ) -> Result<crate::data::proposal::ProportionalFeeShieldProposal, ProposeShieldError> {
+        let chain = RuntimeChainType::from_base(self.chain_type);
+        self.create_shield_proposal_on_chain(account_id, chain)
+    }
+
+    /// The shield operation consumes a proposal that transfers value
+    /// into the Orchard pool, against stack-scoped `chain` parameters.
     ///
     /// The proposal is generated with this method, which operates on
     /// the balance transparent pool, without other input.
     /// In other words, shield does not take a user-specified amount
     /// to shield, rather it consumes all transparent value in the wallet that
     /// can be consumed without costing more in zip317 fees than is being transferred.
-    pub(crate) fn create_shield_proposal(
+    pub(crate) fn create_shield_proposal_on_chain(
         &mut self,
         account_id: zip32::AccountId,
+        chain: RuntimeChainType,
     ) -> Result<crate::data::proposal::ProportionalFeeShieldProposal, ProposeShieldError> {
         let input_selector = GreedyInputSelector::new();
         let change_strategy = zcash_client_backend::fees::zip317::SingleOutputChangeStrategy::new(
@@ -219,7 +257,6 @@ impl LightWallet {
             ShieldedPool::Orchard,
             DustOutputPolicy::new(DustAction::AllowDustChange, None),
         );
-        let chain_type = self.chain_type;
 
         // TODO: store t addrs as concrete types instead of encoded
         let transparent_addresses = self
@@ -227,7 +264,7 @@ impl LightWallet {
             .values()
             .map(|address| {
                 crate::wallet::keys::transparent_address_from_encoded(
-                    self.chain_type.network_type(),
+                    chain.network_type(),
                     address,
                 )
             })
@@ -235,7 +272,7 @@ impl LightWallet {
 
         let proposed_shield = zcash_client_backend::data_api::wallet::propose_shielding::<
             LightWallet,
-            ChainType,
+            RuntimeChainType,
             GreedyInputSelector<LightWallet>,
             zcash_client_backend::fees::zip317::SingleOutputChangeStrategy<
                 zcash_primitives::transaction::fees::zip317::FeeRule,
@@ -244,7 +281,7 @@ impl LightWallet {
             WalletError,
         >(
             self,
-            &chain_type,
+            &chain,
             &input_selector,
             &change_strategy,
             Zatoshis::const_from_u64(10_000),
@@ -268,6 +305,12 @@ impl LightWallet {
                 return Err(ProposeShieldError::InsufficientFunds);
             }
         }
+
+        reject_zip219_sapling_deposit(&chain, &proposed_shield).map_err(|err| {
+            ProposeShieldError::Component(zcash_client_backend::data_api::error::Error::DataSource(
+                err,
+            ))
+        })?;
 
         Ok(proposed_shield)
     }
@@ -337,6 +380,78 @@ impl LightWallet {
         };
         MemoBytes::from(Memo::Arbitrary(Box::new(uas_bytes)))
     }
+}
+
+/// Enforces ZIP 219 (Sapling pool deposit closure) when NU8 is active at the
+/// proposal's target height:
+///
+/// 1. Consensus rule: rejects any step whose Sapling outputs (recipient
+///    payments + Sapling change) exceed its Sapling inputs
+///    (`valueBalanceSapling < 0`).
+/// 2. Wallet rule (ZIP 219): rejects any step that contains a Sapling output
+///    (payment or change) together with any Orchard, Ironwood, or transparent
+///    input — even if Sapling inputs alone exceed Sapling outputs.
+///
+/// Pure Sapling withdrawals (`sapling_outputs == 0`) and pure Sapling-to-Sapling
+/// spends (only Sapling inputs, with `sapling_outputs <= sapling_inputs`)
+/// remain permitted.
+fn reject_zip219_sapling_deposit<NoteRef>(
+    chain: &impl Parameters,
+    proposal: &zcash_client_backend::proposal::Proposal<
+        zcash_primitives::transaction::fees::zip317::FeeRule,
+        NoteRef,
+    >,
+) -> Result<(), WalletError> {
+    let target_height: BlockHeight = proposal.min_target_height().into();
+    if !chain.is_nu_active(NetworkUpgrade::Nu8, target_height) {
+        return Ok(());
+    }
+
+    for step in proposal.steps().iter() {
+        let mut sapling_inputs: u64 = 0;
+        let mut has_non_sapling_input = !step.transparent_inputs().is_empty();
+        for note in step
+            .shielded_inputs()
+            .into_iter()
+            .flat_map(|inputs| inputs.notes().iter())
+        {
+            match note.note() {
+                zcash_client_backend::wallet::Note::Sapling(_) => {
+                    sapling_inputs = sapling_inputs.saturating_add(u64::from(note.note().value()));
+                }
+                _ => {
+                    has_non_sapling_input = true;
+                }
+            }
+        }
+
+        let payment_pools = step.payment_pools();
+        let mut has_sapling_output = false;
+        let mut sapling_payments: u64 = 0;
+        for (idx, payment) in step.transaction_request().payments() {
+            if payment_pools.get(idx) == Some(&zcash_protocol::PoolType::SAPLING) {
+                has_sapling_output = true;
+                if let Some(amount) = payment.amount() {
+                    sapling_payments = sapling_payments.saturating_add(u64::from(amount));
+                }
+            }
+        }
+
+        let mut sapling_change: u64 = 0;
+        for change in step.balance().proposed_change() {
+            if change.output_pool() == zcash_protocol::PoolType::SAPLING {
+                has_sapling_output = true;
+                sapling_change = sapling_change.saturating_add(u64::from(change.value()));
+            }
+        }
+
+        let sapling_outputs = sapling_payments.saturating_add(sapling_change);
+        if sapling_outputs > sapling_inputs || (has_sapling_output && has_non_sapling_input) {
+            return Err(WalletError::SaplingDepositsClosed);
+        }
+    }
+
+    Ok(())
 }
 
 /// The amount of the first payment in a proposal's last step.
@@ -541,5 +656,153 @@ mod test {
         wallet
             .create_send_proposal(request, zip32::AccountId::ZERO)
             .expect("can propose from existing data");
+    }
+
+    #[test]
+    fn zip219_rejects_sapling_deposits_under_nu8_and_allows_sapling_withdrawals() {
+        use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
+
+        use crate::config::RuntimeChainType;
+        use crate::wallet::error::{ProposeSendError, WalletError};
+
+        // Orchard -> Sapling is rejected when NU8 is active.
+        let mut orchard_wallet =
+            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
+                .orchard_note(100_000)
+                .build();
+        let nu8_active_chain = RuntimeChainType::with_upgrade_activation(
+            orchard_wallet.chain_type,
+            NetworkUpgrade::Nu8,
+            BlockHeight::from_u32(1),
+        );
+        let sapling_dest = synthetic_wallet::external_address(PoolType::SAPLING);
+        let request =
+            transaction_request_from_send_inputs(vec![(sapling_dest.as_str(), 10_000, None)])
+                .unwrap();
+
+        let err = orchard_wallet
+            .create_send_proposal_on_chain(request.clone(), zip32::AccountId::ZERO, nu8_active_chain)
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ProposeSendError::Proposal(
+                    zcash_client_backend::data_api::error::Error::DataSource(
+                        WalletError::SaplingDepositsClosed
+                    )
+                )
+            ),
+            "expected SaplingDepositsClosed under NU8, got {err:?}"
+        );
+
+        // Pre-NU8, the same Orchard -> Sapling send still proposes.
+        let pre_nu8_chain = RuntimeChainType::from_base(orchard_wallet.chain_type);
+        orchard_wallet
+            .create_send_proposal_on_chain(request, zip32::AccountId::ZERO, pre_nu8_chain)
+            .expect("pre-NU8 Orchard -> Sapling send still proposes");
+
+        // Mixed Sapling (50k) + Orchard (100k) -> Sapling (80k) is a net deposit (+30k) => rejected!
+        let mut mixed_wallet =
+            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
+                .sapling_note(50_000)
+                .orchard_note(100_000)
+                .build();
+        let nu8_mixed = RuntimeChainType::with_upgrade_activation(
+            mixed_wallet.chain_type,
+            NetworkUpgrade::Nu8,
+            BlockHeight::from_u32(1),
+        );
+        let mixed_req =
+            transaction_request_from_send_inputs(vec![(sapling_dest.as_str(), 80_000, None)])
+                .unwrap();
+        let err = mixed_wallet
+            .create_send_proposal_on_chain(mixed_req, zip32::AccountId::ZERO, nu8_mixed)
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            ProposeSendError::Proposal(
+                zcash_client_backend::data_api::error::Error::DataSource(
+                    WalletError::SaplingDepositsClosed
+                )
+            )
+        ));
+
+        // ZIP 219 wallet rule: 45k Sapling payment funded by 50k Sapling + 30k Ironwood
+        // inputs has consensus-valid net balance (valueBalanceSapling = +5k >= 0),
+        // but mixes a Sapling output with a non-Sapling input => rejected under NU8!
+        let mut wallet_rule_wallet =
+            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
+                .sapling_note(50_000)
+                .ironwood_note(30_000)
+                .build();
+        let nu8_wallet_rule = RuntimeChainType::with_upgrade_activation(
+            wallet_rule_wallet.chain_type,
+            NetworkUpgrade::Nu8,
+            BlockHeight::from_u32(1),
+        );
+        let wallet_rule_req =
+            transaction_request_from_send_inputs(vec![(sapling_dest.as_str(), 45_000, None)])
+                .unwrap();
+        let err = wallet_rule_wallet
+            .create_send_proposal_on_chain(
+                wallet_rule_req.clone(),
+                zip32::AccountId::ZERO,
+                nu8_wallet_rule,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ProposeSendError::Proposal(
+                    zcash_client_backend::data_api::error::Error::DataSource(
+                        WalletError::SaplingDepositsClosed
+                    )
+                )
+            ),
+            "expected ZIP 219 wallet rule rejection for 45k Sapling payment with 50k Sapling + 30k Ironwood inputs, got {err:?}"
+        );
+        // Confirm the exact same mixed-input proposal succeeds pre-NU8 so the test
+        // verifies ZIP 219 actually selected both pools rather than failing for insufficient funds.
+        let pre_nu8_wallet_rule = RuntimeChainType::from_base(wallet_rule_wallet.chain_type);
+        let pre_nu8_mixed = wallet_rule_wallet
+            .create_send_proposal_on_chain(
+                wallet_rule_req,
+                zip32::AccountId::ZERO,
+                pre_nu8_wallet_rule,
+            )
+            .expect("45k Sapling send from 50k Sapling + 30k Ironwood proposes pre-NU8");
+        let pre_step = pre_nu8_mixed.steps().first();
+        assert!(
+            pre_step
+                .shielded_inputs()
+                .into_iter()
+                .flat_map(|i| i.notes().iter())
+                .any(|n| !matches!(n.note(), zcash_client_backend::wallet::Note::Sapling(_))),
+            "test setup must pull the Ironwood note alongside the Sapling note"
+        );
+
+        // Sapling -> Orchard/Ironwood withdrawal under NU8 succeeds (change routes to Ironwood).
+        let mut sapling_wallet =
+            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
+                .sapling_note(100_000)
+                .build();
+        let nu8_sapling = RuntimeChainType::with_upgrade_activation(
+            sapling_wallet.chain_type,
+            NetworkUpgrade::Nu8,
+            BlockHeight::from_u32(1),
+        );
+        let orchard_dest = synthetic_wallet::external_address(PoolType::ORCHARD);
+        let withdraw_req =
+            transaction_request_from_send_inputs(vec![(orchard_dest.as_str(), 50_000, None)])
+                .unwrap();
+        let proposal = sapling_wallet
+            .create_send_proposal_on_chain(withdraw_req, zip32::AccountId::ZERO, nu8_sapling)
+            .expect("Sapling withdrawal under NU8 must succeed");
+        assert!(
+            proposal.steps().first().balance().proposed_change().iter().all(|c| {
+                c.output_pool() != PoolType::SAPLING
+            }),
+            "change from Sapling withdrawal under NU8 must not go back into Sapling"
+        );
     }
 }
