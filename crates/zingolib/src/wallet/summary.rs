@@ -317,10 +317,15 @@ impl LightWallet {
     // a P2PKH script alone. A stranger can pay a refund address and attach
     // any memo to a note it sends, so only change memos are read.
     fn tex_recipients(&self, spends: &SpendsByPool<'_>) -> Vec<TexHash> {
+        let spends_refund_coins_alone = spends.spends_no_shielded()
+            && spends
+                .transparent
+                .iter()
+                .all(|coin| coin.key_id().scope() == TransparentScope::Refund);
         spends
             .transparent
             .iter()
-            .filter(|coin| coin.key_id().scope() == TransparentScope::Refund)
+            .filter(|_| spends_refund_coins_alone)
             .filter_map(|coin| self.wallet_transactions.get(&coin.output_id().txid()))
             .flat_map(TransactionRecord::change_memos)
             .flat_map(ParsedMemo::into_tex_recipients)
