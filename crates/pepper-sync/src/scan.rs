@@ -2,6 +2,7 @@ use std::{
     array::TryFromSliceError,
     collections::{BTreeMap, BTreeSet, HashMap},
 };
+use zcash_transparent::address::TransparentAddress;
 
 use orchard::tree::MerkleHashOrchard;
 use task::ScanTask;
@@ -94,8 +95,8 @@ struct ScanData {
     decrypted_scan_targets: BTreeSet<ScanTarget>,
     decrypted_note_data: DecryptedNoteData,
     witness_data: WitnessData,
-    new_transparent_inuse_addresses: HashMap<String, TransparentAddressId>,
-    new_transparent_gap_addresses: HashMap<String, TransparentAddressId>,
+    new_transparent_inuse_addresses: HashMap<TransparentAddress, TransparentAddressId>,
+    new_transparent_gap_addresses: HashMap<TransparentAddress, TransparentAddressId>,
 }
 
 #[derive(Debug)]
@@ -110,9 +111,9 @@ pub(crate) struct ScanResults {
     pub(crate) orchard_located_trees: Vec<LocatedTreeData<MerkleHashOrchard>>,
     pub(crate) ironwood_located_trees: Vec<LocatedTreeData<MerkleHashOrchard>>,
     /// Transparent gap addresses found in use by scanning.
-    pub(crate) new_transparent_inuse_addresses: HashMap<String, TransparentAddressId>,
+    pub(crate) new_transparent_inuse_addresses: HashMap<TransparentAddress, TransparentAddressId>,
     /// Transparent gap addresses derived to replace the gap addresses found in use.
-    pub(crate) new_transparent_gap_addresses: HashMap<String, TransparentAddressId>,
+    pub(crate) new_transparent_gap_addresses: HashMap<TransparentAddress, TransparentAddressId>,
 }
 
 pub(crate) struct DecryptedNoteData {

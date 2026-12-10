@@ -1,4 +1,5 @@
 use std::sync::atomic;
+use zcash_transparent::address::TransparentAddress;
 
 use zcash_keys::keys::transparent::NonHardenedChildIndex;
 use zcash_protocol::consensus::{MAIN_NETWORK, MainNetwork};
@@ -72,12 +73,14 @@ fn an_arrival_with_nothing_awaited_leaves_nothing_awaited() {
 /// An address map as held by the scanner, for the given external indexes.
 fn external_addresses(
     indexes: impl IntoIterator<Item = u32>,
-) -> HashMap<String, TransparentAddressId> {
+) -> HashMap<TransparentAddress, TransparentAddressId> {
     indexes
         .into_iter()
         .map(|index| {
             (
-                format!("external address {index}"),
+                TransparentAddress::PublicKeyHash(
+                    [u8::try_from(index).expect("the test indexes fit one byte"); 20],
+                ),
                 TransparentAddressId::new(
                     AccountId::ZERO,
                     TransparentScope::External,
@@ -89,7 +92,7 @@ fn external_addresses(
 }
 
 fn scanner_with_gap_addresses(
-    gap_addresses: HashMap<String, TransparentAddressId>,
+    gap_addresses: HashMap<TransparentAddress, TransparentAddressId>,
 ) -> Scanner<MainNetwork> {
     let (scan_results_sender, _) = mpsc::unbounded_channel();
     let (fetch_request_sender, _) = mpsc::unbounded_channel();

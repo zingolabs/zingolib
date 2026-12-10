@@ -1,6 +1,8 @@
 //! Core module, containing `crate::wallet::LightWallet` with methods for all wallet functionality.
 
 use std::collections::{BTreeMap, HashMap};
+use zcash_keys::encoding::AddressCodec;
+use zcash_transparent::address::TransparentAddress;
 
 use bip0039::Mnemonic;
 
@@ -12,7 +14,7 @@ use zcash_protocol::consensus::BlockHeight;
 
 use zl_netutils::lightwallet_protocol::StandardFee;
 
-use pepper_sync::keys::transparent::{TransparentScope, encode_address};
+use pepper_sync::keys::transparent::TransparentScope;
 use pepper_sync::wallet::{KeyIdInterface, PoolActivation, ScanTarget, ShardTrees};
 use pepper_sync::{
     keys::transparent::TransparentAddressId,
@@ -91,7 +93,7 @@ pub struct LightWallet {
     /// `Unified_addresses`
     unified_addresses: BTreeMap<UnifiedAddressId, UnifiedAddress>,
     /// Transparent addresses
-    transparent_addresses: BTreeMap<TransparentAddressId, String>,
+    transparent_addresses: BTreeMap<TransparentAddressId, TransparentAddress>,
     /// Wallet blocks
     pub wallet_blocks: BTreeMap<BlockHeight, WalletBlock>,
     /// Wallet transactions
@@ -182,10 +184,7 @@ impl LightWallet {
             transparent_address_id.scope(),
         ) {
             Ok(first_transparent_address) => {
-                transparent_addresses.insert(
-                    transparent_address_id,
-                    encode_address(&chain_type, first_transparent_address),
-                );
+                transparent_addresses.insert(transparent_address_id, first_transparent_address);
             }
             Err(KeyError::NoViewCapability) => (),
             Err(e) => return Err(e.into()),
@@ -333,7 +332,7 @@ impl LightWallet {
 
     /// Returns transparent addresses.
     #[must_use]
-    pub fn transparent_addresses(&self) -> &BTreeMap<TransparentAddressId, String> {
+    pub fn transparent_addresses(&self) -> &BTreeMap<TransparentAddressId, TransparentAddress> {
         &self.transparent_addresses
     }
 
@@ -341,7 +340,7 @@ impl LightWallet {
     #[must_use]
     pub(crate) fn transparent_addresses_mut(
         &mut self,
-    ) -> &mut BTreeMap<TransparentAddressId, String> {
+    ) -> &mut BTreeMap<TransparentAddressId, TransparentAddress> {
         &mut self.transparent_addresses
     }
 
@@ -356,7 +355,7 @@ impl LightWallet {
                         "account" => u32::from(id.account_id()),
                         "address_index" => id.address_index().index(),
                         "scope" => id.scope().to_string(),
-                        "encoded_address" => transparent_address.clone(),
+                        "encoded_address" => transparent_address.encode(&self.chain_type),
                     }
                 })
                 .collect::<Vec<_>>(),

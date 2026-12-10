@@ -11,6 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 use shardtree::ShardTree;
 use shardtree::store::memory::MemoryShardStore;
 use tokio::sync::{RwLock, mpsc, watch};
+use zcash_transparent::address::TransparentAddress;
 
 use incrementalmerkletree::{Marking, Retention};
 use orchard::tree::MerkleHashOrchard;
@@ -1092,7 +1093,7 @@ where
         panic!("this fn is for unconfirmed transactions only");
     }
 
-    let transparent_addresses: HashMap<String, TransparentAddressId> = wallet
+    let transparent_addresses: HashMap<TransparentAddress, TransparentAddressId> = wallet
         .get_transparent_addresses()
         .map_err(SyncError::WalletError)?
         .iter()
@@ -1120,7 +1121,7 @@ where
     // return if transaction is not relevant to the wallet
     let spends_wallet_outputs =
         !spend::collect_transaction_spends(&pending_transaction, wallet_transactions).is_empty();
-    if pending_transaction.transparent_coins().is_empty()
+    if pending_transaction.transparent_outputs().is_empty()
         && pending_transaction.sapling_notes().is_empty()
         && pending_transaction.orchard_notes().is_empty()
         && pending_transaction.ironwood_notes().is_empty()
@@ -1152,7 +1153,7 @@ pub fn reset_spends(
         reset_invalid_spends(transaction.ironwood_notes_mut(), &invalid_txids);
         reset_invalid_spends(transaction.orchard_notes_mut(), &invalid_txids);
         reset_invalid_spends(transaction.sapling_notes_mut(), &invalid_txids);
-        reset_invalid_spends(transaction.transparent_coins_mut(), &invalid_txids);
+        reset_invalid_spends(transaction.transparent_outputs_mut(), &invalid_txids);
     }
 }
 
@@ -1268,9 +1269,9 @@ async fn mempool_drain_verdict(
 #[derive(Debug, Default)]
 struct ProcessedScanResults {
     /// Transparent gap addresses found in use by scanning.
-    new_transparent_inuse_addresses: HashMap<String, TransparentAddressId>,
+    new_transparent_inuse_addresses: HashMap<TransparentAddress, TransparentAddressId>,
     /// Transparent gap addresses derived to replace the gap addresses found in use.
-    new_transparent_gap_addresses: HashMap<String, TransparentAddressId>,
+    new_transparent_gap_addresses: HashMap<TransparentAddress, TransparentAddressId>,
     /// The height of the first block of a scan range that failed the continuity check with the block below it. The
     /// first blocks of the scan range have been set to `Verify`, so the scanner must return to verifying, and a
     /// re-org they detect is measured from this height.
@@ -2172,7 +2173,7 @@ async fn update_wallet_data<W>(
     sapling_located_trees: Vec<LocatedTreeData<sapling_crypto::Node>>,
     orchard_located_trees: Vec<LocatedTreeData<MerkleHashOrchard>>,
     ironwood_located_trees: Vec<LocatedTreeData<MerkleHashOrchard>>,
-    new_transparent_inuse_addresses: &HashMap<String, TransparentAddressId>,
+    new_transparent_inuse_addresses: &HashMap<TransparentAddress, TransparentAddressId>,
 ) -> Result<(), SyncError<W::Error>>
 where
     W: SyncWallet
@@ -4127,10 +4128,12 @@ mod test {
     ///
     /// Compact block scanning maps the transparent inputs of every transaction above the transparent scan floor but
     /// only targets a transaction for a full scan when one of its outputs pays the wallet. A transaction that spends
-    /// a coin in full to an external recipient is therefore known to the wallet only as the pending record created
+    /// a transparent output in full to an external recipient is therefore known to the wallet only as the pending record created
     /// when it was sent.
     mod transparent_spend_without_change {
-        use crate::engine::{ScanTargetOps, TransparentCoinOps, WalletBlockOps, WalletBlockParts};
+        use crate::engine::{
+            ScanTargetOps, TransparentOutputOps, WalletBlockOps, WalletBlockParts,
+        };
         use std::collections::{BTreeMap, HashMap};
 
         use crate::protocol;
@@ -4139,6 +4142,7 @@ mod test {
         use zcash_primitives::{block::BlockHash, transaction::TxId};
         use zcash_protocol::{consensus::BlockHeight, value::Zatoshis};
         use zcash_transparent::address::Script;
+        use zcash_transparent::bundle::TxOut;
         use zl_common::status::ConfirmationStatus;
 
         use crate::{
@@ -4148,7 +4152,7 @@ mod test {
             mocks::{self, MockWallet, MockWalletBuilder, MockWalletError},
             sync::spend,
             wallet::{
-                OutputId, OutputInterface as _, ScanTarget, TransactionRecord, TransparentCoin,
+                OutputId, OutputInterface as _, ScanTarget, TransactionRecord, TransparentOutput,
                 TreeBounds, WalletBlock,
                 traits::{SyncOutPoints, SyncTransactions},
             },
@@ -4168,26 +4172,24 @@ mod test {
             TransactionRecord::new_for_test(txid, status)
         }
 
-        /// A wallet holding a confirmed coin, the given record of the transaction that spends it, and the spend's
+        /// A wallet holding a confirmed transparent output, the given record of the transaction that spends it, and the spend's
         /// outpoint as mapped from the compact block at `SPEND_HEIGHT`.
         fn wallet_with_mapped_spend(spending_record: TransactionRecord) -> MockWallet {
-            let coin_id = OutputId::new(FUNDING_TXID, 0);
-            let coin = TransparentCoin::from_parts(
-                coin_id,
+            let transparent_output_id = OutputId::new(FUNDING_TXID, 0);
+            let transparent_output = TransparentOutput::from_parts(
+                transparent_output_id,
                 TransparentAddressId::new(
                     zip32::AccountId::ZERO,
                     TransparentScope::External,
                     NonHardenedChildIndex::ZERO,
                 ),
-                String::new(),
-                Script::default(),
-                Zatoshis::const_from_u64(100_000),
+                TxOut::new(Zatoshis::const_from_u64(100_000), Script::default()),
             );
             let funding_transaction = TransactionRecord::new_for_test(
                 FUNDING_TXID,
                 ConfirmationStatus::Confirmed(FUNDING_HEIGHT),
             )
-            .with_transparent_coins_for_test(vec![coin]);
+            .with_transparent_outputs_for_test(vec![transparent_output]);
             let spend_scan_target = ScanTarget::internal(SPEND_HEIGHT, spending_record.txid());
 
             MockWalletBuilder::new()
@@ -4195,7 +4197,7 @@ mod test {
                     (FUNDING_TXID, funding_transaction),
                     (spending_record.txid(), spending_record),
                 ]))
-                .outpoint_map(BTreeMap::from([(coin_id, spend_scan_target)]))
+                .outpoint_map(BTreeMap::from([(transparent_output_id, spend_scan_target)]))
                 .create_mock_wallet()
         }
 
@@ -4232,19 +4234,19 @@ mod test {
             })
         }
 
-        fn get_coin_spending_txid(wallet: &MockWallet) -> Option<TxId> {
+        fn get_transparent_output_spending_txid(wallet: &MockWallet) -> Option<TxId> {
             wallet
                 .get_wallet_transactions()
                 .unwrap()
                 .get(&FUNDING_TXID)
                 .unwrap()
-                .transparent_coins()
+                .transparent_outputs()
                 .first()
                 .unwrap()
                 .spending_transaction()
         }
 
-        /// Locates the transparent spends of the wallet's coins and records them in the wallet, as scan results with
+        /// Locates the transparent spends of the wallet's transparent outputs and records them in the wallet, as scan results with
         /// no transactions or outpoints of their own are processed.
         async fn update_transparent_spends(
             wallet: &mut MockWallet,
@@ -4289,7 +4291,10 @@ mod test {
                     .status(),
                 ConfirmationStatus::Confirmed(SPEND_HEIGHT)
             );
-            assert_eq!(get_coin_spending_txid(&wallet), Some(spending_txid));
+            assert_eq!(
+                get_transparent_output_spending_txid(&wallet),
+                Some(spending_txid)
+            );
             // the spend stays mapped until cleanup prunes it behind the fully scanned height
             assert!(
                 wallet
@@ -4299,7 +4304,7 @@ mod test {
             );
         }
 
-        /// A spending transaction the scanner already confirmed is marked on the coin without fetching the transaction
+        /// A spending transaction the scanner already confirmed is marked on the transparent output without fetching the transaction
         /// from the server again.
         #[tokio::test]
         async fn confirmed_spending_transaction_is_not_fetched() {
@@ -4314,11 +4319,14 @@ mod test {
                 .await
                 .unwrap();
 
-            assert_eq!(get_coin_spending_txid(&wallet), Some(spending_txid));
+            assert_eq!(
+                get_transparent_output_spending_txid(&wallet),
+                Some(spending_txid)
+            );
         }
 
         /// The request for the spending transaction fails. The wallet's outpoint map keeps the spend, so the next
-        /// sync session detects it again, and the coin is not yet marked as spent.
+        /// sync session detects it again, and the transparent output is not yet marked as spent.
         #[tokio::test]
         async fn failed_fetch_keeps_the_mapped_spend() {
             let spending_record = spending_record(ConfirmationStatus::Mempool(SPEND_HEIGHT));
@@ -4334,9 +4342,9 @@ mod test {
                     .get_outpoints_mut()
                     .unwrap()
                     .contains_key(&OutputId::new(FUNDING_TXID, 0)),
-                "the spend must stay mapped until it is recorded on the coin"
+                "the spend must stay mapped until it is recorded on the transparent output"
             );
-            assert_eq!(get_coin_spending_txid(&wallet), None);
+            assert_eq!(get_transparent_output_spending_txid(&wallet), None);
         }
     }
 
@@ -4806,6 +4814,7 @@ mod test {
             sync::{ProcessedScanResults, ScanPriority, ScanRange, process_scan_results},
             wallet::{NullifierMap, SyncState, traits::SyncWallet as _},
         };
+        use zcash_transparent::address::TransparentAddress;
 
         use super::NETWORK;
         const BIRTHDAY: u32 = 1;
@@ -4859,7 +4868,7 @@ mod test {
                 ScanPriority::Scanning,
             )]);
             let gap_address = (
-                "gap address".to_string(),
+                TransparentAddress::PublicKeyHash([0; 20]),
                 TransparentAddressId::new(
                     zip32::AccountId::ZERO,
                     TransparentScope::External,
@@ -4882,7 +4891,7 @@ mod test {
                     sapling_located_trees: Vec::new(),
                     orchard_located_trees: Vec::new(),
                     ironwood_located_trees: Vec::new(),
-                    new_transparent_inuse_addresses: HashMap::from([gap_address.clone()]),
+                    new_transparent_inuse_addresses: HashMap::from([gap_address]),
                     new_transparent_gap_addresses: HashMap::from([gap_address]),
                 }),
             )

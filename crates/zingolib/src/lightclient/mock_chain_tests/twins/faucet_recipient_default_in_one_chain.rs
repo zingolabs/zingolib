@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use pepper_sync::wallet::{OutputId, OutputInterface, TransparentCoin};
+use pepper_sync::wallet::{OutputId, OutputInterface, TransparentOutput};
 use zcash_protocol::consensus::BlockHeight;
 use zcash_protocol::value::Zatoshis;
 use zcash_protocol::{PoolType, ShieldedPool};
@@ -115,18 +115,18 @@ async fn mine_mempool_to_faucet(net: &MockNet, faucet_ua: &str, fee: u64) {
         .await;
 }
 
-/// - Holds the wallet's read lock while it reads the transparent coins.
-async fn sole_transparent_coin(client: &LightClient) -> (OutputId, SpendStatus) {
+/// - Holds the wallet's read lock while it reads the transparent outputs.
+async fn sole_transparent_output(client: &LightClient) -> (OutputId, SpendStatus) {
     let wallet = client.wallet().read().await;
-    let coins = wallet.wallet_outputs::<TransparentCoin>();
-    assert_eq!(coins.len(), 1);
-    let coin = coins
+    let transparent_outputs = wallet.wallet_outputs::<TransparentOutput>();
+    assert_eq!(transparent_outputs.len(), 1);
+    let transparent_output = transparent_outputs
         .first()
-        .expect("the length assertion above leaves exactly one coin");
+        .expect("the length assertion above leaves exactly one transparent output");
     (
-        coin.output_id(),
+        transparent_output.output_id(),
         wallet.output_spend_status(
-            *coin,
+            *transparent_output,
             &pepper_sync::pending_spends(&wallet.wallet_transactions),
         ),
     )
@@ -284,7 +284,7 @@ async fn sends_to_self_handle_balance_properly(
         .sync_and_await()
         .await
         .expect("the recipient syncs its transparent funding");
-    let (preshield_coin, preshield_status) = sole_transparent_coin(recipient).await;
+    let (preshield_transparent_output, preshield_status) = sole_transparent_output(recipient).await;
     assert!(preshield_status.is_unspent());
 
     recipient
@@ -296,9 +296,10 @@ async fn sends_to_self_handle_balance_properly(
         .sync_and_await()
         .await
         .expect("the recipient syncs its mined shield");
-    let (postshield_coin, postshield_status) = sole_transparent_coin(recipient).await;
+    let (postshield_transparent_output, postshield_status) =
+        sole_transparent_output(recipient).await;
     assert!(postshield_status.is_confirmed_spent());
-    assert_eq!(preshield_coin, postshield_coin);
+    assert_eq!(preshield_transparent_output, postshield_transparent_output);
 
     // The shield sweeps the whole transparent funding into the Ironwood
     // pool (a V6 shield's change lands in the ironwood bundle), less the
@@ -436,7 +437,13 @@ async fn propose_and_send_with_op_return_confirms_on_chain(
     let data = OpReturnData::new(PAYLOAD.to_vec()).expect("the payload is under the limit");
 
     let proposal = recipient
-        .propose_send_with_op_return(&recipient_address, OP_RETURN_PAYMENT, data, AccountId::ZERO)
+        .propose_send_with_op_return(
+            zcash_address::ZcashAddress::try_from_encoded(&recipient_address)
+                .expect("a wallet-encoded address parses"),
+            OP_RETURN_PAYMENT,
+            data,
+            AccountId::ZERO,
+        )
         .await
         .expect("the OP_RETURN proposal builds");
     let op_return_fee = proposal.op_return_fee();

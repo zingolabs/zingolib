@@ -13,8 +13,8 @@ use std::sync::LazyLock;
 use indoc::indoc;
 use json::object;
 use tokio::runtime::Runtime;
+use zcash_keys::encoding::AddressCodec;
 use zingolib::PerformanceLevel;
-use zingolib::transparent;
 
 use zcash_address::unified::{Container, Encoding, Ufvk};
 use zcash_keys::address::Address;
@@ -32,7 +32,7 @@ use zingolib::lightclient::migrate::{
 use zingolib::lightclient::{LightClient, SaveShutdown, TransmitProgressHandle};
 use zingolib::perspective::sync_progress;
 use zingolib::utils::conversion::txid_from_hex_encoded_str;
-use zingolib::wallet::keys::WalletAddressRef;
+use zingolib::wallet::keys::AddressOwnership;
 use zingolib::wallet::keys::unified::{ReceiverSelection, UnifiedKeyStore};
 use zingolib::wallet::migration::{self, MigrationPhase};
 use zingolib::{IronwoodNote, KeyIdInterface, OrchardNote, SaplingNote, SyncMode};
@@ -232,80 +232,18 @@ async fn change_server(
     }
 }
 
-/// Renders the wallet's judgment of an address into the `check_address` JSON.
-fn address_check_json(address_ref: Option<WalletAddressRef>) -> json::JsonValue {
-    address_ref.map_or(
-        json::object! { "is_wallet_address" => "false".to_string() },
-        |address_ref| match address_ref {
-            WalletAddressRef::Unified {
-                account_id,
-                address_index,
-                has_orchard,
-                has_sapling,
-                has_transparent,
-                encoded_address,
-            } => json::object! {
-                "is_wallet_address" => "true".to_string(),
-                "address_type" => "unified".to_string(),
-                "address_index" => address_index,
-                "account_id" => u32::from(account_id),
-                "has_orchard" => has_orchard,
-                "has_sapling" => has_sapling,
-                "has_transparent" => has_transparent,
-                "encoded_address" => encoded_address,
-            },
-            WalletAddressRef::OrchardInternal {
-                account_id,
-                diversifier_index,
-                encoded_address,
-            } => json::object! {
-                "is_wallet_address" => "true".to_string(),
-                "address_type" => "orchard_internal".to_string(),
-                "account_id" => u32::from(account_id),
-                "diversifier_index" => u128::from(diversifier_index).to_string(),
-                "encoded_address" => encoded_address,
-            },
-            WalletAddressRef::SaplingExternal {
-                account_id,
-                diversifier_index,
-                encoded_address,
-            } => json::object! {
-                "is_wallet_address" => "true".to_string(),
-                "address_type" => "sapling".to_string(),
-                "account_id" => u32::from(account_id),
-                "diversifier_index" => u128::from(diversifier_index).to_string(),
-                "encoded_address" => encoded_address,
-            },
-            WalletAddressRef::Transparent {
-                account_id,
-                scope,
-                address_index,
-                encoded_address,
-            } => json::object! {
-                "is_wallet_address" => "true".to_string(),
-                "address_type" => "transparent".to_string(),
-                "account_id" => u32::from(account_id),
-                "scope" => scope.to_string(),
-                "address_index" => address_index.index(),
-                "encoded_address" => encoded_address,
-            },
-        },
-    )
-}
-
 async fn check_address(
     address: &str,
     lightclient: &mut LightClient,
 ) -> Result<String, CommandError> {
-    match lightclient
+    let address = zcash_address::ZcashAddress::try_from_encoded(address).map_err(not_yet_typed)?;
+    let ownership = lightclient
         .wallet()
         .read()
         .await
-        .is_address_derived_by_keys(address)
-    {
-        Ok(address_ref) => Ok(address_check_json(address_ref).pretty(JSON_INDENT)),
-        Err(e) => Err(not_yet_typed(e)),
-    }
+        .address_ownership(&address)
+        .map_err(not_yet_typed)?;
+    Ok(AddressOwnership::json(ownership.as_ref()).pretty(JSON_INDENT))
 }
 
 async fn clear(lightclient: &mut LightClient) -> Result<String, CommandError> {
@@ -538,14 +476,14 @@ async fn taddress(
             "account" => u32::from(id.account_id()),
             "address_index" => id.address_index().index(),
             "scope" => id.scope().to_string(),
-            "encoded_address" => transparent::encode_address(&chain_type, transparent_address),
+            "encoded_address" => transparent_address.encode(&chain_type),
         }
         .pretty(JSON_INDENT)),
         Err(e) => Err(not_yet_typed(e)),
     }
 }
 
-/// The one optional argument of `notes` and `coins`: `all`, widening the
+/// The one optional argument of `notes` and `transparent outputs`: `all`, widening the
 /// listing to the spent outputs.
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OutputScope {
@@ -566,14 +504,14 @@ async fn notes(
     .pretty(JSON_INDENT))
 }
 
-async fn coins(
+async fn transparent_outputs(
     scope: Option<OutputScope>,
     lightclient: &mut LightClient,
 ) -> Result<String, CommandError> {
-    let all_coins = scope.is_some();
+    let all_transparent_outputs = scope.is_some();
     Ok(json::object! {
-        "transparent_coins" => json::JsonValue::from(
-            lightclient.wallet().read().await.coin_summaries(all_coins)
+        "transparent_outputs" => json::JsonValue::from(
+            lightclient.wallet().read().await.transparent_output_summaries(all_transparent_outputs)
         ),
     }
     .pretty(JSON_INDENT))
@@ -2187,20 +2125,10 @@ pub(crate) enum CliCommand {
     #[command(
         about = "Clear the wallet state, rolling back the wallet to an empty state.",
         long_about = indoc! {r"
-            Drop every note, coin and transaction, leaving the wallet to sync from scratch.
+            Drop every note, transparent output and transaction, leaving the wallet to sync from scratch.
         "}
     )]
     Clear,
-    #[command(
-        about = "Show the wallet's coins (transparent outputs).",
-        long_about = indoc! {r"
-            Show the wallet's coins (transparent outputs). `all` includes spent ones.
-        "}
-    )]
-    Coins {
-        #[arg(value_enum)]
-        scope: Option<OutputScope>,
-    },
     #[command(
         about = "Build and transmit the latest proposal, then resume sync.",
         long_about = concat!(
@@ -2744,6 +2672,16 @@ pub(crate) enum CliCommand {
         txids: Vec<TxId>,
     },
     #[command(
+        about = "Show the wallet's transparent outputs.",
+        long_about = indoc! {r"
+            Show the wallet's transparent outputs. `all` includes spent ones.
+        "}
+    )]
+    TransparentOutputs {
+        #[arg(value_enum)]
+        scope: Option<OutputScope>,
+    },
+    #[command(
         about = "Show by address value transfers for this seed.",
         long_about = indoc! {r"
             Print total value sent, keyed by address.
@@ -2787,7 +2725,7 @@ impl CliCommand {
             CliCommand::ChangeServer { .. } => "ChangeServer",
             CliCommand::CheckAddress { .. } => "CheckAddress",
             CliCommand::Clear => "Clear",
-            CliCommand::Coins { .. } => "Coins",
+            CliCommand::TransparentOutputs { .. } => "TransparentOutputs",
             CliCommand::Confirm => "Confirm",
             CliCommand::CurrentPrice => "CurrentPrice",
             CliCommand::Decline => "Decline",
@@ -2877,7 +2815,7 @@ impl CliCommand {
             | CliCommand::Calculate
             | CliCommand::CheckAddress { .. }
             | CliCommand::Clear
-            | CliCommand::Coins { .. }
+            | CliCommand::TransparentOutputs { .. }
             | CliCommand::Confirm
             | CliCommand::Decline
             | CliCommand::Delete
@@ -2949,7 +2887,7 @@ impl CliCommand {
             | CliCommand::ChangeServer { .. }
             | CliCommand::CheckAddress { .. }
             | CliCommand::Clear
-            | CliCommand::Coins { .. }
+            | CliCommand::TransparentOutputs { .. }
             | CliCommand::Decline
             | CliCommand::Delete
             | CliCommand::ExportUfvk
@@ -3095,7 +3033,7 @@ fn every_command() -> Vec<CliCommand> {
             address: String::new(),
         },
         CliCommand::Clear,
-        CliCommand::Coins { scope: None },
+        CliCommand::TransparentOutputs { scope: None },
         CliCommand::Confirm,
         CliCommand::CurrentPrice,
         CliCommand::Decline,
@@ -3307,7 +3245,7 @@ async fn run_parsed(
         CliCommand::ChangeServer { choice } => change_server(choice, lightclient).await,
         CliCommand::CheckAddress { address } => check_address(&address, lightclient).await,
         CliCommand::Clear => clear(lightclient).await,
-        CliCommand::Coins { scope } => coins(scope, lightclient).await,
+        CliCommand::TransparentOutputs { scope } => transparent_outputs(scope, lightclient).await,
         CliCommand::Confirm => confirm(lightclient).await,
         CliCommand::CurrentPrice => current_price(lightclient).await,
         CliCommand::Decline => decline(lightclient).await,

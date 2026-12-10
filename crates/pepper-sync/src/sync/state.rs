@@ -5,6 +5,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     ops::Range,
 };
+use zcash_transparent::address::TransparentAddress;
 
 use tokio::sync::mpsc;
 
@@ -136,7 +137,7 @@ pub(crate) fn create_scan_task<W>(
     consensus_parameters: &impl consensus::Parameters,
     wallet: &mut W,
     nullifier_map_limit_exceeded: bool,
-    transparent_gap_addresses: HashMap<String, TransparentAddressId>,
+    transparent_gap_addresses: HashMap<TransparentAddress, TransparentAddressId>,
     task_id: TaskId,
 ) -> Result<Option<ScanTask>, W::Error>
 where
@@ -213,11 +214,12 @@ where
                 .find_scan_targets(selected_range.block_range());
 
             // convert transparent addreses to hash map with address as the key for efficient scanning.
-            let transparent_inuse_addresses: HashMap<String, TransparentAddressId> = wallet
-                .get_transparent_addresses()?
-                .iter()
-                .map(|(id, address)| (address.clone(), *id))
-                .collect();
+            let transparent_inuse_addresses: HashMap<TransparentAddress, TransparentAddressId> =
+                wallet
+                    .get_transparent_addresses()?
+                    .iter()
+                    .map(|(id, address)| (address.clone(), *id))
+                    .collect();
 
             Ok(Some(ScanTask::from_parts(
                 task_id,

@@ -283,7 +283,7 @@ impl LightWallet {
     }
 
     /// Finds the transparent output that pays `address` in the wallet
-    /// transaction `txid`. Returns the outpoint and the coin.
+    /// transaction `txid`. Returns the outpoint and the transparent output.
     pub(crate) fn find_transparent_output(
         &self,
         txid: TxId,
@@ -308,7 +308,7 @@ impl LightWallet {
     }
 
     /// Records a calculated transparent transaction in the wallet. Marks
-    /// the spent coins and stores the transaction with `Calculated` status
+    /// the spent transparent outputs and stores the transaction with `Calculated` status
     /// for `transmit_transactions`. This is the same procedure
     /// [`crate::wallet::migration`] uses for its calculated transactions.
     fn record_transparent_transaction(

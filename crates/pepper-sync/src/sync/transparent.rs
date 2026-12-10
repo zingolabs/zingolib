@@ -7,6 +7,7 @@ use tokio::sync::{RwLock, mpsc};
 use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_keys::keys::transparent::NonHardenedChildIndex;
 use zcash_protocol::consensus::{self, BlockHeight};
+use zcash_transparent::address::TransparentAddress;
 use zip32::AccountId;
 
 use crate::client::{self, FetchRequest};
@@ -34,7 +35,7 @@ pub(crate) async fn address_discovery<W: SyncWallet>(
     last_known_chain_height: BlockHeight,
     chain_height: BlockHeight,
     config: TransparentAddressDiscovery,
-) -> Result<HashMap<String, TransparentAddressId>, SyncError<W::Error>> {
+) -> Result<HashMap<TransparentAddress, TransparentAddressId>, SyncError<W::Error>> {
     if !config.scopes.external && !config.scopes.internal && !config.scopes.refund {
         return Ok(HashMap::new());
     }
@@ -64,7 +65,7 @@ pub(crate) async fn address_discovery<W: SyncWallet>(
         let transactions = client::get_transparent_address_transactions(
             fetch_request_sender.clone(),
             consensus_parameters,
-            address.clone(),
+            *address,
             block_range.clone(),
         )
         .await?;
@@ -120,17 +121,14 @@ pub(crate) async fn address_discovery<W: SyncWallet>(
                     SyncError::TransparentAddressDerivationError(bip32::Error::ChildNumber)
                 })?;
                 let mut unused_address_count: usize = 0;
-                let mut addresses: Vec<(TransparentAddressId, String)> = Vec::new();
+                let mut addresses: Vec<(TransparentAddressId, TransparentAddress)> = Vec::new();
 
                 while unused_address_count < config.gap_limit as usize {
                     let address_id = TransparentAddressId::new(*account_id, *scope, address_index);
-                    let address = keys::transparent::derive_address(
-                        consensus_parameters,
-                        account_pubkey,
-                        address_id,
-                    )
-                    .map_err(SyncError::TransparentAddressDerivationError)?;
-                    addresses.push((address_id, address.clone()));
+                    let address =
+                        keys::transparent::derive_address(account_pubkey, *scope, address_index)
+                            .map_err(SyncError::TransparentAddressDerivationError)?;
+                    addresses.push((address_id, address));
 
                     let transactions = client::get_transparent_address_transactions(
                         fetch_request_sender.clone(),
@@ -155,11 +153,12 @@ pub(crate) async fn address_discovery<W: SyncWallet>(
                 }
 
                 let gap_index = addresses.len().saturating_sub(config.gap_limit as usize);
-                let scope_gap_addresses: HashMap<String, TransparentAddressId> = addresses
-                    .split_off(gap_index)
-                    .into_iter()
-                    .map(|(id, address)| (address, id))
-                    .collect();
+                let scope_gap_addresses: HashMap<TransparentAddress, TransparentAddressId> =
+                    addresses
+                        .split_off(gap_index)
+                        .into_iter()
+                        .map(|(id, address)| (address, id))
+                        .collect();
                 gap_addresses.extend(scope_gap_addresses);
 
                 let mut wallet_guard = wallet.write().await;

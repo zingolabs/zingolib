@@ -32,6 +32,7 @@ use tokio::runtime::Runtime;
 use zcash_address::ZcashAddress;
 use zcash_client_backend::proposal::Proposal;
 use zcash_client_backend::zip321::TransactionRequest;
+use zcash_keys::encoding::AddressCodec;
 use zcash_protocol::memo::MemoBytes;
 use zcash_protocol::value::Zatoshis;
 use zcash_protocol::{PoolType, ShieldedPool};
@@ -51,12 +52,12 @@ use zingolib::lightclient::error::{LightClientError, SendError, TransmissionErro
 use zingolib::netutils::{self, GrpcIndexer, Indexer, time};
 use zingolib::perspective::sync_progress;
 use zingolib::utils;
-use zingolib::utils::{conversion::address_from_str, conversion::txid_from_hex_encoded_str};
+use zingolib::utils::conversion::txid_from_hex_encoded_str;
 use zingolib::wallet;
 use zingolib::wallet::WalletSettings;
 use zingolib::wallet::error::{ProposeSendError, ProposeShieldError, WalletError};
 use zingolib::wallet::keys;
-use zingolib::wallet::keys::{WalletAddressRef, unified::ReceiverSelection};
+use zingolib::wallet::keys::{AddressOwnership, unified::ReceiverSelection};
 use zingolib::wallet::migration::{
     MigrationParams, MigrationPhase, RecommendedAction, parts::PartState,
 };
@@ -3231,7 +3232,7 @@ wallet_report!(pub fn remove_transaction(txid: String) => report_wallet_mut_with
 #[uniffi::export]
 pub fn get_spendable_balance_with_address(address: String) -> Result<String, ZingolibError> {
     with_initialized_lightclient_read(|lightclient| {
-        let address = address_from_str(&address).map_err(in_context(
+        let address = ZcashAddress::try_from_encoded(&address).map_err(in_context(
             FailureKind::InvalidInput,
             "unknown address format",
         ))?;
@@ -3407,7 +3408,7 @@ impl NewTransparentAddress {
         match generate(wallet) {
             Ok((id, transparent_address)) => Self::Created {
                 id,
-                encoded_address: transparent::encode_address(&network, transparent_address),
+                encoded_address: transparent_address.encode(&network),
             },
             Err(refusal) => Self::Refused(refusal),
         }
@@ -3456,10 +3457,8 @@ mod refund_address_tests {
             transparent::TransparentScope::Refund,
             NonHardenedChildIndex::ZERO,
         );
-        let encoded_address = transparent::encode_address(
-            &zingolib::config::ChainType::Mainnet,
-            TransparentAddress::PublicKeyHash([7; 20]),
-        );
+        let encoded_address = TransparentAddress::PublicKeyHash([7; 20])
+            .encode(&zingolib::config::ChainType::Mainnet);
         let report = NewTransparentAddress::Created {
             id,
             encoded_address,
@@ -3478,75 +3477,15 @@ mod refund_address_tests {
     }
 }
 
-fn ownership_report(
-    ownership: Result<Option<WalletAddressRef>, wallet::error::KeyError>,
-) -> Result<String, ZingolibError> {
-    let ownership = match ownership {
-        Err(unreadable) => {
-            return Err(FailureKind::Wallet.with(chain_text(&unreadable)));
-        }
-        Ok(None) => json::object! { "is_wallet_address" => false },
-        Ok(Some(WalletAddressRef::Unified {
-            account_id,
-            address_index,
-            has_orchard,
-            has_sapling,
-            has_transparent,
-            encoded_address,
-        })) => json::object! {
-            "is_wallet_address" => true,
-            "address_type" => "unified".to_string(),
-            "address_index" => address_index,
-            "account_id" => u32::from(account_id),
-            "has_orchard" => has_orchard,
-            "has_sapling" => has_sapling,
-            "has_transparent" => has_transparent,
-            "encoded_address" => encoded_address,
-        },
-        Ok(Some(WalletAddressRef::OrchardInternal {
-            account_id,
-            diversifier_index,
-            encoded_address,
-        })) => json::object! {
-            "is_wallet_address" => true,
-            "address_type" => "orchard_internal".to_string(),
-            "account_id" => u32::from(account_id),
-            "diversifier_index" => u128::from(diversifier_index).to_string(),
-            "encoded_address" => encoded_address,
-        },
-        Ok(Some(WalletAddressRef::SaplingExternal {
-            account_id,
-            diversifier_index,
-            encoded_address,
-        })) => json::object! {
-            "is_wallet_address" => true,
-            "address_type" => "sapling".to_string(),
-            "account_id" => u32::from(account_id),
-            "diversifier_index" => u128::from(diversifier_index).to_string(),
-            "encoded_address" => encoded_address,
-        },
-        Ok(Some(WalletAddressRef::Transparent {
-            account_id,
-            scope,
-            address_index,
-            encoded_address,
-        })) => json::object! {
-            "is_wallet_address" => true,
-            "address_type" => "transparent".to_string(),
-            "account_id" => u32::from(account_id),
-            "scope" => scope.to_string(),
-            "address_index" => address_index.index(),
-            "encoded_address" => encoded_address,
-        },
-    };
-    Ok(ownership.pretty(2))
-}
-
 #[uniffi::export]
 pub fn check_my_address(address: String) -> Result<String, ZingolibError> {
-    ownership_report(with_wallet(|wallet| {
-        wallet.is_address_derived_by_keys(&address)
-    })?)
+    let address = ZcashAddress::try_from_encoded(&address).map_err(in_context(
+        FailureKind::InvalidInput,
+        "unknown address format",
+    ))?;
+    let ownership = with_wallet(|wallet| wallet.address_ownership(&address))?
+        .map_err(chained(FailureKind::Wallet))?;
+    Ok(AddressOwnership::json(ownership.as_ref()).pretty(2))
 }
 
 #[uniffi::export]
@@ -3948,8 +3887,11 @@ pub fn send_swap_deposit(
                 .map_err(in_context(FailureKind::InvalidInput, "invalid memo hex"))?;
             let memo = wallet::transparent::OpReturnData::new(memo)
                 .map_err(in_context(FailureKind::InvalidInput, "invalid memo"))?;
+            let vault_address = ZcashAddress::try_from_encoded(&vault_address).map_err(
+                in_context(FailureKind::InvalidInput, "unknown address format"),
+            )?;
             lightclient
-                .propose_send_with_op_return(&vault_address, amount, memo, AccountId::ZERO)
+                .propose_send_with_op_return(vault_address, amount, memo, AccountId::ZERO)
                 .await
                 .map_err(ffi_error)?;
             transmit_stored_proposal(lightclient).await

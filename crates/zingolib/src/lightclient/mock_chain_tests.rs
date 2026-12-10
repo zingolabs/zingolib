@@ -559,11 +559,11 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         )],
         orchard_notes: vec![],
         sapling_notes: vec![],
-        transparent_coins: vec![],
+        transparent_outputs: vec![],
         outgoing_ironwood_notes: vec![],
         outgoing_orchard_notes: vec![],
         outgoing_sapling_notes: vec![],
-        outgoing_transparent_coins: vec![],
+        outgoing_transparent_outputs: vec![],
         op_return_data: vec![],
     };
 
@@ -599,7 +599,7 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         )],
         orchard_notes: vec![],
         sapling_notes: vec![],
-        transparent_coins: vec![],
+        transparent_outputs: vec![],
         outgoing_ironwood_notes: vec![],
         outgoing_orchard_notes: vec![],
         outgoing_sapling_notes: vec![OutgoingNoteSummary {
@@ -611,7 +611,7 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
             account_id: zip32::AccountId::ZERO,
             scope: SummaryScope::from(zip32::Scope::External),
         }],
-        outgoing_transparent_coins: vec![],
+        outgoing_transparent_outputs: vec![],
         op_return_data: vec![],
     };
 
@@ -640,11 +640,11 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         )],
         orchard_notes: vec![],
         sapling_notes: vec![],
-        transparent_coins: vec![],
+        transparent_outputs: vec![],
         outgoing_ironwood_notes: vec![],
         outgoing_orchard_notes: vec![],
         outgoing_sapling_notes: vec![],
-        outgoing_transparent_coins: vec![],
+        outgoing_transparent_outputs: vec![],
         op_return_data: vec![],
     };
     from_inputs::quick_send(
@@ -732,11 +732,11 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         )],
         orchard_notes: vec![],
         sapling_notes: vec![],
-        transparent_coins: vec![],
+        transparent_outputs: vec![],
         outgoing_ironwood_notes: vec![],
         outgoing_orchard_notes: vec![],
         outgoing_sapling_notes: vec![],
-        outgoing_transparent_coins: vec![],
+        outgoing_transparent_outputs: vec![],
         op_return_data: vec![],
     };
 
@@ -780,11 +780,11 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         )],
         orchard_notes: vec![],
         sapling_notes: vec![],
-        transparent_coins: vec![],
+        transparent_outputs: vec![],
         outgoing_ironwood_notes: vec![],
         outgoing_orchard_notes: vec![],
         outgoing_sapling_notes: vec![],
-        outgoing_transparent_coins: vec![],
+        outgoing_transparent_outputs: vec![],
         op_return_data: vec![],
     };
     let summary_external_sapling_2 = TransactionSummary {
@@ -809,7 +809,7 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         )],
         orchard_notes: vec![],
         sapling_notes: vec![],
-        transparent_coins: vec![],
+        transparent_outputs: vec![],
         outgoing_ironwood_notes: vec![],
         outgoing_orchard_notes: vec![],
         outgoing_sapling_notes: vec![OutgoingNoteSummary {
@@ -821,7 +821,7 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
             account_id: zip32::AccountId::ZERO,
             scope: SummaryScope::from(zip32::Scope::External),
         }],
-        outgoing_transparent_coins: vec![],
+        outgoing_transparent_outputs: vec![],
         op_return_data: vec![],
     };
 
@@ -857,11 +857,11 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         )],
         orchard_notes: vec![],
         sapling_notes: vec![],
-        transparent_coins: vec![],
+        transparent_outputs: vec![],
         outgoing_ironwood_notes: vec![],
         outgoing_orchard_notes: vec![],
         outgoing_sapling_notes: vec![],
-        outgoing_transparent_coins: vec![],
+        outgoing_transparent_outputs: vec![],
         op_return_data: vec![],
     };
 
@@ -994,7 +994,7 @@ async fn from_t_z_o_tz_to_zo_tzo_to_orchard() {
     bump_and_check!(o: 0 i: 10_000 s: 10_000 t: 510_000);
     assert_eq!(get_fees_paid_by_client(&client).await, total_expected_fee);
 
-    // 8 shield both coins: 20_000 (2 t-in, 2 orchard)
+    // 8 shield both transparent outputs: 20_000 (2 t-in, 2 orchard)
     client.quick_shield(zip32::AccountId::ZERO).await.unwrap();
     bump_and_check!(o: 0 i: 500_000 s: 10_000 t: 0);
     total_expected_fee += 20_000;
@@ -2355,7 +2355,7 @@ async fn previews_leave_continuous_sync_running() {
     // nothing shielded yet, so a send has no shielded funds to pay from.
     let request = crate::data::receivers::transaction_request_from_receivers(vec![
         crate::data::receivers::Receiver::new(
-            crate::utils::conversion::address_from_str(
+            zcash_address::ZcashAddress::try_from_encoded(
                 &get_base_address(&client, PoolType::ORCHARD).await,
             )
             .expect("the wallet encodes its own orchard address"),
@@ -2976,7 +2976,7 @@ mod perspective {
                     .transparent_addresses()
                     .iter()
                     .any(|(wallet_addr_id, wallet_addr)| *wallet_addr_id == id
-                        && *wallet_addr == addr.encode(&recipient.chain_type()))
+                        && *wallet_addr == addr)
             );
         }
     }
@@ -4373,9 +4373,9 @@ mod strict_chain {
         assert_eq!(failed.kind, TransactionKind::Sent(SendType::Shield));
         assert!(failed.fee.is_some());
         assert_eq!(failed.pools_sent_from, vec![PoolType::TRANSPARENT]);
-        assert_eq!(failed.outgoing_transparent_coins, vec![]);
+        assert_eq!(failed.outgoing_transparent_outputs, vec![]);
 
-        // The released coin is still the wallet's whole transparent balance.
+        // The released transparent output is still the wallet's whole transparent balance.
         shielder.sync_and_await().await.unwrap();
         check_client_balances!(shielder, i: 0 o: 0 s: 0 t: FUNDING);
     }

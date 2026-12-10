@@ -207,17 +207,17 @@ opt-level = "z"
 rustls-platform-verifier = { path = "crates/netutils/webpki-verifier-shim" }
 
 # NU8 stack: every librustzcash crate → one upstream rev (cargo keys packages by source)
-# - rev = tag zcash_keys-0.18.0-pre.0 (first commit holding the whole 2026-12-10 pre-release set)
+# - rev = upstream main after the 2026-12-10 pre-release set (adds #3506, #3550, #3548)
 # - zcash_client_backend, zcash_pool_migration, zip321, pczt: no registry release on the NU8 line
-equihash = { git = "https://github.com/zcash/librustzcash", rev = "8bd61362645c751b23d44f0b3daf7a922fbcc6d4" }
-f4jumble = { git = "https://github.com/zcash/librustzcash", rev = "8bd61362645c751b23d44f0b3daf7a922fbcc6d4" }
-zcash_address = { git = "https://github.com/zcash/librustzcash", rev = "8bd61362645c751b23d44f0b3daf7a922fbcc6d4" }
-zcash_client_backend = { git = "https://github.com/zcash/librustzcash", rev = "8bd61362645c751b23d44f0b3daf7a922fbcc6d4" }
-zcash_encoding = { git = "https://github.com/zcash/librustzcash", rev = "8bd61362645c751b23d44f0b3daf7a922fbcc6d4" }
-zcash_keys = { git = "https://github.com/zcash/librustzcash", rev = "8bd61362645c751b23d44f0b3daf7a922fbcc6d4" }
-zcash_pool_migration = { git = "https://github.com/zcash/librustzcash", rev = "8bd61362645c751b23d44f0b3daf7a922fbcc6d4" }
-zcash_primitives = { git = "https://github.com/zcash/librustzcash", rev = "8bd61362645c751b23d44f0b3daf7a922fbcc6d4" }
-zcash_proofs = { git = "https://github.com/zcash/librustzcash", rev = "8bd61362645c751b23d44f0b3daf7a922fbcc6d4" }
-zcash_protocol = { git = "https://github.com/zcash/librustzcash", rev = "8bd61362645c751b23d44f0b3daf7a922fbcc6d4" }
-zcash_transparent = { git = "https://github.com/zcash/librustzcash", rev = "8bd61362645c751b23d44f0b3daf7a922fbcc6d4" }
-zip321 = { git = "https://github.com/zcash/librustzcash", rev = "8bd61362645c751b23d44f0b3daf7a922fbcc6d4" }
+equihash = { git = "https://github.com/zcash/librustzcash", rev = "9191c90fc81a0a1ace80eba1acae80e20d8c9aee" }
+f4jumble = { git = "https://github.com/zcash/librustzcash", rev = "9191c90fc81a0a1ace80eba1acae80e20d8c9aee" }
+zcash_address = { git = "https://github.com/zcash/librustzcash", rev = "9191c90fc81a0a1ace80eba1acae80e20d8c9aee" }
+zcash_client_backend = { git = "https://github.com/zcash/librustzcash", rev = "9191c90fc81a0a1ace80eba1acae80e20d8c9aee" }
+zcash_encoding = { git = "https://github.com/zcash/librustzcash", rev = "9191c90fc81a0a1ace80eba1acae80e20d8c9aee" }
+zcash_keys = { git = "https://github.com/zcash/librustzcash", rev = "9191c90fc81a0a1ace80eba1acae80e20d8c9aee" }
+zcash_pool_migration = { git = "https://github.com/zcash/librustzcash", rev = "9191c90fc81a0a1ace80eba1acae80e20d8c9aee" }
+zcash_primitives = { git = "https://github.com/zcash/librustzcash", rev = "9191c90fc81a0a1ace80eba1acae80e20d8c9aee" }
+zcash_proofs = { git = "https://github.com/zcash/librustzcash", rev = "9191c90fc81a0a1ace80eba1acae80e20d8c9aee" }
+zcash_protocol = { git = "https://github.com/zcash/librustzcash", rev = "9191c90fc81a0a1ace80eba1acae80e20d8c9aee" }
+zcash_transparent = { git = "https://github.com/zcash/librustzcash", rev = "9191c90fc81a0a1ace80eba1acae80e20d8c9aee" }
+zip321 = { git = "https://github.com/zcash/librustzcash", rev = "9191c90fc81a0a1ace80eba1acae80e20d8c9aee" }

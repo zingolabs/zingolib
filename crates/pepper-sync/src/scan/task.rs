@@ -4,6 +4,7 @@ use std::{
     ops::Range,
     time::Duration,
 };
+use zcash_transparent::address::TransparentAddress;
 
 use futures::FutureExt;
 use tokio::{
@@ -135,7 +136,7 @@ pub(crate) struct Scanner<P> {
     consensus_parameters: P,
     ufvks: HashMap<AccountId, UnifiedFullViewingKey>,
     transparent_gap_limit: u32,
-    pub(crate) transparent_gap_addresses: HashMap<String, TransparentAddressId>,
+    pub(crate) transparent_gap_addresses: HashMap<TransparentAddress, TransparentAddressId>,
 }
 
 impl<P> Scanner<P>
@@ -201,8 +202,8 @@ where
     /// The gap addresses found in use are removed and the gap addresses derived to replace them are added.
     pub(crate) fn update_transparent_gap_addresses(
         &mut self,
-        new_inuse_addresses: &HashMap<String, TransparentAddressId>,
-        new_gap_addresses: HashMap<String, TransparentAddressId>,
+        new_inuse_addresses: &HashMap<TransparentAddress, TransparentAddressId>,
+        new_gap_addresses: HashMap<TransparentAddress, TransparentAddressId>,
     ) {
         self.transparent_gap_addresses
             .retain(|address, _| !new_inuse_addresses.contains_key(address));
@@ -1041,8 +1042,8 @@ pub(crate) struct ScanTask {
     pub(crate) start_seam_block: Option<WalletBlock>,
     pub(crate) end_seam_block: Option<WalletBlock>,
     pub(crate) scan_targets: BTreeSet<ScanTarget>,
-    pub(crate) transparent_inuse_addresses: HashMap<String, TransparentAddressId>,
-    pub(crate) transparent_gap_addresses: HashMap<String, TransparentAddressId>,
+    pub(crate) transparent_inuse_addresses: HashMap<TransparentAddress, TransparentAddressId>,
+    pub(crate) transparent_gap_addresses: HashMap<TransparentAddress, TransparentAddressId>,
     pub(crate) transparent_scan_floor: BlockHeight,
     // the session's chain height when the task was selected, which the rolling checkpoint window hangs from,
     // and the wallet's highest scanned block then, which places the anchor boundaries of each load with the
@@ -1059,8 +1060,8 @@ impl ScanTask {
         start_seam_block: Option<WalletBlock>,
         end_seam_block: Option<WalletBlock>,
         scan_targets: BTreeSet<ScanTarget>,
-        transparent_inuse_addresses: HashMap<String, TransparentAddressId>,
-        transparent_gap_addresses: HashMap<String, TransparentAddressId>,
+        transparent_inuse_addresses: HashMap<TransparentAddress, TransparentAddressId>,
+        transparent_gap_addresses: HashMap<TransparentAddress, TransparentAddressId>,
         transparent_scan_floor: BlockHeight,
         chain_height: BlockHeight,
         highest_scanned_height: BlockHeight,

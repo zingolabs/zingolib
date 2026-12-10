@@ -28,16 +28,17 @@ use zcash_keys::keys::UnifiedSpendingKey;
 use pepper_sync::sync::{ScanPriority, ScanRange};
 use pepper_sync::wallet::{
     IronwoodNote, OrchardNote, OutputId, OutputInterface as _, SaplingNote, SyncState,
-    TransactionRecord, TransparentCoin,
+    TransactionRecord, TransparentOutput,
 };
 use zcash_primitives::transaction::TxId;
 #[cfg(test)]
 use zcash_protocol::PoolType;
 use zcash_protocol::consensus::BlockHeight;
-use zcash_protocol::consensus::Parameters as _;
 use zcash_protocol::memo::Memo;
 use zcash_protocol::value::Zatoshis;
+use zcash_transparent::bundle::TxOut;
 use zingo_common_components::protocol::ActivationHeights;
+use zl_common::engine::TransparentOutputOps;
 use zl_common::status::ConfirmationStatus;
 
 use crate::config::{ChainType, WalletConfig};
@@ -61,7 +62,7 @@ pub struct SyntheticWalletBuilder {
     ironwood_note_values: Vec<u64>,
     orchard_note_values: Vec<u64>,
     sapling_note_values: Vec<u64>,
-    transparent_coin_values: Vec<u64>,
+    transparent_output_values: Vec<u64>,
 }
 
 impl SyntheticWalletBuilder {
@@ -80,7 +81,7 @@ impl SyntheticWalletBuilder {
             ironwood_note_values: Vec::new(),
             orchard_note_values: Vec::new(),
             sapling_note_values: Vec::new(),
-            transparent_coin_values: Vec::new(),
+            transparent_output_values: Vec::new(),
         }
     }
 
@@ -117,10 +118,10 @@ impl SyntheticWalletBuilder {
         self
     }
 
-    /// Adds a confirmed, unspent transparent coin of `value`, received on
+    /// Adds a confirmed, unspent transparent output of `value`, received on
     /// the wallet's own first transparent address.
-    pub fn transparent_coin(mut self, value: u64) -> Self {
-        self.transparent_coin_values.push(value);
+    pub fn transparent_output(mut self, value: u64) -> Self {
+        self.transparent_output_values.push(value);
         self
     }
 
@@ -131,7 +132,7 @@ impl SyntheticWalletBuilder {
                 > self.ironwood_note_values.len()
                     + self.orchard_note_values.len()
                     + self.sapling_note_values.len()
-                    + self.transparent_coin_values.len()
+                    + self.transparent_output_values.len()
                     + 1,
             "tip must exceed the highest note confirmation height"
         );
@@ -328,28 +329,23 @@ impl SyntheticWalletBuilder {
         let shielded_note_count = self.ironwood_note_values.len()
             + self.orchard_note_values.len()
             + self.sapling_note_values.len();
-        for (index, value) in self.transparent_coin_values.iter().enumerate() {
+        for (index, value) in self.transparent_output_values.iter().enumerate() {
             // Txid bytes offset past both shielded ranges.
             let txid = TxId::from_bytes([0xC0 + u8::try_from(index).unwrap(); 32]);
             let (key_id, address) = wallet
                 .transparent_addresses()
                 .iter()
                 .next()
-                .map(|(key_id, address)| (*key_id, address.clone()))
+                .map(|(key_id, address)| (*key_id, *address))
                 .expect("a fresh wallet carries one transparent address");
-            let script = crate::wallet::keys::transparent_address_from_encoded(
-                wallet.chain_type().network_type(),
-                &address,
-            )
-            .expect("wallet-generated address encodes validly")
-            .script()
-            .into();
-            let coin = TransparentCoin::new_for_test(
+            let transparent_output = TransparentOutput::from_parts(
                 OutputId::new(txid, 0),
                 key_id,
-                address,
-                script,
-                Zatoshis::from_u64(*value).expect("coin values are valid zatoshis"),
+                TxOut::new(
+                    Zatoshis::from_u64(*value)
+                        .expect("transparent output values are valid zatoshis"),
+                    address.script().into(),
+                ),
             );
             wallet.wallet_transactions.insert(
                 txid,
@@ -359,7 +355,7 @@ impl SyntheticWalletBuilder {
                         2 + u32::try_from(shielded_note_count + index).unwrap(),
                     )),
                 )
-                .with_transparent_coins_for_test(vec![coin]),
+                .with_transparent_outputs_for_test(vec![transparent_output]),
             );
         }
 
@@ -377,6 +373,7 @@ fn stranger_wallet() -> LightWallet {
 
 #[cfg(test)]
 pub(crate) fn external_address(pool: PoolType) -> String {
+    use zcash_keys::encoding::AddressCodec;
     let mut stranger = stranger_wallet();
     let selection = match pool {
         PoolType::ORCHARD | PoolType::IRONWOOD => ReceiverSelection::orchard_only(),
@@ -389,7 +386,7 @@ pub(crate) fn external_address(pool: PoolType) -> String {
                 .expect(
                     "a seed-built synthetic wallet derives account zero's first transparent address",
                 )
-                .clone();
+                .encode(&stranger.chain_type());
         }
     };
     let (_, unified_address) = stranger
@@ -406,18 +403,15 @@ pub(crate) fn external_zcash_address(pool: PoolType) -> ZcashAddress {
 
 #[cfg(test)]
 pub(crate) fn external_transparent_pubkey_hash() -> [u8; 20] {
-    use pepper_sync::keys::decode_address;
-    use zcash_client_backend::address::Address;
     use zcash_transparent::address::TransparentAddress;
 
-    let Address::Transparent(TransparentAddress::PublicKeyHash(taddr_bytes)) = decode_address(
-        &stranger_wallet().chain_type(),
-        &external_address(PoolType::Transparent),
-    )
-    .expect("the stranger wallet's first transparent address decodes") else {
+    let stranger = stranger_wallet();
+    let Some(TransparentAddress::PublicKeyHash(taddr_bytes)) =
+        stranger.transparent_addresses().values().next()
+    else {
         panic!("a wallet-generated first taddr is p2pkh")
     };
-    taddr_bytes
+    *taddr_bytes
 }
 
 #[cfg(test)]

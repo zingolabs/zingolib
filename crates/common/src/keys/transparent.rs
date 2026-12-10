@@ -1,27 +1,29 @@
 //! Transparent keys and addresses
 
-use zcash_address::{ToAddress as _, ZcashAddress};
-use zcash_keys::keys::transparent::{NonHardenedChildIndex, TransparentKeyScope};
-use zcash_protocol::consensus;
+use zcash_keys::keys::transparent::{
+    AccountPubKey, IncomingViewingKey, NonHardenedChildIndex, TransparentKeyScope,
+};
 use zcash_transparent::address::TransparentAddress;
 use zip32::AccountId;
 
 use crate::wallet::KeyIdInterface;
 
-/// Encodes transparent address
-pub fn encode_address(
-    consensus_parameters: &impl consensus::Parameters,
-    address: TransparentAddress,
-) -> String {
-    let zcash_address = match address {
-        TransparentAddress::PublicKeyHash(data) => {
-            ZcashAddress::from_transparent_p2pkh(consensus_parameters.network_type(), data)
-        }
-        TransparentAddress::ScriptHash(data) => {
-            ZcashAddress::from_transparent_p2sh(consensus_parameters.network_type(), data)
-        }
-    };
-    zcash_address.to_string()
+pub fn derive_address(
+    account_pubkey: &AccountPubKey,
+    scope: TransparentScope,
+    address_index: NonHardenedChildIndex,
+) -> Result<TransparentAddress, bip32::Error> {
+    match scope {
+        TransparentScope::External => account_pubkey
+            .derive_external_ivk()?
+            .derive_address(address_index),
+        TransparentScope::Internal => account_pubkey
+            .derive_internal_ivk()?
+            .derive_address(address_index),
+        TransparentScope::Refund => account_pubkey
+            .derive_ephemeral_ivk()?
+            .derive_ephemeral_address(address_index),
+    }
 }
 
 /// Unique ID for transparent addresses.

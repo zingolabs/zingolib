@@ -19,7 +19,6 @@ Pepper-sync is a rust-based sync engine library for wallets operating on the zca
 - Shard range - the range of blocks that contain all note commitments to a fully completed shard for a given shielded protocol.
 - Nullifier map - a map of all the nullifiers collected from each transaction's shielded inputs/spends during scanning.
 - Outpoint map - a map of all the outpoints collected from each transaction's transparent inputs/spends during scanning.
-- Coin - transparent output.
 
 ## Initialization
 1. Launch the mempool monitor for scanning transactions in the mempool.
@@ -48,11 +47,11 @@ Pepper-sync is a rust-based sync engine library for wallets operating on the zca
 4. Process scan results:
   4a. Set surrounding shard ranges of all incoming notes to "found note" to prioritize their spendability
   4b. Discover unified addresses not known to the wallet but in use on chain
-  4c. Add wallet transactions (containing wallet notes and coins) to the wallet
+  4c. Add wallet transactions (containing wallet notes and transparent_outputs) to the wallet
   4d. Add nullifiers to the wallet's nullifier map
   4e. Add outpoints, to the wallet's outpoint map
   4f. Update the wallet's shard trees
-  4g. Check output id of all coins in wallet against the outpoint map. If a spend is found, update the coin's spend status and set the surrounding narrow range of blocks to "found note" priority
+  4g. Check output id of all transparent_outputs in wallet against the outpoint map. If a spend is found, update the transparent_output's spend status and set the surrounding narrow range of blocks to "found note" priority
   4h. Check derived nullifiers of all notes in wallet against the nullifier map. If a spend is found, update the note's spend status and set the surrounding narrow range of blocks to "found note" priority
   4i. Add wallet blocks to the wallet. Only retaining blocks at scan ranges bounds, blocks containing relevant transactions to the wallet or blocks within the max verification window of the highest scanned block in the wallet
   4j. Set the scan range containing the load of scanned blocks to "scanned" priority

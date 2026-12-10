@@ -1,6 +1,7 @@
 //! Trait implementations for interfacing [`crate::wallet::LightWallet`] with [`pepper_sync`] sync engine.
 
 use std::collections::{BTreeMap, HashMap};
+use zcash_transparent::address::TransparentAddress;
 
 use pepper_sync::{
     keys::transparent::TransparentAddressId,
@@ -15,11 +16,7 @@ use zcash_keys::{address::UnifiedAddress, keys::UnifiedFullViewingKey};
 use zcash_protocol::consensus::BlockHeight;
 use zip32::{AccountId, DiversifierIndex};
 
-use super::{
-    LightWallet,
-    error::{KeyError, WalletError},
-    keys::unified::UnifiedAddressId,
-};
+use super::{LightWallet, error::WalletError, keys::unified::UnifiedAddressId};
 
 /// The address stored at an index with a discovered receiver filled in, keeping
 /// its other shielded receiver and its expiry metadata. The wallet issues no
@@ -115,12 +112,7 @@ impl SyncWallet for LightWallet {
             return Ok(());
         }
 
-        let address_index = self
-            .unified_key_store
-            .get(&account_id)
-            .ok_or(KeyError::NoAccountKeys)?
-            .determine_nth_valid_sapling_diversifier(diversifier_index)?
-            - 1;
+        let address_index = self.sapling_unified_address_index(account_id, diversifier_index)?;
         let address_id = UnifiedAddressId {
             account_id,
             address_index,
@@ -139,13 +131,13 @@ impl SyncWallet for LightWallet {
 
     fn get_transparent_addresses(
         &self,
-    ) -> Result<&BTreeMap<TransparentAddressId, String>, Self::Error> {
+    ) -> Result<&BTreeMap<TransparentAddressId, TransparentAddress>, Self::Error> {
         Ok(&self.transparent_addresses)
     }
 
     fn get_transparent_addresses_mut(
         &mut self,
-    ) -> Result<&mut BTreeMap<TransparentAddressId, String>, Self::Error> {
+    ) -> Result<&mut BTreeMap<TransparentAddressId, TransparentAddress>, Self::Error> {
         Ok(&mut self.transparent_addresses)
     }
 

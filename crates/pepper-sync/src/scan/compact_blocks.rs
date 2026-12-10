@@ -2,6 +2,7 @@ use std::{
     cmp,
     collections::{BTreeMap, BTreeSet, HashMap},
 };
+use zcash_transparent::address::TransparentAddress;
 
 use incrementalmerkletree::{Marking, Position, Retention};
 use orchard::tree::MerkleHashOrchard;
@@ -48,8 +49,8 @@ pub(super) fn scan_compact_blocks<P>(
     ufvks: &HashMap<AccountId, UnifiedFullViewingKey>,
     initial_scan_data: InitialScanData,
     output_decryptions_in_batch: usize,
-    transparent_inuse_addresses: HashMap<String, TransparentAddressId>,
-    mut transparent_gap_addresses: HashMap<String, TransparentAddressId>,
+    transparent_inuse_addresses: HashMap<TransparentAddress, TransparentAddressId>,
+    mut transparent_gap_addresses: HashMap<TransparentAddress, TransparentAddressId>,
     transparent_gap_limit: u32,
     transparent_scan_floor: BlockHeight,
     checkpoint_heights: &BTreeSet<BlockHeight>,
@@ -239,15 +240,13 @@ where
                         script_from_bytes(output.script_pub_key.clone()),
                     );
                     if let Some(address) = output.recipient_address() {
-                        let encoded_address =
-                            keys::transparent::encode_address(consensus_parameters, address);
                         if let Some((_address, _key_id)) =
-                            transparent_inuse_addresses.get_key_value(&encoded_address)
+                            transparent_inuse_addresses.get_key_value(&address)
                         {
                             decrypted_scan_targets.insert(ScanTarget::internal(block_height, txid));
                         }
                         if let Some((_address, key_id)) =
-                            transparent_gap_addresses.get_key_value(&encoded_address)
+                            transparent_gap_addresses.get_key_value(&address)
                         {
                             // NOTE: the new transparent in-use addresses do not need to be appended to the transparent
                             // in-use addresses in this loop as the scan target has already been added here
@@ -315,12 +314,12 @@ where
                     let new_gap_address_id =
                         TransparentAddressId::new(*account_id, scope, address_index_for_derivation);
                     let new_gap_address = keys::transparent::derive_address(
-                        consensus_parameters,
                         account_pubkey,
-                        new_gap_address_id,
+                        new_gap_address_id.scope(),
+                        new_gap_address_id.address_index(),
                     )
                     .map_err(ScanError::TransparentAddressDerivationError)?;
-                    transparent_gap_addresses.insert(new_gap_address.clone(), new_gap_address_id);
+                    transparent_gap_addresses.insert(new_gap_address, new_gap_address_id);
                     new_transparent_gap_addresses.insert(new_gap_address, new_gap_address_id);
 
                     // move the used gap address into inuse addresses
@@ -1111,15 +1110,12 @@ mod tests {
     fn external_addresses(
         ufvk: &UnifiedFullViewingKey,
         indexes: impl IntoIterator<Item = u32>,
-    ) -> HashMap<String, TransparentAddressId> {
+    ) -> HashMap<TransparentAddress, TransparentAddressId> {
         indexes
             .into_iter()
             .map(|index| {
                 (
-                    keys::transparent::encode_address(
-                        &zcash_protocol::consensus::MAIN_NETWORK,
-                        external_address(ufvk, index),
-                    ),
+                    external_address(ufvk, index),
                     TransparentAddressId::new(
                         AccountId::ZERO,
                         TransparentScope::External,
@@ -1150,8 +1146,8 @@ mod tests {
     fn scan_block(
         ufvk: &UnifiedFullViewingKey,
         compact_block: protocol::CompactBlock,
-        inuse_addresses: &HashMap<String, TransparentAddressId>,
-        gap_addresses: &HashMap<String, TransparentAddressId>,
+        inuse_addresses: &HashMap<TransparentAddress, TransparentAddressId>,
+        gap_addresses: &HashMap<TransparentAddress, TransparentAddressId>,
     ) -> ScanData {
         scan_block_above_floor(
             ufvk,
@@ -1165,8 +1161,8 @@ mod tests {
     fn scan_block_above_floor(
         ufvk: &UnifiedFullViewingKey,
         compact_block: protocol::CompactBlock,
-        inuse_addresses: &HashMap<String, TransparentAddressId>,
-        gap_addresses: &HashMap<String, TransparentAddressId>,
+        inuse_addresses: &HashMap<TransparentAddress, TransparentAddressId>,
+        gap_addresses: &HashMap<TransparentAddress, TransparentAddressId>,
         transparent_scan_floor: BlockHeight,
     ) -> ScanData {
         scan_compact_blocks(

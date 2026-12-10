@@ -11,8 +11,10 @@ use std::{
 
 use tokio::sync::{mpsc::UnboundedSender, oneshot};
 
+use zcash_keys::encoding::AddressCodec;
 use zcash_primitives::transaction::{Transaction, TxId};
 use zcash_protocol::consensus::{self, BlockHeight};
+use zcash_transparent::address::TransparentAddress;
 
 use zl_common::chain;
 use zl_netutils::{Indexer, TransparentIndexer};
@@ -385,7 +387,7 @@ pub(crate) async fn get_utxo_metadata(
 pub(crate) async fn get_transparent_address_transactions(
     fetch_request_sender: UnboundedSender<FetchRequest>,
     consensus_parameters: &impl consensus::Parameters,
-    transparent_address: String,
+    transparent_address: TransparentAddress,
     block_range: Range<BlockHeight>,
 ) -> Result<Vec<(BlockHeight, Transaction)>, ServerError> {
     let Some(block_span) = protocol::BlockSpan::of(&block_range) else {
@@ -400,7 +402,7 @@ pub(crate) async fn get_transparent_address_transactions(
         fetch_request_sender
             .send(FetchRequest::TransparentAddressTxs(
                 reply_sender,
-                (transparent_address.clone(), block_span),
+                (transparent_address.encode(consensus_parameters), block_span),
             ))
             .map_err(|_| ServerError::FetcherDropped)?;
 
@@ -649,7 +651,7 @@ mod tests {
         );
     }
 
-    const TRANSPARENT_ADDRESS: &str = "t1abc";
+    const TRANSPARENT_ADDRESS: TransparentAddress = TransparentAddress::PublicKeyHash([0; 20]);
 
     #[tokio::test]
     async fn an_empty_block_range_holds_no_transparent_transaction() {
@@ -658,7 +660,7 @@ mod tests {
         let transactions = get_transparent_address_transactions(
             fetch_request_sender,
             &NETWORK,
-            TRANSPARENT_ADDRESS.to_string(),
+            TRANSPARENT_ADDRESS,
             mocks::empty_block_range(),
         )
         .await;

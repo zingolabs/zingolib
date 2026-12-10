@@ -2475,14 +2475,12 @@ fn unix_micros() -> i64 {
 }
 
 fn taddr_script(address: &str, chain_type: &ChainType) -> Result<Script, String> {
-    use pepper_sync::keys::decode_address;
-    use zcash_client_backend::address::Address as DecodedAddress;
+    use zcash_keys::encoding::AddressCodec;
+    use zcash_transparent::address::TransparentAddress;
 
-    match decode_address(chain_type, address) {
-        Ok(DecodedAddress::Transparent(taddr)) => Ok(taddr.script().into()),
-        Ok(_) => Err(format!("{address} is not a transparent address")),
-        Err(e) => Err(format!("undecodable address {address}: {e:?}")),
-    }
+    TransparentAddress::decode(chain_type, address)
+        .map(|taddr| taddr.script().into())
+        .map_err(|e| format!("{address} is not a transparent address: {e:?}"))
 }
 
 /// A launched mock network: the chain handle, the serving task, and a

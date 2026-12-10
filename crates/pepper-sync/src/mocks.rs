@@ -236,7 +236,10 @@ pub(super) struct MockWallet {
     nullifier_map: NullifierMap,
     outpoint_map: BTreeMap<OutputId, ScanTarget>,
     shard_trees: ShardTrees,
-    transparent_addresses: BTreeMap<crate::keys::transparent::TransparentAddressId, String>,
+    transparent_addresses: BTreeMap<
+        crate::keys::transparent::TransparentAddressId,
+        zcash_transparent::address::TransparentAddress,
+    >,
 }
 impl MockWalletError {}
 
@@ -388,7 +391,10 @@ impl SyncWallet for MockWallet {
     fn get_transparent_addresses(
         &self,
     ) -> Result<
-        &std::collections::BTreeMap<crate::keys::transparent::TransparentAddressId, String>,
+        &std::collections::BTreeMap<
+            crate::keys::transparent::TransparentAddressId,
+            zcash_transparent::address::TransparentAddress,
+        >,
         Self::Error,
     > {
         Ok(&self.transparent_addresses)
@@ -397,7 +403,10 @@ impl SyncWallet for MockWallet {
     fn get_transparent_addresses_mut(
         &mut self,
     ) -> Result<
-        &mut std::collections::BTreeMap<crate::keys::transparent::TransparentAddressId, String>,
+        &mut std::collections::BTreeMap<
+            crate::keys::transparent::TransparentAddressId,
+            zcash_transparent::address::TransparentAddress,
+        >,
         Self::Error,
     > {
         Ok(&mut self.transparent_addresses)

@@ -660,7 +660,7 @@ impl LightClient {
     /// Returns the transmit reports for both transactions, deshield first.
     pub async fn quick_send_with_op_return(
         &mut self,
-        recipient: &str,
+        recipient: zcash_address::ZcashAddress,
         amount: zcash_protocol::value::Zatoshis,
         data: crate::wallet::transparent::OpReturnData,
         account_id: zip32::AccountId,
@@ -1198,20 +1198,20 @@ mod built_transaction_shape {
     /// Offline twin of libtonode `fast::mine_to_transparent_and_shield`,
     /// which stays live as the pipeline control (its coinbase provenance
     /// and the documented shield-eligibility race are inexpressible
-    /// offline): four transparent coins shield in one step, and the
+    /// offline): four transparent outputs shield in one step, and the
     /// built transaction nets exactly their sum minus the 30_000
     /// four-input shield fee into the Ironwood pool (a V6 shield's
     /// change lands in the ironwood bundle, ADR 0009). The live assert
     /// is the post-confirmation balance. The offline equivalent is the
     /// ironwood bundle's value balance on the built transaction.
     #[tokio::test]
-    async fn four_coin_shield_builds_and_nets_input_minus_fee() {
-        let coin_value = 1_000_000u64;
+    async fn four_transparent_output_shield_builds_and_nets_input_minus_fee() {
+        let transparent_output_value = 1_000_000u64;
         let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .transparent_coin(coin_value)
-            .transparent_coin(coin_value)
-            .transparent_coin(coin_value)
-            .transparent_coin(coin_value)
+            .transparent_output(transparent_output_value)
+            .transparent_output(transparent_output_value)
+            .transparent_output(transparent_output_value)
+            .transparent_output(transparent_output_value)
             .build();
         let mut client = LightClient::new_for_test(wallet).await;
 
@@ -1234,8 +1234,12 @@ mod built_transaction_shape {
             .transaction();
         let transparent = transaction
             .transparent_bundle()
-            .expect("a shield spends transparent coins");
-        assert_eq!(transparent.input_count(), 4, "all four coins consumed");
+            .expect("a shield spends transparent outputs");
+        assert_eq!(
+            transparent.input_count(),
+            4,
+            "all four transparent outputs consumed"
+        );
         assert!(
             transparent.output_count() == 0,
             "a shield pays no transparent outputs"
@@ -1244,11 +1248,11 @@ mod built_transaction_shape {
             .ironwood_bundle()
             .expect("a V6 shield produces ironwood change");
         // Negative value balance is value flowing INTO the ironwood pool:
-        // the four coins minus the 30_000 zip317 fee (four transparent
+        // the four transparent outputs minus the 30_000 zip317 fee (four transparent
         // inputs plus the ironwood action pair).
         assert_eq!(
             i64::from(ironwood.value_balance()),
-            -i64::try_from(4 * coin_value - 30_000).unwrap()
+            -i64::try_from(4 * transparent_output_value - 30_000).unwrap()
         );
     }
 
@@ -1850,10 +1854,10 @@ mod test {
 }
 
 /// Migrated from libtonode `slow::t_incoming_t_outgoing_disallowed`: a
-/// received transparent coin appears in the transaction summaries with its
+/// received transparent output appears in the transaction summaries with its
 /// height and value, and spending transparent funds through an ordinary
 /// send is refused, since the wallet demands a shield first, surfacing as an
-/// insufficient-funds proposal error because transparent coins are not
+/// insufficient-funds proposal error because transparent outputs are not
 /// send-spendable.
 #[cfg(test)]
 mod transparent_policy {
@@ -1869,7 +1873,7 @@ mod transparent_policy {
     async fn t_incoming_t_outgoing_disallowed() {
         let value = 100_000;
         let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .transparent_coin(value)
+            .transparent_output(value)
             .build();
         let mut client = LightClient::new_for_test(wallet).await;
 
@@ -1932,7 +1936,8 @@ mod op_return {
     async fn proposal(client: &mut LightClient) -> OpReturnProposal {
         client
             .create_op_return_proposal(
-                zingo_test_vectors::EXT_TADDR,
+                zcash_address::ZcashAddress::try_from_encoded(zingo_test_vectors::EXT_TADDR)
+                    .expect("EXT_TADDR parses"),
                 Zatoshis::const_from_u64(100_000),
                 OpReturnData::new(b"payload".to_vec()).unwrap(),
                 ACCOUNT,

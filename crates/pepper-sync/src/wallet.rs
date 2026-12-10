@@ -35,7 +35,7 @@ pub use zl_common::wallet::{
     Ironwood, IronwoodNote, KeyIdInterface, NoteInterface, NullifierMap, Orchard, OrchardNote,
     OrchardShardStore, OutgoingIronwoodNote, OutgoingNote, OutgoingNoteInterface,
     OutgoingOrchardNote, OutgoingSaplingNote, OutputId, OutputInterface, PoolActivation, Sapling,
-    SaplingNote, SaplingShardStore, ScanTarget, ShardTrees, TransactionRecord, TransparentCoin,
+    SaplingNote, SaplingShardStore, ScanTarget, ShardTrees, TransactionRecord, TransparentOutput,
     TreeBounds, WalletBlock, WalletNote, pool_upgrade,
 };
 

@@ -40,12 +40,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `pepper-sync`, which re-exports each item at its old path. The `wallet`
   module holds `ScanTarget`, `TreeBounds`, `OutputId`, `NullifierMap`,
   `WalletBlock`, `TransactionRecord`, `WalletNote`, `OutgoingNote`,
-  `TransparentCoin`, `ShardTrees`, the note and shard store aliases, the
+  `TransparentOutput`, `ShardTrees`, the note and shard store aliases, the
   output traits, `PoolActivation`, `pool_upgrade`, `MAX_REORG_ALLOWANCE` and
   `SHARDTREE_CHECKPOINT_ROLLING_WINDOW_SIZE`. The `keys` module gains `KeyId`,
-  `AddressIndex`, `decode_address`, `decode_unified_address` and the
+  `AddressIndex` and the
   `keys::transparent` module with `TransparentAddressId`, `TransparentScope`
-  and `encode_address`. The `shardtree_ext` module holds the domain-typed
+  and `derive_address`. The `shardtree_ext` module holds the domain-typed
   wrappers over the boolean operations of shardtree.
 - `sync` module: the progress record of the sync engine of `pepper-sync`,
   split out of `pepper-sync`, which re-exports each item at its old path. It
@@ -65,7 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   record. It holds one sealed extension trait per type, which no other crate
   can implement:
   `SyncStateOps`, `InitialSyncStateOps`, `ScanTargetOps`, `WalletBlockOps`,
-  `TransactionRecordOps`, `TransparentCoinOps`, `WalletNoteOps`,
+  `TransactionRecordOps`, `TransparentOutputOps`, `WalletNoteOps`,
   `OutgoingNoteOps`, `KeyIdOps` and `ShardTreesOps`. It also holds
   `ScanTargetOrigin`, `VerifyEnd`, `empty_shard_tree`, `overlaps`,
   `encode_orchard_receiver`, `SHARD_HEIGHT` and `VERIFY_BLOCK_RANGE_SIZE`.

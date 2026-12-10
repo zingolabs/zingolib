@@ -8,6 +8,7 @@ use bip0039::Mnemonic;
 use zcash_keys::address::UnifiedAddress;
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::consensus::BlockHeight;
+use zcash_transparent::address::TransparentAddress;
 
 use zl_common::price::PriceList;
 use zl_common::{
@@ -91,7 +92,7 @@ pub struct WalletFileParts<M> {
     pub birthday: BlockHeight,
     pub unified_key_store: BTreeMap<zip32::AccountId, UnifiedKeyStore>,
     pub unified_addresses: BTreeMap<UnifiedAddressId, UnifiedAddress>,
-    pub transparent_addresses: BTreeMap<TransparentAddressId, String>,
+    pub transparent_addresses: BTreeMap<TransparentAddressId, TransparentAddress>,
     pub wallet_blocks: BTreeMap<BlockHeight, WalletBlock>,
     pub wallet_transactions: HashMap<TxId, TransactionRecord>,
     pub nullifier_map: NullifierMap,
@@ -110,7 +111,7 @@ pub struct WalletFileRef<'a, M> {
     pub birthday: BlockHeight,
     pub unified_key_store: &'a BTreeMap<zip32::AccountId, UnifiedKeyStore>,
     pub unified_addresses: &'a BTreeMap<UnifiedAddressId, UnifiedAddress>,
-    pub transparent_addresses: &'a BTreeMap<TransparentAddressId, String>,
+    pub transparent_addresses: &'a BTreeMap<TransparentAddressId, TransparentAddress>,
     pub wallet_blocks: &'a BTreeMap<BlockHeight, WalletBlock>,
     pub wallet_transactions: &'a HashMap<TxId, TransactionRecord>,
     pub nullifier_map: &'a NullifierMap,

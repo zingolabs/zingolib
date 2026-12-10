@@ -445,10 +445,12 @@ pub(super) fn collect_transaction_spends(
                 ))
                 .chain(
                     wallet_transaction
-                        .transparent_coins()
+                        .transparent_outputs()
                         .iter()
-                        .filter(|coin| outpoints.contains(&coin.output_id()))
-                        .map(|coin| coin.output_id()),
+                        .filter(|transparent_output| {
+                            outpoints.contains(&transparent_output.output_id())
+                        })
+                        .map(|transparent_output| transparent_output.output_id()),
                 )
                 .map(move |output_id| (output_id, txid))
         })
@@ -483,11 +485,11 @@ pub fn pending_spends(
     spends
 }
 
-/// Locates the spends of the wallet's coins for [`apply_transparent_spends`] to record in the wallet.
+/// Locates the spends of the wallet's transparent outputs for [`apply_transparent_spends`] to record in the wallet.
 ///
 /// The wallet is only read, so a failed server request leaves it as it is. The data the scan is about to add to
-/// the wallet is passed in beside it. The coins are those of the wallet's transactions and of
-/// `scanned_transactions`, and a coin is spent where its output id matches an output id in the wallet's outpoint map
+/// the wallet is passed in beside it. The transparent outputs are those of the wallet's transactions and of
+/// `scanned_transactions`, and a transparent output is spent where its output id matches an output id in the wallet's outpoint map
 /// or in `scanned_outpoints`.
 ///
 /// In the edge case where a spending transaction received no change, the transaction evaded transparent output
@@ -539,7 +541,7 @@ where
 /// Records the spends located by [`locate_transparent_spends`] in the wallet, once the wallet holds the scanned
 /// transactions and outpoints the spends were located with.
 ///
-/// The spent coins are updated with their spending transactions. The wallet's outpoint map is left as it is, so a
+/// The spent transparent outputs are updated with their spending transactions. The wallet's outpoint map is left as it is, so a
 /// spend is located again on every scan until the fully scanned height passes it and the cleanup drops its output id
 /// from the map.
 pub(super) fn apply_transparent_spends<W>(
@@ -549,7 +551,7 @@ pub(super) fn apply_transparent_spends<W>(
 where
     W: SyncTransactions,
 {
-    update_spent_coins(
+    update_spent_transparent_outputs(
         wallet.get_wallet_transactions_mut()?,
         transparent_spend_scan_targets,
     );
@@ -557,13 +559,13 @@ where
     Ok(())
 }
 
-/// Collects the output ids from each coin of `transactions`
+/// Collects the output ids from each transparent output of `transactions`
 pub(super) fn collect_transparent_output_ids<'a>(
     transactions: impl Iterator<Item = &'a TransactionRecord>,
 ) -> Vec<OutputId> {
     transactions
-        .flat_map(super::super::wallet::TransactionRecord::transparent_coins)
-        .map(|coin| coin.output_id())
+        .flat_map(super::super::wallet::TransactionRecord::transparent_outputs)
+        .map(|transparent_output| transparent_output.output_id())
         .collect()
 }
 
@@ -577,21 +579,21 @@ pub(super) fn detect_spends<K: Ord + Copy>(
         .collect()
 }
 
-/// Update the spending transaction for all coins where the output id matches the output id in the spend scan target map.
+/// Update the spending transaction for all transparent outputs where the output id matches the output id in the spend scan target map.
 /// The items in the spend scan target map are taken directly from the outpoint map during spend detection.
-pub(super) fn update_spent_coins(
+pub(super) fn update_spent_transparent_outputs(
     wallet_transactions: &mut HashMap<TxId, TransactionRecord>,
     transparent_spend_scan_targets: BTreeMap<OutputId, ScanTarget>,
 ) {
     wallet_transactions
         .values_mut()
-        .flat_map(|tx| tx.transparent_coins_mut())
-        .for_each(|coin| {
+        .flat_map(|tx| tx.transparent_outputs_mut())
+        .for_each(|transparent_output| {
             if let Some(spending_txid) = transparent_spend_scan_targets
-                .get(&coin.output_id())
+                .get(&transparent_output.output_id())
                 .and_then(ScanTarget::txid)
             {
-                coin.set_spending_transaction(Some(spending_txid));
+                transparent_output.set_spending_transaction(Some(spending_txid));
             }
         });
 }
@@ -606,31 +608,32 @@ mod tests {
     use zcash_primitives::transaction::{TransactionData, TxVersion};
     use zcash_protocol::consensus::BranchId;
     use zcash_transparent::address::Script;
-    use zcash_transparent::bundle::{Authorized, OutPoint, TxIn};
+    use zcash_transparent::bundle::{Authorized, OutPoint, TxIn, TxOut};
     use zip32::AccountId;
     use zl_common::status::ConfirmationStatus;
 
-    use crate::engine::{TransactionRecordOps, TransactionRecordParts, TransparentCoinOps};
+    use crate::engine::{TransactionRecordOps, TransactionRecordParts, TransparentOutputOps};
     use crate::keys::transparent::{TransparentAddressId, TransparentScope};
-    use crate::wallet::{OutputId, TransactionRecord, TransparentCoin};
+    use crate::wallet::{OutputId, TransactionRecord, TransparentOutput};
 
     #[test]
     fn pending_spends_reports_the_transparent_inputs_of_pending_records() {
         let funding_txid = TxId::from_bytes([1; 32]);
-        let coin = TransparentCoin::from_parts(
+        let transparent_output = TransparentOutput::from_parts(
             OutputId::new(funding_txid, 0),
             TransparentAddressId::new(
                 AccountId::ZERO,
                 TransparentScope::External,
                 NonHardenedChildIndex::ZERO,
             ),
-            String::new(),
-            Script::default(),
-            zcash_protocol::value::Zatoshis::const_from_u64(100_000),
+            TxOut::new(
+                zcash_protocol::value::Zatoshis::const_from_u64(100_000),
+                Script::default(),
+            ),
         );
         let funding =
             TransactionRecord::new_for_test(funding_txid, ConfirmationStatus::Confirmed(10.into()))
-                .with_transparent_coins_for_test(vec![coin]);
+                .with_transparent_outputs_for_test(vec![transparent_output]);
 
         let vin = vec![TxIn::from_parts(
             OutPoint::new([1; 32], 0),
@@ -658,7 +661,7 @@ mod tests {
             status: ConfirmationStatus::Calculated(11.into()),
             transaction: pending_tx,
             datetime: 0,
-            transparent_coins: Vec::new(),
+            transparent_outputs: Vec::new(),
             sapling_notes: Vec::new(),
             orchard_notes: Vec::new(),
             ironwood_notes: Vec::new(),

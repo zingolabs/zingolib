@@ -14,15 +14,15 @@ use zcash_protocol::{
     memo::Memo,
     value::Zatoshis,
 };
-use zcash_transparent::address::Script;
-use zcash_transparent::bundle::OutPoint;
+use zcash_transparent::address::TransparentAddress;
+use zcash_transparent::bundle::{OutPoint, TxOut};
 
 use crate::status::ConfirmationStatus;
 
 use crate::{
     engine::{
         self, OutgoingNoteOps, ScanTargetOps, ScanTargetOrigin, ShardTreesOps,
-        TransactionRecordOps, TransactionRecordParts, TransparentCoinOps, WalletBlockOps,
+        TransactionRecordOps, TransactionRecordParts, TransparentOutputOps, WalletBlockOps,
         WalletBlockParts, WalletNoteOps, empty_shard_tree,
     },
     keys::{KeyId, transparent::TransparentAddressId},
@@ -359,7 +359,7 @@ pub struct TransactionRecord {
     pub(crate) status: ConfirmationStatus,
     pub(crate) transaction: zcash_primitives::transaction::Transaction,
     pub(crate) datetime: u32,
-    pub(crate) transparent_coins: Vec<TransparentCoin>,
+    pub(crate) transparent_outputs: Vec<TransparentOutput>,
     pub(crate) sapling_notes: Vec<SaplingNote>,
     pub(crate) orchard_notes: Vec<OrchardNote>,
     pub(crate) ironwood_notes: Vec<IronwoodNote>,
@@ -375,7 +375,7 @@ impl TransactionRecordOps for TransactionRecord {
             status,
             transaction,
             datetime,
-            transparent_coins,
+            transparent_outputs,
             sapling_notes,
             orchard_notes,
             ironwood_notes,
@@ -388,7 +388,7 @@ impl TransactionRecordOps for TransactionRecord {
             status,
             transaction,
             datetime,
-            transparent_coins,
+            transparent_outputs,
             sapling_notes,
             orchard_notes,
             ironwood_notes,
@@ -437,15 +437,15 @@ impl TransactionRecord {
         self.datetime
     }
 
-    /// Transparent coins
+    /// Transparent outputs
     #[must_use]
-    pub fn transparent_coins(&self) -> &[TransparentCoin] {
-        &self.transparent_coins
+    pub fn transparent_outputs(&self) -> &[TransparentOutput] {
+        &self.transparent_outputs
     }
 
-    /// Transparent coins mutable
-    pub fn transparent_coins_mut(&mut self) -> Vec<&mut TransparentCoin> {
-        self.transparent_coins.iter_mut().collect()
+    /// Transparent outputs mutable
+    pub fn transparent_outputs_mut(&mut self) -> Vec<&mut TransparentOutput> {
+        self.transparent_outputs.iter_mut().collect()
     }
 
     /// Sapling notes
@@ -642,7 +642,7 @@ impl TransactionRecord {
             status,
             transaction,
             datetime: 0,
-            transparent_coins: Vec::new(),
+            transparent_outputs: Vec::new(),
             sapling_notes: Vec::new(),
             orchard_notes: Vec::new(),
             ironwood_notes: Vec::new(),
@@ -669,13 +669,13 @@ impl TransactionRecord {
         self
     }
 
-    /// As [`Self::new_for_test`], with received transparent coins attached.
+    /// As [`Self::new_for_test`], with received transparent outputs attached.
     #[must_use]
-    pub fn with_transparent_coins_for_test(
+    pub fn with_transparent_outputs_for_test(
         mut self,
-        transparent_coins: Vec<TransparentCoin>,
+        transparent_outputs: Vec<TransparentOutput>,
     ) -> Self {
-        self.transparent_coins = transparent_coins;
+        self.transparent_outputs = transparent_outputs;
         self
     }
 
@@ -812,7 +812,7 @@ impl TransactionRecord {
             .map_or(0, |bundle| {
                 bundle.output_values().map(Zatoshis::into_u64).sum::<u64>()
             })
-            .saturating_sub(self.total_output_value::<TransparentCoin>());
+            .saturating_sub(self.total_output_value::<TransparentOutput>());
 
         let sapling_value_sent =
             self.total_external_outgoing_note_value::<OutgoingSaplingNote, SaplingNote>();
@@ -827,7 +827,7 @@ impl TransactionRecord {
     /// Returns total sum of all output values.
     #[must_use]
     pub fn total_value_received(&self) -> u64 {
-        self.total_output_value::<TransparentCoin>()
+        self.total_output_value::<TransparentOutput>()
             + self.total_output_value::<SaplingNote>()
             + self.total_output_value::<OrchardNote>()
             + self.total_output_value::<IronwoodNote>()
@@ -876,7 +876,7 @@ impl std::fmt::Debug for TransactionRecord {
             .field("txid", &self.txid)
             .field("confirmation_status", &self.status)
             .field("datetime", &self.datetime)
-            .field("transparent_coins", &self.transparent_coins)
+            .field("transparent_outputs", &self.transparent_outputs)
             .field("sapling_notes", &self.sapling_notes)
             .field("orchard_notes", &self.orchard_notes)
             .field("ironwood_notes", &self.ironwood_notes)
@@ -966,75 +966,42 @@ pub trait NoteInterface: OutputInterface {
     fn refetch_nullifier_ranges(&self) -> &[Range<BlockHeight>];
 }
 
-///  Transparent coin (output) with metadata relevant to the wallet.
 #[derive(Debug, Clone)]
-pub struct TransparentCoin {
-    /// Output ID.
+pub struct TransparentOutput {
     pub(crate) output_id: OutputId,
-    /// Identifier for key used to derive address.
+    pub(crate) txout: TxOut<Zatoshis>,
     pub(crate) key_id: TransparentAddressId,
-    /// Encoded transparent address.
-    pub(crate) address: String,
-    /// Script.
-    pub(crate) script: Script,
-    /// Coin value.
-    pub(crate) value: Zatoshis,
-    /// Transaction ID of transaction this output was spent.
-    /// If `None`, output is not spent.
     pub(crate) spending_transaction: Option<TxId>,
 }
 
-#[cfg(feature = "test-features")]
-impl TransparentCoin {
-    /// Creates a minimal received coin for testing purposes. The script
-    /// must be the real locking script for `address`: spendable-output
-    /// selection reconstructs the recipient from it and silently drops
-    /// coins whose script does not parse to an address.
-    pub fn new_for_test(
-        output_id: OutputId,
-        key_id: TransparentAddressId,
-        address: String,
-        script: Script,
-        value: Zatoshis,
-    ) -> Self {
-        Self::from_parts(output_id, key_id, address, script, value)
-    }
-}
-
-impl TransparentCoinOps for TransparentCoin {
+impl TransparentOutputOps for TransparentOutput {
     fn from_parts(
         output_id: OutputId,
         key_id: TransparentAddressId,
-        address: String,
-        script: Script,
-        value: Zatoshis,
+        txout: TxOut<Zatoshis>,
     ) -> Self {
         Self {
             output_id,
+            txout,
             key_id,
-            address,
-            script,
-            value,
             spending_transaction: None,
         }
     }
 }
 
-impl TransparentCoin {
-    /// Address received to.
+impl TransparentOutput {
     #[must_use]
-    pub fn address(&self) -> &str {
-        &self.address
+    pub fn txout(&self) -> &TxOut<Zatoshis> {
+        &self.txout
     }
 
-    /// Script.
     #[must_use]
-    pub fn script(&self) -> &Script {
-        &self.script
+    pub fn address(&self) -> Option<TransparentAddress> {
+        self.txout.recipient_address()
     }
 }
 
-impl OutputInterface for TransparentCoin {
+impl OutputInterface for TransparentOutput {
     type KeyId = TransparentAddressId;
     type Input = OutPoint;
 
@@ -1057,7 +1024,7 @@ impl OutputInterface for TransparentCoin {
     }
 
     fn value(&self) -> u64 {
-        self.value.into_u64()
+        self.txout.value().into_u64()
     }
 
     fn spend_link(&self) -> Option<Self::Input> {
@@ -1069,7 +1036,7 @@ impl OutputInterface for TransparentCoin {
     }
 
     fn transaction_outputs(transaction: &TransactionRecord) -> &[Self] {
-        &transaction.transparent_coins
+        &transaction.transparent_outputs
     }
 }
 
@@ -1769,11 +1736,11 @@ impl Default for ShardTrees {
 
 #[cfg(test)]
 mod test {
-    use zcash_protocol::TxId;
-    use zcash_protocol::consensus::BlockHeight;
-
     use super::TransactionRecord;
     use crate::status::ConfirmationStatus;
+
+    use zcash_protocol::TxId;
+    use zcash_protocol::consensus::BlockHeight;
 
     fn transaction_with_status(status: ConfirmationStatus) -> TransactionRecord {
         TransactionRecord::new_for_test(TxId::from_bytes([0; 32]), status)

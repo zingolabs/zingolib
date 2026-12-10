@@ -1,6 +1,7 @@
 //! Traits for interfacing a wallet with the sync engine
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use zcash_transparent::address::TransparentAddress;
 
 use tokio::sync::mpsc;
 use zip32::DiversifierIndex;
@@ -73,14 +74,14 @@ pub trait SyncWallet {
     /// These addresses must be in-use, they do not include gap addresses.
     fn get_transparent_addresses(
         &self,
-    ) -> Result<&BTreeMap<TransparentAddressId, String>, Self::Error>;
+    ) -> Result<&BTreeMap<TransparentAddressId, TransparentAddress>, Self::Error>;
 
     /// Returns a mutable reference to all transparent addresses known to this wallet.
     ///
     /// These addresses must be in-use, they do not include gap addresses.
     fn get_transparent_addresses_mut(
         &mut self,
-    ) -> Result<&mut BTreeMap<TransparentAddressId, String>, Self::Error>;
+    ) -> Result<&mut BTreeMap<TransparentAddressId, TransparentAddress>, Self::Error>;
 
     /// Aids in-memory wallets to only save when the wallet state has changed by setting a flag to mark that save is
     /// required.

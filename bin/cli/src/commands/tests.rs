@@ -417,7 +417,7 @@ mod typed_argument_parsing {
         }
     }
 
-    /// HYPOTHESIS: `notes` and `coins` take `all` and nothing else.
+    /// HYPOTHESIS: `notes` and `transparent outputs` take `all` and nothing else.
     #[test]
     fn the_spent_output_scope_is_all_or_nothing() {
         assert!(matches!(
@@ -427,11 +427,11 @@ mod typed_argument_parsing {
             }
         ));
         assert!(matches!(
-            parse(&["coins"]).expect("bare coins parses"),
-            CliCommand::Coins { scope: None }
+            parse(&["transparent_outputs"]).expect("bare transparent_outputs parses"),
+            CliCommand::TransparentOutputs { scope: None }
         ));
         assert!(parse(&["notes", "spent"]).is_err());
-        assert!(parse(&["coins", "all", "extra"]).is_err());
+        assert!(parse(&["transparent_outputs", "all", "extra"]).is_err());
     }
 
     /// HYPOTHESIS: `new_address` takes the receivers as a type, so a
@@ -1033,13 +1033,13 @@ mod offline_contract {
     }
 
     /// An Indexerless client whose wallet holds a spendable orchard note
-    /// and a transparent coin, so proposing, planning, and shielding have
+    /// and a transparent output, so proposing, planning, and shielding have
     /// material to work with.
     fn funded_offline_client() -> LightClient {
         RT.block_on(LightClient::new_for_test(
             SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
                 .orchard_note(100_000_000)
-                .transparent_coin(50_000_000)
+                .transparent_output(50_000_000)
                 .build(),
         ))
     }
@@ -1236,8 +1236,8 @@ mod offline_contract {
         }
 
         #[test]
-        fn coins() {
-            assert_works_offline(&mut funded_offline_client(), "coins", &[]);
+        fn transparent_outputs() {
+            assert_works_offline(&mut funded_offline_client(), "transparent_outputs", &[]);
         }
 
         #[test]
@@ -1298,7 +1298,7 @@ mod offline_contract {
             let mut client = offline_client();
             let address = own_unified_address(&mut client);
             let output = assert_works_offline(&mut client, "check_address", &[&address]);
-            assert!(output.contains("is_wallet_address"), "{output}");
+            assert!(output.contains(r#""is_wallet_address": true"#), "{output}");
         }
 
         #[test]
@@ -1564,14 +1564,9 @@ mod pure_helpers {
     //! Runtime-free checks of the pure rendering vocabulary: every function
     //! here takes already-fetched values and returns its whole result.
 
+    use super::super::{MigrationCommandError, not_yet_typed, render_error_chain, txids_json};
     use zingolib::SyncModeError;
     use zingolib::lightclient::error::{LightClientError, SendError};
-    use zingolib::wallet::keys::WalletAddressRef;
-
-    use super::super::{
-        JSON_INDENT, MigrationCommandError, address_check_json, not_yet_typed, render_error_chain,
-        txids_json,
-    };
 
     /// HYPOTHESIS: the wrapper stores the rendering verbatim, without an
     /// "Error: " prefix, so the edge renderer adds it exactly once.
@@ -1631,43 +1626,6 @@ mod pure_helpers {
             txids_json(&["first", "second"]).dump(),
             r#"["first","second"]"#
         );
-    }
-
-    /// HYPOTHESIS: an underived address renders as the single
-    /// is_wallet_address=false field, with no address fields to mislead.
-    #[test]
-    fn address_check_json_renders_the_underived_case_bare() {
-        assert_eq!(
-            address_check_json(None).dump(),
-            r#"{"is_wallet_address":"false"}"#
-        );
-    }
-
-    /// HYPOTHESIS: a derived unified address renders its type, index, and
-    /// receiver flags alongside the encoding.
-    #[test]
-    fn address_check_json_renders_a_unified_derivation() {
-        let rendered = address_check_json(Some(WalletAddressRef::Unified {
-            account_id: zip32::AccountId::ZERO,
-            address_index: Some(3),
-            has_orchard: true,
-            has_sapling: false,
-            has_transparent: true,
-            encoded_address: "u1mocked".to_string(),
-        }))
-        .pretty(JSON_INDENT);
-        for expected in [
-            r#""is_wallet_address": "true""#,
-            r#""address_type": "unified""#,
-            r#""address_index": 3"#,
-            r#""account_id": 0"#,
-            r#""has_orchard": true"#,
-            r#""has_sapling": false"#,
-            r#""has_transparent": true"#,
-            r#""encoded_address": "u1mocked""#,
-        ] {
-            assert!(rendered.contains(expected), "{rendered}");
-        }
     }
 }
 

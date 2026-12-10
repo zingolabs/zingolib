@@ -182,7 +182,7 @@ mod tests {
     }
 
     #[test]
-    fn a_shield_pays_one_action_per_transparent_coin_plus_the_padded_shielded_output() {
+    fn a_shield_pays_one_action_per_transparent_output_plus_the_padded_shielded_output() {
         for transparent_inputs in 1..=4 {
             assert_eq!(
                 fee_tables::shield(transparent_inputs),

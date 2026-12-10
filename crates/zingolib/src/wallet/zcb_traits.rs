@@ -34,23 +34,20 @@ use zcash_primitives::{
 };
 use zcash_protocol::{
     ShieldedPool,
-    consensus::{self, BlockHeight, Parameters},
+    consensus::{self, BlockHeight},
     memo::Memo,
 };
 use zcash_transparent::address::TransparentAddress;
-use zcash_transparent::bundle::{OutPoint, TxOut};
+use zcash_transparent::bundle::OutPoint;
 
 use super::note_selection::{self, Selection};
 use super::{LightWallet, error::WalletError, migration, output::OutputRef};
 use pepper_sync::{
     error::SyncError,
-    keys::{
-        KeyId,
-        transparent::{self, TransparentScope},
-    },
+    keys::{KeyId, transparent::TransparentScope},
     wallet::{
         IronwoodNote, KeyIdInterface, NoteInterface, OrchardNote, OrchardShardStore,
-        OutputInterface, SaplingNote, SaplingShardStore, TransparentCoin, traits::SyncWallet,
+        OutputInterface, SaplingNote, SaplingShardStore, TransparentOutput, traits::SyncWallet,
     },
 };
 use zl_common::status::ConfirmationStatus;
@@ -288,11 +285,7 @@ impl WalletRead for LightWallet {
             .filter(|(address_id, _)| {
                 address_id.account_id() == account && address_id.scope() != TransparentScope::Refund
             })
-            .map(|(address_id, encoded_address)| {
-                let address = crate::wallet::keys::transparent_address_from_encoded(
-                    self.chain_type.network_type(),
-                    encoded_address,
-                )?;
+            .map(|(address_id, address)| {
                 let address_metadata = TransparentAddressMetadata::derived(
                     address_id.scope().into(),
                     address_id.address_index(),
@@ -300,7 +293,7 @@ impl WalletRead for LightWallet {
                     None,
                 );
 
-                Ok((address, address_metadata))
+                Ok((*address, address_metadata))
             })
             .collect()
     }
@@ -316,11 +309,7 @@ impl WalletRead for LightWallet {
             .filter(|(address_id, _)| {
                 address_id.account_id() == account && address_id.scope() == TransparentScope::Refund
             })
-            .map(|(address_id, encoded_address)| {
-                let address = crate::wallet::keys::transparent_address_from_encoded(
-                    self.chain_type.network_type(),
-                    encoded_address,
-                )?;
+            .map(|(address_id, address)| {
                 let address_metadata = TransparentAddressMetadata::derived(
                     address_id.scope().into(),
                     address_id.address_index(),
@@ -328,7 +317,7 @@ impl WalletRead for LightWallet {
                     None,
                 );
 
-                Ok((address, address_metadata))
+                Ok((*address, address_metadata))
             })
             .collect()
     }
@@ -427,7 +416,7 @@ impl LightWallet {
         output_account::<SaplingNote>(transaction, output)
             .or_else(|| output_account::<OrchardNote>(transaction, output))
             .or_else(|| output_account::<IronwoodNote>(transaction, output))
-            .or_else(|| output_account::<TransparentCoin>(transaction, output))
+            .or_else(|| output_account::<TransparentOutput>(transaction, output))
     }
 
     /// Every output this account has locked at `target_height`, the height a new
@@ -1023,43 +1012,6 @@ impl InputSource for LightWallet {
         unimplemented!()
     }
 
-    // fn get_spendable_transparent_outputs(
-    //     &self,
-    //     address: &TransparentAddress,
-    //     target_height: TargetHeight,
-    //     confirmations_policy: ConfirmationsPolicy,
-    //     _output_filter: CoinbaseFilter,
-    // ) -> Result<Vec<WalletUtxo>, Self::Error> {
-    //     let address = transparent::encode_address(&self.chain_type, *address);
-
-    //     // TODO: add recipient key scope metadata
-    //     Ok(self
-    //         .spendable_transparent_coins(
-    //             target_height.into(),
-    //             confirmations_policy.allow_zero_conf_shielding(),
-    //             false,
-    //         )
-    //         .into_iter()
-    //         .filter(|&output| output.address() == address)
-    //         .filter_map(|output| {
-    //             WalletTransparentOutput::from_parts(
-    //                 output.output_id().into(),
-    //                 TxOut::new(
-    //                     output.value().try_into().expect("value from checked type"),
-    //                     output.script().clone(),
-    //                 ),
-    //                 Some(
-    //                     self.output_transaction(output)
-    //                         .status()
-    //                         .get_confirmed_height()
-    //                         .expect("output must be confirmed in this scope"),
-    //                 ),
-    //             )
-    //             .map(|transparent_output| WalletUtxo::new(transparent_output, None))
-    //         })
-    //         .collect())
-    // }
-
     fn get_spendable_transparent_outputs(
         &self,
         address: &TransparentAddress,
@@ -1068,24 +1020,19 @@ impl InputSource for LightWallet {
         _output_filter: CoinbaseFilter,
         _lock_filter: LockFilter<'_>,
     ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {
-        let address = transparent::encode_address(&self.chain_type, *address);
-
         // TODO: add recipient key scope metadata
         Ok(self
-            .spendable_transparent_coins(
+            .spendable_transparent_outputs(
                 target_height.into(),
                 confirmations_policy.allow_zero_conf_shielding(),
                 false,
             )
             .into_iter()
-            .filter(|&output| output.address() == address)
+            .filter(|&output| output.address() == Some(*address))
             .filter_map(|output| {
                 WalletTransparentOutput::from_parts(
                     output.output_id().into(),
-                    TxOut::new(
-                        output.value().try_into().expect("value from checked type"),
-                        output.script().clone(),
-                    ),
+                    output.txout().clone(),
                     Some(
                         self.output_transaction(output)
                             .status()

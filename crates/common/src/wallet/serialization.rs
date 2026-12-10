@@ -15,6 +15,7 @@ use shardtree::{
 };
 use zcash_client_backend::serialization::shardtree::{read_shard, write_shard};
 use zcash_encoding::{Optional, Vector};
+use zcash_keys::address::UnifiedAddress;
 use zcash_keys::keys::transparent::NonHardenedChildIndex;
 use zcash_primitives::{
     block::BlockHash,
@@ -29,11 +30,12 @@ use zcash_protocol::{
     memo::Memo,
     value::Zatoshis,
 };
+use zcash_transparent::bundle::TxOut;
 
 use crate::{
     engine::{KeyIdOps, ScanTargetOps, ScanTargetOrigin},
     keys::{
-        KeyId, decode_unified_address,
+        KeyId,
         transparent::{TransparentAddressId, TransparentScope},
     },
     serialization::read_version,
@@ -46,7 +48,7 @@ use super::{
     IronwoodNote, KeyIdInterface, NullifierMap, OrchardNote, OutgoingIronwoodNote, OutgoingNote,
     OutgoingNoteInterface, OutgoingOrchardNote, OutgoingSaplingNote, OutputId, OutputInterface,
     SHARDTREE_CHECKPOINT_ROLLING_WINDOW_SIZE, SaplingNote, ShardTrees, TransactionRecord,
-    TransparentCoin, TreeBounds, WalletBlock, WalletNote,
+    TransparentOutput, TreeBounds, WalletBlock, WalletNote,
 };
 
 const SAPLING_RSEED: &str = "Sapling random seed";
@@ -65,6 +67,14 @@ fn decoded<T>(value: Option<T>, what: &str) -> std::io::Result<T> {
     })
 }
 
+fn read_unified_address<R: Read>(
+    reader: R,
+    consensus_parameters: &impl consensus::Parameters,
+) -> std::io::Result<UnifiedAddress> {
+    let encoded_address = read_string(reader)?;
+    UnifiedAddress::decode(consensus_parameters, &encoded_address)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
 fn read_string<R: Read>(mut reader: R) -> std::io::Result<String> {
     let str_len = reader.read_u64::<LittleEndian>()?;
     let mut str_bytes = vec![0; str_len as usize];
@@ -350,7 +360,7 @@ impl TransactionRecord {
             consensus::BranchId::for_height(consensus_parameters, status.get_height()),
         )?;
         let datetime = reader.read_u32::<LittleEndian>()?;
-        let transparent_coins = Vector::read(&mut reader, |r| TransparentCoin::read(r))?;
+        let transparent_outputs = Vector::read(&mut reader, |r| TransparentOutput::read(r))?;
         let sapling_notes = Vector::read(&mut reader, |r| SaplingNote::read(r))?;
         let orchard_notes = Vector::read(&mut reader, |r| OrchardNote::read(r))?;
         let outgoing_sapling_notes = Vector::read(&mut reader, |r| {
@@ -375,7 +385,7 @@ impl TransactionRecord {
             status,
             transaction,
             datetime,
-            transparent_coins,
+            transparent_outputs,
             sapling_notes,
             orchard_notes,
             ironwood_notes,
@@ -396,7 +406,7 @@ impl TransactionRecord {
         self.status.write(&mut writer)?;
         self.transaction.write(&mut writer)?;
         writer.write_u32::<LittleEndian>(self.datetime)?;
-        Vector::write(&mut writer, self.transparent_coins(), |w, output| {
+        Vector::write(&mut writer, self.transparent_outputs(), |w, output| {
             output.write(w)
         })?;
         Vector::write(&mut writer, self.sapling_notes(), |w, output| {
@@ -420,14 +430,16 @@ impl TransactionRecord {
     }
 }
 
-impl TransparentCoin {
+impl TransparentOutput {
+    // < ADDRESS_FROM_SCRIPT_VERSION: encoded address stored beside script
+    const ADDRESS_FROM_SCRIPT_VERSION: u8 = 2;
     fn serialized_version() -> u8 {
-        1
+        Self::ADDRESS_FROM_SCRIPT_VERSION
     }
 
     /// Deserialize into `reader`
     pub fn read<R: Read>(mut reader: R) -> std::io::Result<Self> {
-        let version = read_version(&mut reader, "TransparentCoin", Self::serialized_version())?;
+        let version = read_version(&mut reader, "TransparentOutput", Self::serialized_version())?;
 
         let txid = TxId::read(&mut reader)?;
         let output_index = if version >= 1 {
@@ -441,7 +453,9 @@ impl TransparentCoin {
         let scope = TransparentScope::try_from(reader.read_u8()?)?;
         let address_index = reader.read_u32::<LittleEndian>()?;
 
-        let address = read_string(&mut reader)?;
+        if version < Self::ADDRESS_FROM_SCRIPT_VERSION {
+            read_string(&mut reader)?;
+        }
         let script = read_script(&mut reader)?;
         let value = Zatoshis::from_u64(reader.read_u64::<LittleEndian>()?)
             .expect("only valid values written");
@@ -455,9 +469,7 @@ impl TransparentCoin {
                 NonHardenedChildIndex::from_index(address_index)
                     .expect("only non-hardened child indexes should be written"),
             ),
-            address,
-            value,
-            script,
+            txout: TxOut::new(value, script),
             spending_transaction,
         })
     }
@@ -473,8 +485,7 @@ impl TransparentCoin {
         writer.write_u8(self.key_id.scope() as u8)?;
         writer.write_u32::<LittleEndian>(self.key_id.address_index().index())?;
 
-        write_string(&mut writer, &self.address)?;
-        write_script(&mut writer, &self.script)?;
+        write_script(&mut writer, self.txout.script_pubkey())?;
         writer.write_u64::<LittleEndian>(self.value())?;
         Optional::write(&mut writer, self.spending_transaction, |w, txid| {
             txid.write(w)
@@ -876,9 +887,7 @@ impl OutgoingSaplingNote {
         })?;
 
         let recipient_unified_address = Optional::read(&mut reader, |r| {
-            let encoded_address = read_string(r)?;
-
-            decode_unified_address(consensus_parameters, &encoded_address)
+            read_unified_address(r, consensus_parameters)
         })?;
 
         Ok(Self {
@@ -996,9 +1005,7 @@ fn read_orchard_protocol_outgoing_note<R: Read, P>(
     })?;
 
     let recipient_unified_address = Optional::read(&mut reader, |r| {
-        let encoded_address = read_string(r)?;
-
-        decode_unified_address(consensus_parameters, &encoded_address)
+        read_unified_address(r, consensus_parameters)
     })?;
 
     Ok(OutgoingNote {
@@ -1576,7 +1583,7 @@ mod tests {
         let newer_nullifier_map = [NullifierMap::serialized_version() + 1];
         let newer_wallet_block = [WalletBlock::serialized_version() + 1];
         let newer_wallet_transaction = [TransactionRecord::serialized_version() + 1];
-        let newer_transparent_coin = [TransparentCoin::serialized_version() + 1];
+        let newer_transparent_output = [TransparentOutput::serialized_version() + 1];
         let newer_wallet_note = [SaplingNote::serialized_version() + 1];
         let newer_outgoing_note = [OutgoingSaplingNote::serialized_version() + 1];
         let newer_shard_trees = [ShardTrees::serialized_version() + 1];
@@ -1608,8 +1615,8 @@ mod tests {
                     .map(drop),
             ),
             (
-                "TransparentCoin",
-                TransparentCoin::read(newer_transparent_coin.as_slice()).map(drop),
+                "TransparentOutput",
+                TransparentOutput::read(newer_transparent_output.as_slice()).map(drop),
             ),
             (
                 "SaplingNote",

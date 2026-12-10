@@ -2,7 +2,7 @@
 
 use pepper_sync::wallet::{
     IronwoodNote, KeyIdInterface, NoteInterface, OrchardNote, OutputInterface, SaplingNote,
-    TransactionRecord, TransparentCoin,
+    TransactionRecord, TransparentOutput,
 };
 use zcash_client_backend::data_api::WalletRead;
 use zcash_primitives::transaction::coinbase;
@@ -42,9 +42,9 @@ pub struct AccountBalance {
     /// Sum of confirmed and unconfirmed sapling balances.
     pub total_sapling_balance: Option<Zatoshis>,
 
-    /// Sum of unspent transparent coin values in confirmed blocks excluding dust.
+    /// Sum of unspent transparent output values in confirmed blocks excluding dust.
     pub confirmed_transparent_balance: Option<Zatoshis>,
-    /// Sum of unspent transparent coin values in unconfirmed blocks excluding dust.
+    /// Sum of unspent transparent output values in unconfirmed blocks excluding dust.
     pub unconfirmed_transparent_balance: Option<Zatoshis>,
     /// Sum of confirmed and unconfirmed transparent balances.
     pub total_transparent_balance: Option<Zatoshis>,
@@ -250,13 +250,13 @@ impl LightWallet {
             confirmed_sapling_balance.and_then(|confirmed| unconfirmed_sapling_balance + confirmed);
 
         let confirmed_transparent_balance =
-            match self.confirmed_balance_excluding_dust::<TransparentCoin>(account_id) {
+            match self.confirmed_balance_excluding_dust::<TransparentOutput>(account_id) {
                 Ok(zats) => Some(zats),
                 Err(BalanceError::KeyError(KeyError::NoViewCapability)) => None,
                 Err(e) => return Err(e),
             };
         let unconfirmed_transparent_balance =
-            match self.unconfirmed_balance_excluding_dust::<TransparentCoin>(account_id) {
+            match self.unconfirmed_balance_excluding_dust::<TransparentOutput>(account_id) {
                 Ok(zats) => Some(zats),
                 Err(BalanceError::KeyError(KeyError::NoViewCapability)) => None,
                 Err(e) => return Err(e),

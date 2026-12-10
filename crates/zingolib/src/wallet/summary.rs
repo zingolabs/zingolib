@@ -3,19 +3,19 @@
 /// Not to be used for internal logic in the system.
 use std::cmp::Ordering;
 
+use zcash_keys::encoding::AddressCodec;
 use zcash_protocol::memo::Memo;
 
-use pepper_sync::keys::transparent;
 use pepper_sync::wallet::{
-    KeyIdInterface, NoteInterface, OutgoingNoteInterface, OutputInterface, TransparentCoin,
+    KeyIdInterface, NoteInterface, OutgoingNoteInterface, OutputInterface, TransparentOutput,
 };
 
 use super::LightWallet;
 use super::error::SummaryError;
 use data::{
-    BasicCoinSummary, BasicNoteSummary, CoinSummary, NoteSummaries, NoteSummary,
-    OutgoingCoinSummary, OutgoingNoteSummary, Scope, SendType, TransactionKind,
-    TransactionSummaries, TransactionSummary,
+    BasicNoteSummary, BasicTransparentOutputSummary, NoteSummaries, NoteSummary,
+    OutgoingNoteSummary, OutgoingTransparentOutputSummary, Scope, SendType, TransactionKind,
+    TransactionSummaries, TransactionSummary, TransparentOutputSummary,
 };
 
 pub mod data;
@@ -112,13 +112,13 @@ impl LightWallet {
                         )
                     })
                     .collect::<Vec<_>>();
-                let transparent_coins = transaction
-                    .transparent_coins()
+                let transparent_outputs = transaction
+                    .transparent_outputs()
                     .iter()
                     .map(|output| {
                         let spend_status = self.output_spend_status(output, &pending_spends);
 
-                        BasicCoinSummary::from_parts(
+                        BasicTransparentOutputSummary::from_parts(
                             output.value(),
                             spend_status,
                             output.output_id().output_index(),
@@ -200,7 +200,7 @@ impl LightWallet {
                     })
                     .collect::<Vec<_>>();
 
-                let outgoing_transparent_coins = if kind == TransactionKind::Received {
+                let outgoing_transparent_outputs = if kind == TransactionKind::Received {
                     Vec::new()
                 } else {
                     transaction
@@ -213,12 +213,9 @@ impl LightWallet {
                                 .enumerate()
                                 .filter_map(|(output_index, transparent_output)| {
                                     transparent_output.recipient_address().map(|address| {
-                                        OutgoingCoinSummary {
+                                        OutgoingTransparentOutputSummary {
                                             value: transparent_output.value().into_u64(),
-                                            recipient: transparent::encode_address(
-                                                &self.chain_type,
-                                                address,
-                                            ),
+                                            recipient: address.encode(&self.chain_type),
                                             output_index: output_index
                                                 .try_into()
                                                 .expect("output index should be valid u32"),
@@ -266,11 +263,11 @@ impl LightWallet {
                     ironwood_notes,
                     orchard_notes,
                     sapling_notes,
-                    transparent_coins,
+                    transparent_outputs,
                     outgoing_ironwood_notes,
                     outgoing_orchard_notes,
                     outgoing_sapling_notes,
-                    outgoing_transparent_coins,
+                    outgoing_transparent_outputs,
                     op_return_data: super::transparent::op_return_texts(transaction.transaction()),
                 })
             })
@@ -337,32 +334,35 @@ impl LightWallet {
     }
 
     #[must_use]
-    pub fn coin_summaries(&self, include_spent_coins: bool) -> Vec<CoinSummary> {
+    pub fn transparent_output_summaries(
+        &self,
+        include_spent_transparent_outputs: bool,
+    ) -> Vec<TransparentOutputSummary> {
         let pending_spends = pepper_sync::pending_spends(&self.wallet_transactions);
-        self.wallet_outputs::<TransparentCoin>()
+        self.wallet_outputs::<TransparentOutput>()
             .into_iter()
-            .filter(|&coin| {
-                if include_spent_coins {
+            .filter(|&transparent_output| {
+                if include_spent_transparent_outputs {
                     true
                 } else {
-                    coin.spending_transaction().is_none()
-                        && !pending_spends.contains_key(&coin.output_id())
+                    transparent_output.spending_transaction().is_none()
+                        && !pending_spends.contains_key(&transparent_output.output_id())
                 }
             })
-            .map(|coin| {
-                let transaction = self.output_transaction(coin);
+            .map(|transparent_output| {
+                let transaction = self.output_transaction(transparent_output);
 
-                CoinSummary {
-                    value: coin.value(),
+                TransparentOutputSummary {
+                    value: transparent_output.value(),
                     status: transaction.status(),
                     block_height: transaction.status().get_height(),
-                    spend_status: self.output_spend_status(coin, &pending_spends),
+                    spend_status: self.output_spend_status(transparent_output, &pending_spends),
                     time: transaction.datetime(),
-                    txid: coin.output_id().txid(),
-                    output_index: coin.output_id().output_index(),
-                    account_id: coin.key_id().account_id(),
-                    scope: coin.key_id().scope(),
-                    address_index: coin.key_id().address_index().index(),
+                    txid: transparent_output.output_id().txid(),
+                    output_index: transparent_output.output_id().output_index(),
+                    account_id: transparent_output.key_id().account_id(),
+                    scope: transparent_output.key_id().scope(),
+                    address_index: transparent_output.key_id().address_index().index(),
                 }
             })
             .collect()
@@ -751,7 +751,7 @@ mod tests {
             .orchard_note(value)
             .ironwood_note(value)
             .sapling_note(value)
-            .transparent_coin(value)
+            .transparent_output(value)
             .build();
         let client = LightClient::new_for_test(wallet).await;
         check_client_balances!(client, i: value o: value s: value t: value);
