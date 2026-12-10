@@ -838,6 +838,7 @@ impl LightClient {
             return Ok(SplitStep::SplittingComplete);
         }
 
+        let chain = self.resolve_send_network().await?.chain;
         let round = plan
             .split_rounds
             .into_iter()
@@ -845,7 +846,7 @@ impl LightClient {
             .expect("unsplit plan has at least one round");
         let txids = self
             .build_transactions(&round, &(), |wallet, planned| {
-                wallet.build_note_split_transaction(account, planned)
+                wallet.build_note_split_transaction_on_chain(account, planned, chain)
             })
             .await?;
 
@@ -977,9 +978,11 @@ impl LightClient {
 
     /// Materializes and transmits every part whose bucket window is open.
     ///
-    /// Works from persisted state and the local shard tree only: this path
-    /// never synchronizes and never touches the synchronization client
-    /// (ZIP 318's decoupling requirement). Parts whose tree state is
+    /// Works from persisted state and the local shard tree without triggering
+    /// synchronization (ZIP 318's decoupling requirement). When an allowlisted
+    /// unscheduled upgrade is configured for the chain, this path performs a
+    /// single pinned `GetLightdInfo` check over the session route without
+    /// contacting third-party quorum servers. Parts whose tree state is
     /// unavailable are skipped and fall to reconciliation. Parts in earlier,
     /// missed buckets are catch-up's business, because sending them needs
     /// the user-facing disclosure.
@@ -1016,6 +1019,9 @@ impl LightClient {
         type ProveHandle =
             tokio::task::JoinHandle<Result<(usize, ProvedPart), crate::wallet::error::WalletError>>;
 
+        let resolved_network = self.resolve_send_network_pinned().await?;
+        let chain = resolved_network.chain;
+
         // ── Phase A: prepare inputs under the wallet write lock ──────────
         // Each Assigned part produces an owned proving closure; already-Signed
         // parts yield their raw bytes directly. No expensive work happens here.
@@ -1046,7 +1052,12 @@ impl LightClient {
                         if state.parts[index].state == PartState::Assigned {
                             let account = state.account;
                             let params = state.params.clone();
-                            match wallet.prepare_part(account, &mut state.parts[index], &params)? {
+                            match wallet.prepare_part_on_chain(
+                                account,
+                                &mut state.parts[index],
+                                &params,
+                                chain,
+                            )? {
                                 PrepareResult::Ready { prove, .. } => {
                                     prove_handles.push(tokio::task::spawn_blocking(move || {
                                         prove.prove().map(|proved| (index, proved))
@@ -1121,13 +1132,14 @@ impl LightClient {
                         target_height,
                         expiry_height,
                     } = proved;
-                    wallet.record_part_result(
+                    wallet.record_part_result_on_chain(
                         &mut state.parts[index],
                         txid,
                         &raw_tx,
                         target_height,
                         expiry_height,
                         strategy,
+                        chain,
                     )?;
                     newly_proven_with_expiry.push((index, txid, raw_tx, expiry_height));
                 }
@@ -1144,6 +1156,81 @@ impl LightClient {
 
         let mut sent = Vec::new();
         for (index, txid, raw_tx, expiry_height) in all_to_submit {
+            // Pre-submit branch check: refuse stale-branch parts (marking them
+            // Expired so reconciliation rebuilds them on the new branch) and
+            // halt future-branch parts without broadcasting them.
+            let pre_submit_check = wallet.wallet_transactions.get(&txid).map(|record| {
+                let tx = record.transaction();
+                if let Some(fresh_tip) = resolved_network.tip_height {
+                    crate::lightclient::rpc_upgrades::check_pre_transmit_branch_and_expiry(
+                        &chain, tx, fresh_tip,
+                    )
+                } else if let Some(wallet_tip) = wallet
+                    .sync_state
+                    .last_known_chain_height()
+                    .map(u32::from)
+                {
+                    let next_height = BlockHeight::from_u32(wallet_tip.saturating_add(1));
+                    let expected_branch =
+                        zcash_protocol::consensus::BranchId::for_height(&chain, next_height);
+                    let tx_branch = tx.consensus_branch_id();
+                    if zl_common::chain::branch_precedes(tx_branch, expected_branch) {
+                        Err(
+                            crate::lightclient::rpc_upgrades::PreTransmitCheckError::Expired(
+                                format!(
+                                    "Migration part consensus branch ({tx_branch:?}) has expired because the network has upgraded to {expected_branch:?}"
+                                ),
+                            ),
+                        )
+                    } else {
+                        Ok(())
+                    }
+                } else {
+                    Ok(())
+                }
+            });
+            if let Some(Err(check_err)) = pre_submit_check {
+                match check_err {
+                    crate::lightclient::rpc_upgrades::PreTransmitCheckError::Expired(detail) => {
+                        log::warn!(
+                            "skipping dead-branch migration part {index} ({txid}); marking expired for reconciliation: {detail}"
+                        );
+                        wallet
+                            .with_migration_state(|wallet, state| {
+                                state.parts[index].mark_expired()?;
+                                pepper_sync::set_transactions_failed(
+                                    &mut wallet.wallet_transactions,
+                                    vec![txid],
+                                );
+                                wallet.save_required = true;
+                                Ok::<_, crate::wallet::error::WalletError>(())
+                            })
+                            .ok_or(MigrationError::NoMigration)??;
+                        continue;
+                    }
+                    crate::lightclient::rpc_upgrades::PreTransmitCheckError::FutureBranch(
+                        detail,
+                    ) => {
+                        log::warn!(
+                            "halting future-branch migration part {index} ({txid}), leaving signed: {detail}"
+                        );
+                        let part = wallet
+                            .migration
+                            .as_ref()
+                            .ok_or(MigrationError::NoMigration)?
+                            .parts[index]
+                            .id;
+                        return Ok(Transmission::Halted {
+                            sent,
+                            part,
+                            error: crate::wallet::migration::PartTransmissionError::Rejected(
+                                detail,
+                            ),
+                        });
+                    }
+                }
+            }
+
             // Record the attempt before submission so a crash between
             // submit and record is detectable via nullifier on reconcile.
             wallet
@@ -1767,9 +1854,10 @@ impl LightClient {
         let _scope = ImmediateMigrationProgressScope(self.immediate_migration_progress.clone());
         let progress = self.immediate_migration_progress.clone();
 
+        let chain = self.resolve_send_network().await?.chain;
         let txids = self
             .build_and_transmit(&plan.transactions, sync, &progress, |wallet, planned| {
-                wallet.build_immediate_migration_transaction(account, planned)
+                wallet.build_immediate_migration_transaction_on_chain(account, planned, chain)
             })
             .await?;
 
@@ -1925,9 +2013,10 @@ impl LightClient {
         let _scope = SplitProgressScope(self.split_progress.clone());
         let progress = self.split_progress.clone();
 
+        let chain = self.resolve_send_network().await?.chain;
         let txids = self
             .build_and_transmit(&round, sync, &progress, |wallet, planned| {
-                wallet.build_note_split_transaction(account, planned)
+                wallet.build_note_split_transaction_on_chain(account, planned, chain)
             })
             .await?;
 
@@ -2225,9 +2314,10 @@ impl LightClient {
                 .next()
                 .expect("unsplit plan has at least one round");
             let sync = self.pause_sync_scoped()?;
+            let chain = self.resolve_send_network().await?.chain;
             let round_txids = self
                 .build_and_transmit(&round, &sync, &(), |wallet, planned| {
-                    wallet.build_note_split_transaction(account, planned)
+                    wallet.build_note_split_transaction_on_chain(account, planned, chain)
                 })
                 .await?;
             // The confirmation wait syncs; release the pause first.

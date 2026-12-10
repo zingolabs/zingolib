@@ -15,12 +15,15 @@ use zl_netutils::Indexer as _;
 use zl_netutils::lightwallet_protocol::RawTransaction;
 use zl_netutils::request;
 
-use crate::config::ChainType;
+use crate::config::{ChainType, RuntimeChainType};
 use crate::data::proposal::{OpReturnProposal, ZingoProposal};
 use crate::lightclient::error::{LightClientError, SendError, TransmissionError};
 use crate::lightclient::indexer_history::{
     AttemptKind, AttemptRoute, FailureKind, FaultDomain, IndexerAttempt, IndexerHistoryHandle,
     fault_domain, now_unix_secs,
+};
+use crate::lightclient::rpc_upgrades::{
+    PreTransmitCheckError, check_pre_transmit_branch_and_expiry,
 };
 use crate::lightclient::transmit::{
     TransmitFailed, TransmitProgressHandle, TransmitProgressScope, TransmitTarget,
@@ -418,6 +421,11 @@ impl LightClient {
     ) -> Result<NonEmpty<TransmitReport>, LightClientError> {
         self.preflight_transmit()?;
         let indexerless = !self.network.is_online();
+        let chain = if indexerless {
+            RuntimeChainType::from_base(self.chain_type())
+        } else {
+            self.resolve_send_network().await?.chain
+        };
         let mut wallet = self.wallet().write().await;
         // An Indexerless calculation cannot trust the wallet's stale chain
         // view for an ordinary tip-plus-delta expiry, so it takes the
@@ -431,7 +439,7 @@ impl LightClient {
         };
         let highest_refund_address_index = wallet.highest_refund_address_index();
         let calculated_txids = wallet
-            .calculate_transactions(proposal, sending_account)
+            .calculate_transactions_on_chain(proposal, sending_account, chain, !indexerless)
             .await
             .map_err(|e| {
                 wallet.truncate_refund_addresses(highest_refund_address_index);
@@ -448,11 +456,12 @@ impl LightClient {
         proposal: Proposal<zip317::FeeRule, Infallible>,
         shielding_account: zip32::AccountId,
     ) -> Result<NonEmpty<TransmitReport>, LightClientError> {
+        let chain = self.resolve_send_network().await?.chain;
         let calculated_txids = self
             .wallet()
             .write()
             .await
-            .calculate_transactions(proposal, shielding_account)
+            .calculate_transactions_on_chain(proposal, shielding_account, chain, true)
             .await
             .map_err(SendError::CalculateShieldError)?;
 
@@ -514,6 +523,11 @@ impl LightClient {
     /// connected callers are expected to transmit promptly.
     pub async fn calculate_stored_proposal(&mut self) -> Result<NonEmpty<TxId>, LightClientError> {
         let indexerless = !self.network.is_online();
+        let chain = if indexerless {
+            RuntimeChainType::from_base(self.chain_type())
+        } else {
+            self.resolve_send_network().await?.chain
+        };
         let mut wallet = self.wallet().write().await;
         let opt_proposal = wallet.take_proposal();
         let Some(proposal) = opt_proposal else {
@@ -533,7 +547,12 @@ impl LightClient {
                 };
                 match retargeted {
                     Ok(proposal) => wallet
-                        .calculate_transactions(proposal, sending_account)
+                        .calculate_transactions_on_chain(
+                            proposal,
+                            sending_account,
+                            chain,
+                            !indexerless,
+                        )
                         .await
                         .map_err(SendError::CalculateSendError),
                     Err(e) => Err(e),
@@ -551,7 +570,12 @@ impl LightClient {
                 };
                 match retargeted {
                     Ok(proposal) => wallet
-                        .calculate_transactions(proposal, shielding_account)
+                        .calculate_transactions_on_chain(
+                            proposal,
+                            shielding_account,
+                            chain,
+                            !indexerless,
+                        )
                         .await
                         .map_err(SendError::CalculateShieldError),
                     Err(e) => Err(e),
@@ -595,7 +619,7 @@ impl LightClient {
         &mut self,
         calculated_txids: NonEmpty<TxId>,
     ) -> Result<NonEmpty<TxId>, LightClientError> {
-        self.transmit_transactions(calculated_txids)
+        self.transmit_transactions_inner(calculated_txids, true)
             .await
             .map(|reports| reports.map(|report| report.txid))
     }
@@ -629,15 +653,20 @@ impl LightClient {
         // Proposing is an Indexerless capability; only the calculate/transmit
         // stage below demands a connection.
         let guard = self.pause_sync_scoped().ok();
-        let proposal_result = self
-            .wallet()
-            .write()
-            .await
-            .create_send_proposal(request, account_id)
-            .map_err(SendError::ProposeSendError);
-        let reports = match proposal_result {
-            Ok(proposal) => self.send(proposal, account_id).await,
-            Err(e) => Err(e.into()),
+        let reports = match self.resolve_send_network().await {
+            Ok(resolved) => {
+                let proposal_result = self
+                    .wallet()
+                    .write()
+                    .await
+                    .create_send_proposal_on_chain(request, account_id, resolved.chain)
+                    .map_err(SendError::ProposeSendError);
+                match proposal_result {
+                    Ok(proposal) => self.send(proposal, account_id).await,
+                    Err(e) => Err(e.into()),
+                }
+            }
+            Err(err) => Err(err.into()),
         };
         if let Some(guard) = guard
             && !resume_sync
@@ -751,6 +780,21 @@ impl LightClient {
             }
         };
 
+        let op_return_chain = match self.resolve_send_network().await {
+            Ok(resolved) => resolved.chain,
+            Err(err) => {
+                self.wallet().write().await.store_proposal(
+                    ZingoProposal::OpReturn(proposal.with_deshield_txid(deshield_txid)),
+                );
+                return Err(SendError::OpReturnAfterDeshield {
+                    deshield_txid,
+                    op_return_txid: None,
+                    source: Box::new(err.into()),
+                }
+                .into());
+            }
+        };
+
         let op_return_txid = {
             let mut wallet = self.wallet().write().await;
             let built = wallet
@@ -769,7 +813,7 @@ impl LightClient {
                 })
                 .and_then(|(source_outpoint, source_txout, target_height)| {
                     wallet
-                        .build_op_return_send(
+                        .build_op_return_send_on_chain(
                             account,
                             proposal.source_address_id(),
                             source_outpoint,
@@ -778,6 +822,7 @@ impl LightClient {
                             proposal.amount(),
                             proposal.data(),
                             target_height,
+                            op_return_chain,
                         )
                         .map_err(SendError::OpReturn)
                 });
@@ -829,11 +874,12 @@ impl LightClient {
         // Proposing is an Indexerless capability; only the calculate/transmit
         // stage below demands a connection.
         let _guard = self.pause_sync_scoped().ok();
+        let chain = self.resolve_send_network().await?.chain;
         let proposal = self
             .wallet()
             .write()
             .await
-            .create_shield_proposal(account_id)
+            .create_shield_proposal_on_chain(account_id, chain)
             .map_err(SendError::ProposeShieldError)?;
 
         self.shield(proposal, account_id)
@@ -841,11 +887,20 @@ impl LightClient {
             .map(|reports| reports.map(|report| report.txid))
     }
 
-    /// Tranmits calculated transactions stored in the wallet matching txids of `calculated_txids` in the given order.
+    /// Transmits calculated transactions stored in the wallet matching txids of `calculated_txids` in the given order.
     /// Returns list of txids for successfully transmitted transactions.
     pub(crate) async fn transmit_transactions(
         &mut self,
         calculated_txids: NonEmpty<TxId>,
+    ) -> Result<NonEmpty<TransmitReport>, LightClientError> {
+        self.transmit_transactions_inner(calculated_txids, false)
+            .await
+    }
+
+    async fn transmit_transactions_inner(
+        &mut self,
+        calculated_txids: NonEmpty<TxId>,
+        retain_on_future_branch: bool,
     ) -> Result<NonEmpty<TransmitReport>, LightClientError> {
         let connected = self
             .network
@@ -883,6 +938,23 @@ impl LightClient {
         let wire = Wire::Nakednet;
         // Every wire reaches the Session Indexer (zingo-adrs zingolib/0063).
         let (indexer_uri, indexer) = connected.ok_or(LightClientError::Offline)?;
+        let resolved_network = self
+            .resolve_send_network()
+            .await
+            .map_err(|err| match err {
+                #[cfg(feature = "nym")]
+                crate::lightclient::rpc_upgrades::RpcUpgradeError::MixnetNotReady(e) => {
+                    LightClientError::MixnetNotReady(e)
+                }
+                crate::lightclient::rpc_upgrades::RpcUpgradeError::Failed(detail) => {
+                    LightClientError::from(SendError::TransmissionError(
+                        TransmissionError::TransmissionFailed {
+                            detail,
+                            reject: None,
+                        },
+                    ))
+                }
+            })?;
         let host = crate::destination::Host::of_uri(&indexer_uri);
         // One target serves the whole send: the session's live indexer
         // client on nakednet, one SOCKS5 client over the mixnet.
@@ -913,6 +985,60 @@ impl LightClient {
                     TransmissionError::IncorrectTransactionStatus(*txid),
                 )
                 .into());
+            }
+
+            if let Some(fresh_tip) = resolved_network.tip_height {
+                if let Err(err) = check_pre_transmit_branch_and_expiry(
+                    &resolved_network.chain,
+                    calculated_transaction.transaction(),
+                    fresh_tip,
+                ) {
+                    match err {
+                        PreTransmitCheckError::Expired(detail) => {
+                            fail_unsent(&mut wallet, &calculated_txids, index);
+                            return Err(SendError::TransmissionError(
+                                TransmissionError::TransmissionFailed {
+                                    detail,
+                                    reject: None,
+                                },
+                            )
+                            .into());
+                        }
+                        PreTransmitCheckError::FutureBranch(detail) => {
+                            if !retain_on_future_branch {
+                                fail_unsent(&mut wallet, &calculated_txids, index);
+                            }
+                            return Err(SendError::TransmissionError(
+                                TransmissionError::TransmissionFailed {
+                                    detail,
+                                    reject: None,
+                                },
+                            )
+                            .into());
+                        }
+                    }
+                }
+            } else if let Some(wallet_tip) = wallet
+                .sync_state
+                .last_known_chain_height()
+                .map(u32::from)
+            {
+                let next_height = BlockHeight::from_u32(wallet_tip.saturating_add(1));
+                let expected_branch =
+                    BranchId::for_height(&resolved_network.chain, next_height);
+                let tx_branch = calculated_transaction.transaction().consensus_branch_id();
+                if zl_common::chain::branch_precedes(tx_branch, expected_branch) {
+                    fail_unsent(&mut wallet, &calculated_txids, index);
+                    return Err(SendError::TransmissionError(
+                        TransmissionError::TransmissionFailed {
+                            detail: format!(
+                                "Transaction consensus branch ({tx_branch:?}) has expired because the network has upgraded to {expected_branch:?}"
+                            ),
+                            reject: None,
+                        },
+                    )
+                    .into());
+                }
             }
 
             let mut transaction_bytes = vec![];

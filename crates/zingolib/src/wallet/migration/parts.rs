@@ -328,7 +328,7 @@ pub struct ProveOnce {
     /// That note's path to the anchor.
     merkle_path: orchard::tree::MerklePath,
     /// The chain the transaction is built for.
-    chain_type: crate::config::ChainType,
+    chain: crate::config::RuntimeChainType,
     /// The part's value, which the Ironwood output carries.
     denomination: u64,
     /// The fee this part pays, as a non-standard fixed rule.
@@ -681,6 +681,18 @@ impl crate::wallet::LightWallet {
         part: &mut PartRecord,
         params: &super::MigrationParams,
     ) -> Result<PrepareResult, WalletError> {
+        let chain = crate::config::RuntimeChainType::from_base(self.chain_type);
+        self.prepare_part_on_chain(account, part, params, chain)
+    }
+
+    #[allow(clippy::result_large_err)]
+    pub(crate) fn prepare_part_on_chain(
+        &mut self,
+        account: zip32::AccountId,
+        part: &mut PartRecord,
+        params: &super::MigrationParams,
+        chain: crate::config::RuntimeChainType,
+    ) -> Result<PrepareResult, WalletError> {
         use pepper_sync::wallet::{NoteInterface as _, OutputInterface as _};
 
         if part.state != PartState::Assigned {
@@ -799,7 +811,6 @@ impl crate::wallet::LightWallet {
             .ok_or(crate::wallet::error::KeyError::NoAccountKeys)?
             .try_into()?;
 
-        let chain_type = self.chain_type;
         let denomination = part.denomination;
         let part_fee = params.part_fee;
         // The target comes from the transmission window, not the anchor. It
@@ -823,7 +834,7 @@ impl crate::wallet::LightWallet {
             anchor,
             note,
             merkle_path,
-            chain_type,
+            chain,
             denomination,
             part_fee,
             target_height,
@@ -852,7 +863,31 @@ impl crate::wallet::LightWallet {
         expiry_height: BlockHeight,
         strategy: SigningStrategy,
     ) -> Result<(), WalletError> {
-        let recorded = self.record_migration_transaction(raw_tx, target_height)?;
+        let chain = crate::config::RuntimeChainType::from_base(self.chain_type);
+        self.record_part_result_on_chain(
+            part,
+            txid,
+            raw_tx,
+            target_height,
+            expiry_height,
+            strategy,
+            chain,
+        )
+    }
+
+    #[allow(clippy::result_large_err)]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_part_result_on_chain(
+        &mut self,
+        part: &mut PartRecord,
+        txid: TxId,
+        raw_tx: &[u8],
+        target_height: BlockHeight,
+        expiry_height: BlockHeight,
+        strategy: SigningStrategy,
+        chain: crate::config::RuntimeChainType,
+    ) -> Result<(), WalletError> {
+        let recorded = self.record_migration_transaction_on_chain(raw_tx, target_height, chain)?;
         debug_assert_eq!(
             recorded, txid,
             "txid mismatch between prove and record phases"
@@ -919,7 +954,7 @@ impl ProveOnce {
             anchor,
             note,
             merkle_path,
-            chain_type,
+            chain,
             denomination,
             part_fee,
             target_height,
@@ -945,7 +980,7 @@ impl ProveOnce {
             ironwood_padding: BundlePadding::DEFAULT,
         };
         let mut builder =
-            Builder::new(chain_type, target_height, build_config).with_expiry_height(expiry_height);
+            Builder::new(chain, target_height, build_config).with_expiry_height(expiry_height);
         builder
             .add_orchard_spend::<std::convert::Infallible>(orchard_fvk.clone(), note, merkle_path)
             .map_err(|e| WalletError::MigrationBuild(format!("{e}")))?;

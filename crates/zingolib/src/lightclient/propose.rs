@@ -58,10 +58,21 @@ impl LightClient {
         account_id: zip32::AccountId,
     ) -> Result<ProportionalFeeProposal, ProposeSendError> {
         let minted = self.hold_proposal_pause();
+        let chain = match self.resolve_send_network().await {
+            Ok(resolved) => resolved.chain,
+            Err(err) => {
+                if minted {
+                    self.release_proposal_pause(true);
+                }
+                return Err(ProposeSendError::Proposal(ProposalError::DataSource(
+                    WalletError::RpcUpgrade(err.to_string()),
+                )));
+            }
+        };
         let result = {
             let mut wallet = self.wallet().write().await;
             wallet
-                .create_send_proposal(request, account_id)
+                .create_send_proposal_on_chain(request, account_id, chain)
                 .inspect(|proposal| {
                     wallet.store_proposal(ZingoProposal::Send {
                         proposal: proposal.clone(),
@@ -87,10 +98,21 @@ impl LightClient {
         account_id: zip32::AccountId,
     ) -> Result<ProportionalFeeProposal, ProposeSendError> {
         let minted = self.hold_proposal_pause();
+        let chain = match self.resolve_send_network().await {
+            Ok(resolved) => resolved.chain,
+            Err(err) => {
+                if minted {
+                    self.release_proposal_pause(true);
+                }
+                return Err(ProposeSendError::Proposal(ProposalError::DataSource(
+                    WalletError::RpcUpgrade(err.to_string()),
+                )));
+            }
+        };
         let result = {
             let mut wallet = self.wallet().write().await;
             wallet
-                .create_send_all_proposal(address, memo, account_id)
+                .create_send_all_proposal_on_chain(address, memo, account_id, chain)
                 .inspect(|proposal| {
                     wallet.store_proposal(ZingoProposal::Send {
                         proposal: proposal.clone(),
@@ -114,10 +136,21 @@ impl LightClient {
         account_id: zip32::AccountId,
     ) -> Result<ProportionalFeeShieldProposal, ProposeShieldError> {
         let minted = self.hold_proposal_pause();
+        let chain = match self.resolve_send_network().await {
+            Ok(resolved) => resolved.chain,
+            Err(err) => {
+                if minted {
+                    self.release_proposal_pause(true);
+                }
+                return Err(ProposeShieldError::Component(ProposalError::DataSource(
+                    WalletError::RpcUpgrade(err.to_string()),
+                )));
+            }
+        };
         let result = {
             let mut wallet = self.wallet().write().await;
             wallet
-                .create_shield_proposal(account_id)
+                .create_shield_proposal_on_chain(account_id, chain)
                 .inspect(|proposal| {
                     wallet.store_proposal(ZingoProposal::Shield {
                         proposal: proposal.clone(),
@@ -180,12 +213,26 @@ impl LightClient {
     ) -> Result<OpReturnProposal, LightClientError> {
         use zcash_protocol::consensus::Parameters as _;
 
+        let chain = self
+            .resolve_send_network()
+            .await
+            .map_err(|err| match err {
+                #[cfg(feature = "nym")]
+                crate::lightclient::rpc_upgrades::RpcUpgradeError::MixnetNotReady(e) => {
+                    LightClientError::MixnetNotReady(e)
+                }
+                crate::lightclient::rpc_upgrades::RpcUpgradeError::Failed(msg) => {
+                    LightClientError::from(SendError::OpReturn(WalletError::RpcUpgrade(msg)))
+                }
+            })?
+            .chain;
+
         let mut wallet = self.wallet().write().await;
         let chain_type = wallet.chain_type();
 
         let recipient = match ZcashAddress::try_from_encoded(recipient)
             .map_err(|e| SendError::OpReturn(WalletError::ParseError(e)))?
-            .convert_if_network::<zcash_keys::address::Address>(chain_type.network_type())
+            .convert_if_network::<zcash_keys::address::Address>(chain.network_type())
         {
             Ok(zcash_keys::address::Address::Transparent(address)) => address,
             Ok(zcash_keys::address::Address::Tex(hash)) => {
@@ -212,7 +259,7 @@ impl LightClient {
             .0;
 
         let op_return_fee = wallet
-            .op_return_send_fee(&recipient, &data, target_height)
+            .op_return_send_fee_on_chain(&recipient, &data, target_height, &chain)
             .map_err(SendError::OpReturn)?;
 
         let deshield_amount = (amount + op_return_fee).ok_or_else(|| {
@@ -238,7 +285,7 @@ impl LightClient {
         })?;
 
         let deshield = wallet
-            .create_send_proposal(deshield_request, account_id)
+            .create_send_proposal_on_chain(deshield_request, account_id, chain)
             .map_err(SendError::ProposeSendError)?;
 
         Ok(OpReturnProposal::new(
@@ -265,7 +312,16 @@ impl LightClient {
         request: TransactionRequest,
         account_id: zip32::AccountId,
     ) -> Result<ProportionalFeeProposal, ProposeSendError> {
-        self.preview(|wallet| wallet.create_send_proposal(request, account_id))
+        let chain = self
+            .resolve_send_network()
+            .await
+            .map_err(|err| {
+                ProposeSendError::Proposal(ProposalError::DataSource(WalletError::RpcUpgrade(
+                    err.to_string(),
+                )))
+            })?
+            .chain;
+        self.preview(|wallet| wallet.create_send_proposal_on_chain(request, account_id, chain))
             .await
     }
 
@@ -278,8 +334,19 @@ impl LightClient {
         memo: Option<zcash_protocol::memo::MemoBytes>,
         account_id: zip32::AccountId,
     ) -> Result<ProportionalFeeProposal, ProposeSendError> {
-        self.preview(|wallet| wallet.create_send_all_proposal(address, memo, account_id))
+        let chain = self
+            .resolve_send_network()
             .await
+            .map_err(|err| {
+                ProposeSendError::Proposal(ProposalError::DataSource(WalletError::RpcUpgrade(
+                    err.to_string(),
+                )))
+            })?
+            .chain;
+        self.preview(|wallet| {
+            wallet.create_send_all_proposal_on_chain(address, memo, account_id, chain)
+        })
+        .await
     }
 
     /// Creates the proposal [`Self::propose_shield`] would store, without
@@ -289,7 +356,16 @@ impl LightClient {
         &self,
         account_id: zip32::AccountId,
     ) -> Result<ProportionalFeeShieldProposal, ProposeShieldError> {
-        self.preview(|wallet| wallet.create_shield_proposal(account_id))
+        let chain = self
+            .resolve_send_network()
+            .await
+            .map_err(|err| {
+                ProposeShieldError::Component(ProposalError::DataSource(WalletError::RpcUpgrade(
+                    err.to_string(),
+                )))
+            })?
+            .chain;
+        self.preview(|wallet| wallet.create_shield_proposal_on_chain(account_id, chain))
             .await
     }
 

@@ -143,6 +143,9 @@ pub enum WalletError {
     /// Building a transparent-only transaction failed.
     #[error("Transparent transaction build failed: {0}")]
     TransparentBuild(String),
+    /// Resolving an allowlisted network upgrade via `GetLightdInfo` failed.
+    #[error("Network upgrade resolution failed: {0}")]
+    RpcUpgrade(String),
 }
 
 /// Price error. Exists only in nym builds: the fetch compiles only with
@@ -266,6 +269,8 @@ pub enum CalculateTransactionError<NoteRef> {
     ),
     #[error("Only tex multistep transactions are supported!")]
     NonTexMultiStep,
+    #[error("{0}")]
+    UpgradeHold(#[from] crate::wallet::expiry::UpgradeHoldError),
 }
 
 /// Errors that can result from constructing send proposals.

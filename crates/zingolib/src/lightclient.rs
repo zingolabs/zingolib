@@ -48,6 +48,7 @@ pub mod migrate;
 mod mixnet;
 pub mod offline;
 pub mod propose;
+pub(crate) mod rpc_upgrades;
 pub mod save;
 pub mod send;
 pub mod sync;

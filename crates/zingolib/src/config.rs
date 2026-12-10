@@ -58,7 +58,7 @@ pub fn lib_birthday(chain: ChainType) -> u32 {
     }
 }
 
-pub use zl_common::chain::{ChainType, InvalidChainType};
+pub use zl_common::chain::{ChainType, InvalidChainType, RuntimeChainType};
 
 /// Configuration data for the construction of a [`crate::wallet::LightWallet`].
 #[derive(Clone, Debug, PartialEq, Eq)]

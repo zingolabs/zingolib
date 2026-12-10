@@ -1969,11 +1969,21 @@ where
         .expect("wallet height must exist after sync is initialised")
         + 1;
 
-    let transaction = zcash_primitives::transaction::Transaction::read(
+    let transaction = match zcash_primitives::transaction::Transaction::read(
         &raw_transaction.data[..],
         consensus::BranchId::for_height(consensus_parameters, mempool_height),
-    )
-    .map_err(ServerError::InvalidTransaction)?;
+    ) {
+        Ok(transaction) => transaction,
+        Err(err) => {
+            tracing::warn!(
+                height = u32::from(mempool_height),
+                raw_len = raw_transaction.data.len(),
+                error = %err,
+                "skipping unparseable foreign mempool transaction"
+            );
+            return Ok(());
+        }
+    };
 
     tracing::debug!(
         "mempool received txid {} at height {}",
@@ -6403,6 +6413,99 @@ mod test {
             let outcome = unless_shutdown(&sync_mode, request).await.unwrap();
 
             assert_eq!(outcome, Some("served"));
+        }
+    }
+
+    mod mempool_resilience {
+        use std::collections::HashMap;
+
+        use zcash_protocol::consensus::{BlockHeight, MAIN_NETWORK};
+
+        use crate::error::SyncError;
+        use crate::mocks::{MockWalletBuilder, MockWalletError};
+        use crate::sync::{ScanPriority, ScanRange, process_mempool_transaction};
+        use crate::wallet::{SyncState, traits::SyncTransactions as _};
+
+        fn synced_state(tip: u32) -> SyncState {
+            SyncState::new_for_test(vec![ScanRange::from_parts(
+                BlockHeight::from_u32(1)..BlockHeight::from_u32(tip + 1),
+                ScanPriority::Scanned,
+            )])
+        }
+
+        #[tokio::test]
+        async fn unparseable_v7_or_unknown_branch_mempool_tx_is_skipped() {
+            let mut wallet = MockWalletBuilder::default()
+                .sync_state(synced_state(3_600_000))
+                .create_mock_wallet();
+            let ufvks = HashMap::new();
+
+            // Synthetic v7 header (overwintered flag | version 7) + unknown version group ID.
+            let mut v7_bytes = Vec::new();
+            v7_bytes.extend_from_slice(&(0x8000_0007u32).to_le_bytes());
+            v7_bytes.extend_from_slice(&(0x26a7_270bu32).to_le_bytes());
+            v7_bytes.extend_from_slice(&(0x42e1_3092u32).to_le_bytes());
+            v7_bytes.extend_from_slice(&[0u8; 32]);
+
+            process_mempool_transaction(
+                &MAIN_NETWORK,
+                &ufvks,
+                &mut wallet,
+                zl_netutils::lightwallet_protocol::RawTransaction {
+                    data: v7_bytes,
+                    height: 3_600_001,
+                },
+            )
+            .await
+            .expect("unparseable v7 mempool tx must be skipped, not abort sync");
+
+            // Synthetic v6 header with an unknown consensus branch ID (0xdeadbeef).
+            let mut unknown_branch_v6 = Vec::new();
+            unknown_branch_v6.extend_from_slice(&(0x8000_0006u32).to_le_bytes());
+            unknown_branch_v6.extend_from_slice(&(0x26a7_270au32).to_le_bytes());
+            unknown_branch_v6.extend_from_slice(&(0xdead_beefu32).to_le_bytes());
+            unknown_branch_v6.extend_from_slice(&[0u8; 32]);
+
+            process_mempool_transaction(
+                &MAIN_NETWORK,
+                &ufvks,
+                &mut wallet,
+                zl_netutils::lightwallet_protocol::RawTransaction {
+                    data: unknown_branch_v6,
+                    height: 3_600_001,
+                },
+            )
+            .await
+            .expect("unknown-branch mempool tx must be skipped, not abort sync");
+
+            assert!(wallet.get_wallet_transactions().unwrap().is_empty());
+        }
+
+        #[tokio::test]
+        async fn wallet_errors_in_process_mempool_transaction_remain_fatal() {
+            let mut wallet = MockWalletBuilder::default()
+                .get_sync_state_patch(Box::new(|_| {
+                    Err(MockWalletError::AnErrorVariant("db".to_string()))
+                }))
+                .create_mock_wallet();
+            let ufvks = HashMap::new();
+
+            let err = process_mempool_transaction(
+                &MAIN_NETWORK,
+                &ufvks,
+                &mut wallet,
+                zl_netutils::lightwallet_protocol::RawTransaction {
+                    data: vec![0u8; 16],
+                    height: 100,
+                },
+            )
+            .await
+            .unwrap_err();
+
+            assert!(matches!(
+                err,
+                SyncError::WalletError(MockWalletError::AnErrorVariant(_))
+            ));
         }
     }
 }
