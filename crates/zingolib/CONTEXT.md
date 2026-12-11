@@ -6,7 +6,7 @@
 
 ## Chain
 
-**ChainType** — The network a wallet connects to: `Mainnet`, `Testnet`, or `Regtest`. `Regtest` carries `ActivationHeights` to configure protocol upgrade heights locally.
+**ChainType** — The network a wallet connects to: `Mainnet`, `Testnet`, or `Regtest`. `Regtest` carries a `zcash_protocol` `LocalNetwork` to configure protocol upgrade heights locally.
 
 **Block Height** — A `u32`-compatible integer identifying a block's position on the chain. Used as the primary ordering key for sync progress.
 

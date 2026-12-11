@@ -13,7 +13,6 @@ use std::str::FromStr as _;
 use pepper_sync::wallet::{IronwoodNote, OutgoingIronwoodNote, OutputId, TransactionRecord};
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::memo::Memo;
-use zingo_common_components::protocol::ActivationHeights;
 use zingo_test_vectors::seeds;
 use zingolib::config::ChainType;
 use zingolib::mocks::orchard_note::OrchardCryptoNoteBuilder;
@@ -30,7 +29,7 @@ use common::{own_orchard_receiver, received, regtest_wallet, self_send, sent, zf
 /// address.
 fn editorial_wallet() -> (LightWallet, String) {
     let mut alice_wallet = regtest_wallet(seeds::HOSPITAL_MUSEUM_SEED);
-    let network = ChainType::Regtest(ActivationHeights::default());
+    let network = ChainType::DEFAULT_REGTEST;
 
     let mut other_wallet = regtest_wallet(seeds::ABANDON_ART_SEED);
     let (_, bob) = other_wallet

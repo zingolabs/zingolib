@@ -616,8 +616,6 @@ fn data_wallets_corpus_parses_or_salvages() {
 mod validation {
     use proptest::prelude::*;
 
-    use zingo_common_components::protocol::ActivationHeights;
-
     use pepper_sync::keys::transparent::TransparentScope;
 
     use crate::config::ChainType;
@@ -633,7 +631,7 @@ mod validation {
     /// [`LightWallet::validate`] accepts every checked-in example wallet file.
     #[test]
     fn validate_accepts_every_example_wallet_fixture() {
-        let regtest = ChainType::Regtest(ActivationHeights::default());
+        let regtest = ChainType::DEFAULT_REGTEST;
         let fixtures = [
             (
                 NetworkSeedVersion::Regtest(RegtestSeedVersion::HospitalMuseum(

@@ -1125,7 +1125,7 @@ mod transmit_error_seam {
 mod built_transaction_shape {
     use zcash_protocol::PoolType;
     use zcash_protocol::consensus::{BlockHeight, BranchId};
-    use zingo_common_components::protocol::ActivationHeights;
+    use zcash_protocol::local_consensus::LocalNetwork;
     use zl_common::status::ConfirmationStatus;
 
     use crate::lightclient::LightClient;
@@ -1760,7 +1760,7 @@ mod built_transaction_shape {
     /// `heights` must activate a branch at `boundary`, and the wallet must
     /// hold a note spendable on both sides of it.
     async fn assert_boundary_adjacent_build_uses_post_activation_branch_id(
-        heights: ActivationHeights,
+        heights: LocalNetwork,
         boundary: u32,
         expected_delta: u32,
         wallet: SyntheticWalletBuilder,
@@ -1786,8 +1786,11 @@ mod built_transaction_shape {
     #[tokio::test]
     async fn boundary_adjacent_build_uses_post_activation_branch_id() {
         let boundary = 10;
-        let heights = crate::testutils::mock_activation_heights_with(|era| {
-            era.set_nu6_2(Some(boundary)).set_nu6_3(None).set_nu7(None)
+        let heights = crate::testutils::mock_activation_heights_with(|era| LocalNetwork {
+            nu6_2: Some(BlockHeight::from_u32(boundary)),
+            nu6_3: None,
+            nu7: None,
+            ..era
         });
         assert_boundary_adjacent_build_uses_post_activation_branch_id(
             heights,
@@ -1805,8 +1808,10 @@ mod built_transaction_shape {
     #[tokio::test]
     async fn nu7_boundary_adjacent_build_uses_post_activation_branch_id() {
         let boundary = 10;
-        let heights =
-            crate::testutils::mock_activation_heights_with(|era| era.set_nu7(Some(boundary)));
+        let heights = crate::testutils::mock_activation_heights_with(|era| LocalNetwork {
+            nu7: Some(BlockHeight::from_u32(boundary)),
+            ..era
+        });
         assert_boundary_adjacent_build_uses_post_activation_branch_id(
             heights,
             boundary,
