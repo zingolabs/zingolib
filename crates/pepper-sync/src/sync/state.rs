@@ -2,8 +2,9 @@
 
 use std::{
     cmp,
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet},
     ops::Range,
+    sync::Arc,
 };
 
 use tokio::sync::mpsc;
@@ -17,7 +18,6 @@ use crate::engine::{InitialSyncStateOps, InitialSyncStateParts, SyncStateOps};
 use crate::{
     client::{self, FetchRequest},
     error::{ServerError, SyncError},
-    keys::transparent::TransparentAddressId,
     scan::task::{ScanTask, TaskId},
     sync::ScanRange,
     wallet::{
@@ -136,7 +136,6 @@ pub(crate) fn create_scan_task<W>(
     consensus_parameters: &impl consensus::Parameters,
     wallet: &mut W,
     nullifier_map_limit_exceeded: bool,
-    transparent_gap_addresses: HashMap<String, TransparentAddressId>,
     task_id: TaskId,
 ) -> Result<Option<ScanTask>, W::Error>
 where
@@ -166,6 +165,7 @@ where
             .get_sync_state()?
             .last_known_chain_height()
             .expect("the chain height is known before a range is selected");
+        let transparent_book = Arc::new(wallet.get_transparent_address_book()?.clone());
         if selected_range.priority() == ScanPriority::ScannedWithoutMapping {
             // all continuity checks and scanning is already complete, the scan worker will only re-fetch the nullifiers
             // for final spend detection.
@@ -175,8 +175,7 @@ where
                 None,
                 None,
                 BTreeSet::new(),
-                HashMap::new(),
-                HashMap::new(),
+                transparent_book,
                 transparent_scan_floor,
                 chain_height,
                 highest_scanned_height,
@@ -212,21 +211,13 @@ where
                 .get_sync_state()?
                 .find_scan_targets(selected_range.block_range());
 
-            // convert transparent addreses to hash map with address as the key for efficient scanning.
-            let transparent_inuse_addresses: HashMap<String, TransparentAddressId> = wallet
-                .get_transparent_addresses()?
-                .iter()
-                .map(|(id, address)| (address.clone(), *id))
-                .collect();
-
             Ok(Some(ScanTask::from_parts(
                 task_id,
                 selected_range,
                 start_seam_block,
                 end_seam_block,
                 scan_targets,
-                transparent_inuse_addresses,
-                transparent_gap_addresses,
+                transparent_book,
                 transparent_scan_floor,
                 chain_height,
                 highest_scanned_height,
@@ -595,7 +586,6 @@ mod tests {
                 &MAIN_NETWORK,
                 &mut wallet,
                 NULLIFIER_MAP_LIMIT_EXCEEDED,
-                HashMap::new(),
                 TaskId::first(),
             );
 

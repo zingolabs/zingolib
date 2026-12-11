@@ -17,7 +17,7 @@ use crate::testutils::{build_fvks_from_unified_keystore, default_test_wallet_set
 use crate::wallet::balance::AccountBalance;
 use crate::wallet::error::CalculateTransactionError;
 use crate::wallet::keys::unified::UnifiedKeyStore;
-use crate::wallet::summary::data::{CoinSummary, NoteSummary};
+use crate::wallet::summary::data::{NoteSummary, TransparentOutputSummary};
 
 const TRANSPARENT_FUNDING: u64 = 10_000;
 const SAPLING_FUNDING: u64 = 20_000;
@@ -39,7 +39,7 @@ struct WatchWalletView<'a> {
     ironwood_notes: &'a [NoteSummary],
     orchard_notes: &'a [NoteSummary],
     sapling_notes: &'a [NoteSummary],
-    transparent_coins: &'a [CoinSummary],
+    transparent_outputs: &'a [TransparentOutputSummary],
 }
 
 fn check_expected_balance_with_fvks(
@@ -148,11 +148,11 @@ fn check_view_capability_bounds(
             view.balance.confirmed_transparent_balance,
             Some(funded.transparent)
         );
-        assert_eq!(view.transparent_coins.len(), 1);
+        assert_eq!(view.transparent_outputs.len(), 1);
     } else {
         assert!(ufvk.p2pkh().is_none());
         assert_eq!(view.balance.confirmed_transparent_balance, None);
-        assert_eq!(view.transparent_coins.len(), 0);
+        assert_eq!(view.transparent_outputs.len(), 0);
     }
 }
 
@@ -287,7 +287,7 @@ async fn test_scanning_in_watch_only_mode() {
             let ironwood_notes = watch_wallet.note_summaries::<IronwoodNote>(true);
             let orchard_notes = watch_wallet.note_summaries::<OrchardNote>(true);
             let sapling_notes = watch_wallet.note_summaries::<SaplingNote>(true);
-            let transparent_coins = watch_wallet.coin_summaries(true);
+            let transparent_outputs = watch_wallet.transparent_output_summaries(true);
 
             check_view_capability_bounds(
                 &WatchWalletView {
@@ -299,7 +299,7 @@ async fn test_scanning_in_watch_only_mode() {
                     ironwood_notes: &ironwood_notes,
                     orchard_notes: &orchard_notes,
                     sapling_notes: &sapling_notes,
-                    transparent_coins: &transparent_coins,
+                    transparent_outputs: &transparent_outputs,
                 },
                 fvks,
                 &all_fvks,

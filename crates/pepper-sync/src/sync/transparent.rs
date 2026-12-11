@@ -1,47 +1,47 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
 
 use tokio::sync::{RwLock, mpsc};
 
-use zcash_keys::keys::UnifiedFullViewingKey;
+use zcash_keys::address::TransparentReceiver;
 use zcash_protocol::consensus::{self, BlockHeight};
-use zcash_transparent::keys::NonHardenedChildIndex;
-use zip32::AccountId;
 
 use crate::client::{self, FetchRequest};
 use crate::config::TransparentAddressDiscovery;
 use crate::engine::{ScanTargetOps, SyncStateOps};
 use crate::error::SyncError;
-use crate::keys;
-use crate::keys::transparent::{TransparentAddressId, TransparentScope};
+use crate::keys::transparent::TransparentAddressId;
+use crate::wallet::ScanTarget;
 use crate::wallet::traits::SyncWallet;
-use crate::wallet::{KeyIdInterface, ScanTarget};
 
 use super::MAX_REORG_ALLOWANCE;
 
-/// Discovers all addresses in use by the wallet and returns `scan_targets` for any new relevant transactions to scan transparent
-/// bundles.
+/// Discovers all addresses in use by the wallet and stores `scan_targets` for any new relevant transactions to scan
+/// transparent bundles.
 /// `last_known_chain_height` should be the value before updating to latest chain height.
 /// The search starts at the height returned by [`discovery_start_height`].
-/// Returns the gap addresses.
+///
+/// - Searches every receiver the wallet's address book watches
+/// - Receiver found in use → `record_use` (lookahead window moves), newly watched receivers searched in turn
 // TODO: improve this to not make all the calls at once
 pub(crate) async fn address_discovery<W: SyncWallet>(
     consensus_parameters: &impl consensus::Parameters,
     wallet: Arc<RwLock<W>>,
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
-    ufvks: &HashMap<AccountId, UnifiedFullViewingKey>,
     last_known_chain_height: BlockHeight,
     chain_height: BlockHeight,
     config: TransparentAddressDiscovery,
-) -> Result<HashMap<String, TransparentAddressId>, SyncError<W::Error>> {
+) -> Result<(), SyncError<W::Error>> {
     if !config.scopes.external && !config.scopes.internal && !config.scopes.refund {
-        return Ok(HashMap::new());
+        return Ok(());
     }
 
+    let gap_limits = config.gap_limits();
     let wallet_guard = wallet.read().await;
-    let wallet_addresses = wallet_guard
-        .get_transparent_addresses()
+    // copy (wallet lock not held across server calls)
+    let mut book = wallet_guard
+        .get_transparent_address_book()
         .map_err(SyncError::WalletError)?
         .clone();
     let transparent_scan_floor = wallet_guard
@@ -59,15 +59,28 @@ pub(crate) async fn address_discovery<W: SyncWallet>(
         end: chain_height + 1,
     };
 
-    // find scan_targets for any new transactions relevant to known addresses
-    for address in wallet_addresses.values() {
+    // receivers added by `set_limits` = part of `watched()` below
+    let _searched_with_the_watch_set = book
+        .set_limits(gap_limits)
+        .map_err(SyncError::TransparentAddressBookError)?;
+    let mut unsearched: VecDeque<(TransparentAddressId, TransparentReceiver)> =
+        book.watched().collect();
+    let mut used: BTreeSet<TransparentAddressId> = BTreeSet::new();
+    while let Some((address_id, receiver)) = unsearched.pop_front() {
+        // server address index = legacy addresses only
+        let Some(address) = receiver.legacy() else {
+            continue;
+        };
         let transactions = client::get_transparent_address_transactions(
             fetch_request_sender.clone(),
             consensus_parameters,
-            address.clone(),
+            *address,
             block_range.clone(),
         )
         .await?;
+        if transactions.is_empty() {
+            continue;
+        }
 
         // The transaction is not scanned here, instead the scan target is stored to be later sent to a scan task for these reasons:
         // - We must search for all relevant transactions MAX_REORG_ALLOWANCE blocks below wallet height in case of re-org.
@@ -89,91 +102,26 @@ pub(crate) async fn address_discovery<W: SyncWallet>(
         for (height, tx) in &transactions {
             scan_targets.insert(ScanTarget::internal(*height, tx.txid()));
         }
-    }
-
-    let mut scopes = Vec::new();
-    if config.scopes.external {
-        scopes.push(TransparentScope::External);
-    }
-    if config.scopes.internal {
-        scopes.push(TransparentScope::Internal);
-    }
-    if config.scopes.refund {
-        scopes.push(TransparentScope::Refund);
-    }
-
-    // discover new addresses and find scan_targets for relevant transactions
-    let mut gap_addresses = HashMap::new();
-    for (account_id, ufvk) in ufvks {
-        if let Some(account_pubkey) = ufvk.p2pkh() {
-            for scope in &scopes {
-                // start with the first address index previously unused by the wallet
-                let mut address_index = if let Some(id) = wallet_addresses
-                    .keys()
-                    .rfind(|id| id.account_id() == *account_id && id.scope() == *scope)
-                {
-                    id.address_index().next()
-                } else {
-                    Some(NonHardenedChildIndex::ZERO)
-                }
-                .ok_or_else(|| {
-                    SyncError::TransparentAddressDerivationError(bip32::Error::ChildNumber)
-                })?;
-                let mut unused_address_count: usize = 0;
-                let mut addresses: Vec<(TransparentAddressId, String)> = Vec::new();
-
-                while unused_address_count < config.gap_limit as usize {
-                    let address_id = TransparentAddressId::new(*account_id, *scope, address_index);
-                    let address = keys::transparent::derive_address(
-                        consensus_parameters,
-                        account_pubkey,
-                        address_id,
-                    )
-                    .map_err(SyncError::TransparentAddressDerivationError)?;
-                    addresses.push((address_id, address.clone()));
-
-                    let transactions = client::get_transparent_address_transactions(
-                        fetch_request_sender.clone(),
-                        consensus_parameters,
-                        address,
-                        block_range.clone(),
-                    )
-                    .await?;
-
-                    if transactions.is_empty() {
-                        unused_address_count += 1;
-                    } else {
-                        for (height, tx) in &transactions {
-                            scan_targets.insert(ScanTarget::internal(*height, tx.txid()));
-                        }
-                        unused_address_count = 0;
-                    }
-
-                    address_index = address_index.next().ok_or_else(|| {
-                        SyncError::TransparentAddressDerivationError(bip32::Error::ChildNumber)
-                    })?;
-                }
-
-                let gap_index = addresses.len().saturating_sub(config.gap_limit as usize);
-                let scope_gap_addresses: HashMap<String, TransparentAddressId> = addresses
-                    .split_off(gap_index)
-                    .into_iter()
-                    .map(|(id, address)| (address, id))
-                    .collect();
-                gap_addresses.extend(scope_gap_addresses);
-
-                let mut wallet_guard = wallet.write().await;
-                let wallet_addresses_mut = wallet_guard
-                    .get_transparent_addresses_mut()
-                    .map_err(SyncError::WalletError)?;
-                for (id, address) in addresses {
-                    wallet_addresses_mut.insert(id, address);
-                }
-            }
-        }
+        used.insert(address_id);
+        let newly_watched = book
+            .record_use(address_id)
+            .map_err(SyncError::TransparentAddressBookError)?;
+        unsearched.extend(newly_watched);
     }
 
     let mut wallet_guard = wallet.write().await;
+    let wallet_book = wallet_guard
+        .get_transparent_address_book_mut()
+        .map_err(SyncError::WalletError)?;
+    // `NewlyWatched` of the wallet's book = receivers already searched on the copy
+    let _searched_on_the_copy = wallet_book
+        .set_limits(gap_limits)
+        .map_err(SyncError::TransparentAddressBookError)?;
+    for address_id in used {
+        let _searched_on_the_copy = wallet_book
+            .record_use(address_id)
+            .map_err(SyncError::TransparentAddressBookError)?;
+    }
     let sync_state = wallet_guard
         .get_sync_state_mut()
         .map_err(SyncError::WalletError)?;
@@ -184,7 +132,7 @@ pub(crate) async fn address_discovery<W: SyncWallet>(
         .set_save_flag()
         .map_err(SyncError::WalletError)?;
 
-    Ok(gap_addresses)
+    Ok(())
 }
 
 /// Returns the height transparent address discovery searches from.

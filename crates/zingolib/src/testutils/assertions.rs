@@ -101,17 +101,20 @@ pub use crate::wallet::transparent::OP_RETURN;
 /// - Panics unless `bundle` is the one-input, two-output shape of an OP_RETURN send whose zero-value
 ///   output's script opens with OP_RETURN and carries `payload` verbatim.
 pub fn assert_null_data_send(
-    bundle: &zcash_transparent::bundle::Bundle<zcash_transparent::bundle::Authorized>,
+    bundle: &zcash_transparent::bundle::Bundle<
+        zcash_transparent::bundle::Authorized,
+        zcash_protocol::value::Zatoshis,
+    >,
     payload: &[u8],
 ) {
-    assert_eq!(bundle.vin.len(), 1, "spends exactly one output");
+    assert_eq!(bundle.input_count(), 1, "spends exactly one output");
     assert_eq!(
-        bundle.vout.len(),
+        bundle.output_count(),
         2,
         "recipient + OP_RETURN, no change output"
     );
     let op_return_out = bundle
-        .vout
+        .vout()
         .iter()
         .find(|out| out.value() == zcash_protocol::value::Zatoshis::ZERO)
         .expect("a zero-value OP_RETURN output");
@@ -129,7 +132,7 @@ pub fn assert_null_data_send(
     );
     assert!(
         bundle
-            .vout
+            .vout()
             .iter()
             .any(|out| out.value() != zcash_protocol::value::Zatoshis::ZERO),
         "the recipient output is the non-null-data output"

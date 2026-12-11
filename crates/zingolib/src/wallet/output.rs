@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use pepper_sync::sync::ScanRange;
 use pepper_sync::wallet::KeyIdInterface;
-use zcash_primitives::transaction::TxId;
+use zcash_primitives::transaction::{TxId, coinbase};
 use zcash_protocol::PoolType;
 use zcash_protocol::ShieldedPool;
 use zcash_protocol::consensus::BlockHeight;
@@ -17,7 +17,7 @@ use pepper_sync::wallet::NoteInterface;
 use pepper_sync::wallet::OutputId;
 use pepper_sync::wallet::OutputInterface;
 use pepper_sync::wallet::TransactionRecord;
-use pepper_sync::wallet::TransparentCoin;
+use pepper_sync::wallet::TransparentOutput;
 use query::OutputQuery;
 use query::OutputSpendStatusQuery;
 use zl_common::status::ConfirmationStatus;
@@ -216,7 +216,7 @@ impl LightWallet {
     ) -> u64 {
         let mut sum = 0;
         if query.transparent() {
-            for output in transaction.transparent_coins() {
+            for output in transaction.transparent_outputs() {
                 if self.query_output_spend_status(query.spend_status, output, pending_spends) {
                     sum += output.value();
                 }
@@ -367,17 +367,17 @@ impl LightWallet {
         }
     }
 
-    /// Returns all spendable transparent coins for a given `account` confirmed at or below `target_height`.
+    /// Returns all spendable transparent outputs for a given `account` confirmed at or below `target_height`.
     ///
-    /// Any coins from a coinbase transaction will not be returned without
+    /// Any transparent outputs from a coinbase transaction will not be returned without
     /// [`COINBASE_MATURITY_BLOCKS`](zcash_protocol::consensus::COINBASE_MATURITY_BLOCKS)
     /// additional confirmations.
-    pub(crate) fn spendable_transparent_coins(
+    pub(crate) fn spendable_transparent_outputs(
         &self,
         target_height: BlockHeight,
         allow_zero_conf_shielding: bool,
-        include_potentially_spent_coins: bool,
-    ) -> Vec<&TransparentCoin> {
+        include_potentially_spent_transparent_outputs: bool,
+    ) -> Vec<&TransparentOutput> {
         // TODO: add support for zero conf shielding
         assert!(
             !allow_zero_conf_shielding,
@@ -392,28 +392,23 @@ impl LightWallet {
         self.wallet_transactions
             .values()
             .flat_map(|transaction| {
-                let additional_confirmations = transaction
-                    .transaction()
-                    .transparent_bundle()
-                    .map_or(0, |bundle| {
-                        if bundle.is_coinbase() {
-                            zcash_protocol::consensus::COINBASE_MATURITY_BLOCKS
-                        } else {
-                            0
-                        }
-                    });
+                let additional_confirmations = if coinbase::is_coinbase(transaction.transaction()) {
+                    zcash_protocol::consensus::COINBASE_MATURITY_BLOCKS
+                } else {
+                    0
+                };
 
                 if transaction
                     .status()
                     .is_confirmed_before_or_at(&(target_height - additional_confirmations))
                 {
-                    TransparentCoin::transaction_outputs(transaction)
+                    TransparentOutput::transaction_outputs(transaction)
                         .iter()
-                        .filter(move |&coin| {
-                            coin.spending_transaction().is_none()
-                                && !pending_spends.contains_key(&coin.output_id())
-                                && if include_potentially_spent_coins {
-                                    // checks all ranges with `FoundNote` priority or higher above the coin height are
+                        .filter(move |&transparent_output| {
+                            transparent_output.spending_transaction().is_none()
+                                && !pending_spends.contains_key(&transparent_output.output_id())
+                                && if include_potentially_spent_transparent_outputs {
+                                    // checks all ranges with `FoundNote` priority or higher above the transparent output height are
                                     // scanned as all relevant transactions containing transparent spends are known and
                                     // targetted before scanning begins.
                                     transaction.status().get_height() >= spend_evidence_floor

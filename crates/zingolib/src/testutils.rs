@@ -5,7 +5,6 @@ use std::num::NonZeroU32;
 use std::{io::Read, string::String, time::Duration};
 
 use pepper_sync::config::{PerformanceLevel, SyncConfig, TransparentAddressDiscovery};
-use pepper_sync::keys::decode_address;
 use zcash_address::unified::Fvk;
 use zcash_keys::address::UnifiedAddress;
 use zcash_keys::encoding::AddressCodec;
@@ -18,7 +17,7 @@ use crate::wallet::WalletSettings;
 use crate::wallet::keys::unified::UnifiedKeyStore;
 use crate::wallet::output::SpendStatus;
 use crate::wallet::summary::data::{
-    BasicCoinSummary, BasicNoteSummary, OutgoingNoteSummary, TransactionSummary,
+    BasicNoteSummary, BasicTransparentOutputSummary, OutgoingNoteSummary, TransactionSummary,
 };
 
 /// The era the in-process tests run under: every network upgrade through
@@ -91,7 +90,7 @@ pub fn build_fvks_from_unified_keystore(unified_keystore: &UnifiedKeyStore) -> [
     let orchard_vk: orchard::keys::FullViewingKey = unified_keystore.try_into().unwrap();
     let sapling_vk: sapling_crypto::zip32::DiversifiableFullViewingKey =
         unified_keystore.try_into().unwrap();
-    let transparent_vk: zcash_transparent::keys::AccountPubKey =
+    let transparent_vk: zcash_keys::keys::transparent::AccountPubKey =
         unified_keystore.try_into().unwrap();
 
     let mut transparent_vk_bytes = [0u8; 65];
@@ -160,9 +159,9 @@ pub fn check_transaction_summary_equality(
         && first.zec_price == second.zec_price
         && check_note_summary_equality(&first.orchard_notes, &second.orchard_notes)
         && check_note_summary_equality(&first.sapling_notes, &second.sapling_notes)
-        && check_transparent_coin_summary_equality(
-            &first.transparent_coins,
-            &second.transparent_coins,
+        && check_transparent_output_summary_equality(
+            &first.transparent_outputs,
+            &second.transparent_outputs,
         )
         && check_outgoing_note_summary_equality(
             &first.outgoing_orchard_notes,
@@ -212,9 +211,9 @@ fn check_outgoing_note_summary_equality(
 }
 
 /// TODO: doc comment
-fn check_transparent_coin_summary_equality(
-    first: &[BasicCoinSummary],
-    second: &[BasicCoinSummary],
+fn check_transparent_output_summary_equality(
+    first: &[BasicTransparentOutputSummary],
+    second: &[BasicTransparentOutputSummary],
 ) -> bool {
     if first.len() != second.len() {
         return false;
@@ -672,13 +671,8 @@ pub fn encoded_sapling_address_from_ua(
     consensus_parameters: &impl consensus::Parameters,
     encoded_unified_address: &str,
 ) -> String {
-    let zcash_keys::address::Address::Unified(unified_address) =
-        decode_address(consensus_parameters, encoded_unified_address).unwrap()
-    else {
-        panic!("not unified address")
-    };
-
-    unified_address
+    UnifiedAddress::decode(consensus_parameters, encoded_unified_address)
+        .expect("not unified address")
         .sapling()
         .expect("no sapling receiver")
         .encode(consensus_parameters)
@@ -689,11 +683,8 @@ pub fn encoded_orchard_only_from_ua(
     consensus_parameters: &impl consensus::Parameters,
     encoded_unified_address: &str,
 ) -> String {
-    let zcash_keys::address::Address::Unified(unified_address) =
-        decode_address(consensus_parameters, encoded_unified_address).unwrap()
-    else {
-        panic!("not unified address")
-    };
+    let unified_address = UnifiedAddress::decode(consensus_parameters, encoded_unified_address)
+        .expect("not unified address");
 
     UnifiedAddress::from_receivers(
         Some(

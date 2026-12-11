@@ -8,10 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- `BasicNoteSummary::key_id` and `BasicCoinSummary::key_id` identify the key
+- `BasicNoteSummary::key_id` and `BasicTransparentOutputSummary::key_id` identify the key
   each wallet-received output of a `TransactionSummary` belongs to: account
-  and scope for a note, and account, scope and address index for a coin.
-  Their JSON carries `account_id` and `scope`, and a coin's carries
+  and scope for a note, and account, scope and address index for a transparent output.
+  Their JSON carries `account_id` and `scope`, and a transparent output's carries
   `address_index`.
 - `testnet` feature, off by default. It turns on `nym` and builds the
   testnet cells of `tests/testnet.rs`, which moved here from the
@@ -104,8 +104,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Sapling loads them first and reports a missing or altered file as
   `CalculateTransactionError::SaplingParams`, which carries a
   `SaplingParamsError`.
+- `LightWallet::address_ownership` takes a `zcash_address::ZcashAddress` and
+  returns the `wallet::keys::AddressOwnership` of an address the wallet's
+  keys derive, or `None` for any other address. An address of another network
+  is a `KeyError::AddressConversion`. `AddressOwnership::to_json` renders an
+  owned address as the JSON object `check_address` prints, and
+  `AddressOwnership::json` renders an `Option` of one, where `None` is
+  `{"is_wallet_address": false}`.
 
 ### Changed
+- **Breaking:** the wallet keeps its transparent receivers in a
+  `TransparentAddressBook`, which `LightWallet::transparent_address_book`
+  returns. `LightWallet::transparent_addresses` returns an owned map of the
+  addresses handed out or found in use, where it returned a reference. A
+  refund address released after a failed send stays if a confirmed
+  transaction paid it. A key error from the book is
+  `KeyError::TransparentAddressBook`. The wallet file is unchanged.
+- **Breaking:** "coin" is "transparent output" in every name.
+  `wallet::summary::data::CoinSummary`, `BasicCoinSummary`,
+  `OutgoingCoinSummary`, `BasicCoinSummaries` and `OutgoingCoinSummaries` are
+  `TransparentOutputSummary`, `BasicTransparentOutputSummary`,
+  `OutgoingTransparentOutputSummary`, `BasicTransparentOutputSummaries` and
+  `OutgoingTransparentOutputSummaries`. `LightWallet::coin_summaries` is
+  `transparent_output_summaries`. The JSON of a `TransactionSummary` carries
+  `transparent_outputs` and `outgoing_transparent_outputs`, where it carried
+  `transparent_coins` and `outgoing_transparent_coins`.
+- **Breaking:** `LightClient::propose_send_with_op_return` and
+  `quick_send_with_op_return` take the recipient as a
+  `zcash_address::ZcashAddress`, where they took a string.
+- **Breaking:** the Zcash stack moves to the librustzcash NU8 pre-release
+  cohort, pinned exactly: `zcash_keys` 0.18.0-pre.1, `zcash_primitives`
+  0.32.0-pre.1, `zcash_proofs` 0.32.0-pre.0, `zcash_protocol` 0.12.0-pre.1,
+  `zcash_address` 0.15.0-pre.1, `zcash_transparent` 0.13.0-pre.1,
+  `zcash_encoding` 0.6.0-pre.0, `orchard` 0.17.0-pre.0, and `sapling-crypto`
+  0.10.0-pre.0. `zcash_client_backend`, `zcash_pool_migration`, and `zip321`
+  have no release in the cohort, so the workspace builds the whole
+  librustzcash stack from one upstream commit, upstream main after the
+  `zcash_keys-0.18.0-pre.1` tag. Every type these crates export through this crate's API is the type
+  of that cohort. The wallet builds no version 7 transaction and derives no
+  post-quantum key: NU8 has no activation height on mainnet or testnet.
+- **Breaking:** `ProposeSendError::Proposal`, `ProposeShieldError::Component`
+  and `CalculateTransactionError::Calculation` hold the
+  `zcash_client_backend` error in a `Box`. The alignment of that error rose
+  from 8 to 16 in the cohort, which padded every error that holds it. A
+  caller that matched the error inside one of these variants now binds the
+  box and matches its contents.
+- **Breaking:** `WalletWrite::put_blocks` on `LightWallet` returns
+  `PutBlocksError`, the error type the cohort's trait names.
+- A unified address's transparent receiver is read as a wallet address only
+  when it is a legacy P2PKH or P2SH receiver.
+- The dust line and the fee tables read the ZIP 317 Revision 1 marginal fee
+  from `wallet::fees`, in place of `zip317::MARGINAL_FEE`, which the cohort
+  deprecates. The value, 5,000 zatoshi, is unchanged.
 - **Breaking:** `SelfSendValueTransfer::Refund` is renamed
   `SelfSendValueTransfer::TexDeshield` and displays as `tex-deshield` in place
   of `refund`. The old name read as receiving a refund, where the transfer
@@ -275,6 +325,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 
 ### Removed
+- **Breaking:** `utils::conversion::address_from_str` and
+  `wallet::keys::transparent_address_from_encoded`. Parse with
+  `zcash_address::ZcashAddress::try_from_encoded`.
 - **Breaking:** the `wallet::keys::legacy` module, which held the key
   readers of the wallet file layouts below version 32, and the
   `ReadableWriteable` impls for
@@ -284,6 +337,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   readers as private functions, and `zingolib` exposes them at no path.
 - The `append-only-vec`, `bip32`, `bs58`, `prost`, `zingo-memo` and
   `zingo-status` dependencies.
+- **Breaking:** `LightWallet::is_address_derived_by_keys` and
+  `wallet::keys::WalletAddressRef`. `LightWallet::address_ownership` answers
+  the same question with a `wallet::keys::AddressOwnership`, which has the
+  same four variants and fields.
+- **Breaking:** `LightWallet::is_wallet_address`, which looked an encoded
+  address up in the wallet's stored address lists. The wallet's value
+  transfers were its one caller.
 
 ## [8.0.0] - 2026-10-28
 

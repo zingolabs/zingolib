@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use futures::future;
 use tokio::sync::mpsc;
+use zcash_transparent::address::TransparentAddress;
 
 use incrementalmerkletree::Position;
 use orchard::{
@@ -24,10 +25,11 @@ use zcash_protocol::{
     ShieldedPool,
     consensus::{self, BlockHeight, NetworkConstants},
     memo::Memo,
+    value::Zatoshis,
 };
 
 use zcash_transparent::bundle::{
-    Authorization as TransparentAuthorization, Bundle as TransparentBundle, TxIn,
+    Authorization as TransparentAuthorization, Bundle as TransparentBundle,
 };
 use zip32::AccountId;
 use zl_common::memo::ParsedMemo;
@@ -36,7 +38,7 @@ use zl_common::wallet::parse_encoded_memos;
 
 use crate::engine::{
     KeyIdOps, OutgoingNoteOps, ScanTargetOps, TransactionRecordOps, TransactionRecordParts,
-    TransparentCoinOps, WalletNoteOps,
+    TransparentOutputOps, WalletNoteOps,
 };
 use crate::{
     client::{self, FetchRequest},
@@ -45,7 +47,8 @@ use crate::{
     wallet::{
         IronwoodNote, NullifierMap, OrchardNote, OutgoingIronwoodNote, OutgoingNote,
         OutgoingNoteInterface, OutgoingOrchardNote, OutgoingSaplingNote, OutputId, SaplingNote,
-        ScanTarget, ScanTargetOrigin, TransactionRecord, TransparentCoin, WalletBlock, WalletNote,
+        ScanTarget, ScanTargetOrigin, TransactionRecord, TransparentOutput, WalletBlock,
+        WalletNote,
     },
 };
 
@@ -126,7 +129,7 @@ pub(crate) async fn scan_transactions(
     decrypted_note_data: DecryptedNoteData,
     wallet_blocks: &BTreeMap<BlockHeight, WalletBlock>,
     outpoint_map: &mut BTreeMap<OutputId, ScanTarget>,
-    transparent_inuse_addresses: HashMap<String, TransparentAddressId>,
+    transparent_inuse_addresses: HashMap<TransparentAddress, TransparentAddressId>,
 ) -> Result<ScannedTransactions, ScanError> {
     let mut transactions = HashMap::with_capacity(scan_targets.len());
     let mut dropped_targets = BTreeSet::new();
@@ -244,7 +247,7 @@ pub(crate) async fn scan_transactions(
 }
 
 /// Scans `transaction` with the given `status` and returns [`crate::wallet::TransactionRecord`], decrypting all
-/// incoming and outgoing notes with `ufvks` and adding any transparent coins matching `transparent_addresses`.
+/// incoming and outgoing notes with `ufvks` and adding any transparent outputs matching `transparent_addresses`.
 ///
 /// `decrypted_note_data` will be `None` for pending transactions. For confirmed transactions, it must contain the
 /// nullifiers and positions for each note to be decrypted. This will have been obtained during compact block scanning.
@@ -263,7 +266,7 @@ pub(crate) fn scan_transaction(
     decrypted_note_data: Option<&DecryptedNoteData>,
     nullifier_map: &mut NullifierMap,
     outpoint_map: &mut BTreeMap<OutputId, ScanTarget>,
-    transparent_inuse_addresses: &HashMap<String, TransparentAddressId>,
+    transparent_inuse_addresses: &HashMap<TransparentAddress, TransparentAddressId>,
     datetime: u32,
 ) -> Result<TransactionRecord, ScanError> {
     let block_height = status.get_height();
@@ -271,7 +274,7 @@ pub(crate) fn scan_transaction(
         consensus_parameters,
         block_height,
     );
-    let mut transparent_coins: Vec<TransparentCoin> = Vec::new();
+    let mut transparent_outputs: Vec<TransparentOutput> = Vec::new();
     let mut sapling_notes: Vec<SaplingNote> = Vec::new();
     let mut orchard_notes: Vec<OrchardNote> = Vec::new();
     let mut ironwood_notes: Vec<IronwoodNote> = Vec::new();
@@ -342,13 +345,12 @@ pub(crate) fn scan_transaction(
     }
 
     if let Some(bundle) = transaction.transparent_bundle() {
-        let transparent_outputs = &bundle.vout;
-        scan_incoming_coins(
-            consensus_parameters,
-            &mut transparent_coins,
+        // `vout()` = legacy outputs (`pq_outputs()` pay keys this wallet never derives)
+        scan_incoming_transparent_outputs(
+            &mut transparent_outputs,
             txid,
             transparent_inuse_addresses,
-            transparent_outputs,
+            bundle.vout(),
         );
 
         collect_outpoints(outpoint_map, txid, block_height, bundle);
@@ -478,7 +480,7 @@ pub(crate) fn scan_transaction(
         status,
         transaction,
         datetime,
-        transparent_coins,
+        transparent_outputs,
         sapling_notes,
         orchard_notes,
         ironwood_notes,
@@ -498,34 +500,28 @@ fn add_unified_ovk(
     orchard_ovks.push((key_id, ovk.into()));
 }
 
-fn scan_incoming_coins<P: consensus::Parameters>(
-    consensus_parameters: &P,
-    transparent_coins: &mut Vec<TransparentCoin>,
+fn scan_incoming_transparent_outputs(
+    transparent_outputs: &mut Vec<TransparentOutput>,
     txid: TxId,
-    transparent_inuse_addresses: &HashMap<String, TransparentAddressId>,
-    transparent_outputs: &[zcash_transparent::bundle::TxOut],
+    transparent_inuse_addresses: &HashMap<TransparentAddress, TransparentAddressId>,
+    txouts: &[zcash_transparent::bundle::TxOut<Zatoshis>],
 ) {
-    for (output_index, output) in transparent_outputs.iter().enumerate() {
-        if let Some(address) = output.recipient_address() {
-            let encoded_address = keys::transparent::encode_address(consensus_parameters, address);
-            if let Some((address, key_id)) =
-                transparent_inuse_addresses.get_key_value(&encoded_address)
-            {
-                let output_id = OutputId::new(
-                    txid,
-                    output_index
-                        .try_into()
-                        .expect("output indexes should be valid u32"),
-                );
+    for (output_index, output) in txouts.iter().enumerate() {
+        if let Some(address) = output.recipient_address()
+            && let Some(key_id) = transparent_inuse_addresses.get(&address)
+        {
+            let output_id = OutputId::new(
+                txid,
+                output_index
+                    .try_into()
+                    .expect("a transaction holds fewer than 2^32 outputs"),
+            );
 
-                transparent_coins.push(TransparentCoin::from_parts(
-                    output_id,
-                    *key_id,
-                    address.clone(),
-                    output.script_pubkey().clone(),
-                    output.value(),
-                ));
-            }
+            transparent_outputs.push(TransparentOutput::from_parts(
+                output_id,
+                *key_id,
+                output.clone(),
+            ));
         }
     }
 }
@@ -724,22 +720,18 @@ fn collect_nullifiers(
 }
 
 /// Adds the outpoints from a transparent bundle to the outpoint map.
-fn collect_outpoints<A: TransparentAuthorization>(
+fn collect_outpoints<A: TransparentAuthorization, V>(
     outpoint_map: &mut BTreeMap<OutputId, ScanTarget>,
     txid: TxId,
     block_height: BlockHeight,
-    transparent_bundle: &TransparentBundle<A>,
+    transparent_bundle: &TransparentBundle<A, V>,
 ) {
-    transparent_bundle
-        .vin
-        .iter()
-        .map(TxIn::prevout)
-        .for_each(|outpoint| {
-            outpoint_map.insert(
-                OutputId::from(outpoint),
-                ScanTarget::internal(block_height, txid),
-            );
-        });
+    transparent_bundle.prevouts().for_each(|outpoint| {
+        outpoint_map.insert(
+            OutputId::from(outpoint),
+            ScanTarget::internal(block_height, txid),
+        );
+    });
 }
 
 #[cfg(test)]

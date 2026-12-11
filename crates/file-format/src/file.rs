@@ -10,9 +10,9 @@ use log::info;
 use bip0039::Mnemonic;
 
 use zcash_encoding::{CompactSize, Optional, Vector};
+use zcash_keys::keys::transparent::NonHardenedChildIndex;
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::consensus::{self, BlockHeight};
-use zcash_transparent::keys::NonHardenedChildIndex;
 
 use zingo_common_components::protocol::ActivationHeights;
 use zl_common::price::PriceList;
@@ -26,7 +26,7 @@ use zl_common::{
     config::{PerformanceLevel, SyncConfig, TransparentAddressDiscovery},
     keys::{
         KeyError, ReceiverSelection, UnifiedAddressId, UnifiedKeyStore,
-        transparent::{self, TransparentAddressId, TransparentScope},
+        transparent::{TransparentAddressId, TransparentScope},
     },
     serialization::ReadableWriteable,
     sync::SyncState,
@@ -627,10 +627,7 @@ impl<M: MigrationSection> WalletFile<M> {
             transparent_address_id.scope(),
         ) {
             Ok(first_transparent_address) => {
-                transparent_addresses.insert(
-                    transparent_address_id,
-                    transparent::encode_address(&chain_type, first_transparent_address),
-                );
+                transparent_addresses.insert(transparent_address_id, first_transparent_address);
             }
             Err(KeyError::NoViewCapability) => (),
             Err(e) => {
@@ -784,20 +781,17 @@ impl<M: MigrationSection> WalletFile<M> {
 
             Ok((
                 TransparentAddressId::new(account_id, scope, address_index),
-                transparent::encode_address(
-                    &chain_type,
-                    unified_key_store
-                        .get(&account_id)
-                        .ok_or(Error::new(
-                            ErrorKind::InvalidData,
-                            format!(
-                                "unified addresses found for account {} but was account not found",
-                                u32::from(account_id)
-                            ),
-                        ))?
-                        .generate_transparent_address(address_index, scope)
-                        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?,
-                ),
+                unified_key_store
+                    .get(&account_id)
+                    .ok_or(Error::new(
+                        ErrorKind::InvalidData,
+                        format!(
+                            "unified addresses found for account {} but was account not found",
+                            u32::from(account_id)
+                        ),
+                    ))?
+                    .generate_transparent_address(address_index, scope)
+                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?,
             ))
         })?
         .into_iter()
@@ -836,10 +830,7 @@ impl<M: MigrationSection> WalletFile<M> {
                 transparent_address_id.scope(),
             ) {
                 Ok(first_transparent_address) => {
-                    transparent_addresses.insert(
-                        transparent_address_id,
-                        transparent::encode_address(&chain_type, first_transparent_address),
-                    );
+                    transparent_addresses.insert(transparent_address_id, first_transparent_address);
                 }
                 Err(KeyError::NoViewCapability) => (),
                 Err(e) => {

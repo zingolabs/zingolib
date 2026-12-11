@@ -20,7 +20,13 @@ async fn propose_and_send_with_op_return_confirms_on_testnet() {
     let data = OpReturnData::new(PAYLOAD.to_vec()).expect("the payload is under the limit");
 
     let proposal = client
-        .propose_send_with_op_return(&recipient_address, AMOUNT, data, AccountId::ZERO)
+        .propose_send_with_op_return(
+            zcash_address::ZcashAddress::try_from_encoded(&recipient_address)
+                .expect("a wallet-encoded address parses"),
+            AMOUNT,
+            data,
+            AccountId::ZERO,
+        )
         .await
         .expect("the OP_RETURN proposal builds");
     let op_return_fee = proposal.op_return_fee();

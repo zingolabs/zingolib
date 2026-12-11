@@ -6,15 +6,14 @@ use std::io::{self, Read, Write};
 use bip0039::Mnemonic;
 use byteorder::{ReadBytesExt, WriteBytesExt};
 
-use zcash_address::ZcashAddress;
 use zcash_address::unified::{Encoding as _, Ufvk};
 use zcash_encoding::CompactSize;
 use zcash_keys::address::UnifiedAddress;
+use zcash_keys::keys::transparent::NonHardenedChildIndex;
 use zcash_keys::keys::{DerivationError, UnifiedFullViewingKey};
 use zcash_keys::keys::{Era, UnifiedSpendingKey};
-use zcash_protocol::consensus::{self, Parameters};
+use zcash_protocol::consensus::Parameters;
 use zcash_transparent::address::TransparentAddress;
-use zcash_transparent::keys::{IncomingViewingKey, NonHardenedChildIndex};
 use zip32::{AccountId, DiversifierIndex, Scope};
 
 use crate::chain::ChainType;
@@ -159,24 +158,14 @@ impl UnifiedKeyStore {
         address_index: NonHardenedChildIndex,
         scope: TransparentScope,
     ) -> Result<TransparentAddress, KeyError> {
-        let account_pubkey = UnifiedFullViewingKey::try_from(self)?
-            .p2pkh()
-            .ok_or(KeyError::NoViewCapability)?
-            .clone();
+        let ufvk = UnifiedFullViewingKey::try_from(self)?;
+        let account_pubkey = ufvk.p2pkh().ok_or(KeyError::NoViewCapability)?;
 
-        let transparent_address = match scope {
-            TransparentScope::External => account_pubkey
-                .derive_external_ivk()?
-                .derive_address(address_index)?,
-            TransparentScope::Internal => account_pubkey
-                .derive_internal_ivk()?
-                .derive_address(address_index)?,
-            TransparentScope::Refund => account_pubkey
-                .derive_ephemeral_ivk()?
-                .derive_ephemeral_address(address_index)?,
-        };
-
-        Ok(transparent_address)
+        Ok(transparent::derive_address(
+            account_pubkey,
+            scope,
+            address_index,
+        )?)
     }
 
     fn derive_sapling_address(
@@ -347,21 +336,23 @@ impl TryFrom<&UnifiedKeyStore> for orchard::keys::SpendingKey {
     type Error = KeyError;
     fn try_from(unified_key_store: &UnifiedKeyStore) -> Result<Self, Self::Error> {
         let usk = UnifiedSpendingKey::try_from(unified_key_store)?;
-        Ok(usk.orchard().clone())
+        usk.orchard().ok_or(KeyError::NoSpendCapability).cloned()
     }
 }
 impl TryFrom<&UnifiedKeyStore> for sapling_crypto::zip32::ExtendedSpendingKey {
     type Error = KeyError;
     fn try_from(unified_key_store: &UnifiedKeyStore) -> Result<Self, Self::Error> {
         let usk = UnifiedSpendingKey::try_from(unified_key_store)?;
-        Ok(usk.sapling().clone())
+        usk.sapling().ok_or(KeyError::NoSpendCapability).cloned()
     }
 }
-impl TryFrom<&UnifiedKeyStore> for zcash_transparent::keys::AccountPrivKey {
+impl TryFrom<&UnifiedKeyStore> for zcash_keys::keys::transparent::AccountPrivKey {
     type Error = KeyError;
     fn try_from(unified_key_store: &UnifiedKeyStore) -> Result<Self, Self::Error> {
         let usk = UnifiedSpendingKey::try_from(unified_key_store)?;
-        Ok(usk.transparent().clone())
+        usk.transparent()
+            .ok_or(KeyError::NoSpendCapability)
+            .cloned()
     }
 }
 
@@ -389,7 +380,7 @@ impl TryFrom<&UnifiedKeyStore> for sapling_crypto::zip32::DiversifiableFullViewi
         ufvk.sapling().ok_or(KeyError::NoViewCapability).cloned()
     }
 }
-impl TryFrom<&UnifiedKeyStore> for zcash_transparent::keys::AccountPubKey {
+impl TryFrom<&UnifiedKeyStore> for zcash_keys::keys::transparent::AccountPubKey {
     type Error = KeyError;
     fn try_from(unified_key_store: &UnifiedKeyStore) -> Result<Self, Self::Error> {
         let ufvk = UnifiedFullViewingKey::try_from(unified_key_store)?;
@@ -501,6 +492,12 @@ pub enum KeyError {
     /// Unified address missing shielded receiver
     #[error("Unified address must contain a shielded receiver")]
     UnifiedAddressError,
+    /// Address not valid for the wallet's network
+    #[error("Address conversion failed. {0}")]
+    AddressConversion(zcash_address::ConversionError<&'static str>),
+    /// Address string not a Zcash address
+    #[error("Address parsing failed. {0}")]
+    AddressParse(#[from] zcash_address::ParseError),
     /// Transparent address generation failed. Latest transparent address has not received funds.
     #[error(
         "Transparent address generation failed. Latest transparent address has not received funds."
@@ -509,6 +506,10 @@ pub enum KeyError {
     /// Invalid mnemonic phrase.
     #[error("Invalid mnemonic phrase: {0}")]
     InvalidMnemonicPhrase(#[from] bip0039::Error),
+    #[error("Transparent address book error. {0}")]
+    TransparentAddressBook(#[from] transparent::book::BookError),
+    #[error("Transparent receiver is post-quantum and has no legacy address")]
+    PostQuantumReceiverUnsupported,
 }
 
 impl From<bip32::Error> for KeyError {
@@ -549,45 +550,6 @@ impl memuse::DynamicUsage for KeyId {
     fn dynamic_usage_bounds(&self) -> (usize, Option<usize>) {
         self.scope.dynamic_usage_bounds()
     }
-}
-
-/// Decode string to unified address.
-// TODO: return custom error type
-pub fn decode_unified_address(
-    consensus_parameters: &impl consensus::Parameters,
-    encoded_address: &str,
-) -> std::io::Result<UnifiedAddress> {
-    if let zcash_keys::address::Address::Unified(unified_address) =
-        decode_address(consensus_parameters, encoded_address)?
-    {
-        Ok(*unified_address)
-    } else {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "failed to decode unified address. incorrect address type.".to_string(),
-        ))
-    }
-}
-
-/// Decode string to [`zcash_keys::address::Address`] enum.
-pub fn decode_address(
-    consensus_parameters: &impl consensus::Parameters,
-    encoded_address: &str,
-) -> std::io::Result<zcash_keys::address::Address> {
-    ZcashAddress::try_from_encoded(encoded_address)
-        .map_err(|e| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("failed to decode address. {e}"),
-            )
-        })?
-        .convert_if_network::<zcash_keys::address::Address>(consensus_parameters.network_type())
-        .map_err(|e| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("failed to decode address. {e}"),
-            )
-        })
 }
 
 #[test]

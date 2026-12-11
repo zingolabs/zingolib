@@ -399,7 +399,6 @@ pub mod proposal {
 
     use super::{default_txid, default_zaddr};
     use crate::testutils::{build_method, build_method_push};
-    use crate::utils::conversion::address_from_str;
     use crate::wallet::output::OutputRef;
 
     /// Provides a builder for constructing a mock [`zcash_client_backend::proposal::Proposal`].
@@ -669,7 +668,8 @@ pub mod proposal {
             let mut builder = Self::new();
             builder
                 .recipient_address(
-                    address_from_str(zingo_test_vectors::REG_O_ADDR_FROM_ABANDONART).unwrap(),
+                    ZcashAddress::try_from_encoded(zingo_test_vectors::REG_O_ADDR_FROM_ABANDONART)
+                        .unwrap(),
                 )
                 .amount(Zatoshis::from_u64(100_000).unwrap());
             builder

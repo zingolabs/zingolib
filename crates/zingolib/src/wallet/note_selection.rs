@@ -2,8 +2,9 @@ use std::collections::BTreeMap;
 
 use pepper_sync::wallet::{IronwoodNote, OrchardNote, OutputId, OutputInterface, SaplingNote};
 use zcash_client_backend::data_api::{MaxSpendMode, TargetValue};
-use zcash_primitives::transaction::fees::zip317::MARGINAL_FEE;
 use zcash_protocol::ShieldedPool;
+
+use super::fees::REVISION_1_MARGINAL_FEE;
 
 pub(crate) struct Candidate<N> {
     pub(crate) note: N,
@@ -167,7 +168,7 @@ fn pick<N: OutputInterface>(
             budget,
         };
     }
-    let fee = MARGINAL_FEE.into_u64();
+    let fee = REVISION_1_MARGINAL_FEE;
     let (admitted, mut left): (Vec<_>, Vec<_>) = candidates
         .into_iter()
         .partition(|candidate| stage.admits(candidate) && candidate.note.value() > fee);
@@ -204,7 +205,7 @@ impl<N: OutputInterface> Admitted<N> {
             Budget::Covered => return None,
             Budget::Unbounded => *self.0.keys().next()?,
             Budget::Remaining(still) => {
-                let covering = still + MARGINAL_FEE.into_u64() + 1;
+                let covering = still + REVISION_1_MARGINAL_FEE + 1;
                 match self.0.range(covering..).next() {
                     Some((&value, _)) => value,
                     None => *self.0.keys().next_back()?,
@@ -546,7 +547,7 @@ mod tests {
 
     #[test]
     fn no_selected_note_sits_at_or_below_the_dust_line() {
-        let dust = MARGINAL_FEE.into_u64();
+        let dust = REVISION_1_MARGINAL_FEE;
         let Selection::Insufficient { notes } = select(
             at_least(1_000_000),
             &ALL_POOLS,

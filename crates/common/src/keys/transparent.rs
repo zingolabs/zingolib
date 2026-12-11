@@ -1,27 +1,31 @@
 //! Transparent keys and addresses
 
-use zcash_address::{ToAddress as _, ZcashAddress};
-use zcash_protocol::consensus;
+use zcash_keys::keys::transparent::{
+    AccountPubKey, IncomingViewingKey, NonHardenedChildIndex, TransparentKeyScope,
+};
 use zcash_transparent::address::TransparentAddress;
-use zcash_transparent::keys::{NonHardenedChildIndex, TransparentKeyScope};
 use zip32::AccountId;
 
 use crate::wallet::KeyIdInterface;
 
-/// Encodes transparent address
-pub fn encode_address(
-    consensus_parameters: &impl consensus::Parameters,
-    address: TransparentAddress,
-) -> String {
-    let zcash_address = match address {
-        TransparentAddress::PublicKeyHash(data) => {
-            ZcashAddress::from_transparent_p2pkh(consensus_parameters.network_type(), data)
-        }
-        TransparentAddress::ScriptHash(data) => {
-            ZcashAddress::from_transparent_p2sh(consensus_parameters.network_type(), data)
-        }
-    };
-    zcash_address.to_string()
+pub mod book;
+
+pub fn derive_address(
+    account_pubkey: &AccountPubKey,
+    scope: TransparentScope,
+    address_index: NonHardenedChildIndex,
+) -> Result<TransparentAddress, bip32::Error> {
+    match scope {
+        TransparentScope::External => account_pubkey
+            .derive_external_ivk()?
+            .derive_address(address_index),
+        TransparentScope::Internal => account_pubkey
+            .derive_internal_ivk()?
+            .derive_address(address_index),
+        TransparentScope::Refund => account_pubkey
+            .derive_ephemeral_ivk()?
+            .derive_ephemeral_address(address_index),
+    }
 }
 
 /// Unique ID for transparent addresses.
@@ -91,6 +95,14 @@ impl std::fmt::Display for TransparentScope {
     }
 }
 
+impl TransparentScope {
+    pub const ALL: [TransparentScope; 3] = [
+        TransparentScope::External,
+        TransparentScope::Internal,
+        TransparentScope::Refund,
+    ];
+}
+
 impl From<TransparentScope> for TransparentKeyScope {
     fn from(value: TransparentScope) -> Self {
         match value {
@@ -98,6 +110,28 @@ impl From<TransparentScope> for TransparentKeyScope {
             TransparentScope::Internal => TransparentKeyScope::INTERNAL,
             TransparentScope::Refund => TransparentKeyScope::EPHEMERAL,
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("transparent key scope outside external, internal and refund")]
+pub struct UnsupportedTransparentKeyScope;
+
+impl TryFrom<TransparentKeyScope> for TransparentScope {
+    type Error = UnsupportedTransparentKeyScope;
+
+    fn try_from(value: TransparentKeyScope) -> Result<Self, UnsupportedTransparentKeyScope> {
+        if value == TransparentKeyScope::EXTERNAL {
+            return Ok(TransparentScope::External);
+        }
+        if value == TransparentKeyScope::INTERNAL {
+            return Ok(TransparentScope::Internal);
+        }
+        if value == TransparentKeyScope::EPHEMERAL {
+            return Ok(TransparentScope::Refund);
+        }
+
+        Err(UnsupportedTransparentKeyScope)
     }
 }
 

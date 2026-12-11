@@ -81,6 +81,8 @@ pub(crate) mod consealed {
                     NetworkUpgrade::Nu6_2 => activation_heights.nu6_2().map(BlockHeight::from_u32),
                     NetworkUpgrade::Nu6_3 => activation_heights.nu6_3().map(BlockHeight::from_u32),
                     NetworkUpgrade::Nu7 => activation_heights.nu7().map(BlockHeight::from_u32),
+                    // `ActivationHeights` (zingo_common_components 0.4.0) = no NU8 height
+                    NetworkUpgrade::Nu8 => None,
                 },
             }
         }

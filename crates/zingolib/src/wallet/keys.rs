@@ -3,41 +3,23 @@
 use std::collections::BTreeSet;
 
 use pepper_sync::{
-    keys::{
-        decode_address,
-        transparent::{self, TransparentAddressId, TransparentScope},
-    },
-    wallet::{KeyIdInterface, TransparentCoin},
+    keys::transparent::{TransparentAddressId, TransparentScope, book::BookError},
+    wallet::{KeyIdInterface, TransparentOutput},
 };
 use unified::{ReceiverSelection, UnifiedAddressId, UnifiedKeyStore};
-use zcash_keys::address::{Address, UnifiedAddress};
+use zcash_address::ZcashAddress;
+use zcash_keys::address::{Address, TransparentReceiver, UnifiedAddress};
+use zcash_keys::keys::transparent::NonHardenedChildIndex;
 use zcash_transparent::address::TransparentAddress;
-use zcash_transparent::keys::NonHardenedChildIndex;
 use zip32::DiversifierIndex;
 
 use super::{LightWallet, error::KeyError};
 
 pub mod unified;
 
-/// The transparent address a wallet stores encoded, decoded for `network`.
-///
-/// The wallet keeps its transparent addresses as strings. Panics when the
-/// string is not a transparent address of `network`, which the wallet load
-/// has already checked.
-pub fn transparent_address_from_encoded(
-    network: zcash_protocol::consensus::NetworkType,
-    encoded: &str,
-) -> Result<TransparentAddress, zcash_address::ParseError> {
-    let address = zcash_address::ZcashAddress::try_from_encoded(encoded)?
-        .convert_if_network::<Address>(network)
-        .expect("incorrect network should be checked on wallet load");
-    match address {
-        Address::Transparent(address) => Ok(address),
-        _ => panic!("a stored transparent address decodes to a transparent address"),
-    }
-}
+#[derive(Debug, Clone, PartialEq, Eq)]
 
-pub enum WalletAddressRef {
+pub enum AddressOwnership {
     Unified {
         account_id: zip32::AccountId,
         address_index: Option<u32>,
@@ -64,6 +46,74 @@ pub enum WalletAddressRef {
     },
 }
 
+impl AddressOwnership {
+    #[must_use]
+    pub fn to_json(&self) -> json::JsonValue {
+        Self::json(Some(self))
+    }
+    #[must_use]
+    pub fn json(ownership: Option<&Self>) -> json::JsonValue {
+        let mut report = json::object! { "is_wallet_address" => ownership.is_some() };
+        if let Some(ownership) = ownership {
+            for (key, field) in ownership.derivation_json().entries_mut() {
+                report[key] = field.take();
+            }
+        }
+        report
+    }
+    fn derivation_json(&self) -> json::JsonValue {
+        match self {
+            Self::Unified {
+                account_id,
+                address_index,
+                has_orchard,
+                has_sapling,
+                has_transparent,
+                encoded_address,
+            } => json::object! {
+                "address_type" => "unified",
+                "address_index" => *address_index,
+                "account_id" => u32::from(*account_id),
+                "has_orchard" => *has_orchard,
+                "has_sapling" => *has_sapling,
+                "has_transparent" => *has_transparent,
+                "encoded_address" => encoded_address.as_str(),
+            },
+            Self::OrchardInternal {
+                account_id,
+                diversifier_index,
+                encoded_address,
+            } => json::object! {
+                "address_type" => "orchard_internal",
+                "account_id" => u32::from(*account_id),
+                "diversifier_index" => u128::from(*diversifier_index).to_string(),
+                "encoded_address" => encoded_address.as_str(),
+            },
+            Self::SaplingExternal {
+                account_id,
+                diversifier_index,
+                encoded_address,
+            } => json::object! {
+                "address_type" => "sapling",
+                "account_id" => u32::from(*account_id),
+                "diversifier_index" => u128::from(*diversifier_index).to_string(),
+                "encoded_address" => encoded_address.as_str(),
+            },
+            Self::Transparent {
+                account_id,
+                scope,
+                address_index,
+                encoded_address,
+            } => json::object! {
+                "address_type" => "transparent",
+                "account_id" => u32::from(*account_id),
+                "scope" => scope.to_string(),
+                "address_index" => address_index.index(),
+                "encoded_address" => encoded_address.as_str(),
+            },
+        }
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WalletKind {
     Mnemonic,
@@ -135,45 +185,57 @@ impl LightWallet {
         account_id: zip32::AccountId,
         enforce_no_gap: bool,
     ) -> Result<(TransparentAddressId, TransparentAddress), KeyError> {
-        let latest_address = self
-            .transparent_addresses
-            .iter()
-            .filter(|(address_id, _)| {
-                address_id.scope() == TransparentScope::External
-                    && address_id.account_id() == account_id
-            })
-            .max_by_key(|(address_id, _)| address_id.address_index());
-        if enforce_no_gap
-            && let Some((_, address)) = latest_address
-            && !self
-                .wallet_outputs::<TransparentCoin>()
+        if !self.unified_key_store.contains_key(&account_id) {
+            return Err(KeyError::NoAccountKeys);
+        }
+        let reserved_count = self
+            .transparent_book
+            .reserved_count(account_id, TransparentScope::External)?;
+        // wallet outputs, not the book's used count (payment in an unconfirmed transaction lifts the gap error)
+        if enforce_no_gap && reserved_count > 0 {
+            let latest_address_id = TransparentAddressId::new(
+                account_id,
+                TransparentScope::External,
+                NonHardenedChildIndex::from_index(reserved_count - 1)
+                    .ok_or(KeyError::InvalidNonHardenedChildIndex)?,
+            );
+            let latest_address = self.reserved_legacy_address(latest_address_id)?;
+            let latest_address_is_paid = self
+                .wallet_outputs::<TransparentOutput>()
                 .iter()
-                .any(|&output| output.address() == address.as_str())
-        {
-            return Err(KeyError::GapError);
+                .any(|&output| output.address() == Some(latest_address));
+            if !latest_address_is_paid {
+                return Err(KeyError::GapError);
+            }
         }
 
-        let address_index =
-            latest_address.map_or(Ok(NonHardenedChildIndex::ZERO), |(address_index, _)| {
-                address_index
-                    .address_index()
-                    .next()
-                    .ok_or(KeyError::InvalidNonHardenedChildIndex)
-            })?;
-        let address_id =
-            TransparentAddressId::new(account_id, TransparentScope::External, address_index);
-        let external_address = self
-            .unified_key_store
-            .get(&account_id)
-            .ok_or(KeyError::NoAccountKeys)?
-            .generate_transparent_address(address_id.address_index(), address_id.scope())?;
-        self.transparent_addresses.insert(
-            address_id,
-            transparent::encode_address(&self.chain_type, external_address),
-        );
+        let reserved = self
+            .transparent_book
+            .reserve_next(account_id, TransparentScope::External)?;
+        // receivers that entered the window: searched by the next sync's address discovery
+        let _searched_by_next_discovery = reserved.newly_watched;
+        let external_address = *reserved
+            .receiver
+            .legacy()
+            .ok_or(KeyError::PostQuantumReceiverUnsupported)?;
         self.save_required = true;
 
-        Ok((address_id, external_address))
+        Ok((reserved.id, external_address))
+    }
+
+    fn reserved_legacy_address(
+        &self,
+        address_id: TransparentAddressId,
+    ) -> Result<TransparentAddress, KeyError> {
+        let receiver = self
+            .transparent_book
+            .receiver(address_id)
+            .ok_or(KeyError::InvalidNonHardenedChildIndex)?;
+
+        receiver
+            .legacy()
+            .copied()
+            .ok_or(KeyError::PostQuantumReceiverUnsupported)
     }
 
     /// Derives, without reserving, the next `n` refund-scope (ephemeral)
@@ -195,21 +257,14 @@ impl LightWallet {
         n: usize,
         account_id: zip32::AccountId,
     ) -> Result<Vec<(TransparentAddressId, TransparentAddress)>, KeyError> {
-        let first_index = self
-            .transparent_addresses
-            .keys()
-            .filter(|&address_id| {
-                address_id.scope() == TransparentScope::Refund
-                    && address_id.account_id() == account_id
-            })
-            .map(|&address_id| address_id.address_index())
-            .max()
-            .map_or(Ok(NonHardenedChildIndex::ZERO), |address_index| {
-                address_index
-                    .next()
-                    .ok_or(KeyError::InvalidNonHardenedChildIndex)
-            })?
-            .index() as usize;
+        let unified_key = self
+            .unified_key_store
+            .get(&account_id)
+            .ok_or(KeyError::NoAccountKeys)?;
+        // derived from the key, not read from the book (`n` may reach past the lookahead window)
+        let first_index =
+            self.transparent_book
+                .reserved_count(account_id, TransparentScope::Refund)? as usize;
 
         (first_index..(first_index + n))
             .map(|address_index| {
@@ -219,10 +274,7 @@ impl LightWallet {
                     NonHardenedChildIndex::from_index(address_index as u32)
                         .ok_or(KeyError::InvalidNonHardenedChildIndex)?,
                 );
-                let refund_address = self
-                    .unified_key_store
-                    .get(&account_id)
-                    .ok_or(KeyError::NoAccountKeys)?
+                let refund_address = unified_key
                     .generate_transparent_address(address_id.address_index(), address_id.scope())?;
 
                 Ok((address_id, refund_address))
@@ -237,232 +289,164 @@ impl LightWallet {
         n: usize,
         account_id: zip32::AccountId,
     ) -> Result<Vec<(TransparentAddressId, TransparentAddress)>, KeyError> {
-        let refund_addresses = self.derive_refund_addresses(n, account_id)?;
-        for (address_id, refund_address) in &refund_addresses {
-            self.transparent_addresses.insert(
-                *address_id,
-                transparent::encode_address(&self.chain_type, *refund_address),
-            );
+        if !self.unified_key_store.contains_key(&account_id) {
+            return Err(KeyError::NoAccountKeys);
+        }
+        let mut refund_addresses = Vec::with_capacity(n);
+        for _ in 0..n {
+            let reserved = self
+                .transparent_book
+                .reserve_next(account_id, TransparentScope::Refund)?;
+            // receivers that entered the window: searched by the next sync's address discovery
+            let _searched_by_next_discovery = reserved.newly_watched;
+            let refund_address = *reserved
+                .receiver
+                .legacy()
+                .ok_or(KeyError::PostQuantumReceiverUnsupported)?;
+            refund_addresses.push((reserved.id, refund_address));
         }
         self.save_required = true;
 
         Ok(refund_addresses)
     }
 
-    /// Returns a [`crate::wallet::keys::WalletAddressRef`] if the `encoded_address` is in the wallet's address lists.
-    ///
-    /// Does not detect internal sapling and orchard addresses.
-    pub fn is_wallet_address(
+    #[cfg(feature = "perspective")]
+    pub(crate) fn holds_address(&self, address: &Address) -> bool {
+        match address {
+            Address::Unified(unified) => {
+                let holds_orchard = unified.orchard().is_some_and(|orchard| {
+                    self.is_orchard_address_in_unified_addresses(orchard)
+                        .is_some()
+                });
+                let holds_sapling = unified.sapling().is_some_and(|sapling| {
+                    self.is_sapling_address_in_unified_addresses(sapling)
+                        .is_some()
+                });
+                holds_orchard || holds_sapling
+            }
+            Address::Sapling(sapling) => self
+                .is_sapling_address_in_unified_addresses(sapling)
+                .is_some(),
+            Address::Transparent(transparent) => {
+                self.is_transparent_wallet_address(transparent).is_some()
+            }
+            Address::Tex(hash) => self
+                .is_transparent_wallet_address(&TransparentAddress::PublicKeyHash(*hash))
+                .is_some(),
+        }
+    } // sapling detection = external scope only (https://github.com/zcash/sapling-crypto/issues/160)
+    pub fn address_ownership(
         &self,
-        encoded_address: &str,
-    ) -> Result<Option<WalletAddressRef>, KeyError> {
-        Ok(match decode_address(&self.chain_type, encoded_address)? {
-            zcash_keys::address::Address::Unified(address) => {
-                let orchard = address
-                    .orchard()
-                    .and_then(|address| self.is_orchard_address_in_unified_addresses(address));
-                let sapling = address
-                    .sapling()
-                    .and_then(|address| self.is_sapling_address_in_unified_addresses(address));
-                let transparent = address
-                    .transparent()
-                    .and_then(|address| self.is_transparent_wallet_address(address))
-                    .filter(|address_id| address_id.scope() == TransparentScope::External);
-
-                if let Some((unified_address_id, _unified_address)) = orchard {
-                    // a unified address index will not be assigned if the orchard and sapling receivers have different
-                    // unified address ids
-                    let address_index = sapling.as_ref().map_or(
-                        Some(unified_address_id.address_index),
-                        |(id, _address)| {
-                            if *id == unified_address_id {
-                                Some(unified_address_id.address_index)
-                            } else {
-                                None
-                            }
-                        },
-                    );
-                    Some(WalletAddressRef::Unified {
-                        account_id: unified_address_id.account_id,
-                        address_index,
-                        has_orchard: true,
-                        has_sapling: sapling.is_some(),
-                        has_transparent: transparent.is_some(),
-                        encoded_address: encoded_address.to_string(),
-                    })
-                } else if let Some((unified_address_id, _unified_address)) = sapling {
-                    Some(WalletAddressRef::Unified {
-                        account_id: unified_address_id.account_id,
-                        address_index: Some(unified_address_id.address_index),
-                        has_orchard: false,
-                        has_sapling: true,
-                        has_transparent: transparent.is_some(),
-                        encoded_address: encoded_address.to_string(),
-                    })
-                } else {
-                    None
-                }
-            }
-            zcash_keys::address::Address::Sapling(address) => {
-                self.is_sapling_address_in_unified_addresses(&address).map(
-                    |(unified_address_id, unified_address)| WalletAddressRef::Unified {
-                        account_id: unified_address_id.account_id,
-                        address_index: Some(unified_address_id.address_index),
-                        has_orchard: unified_address.has_orchard(),
-                        has_sapling: true,
-                        has_transparent: unified_address.has_transparent(),
-                        encoded_address: encoded_address.to_string(),
-                    },
-                )
-            }
-            zcash_keys::address::Address::Transparent(address) => self
-                .is_transparent_wallet_address(&address)
-                .map(|address_id| WalletAddressRef::Transparent {
+        address: &ZcashAddress,
+    ) -> Result<Option<AddressOwnership>, KeyError> {
+        let decoded = Address::try_from_zcash_address(&self.chain_type, address.clone())
+            .map_err(KeyError::AddressConversion)?;
+        Ok(match decoded {
+            Address::Unified(unified) => self.unified_ownership(&unified, address)?,
+            Address::Sapling(sapling) => self.is_sapling_address_derived_from_fvks(&sapling).map(
+                |(account_id, diversifier_index)| AddressOwnership::SaplingExternal {
+                    account_id,
+                    diversifier_index,
+                    encoded_address: address.to_string(),
+                },
+            ),
+            Address::Transparent(transparent) => self
+                .is_transparent_wallet_address(&transparent)
+                .map(|address_id| AddressOwnership::Transparent {
                     account_id: address_id.account_id(),
                     scope: address_id.scope(),
                     address_index: address_id.address_index(),
-                    encoded_address: encoded_address.to_string(),
+                    encoded_address: address.to_string(),
                 }),
-            zcash_keys::address::Address::Tex(hash) => self
+            Address::Tex(hash) => self
                 .is_transparent_wallet_address(&TransparentAddress::PublicKeyHash(hash))
-                .map(|address_id| WalletAddressRef::Transparent {
+                .map(|address_id| AddressOwnership::Transparent {
                     account_id: address_id.account_id(),
                     scope: address_id.scope(),
                     address_index: address_id.address_index(),
-                    encoded_address: encoded_address.to_string(),
+                    encoded_address: address.to_string(),
                 }),
         })
     }
 
-    /// Returns a [`crate::wallet::keys::WalletAddressRef`] if the `encoded_address` was derived by the wallet's keys.
-    ///
-    /// This method is computationally expensive.
-    ///
-    /// Fails to detect internal sapling addresses.
-    /// <https://github.com/zcash/sapling-crypto/issues/160>
-    pub fn is_address_derived_by_keys(
+    fn unified_ownership(
         &self,
-        encoded_address: &str,
-    ) -> Result<Option<WalletAddressRef>, KeyError> {
-        Ok(match decode_address(&self.chain_type, encoded_address)? {
-            zcash_keys::address::Address::Unified(address) => {
-                let orchard = address
-                    .orchard()
-                    .and_then(|address| self.is_orchard_address_derived_from_fvks(address));
-                let sapling = address
-                    .sapling()
-                    .and_then(|address| self.is_sapling_address_derived_from_fvks(address));
-                let transparent = address
-                    .transparent()
-                    .and_then(|address| self.is_transparent_wallet_address(address))
-                    .filter(|address_id| address_id.scope() == TransparentScope::External);
-
-                if let Some((account_id, scope, orchard_diversifier_index)) = orchard {
-                    if scope == zip32::Scope::External {
-                        // a unified address index will not be assigned if it does not match the address in the wallet
-                        let address_index = u32::try_from(orchard_diversifier_index).ok().and_then(
-                            |address_index| {
-                                self.unified_addresses()
-                                    .get(&UnifiedAddressId {
-                                        account_id,
-                                        address_index,
-                                    })
-                                    .and_then(|unified_address| {
-                                        if *unified_address == *address {
-                                            Some(address_index)
-                                        } else {
-                                            None
-                                        }
-                                    })
-                            },
-                        );
-                        Some(WalletAddressRef::Unified {
-                            account_id,
-                            address_index,
-                            has_orchard: true,
-                            has_sapling: sapling.is_some(),
-                            has_transparent: transparent.is_some(),
-                            encoded_address: encoded_address.to_string(),
-                        })
-                    } else if scope == zip32::Scope::Internal {
-                        Some(WalletAddressRef::OrchardInternal {
-                            account_id,
-                            diversifier_index: orchard_diversifier_index,
-                            encoded_address: encoded_address.to_string(),
-                        })
-                    } else {
-                        unreachable!("Only external and internal scopes exist!");
-                    }
-                } else if let Some((account_id, diversifier_index)) = sapling {
-                    // a unified address index will not be assigned if it does not match the address in the wallet
-                    let address_index = Some(
-                        self.unified_key_store
-                            .get(&account_id)
-                            .expect("key must exist in this scope")
-                            .determine_nth_valid_sapling_diversifier(diversifier_index)
-                            .expect("key must exist in this scope")
-                            - 1,
-                    )
-                    .and_then(|address_index| {
-                        self.unified_addresses()
-                            .get(&UnifiedAddressId {
-                                account_id,
-                                address_index,
-                            })
-                            .and_then(|unified_address| {
-                                if *unified_address == *address {
-                                    Some(address_index)
-                                } else {
-                                    None
-                                }
-                            })
-                    });
-
-                    Some(WalletAddressRef::Unified {
-                        account_id,
-                        address_index,
-                        has_orchard: false,
-                        has_sapling: true,
-                        has_transparent: transparent.is_some(),
-                        encoded_address: encoded_address.to_string(),
-                    })
-                } else {
-                    None
-                }
+        unified: &UnifiedAddress,
+        address: &ZcashAddress,
+    ) -> Result<Option<AddressOwnership>, KeyError> {
+        let orchard = unified
+            .orchard()
+            .and_then(|orchard| self.is_orchard_address_derived_from_fvks(orchard));
+        let sapling = unified
+            .sapling()
+            .and_then(|sapling| self.is_sapling_address_derived_from_fvks(sapling));
+        let (account_id, derived_index) = match (orchard, sapling) {
+            (Some((account_id, zip32::Scope::Internal, diversifier_index)), _) => {
+                return Ok(Some(AddressOwnership::OrchardInternal {
+                    account_id,
+                    diversifier_index,
+                    encoded_address: address.to_string(),
+                }));
             }
-            zcash_keys::address::Address::Sapling(address) => {
-                self.is_sapling_address_derived_from_fvks(&address).map(
-                    |(account_id, diversifier_index)| WalletAddressRef::SaplingExternal {
-                        account_id,
-                        diversifier_index,
-                        encoded_address: encoded_address.to_string(),
-                    },
-                )
+            (Some((account_id, zip32::Scope::External, diversifier_index)), _) => {
+                (account_id, u32::try_from(diversifier_index).ok())
             }
-            zcash_keys::address::Address::Transparent(address) => self
-                .is_transparent_wallet_address(&address)
-                .map(|address_id| WalletAddressRef::Transparent {
-                    account_id: address_id.account_id(),
-                    scope: address_id.scope(),
-                    address_index: address_id.address_index(),
-                    encoded_address: encoded_address.to_string(),
-                }),
-            zcash_keys::address::Address::Tex(_) => None,
-        })
+            (None, Some((account_id, diversifier_index))) => (
+                account_id,
+                Some(self.sapling_unified_address_index(account_id, diversifier_index)?),
+            ),
+            (None, None) => return Ok(None),
+        };
+        Ok(Some(AddressOwnership::Unified {
+            account_id,
+            // index only when wallet stores this exact unified address under it
+            address_index: derived_index.filter(|&address_index| {
+                self.unified_addresses.get(&UnifiedAddressId {
+                    account_id,
+                    address_index,
+                }) == Some(unified)
+            }),
+            has_orchard: orchard.is_some(),
+            has_sapling: sapling.is_some(),
+            has_transparent: unified
+                .transparent()
+                .and_then(TransparentReceiver::legacy)
+                .and_then(|transparent| self.is_transparent_wallet_address(transparent))
+                .is_some_and(|address_id| address_id.scope() == TransparentScope::External),
+            encoded_address: address.to_string(),
+        }))
+    }
+    /// - Panics on sapling diversifier index overflow
+    pub(crate) fn sapling_unified_address_index(
+        &self,
+        account_id: zip32::AccountId,
+        diversifier_index: DiversifierIndex,
+    ) -> Result<u32, KeyError> {
+        const FIRST_ORDINAL: u32 = 1;
+        let ordinal = self
+            .unified_key_store
+            .get(&account_id)
+            .ok_or(KeyError::NoAccountKeys)?
+            .determine_nth_valid_sapling_diversifier(diversifier_index)?;
+        Ok(ordinal - FIRST_ORDINAL)
     }
 
-    /// Returns the address identifier if the given `address` is one of the wallet's derived addresses.
+    /// Returns the address identifier if the given `address` was handed out by the wallet or found in use
+    /// (lookahead window left out).
     #[must_use]
     pub fn is_transparent_wallet_address(
         &self,
         address: &TransparentAddress,
     ) -> Option<TransparentAddressId> {
-        let encoded_address = transparent::encode_address(&self.chain_type, *address);
+        let address_id = self
+            .transparent_book
+            .id_of(&TransparentReceiver::Legacy(*address))?;
+        let reserved_count = self
+            .transparent_book
+            .reserved_count(address_id.account_id(), address_id.scope())
+            .ok()?;
 
-        self.transparent_addresses
-            .iter()
-            .find(|(_, wallet_address)| **wallet_address == encoded_address)
-            .map(|(address_id, _)| *address_id)
+        (address_id.address_index().index() < reserved_count).then_some(address_id)
     }
 
     /// Returns the account id and diversifier index if the given `address` is derived from the wallet's sapling FVKs. External scope only.
@@ -561,7 +545,7 @@ impl LightWallet {
                     id.scope() == TransparentScope::Refund && id.account_id() == account_id
                 })
                 .max_by_key(|(id, _)| id.address_index())
-                .map(|(id, address)| (*id, address.clone()))
+                .map(|(id, address)| (*id, *address))
             else {
                 return;
             };
@@ -569,9 +553,9 @@ impl LightWallet {
             let mut live = false;
             for transaction in self.wallet_transactions.values() {
                 if transaction
-                    .transparent_coins()
+                    .transparent_outputs()
                     .iter()
-                    .any(|coin| coin.address() == address)
+                    .any(|transparent_output| transparent_output.address() == Some(address))
                 {
                     paid = true;
                     live |= !transaction.status().is_failed();
@@ -580,30 +564,52 @@ impl LightWallet {
             if !paid || live {
                 return;
             }
-            self.transparent_addresses_mut().remove(&id);
+            self.transparent_book
+                .release_from(id)
+                .expect("an id listed by the book belongs to one of its chains");
+            let still_reserved = self.is_transparent_wallet_address(&address).is_some();
+            // confirmed use pins the receiver: nothing further to release
+            if still_reserved {
+                return;
+            }
         }
     }
 
-    /// Removes any refund address in the wallet above the given index.
+    /// Returns any refund address above the given index to the lookahead window, in every account.
+    /// Refund addresses found in use on chain stay.
     ///
-    /// If `index_opt` is `None`, remove all refund addresses.
+    /// If `index_opt` is `None`, every refund address not found in use is returned.
     pub(crate) fn truncate_refund_addresses(&mut self, index_opt: Option<NonHardenedChildIndex>) {
-        if let Some(current_highest_index) = self.highest_refund_address_index()
-            && index_opt.is_none_or(|index| current_highest_index > index)
-        {
-            self.transparent_addresses_mut().retain(|id, _| {
-                if let Some(index) = index_opt {
-                    !(id.scope() == TransparentScope::Refund && id.address_index() > index)
-                } else {
-                    id.scope() != TransparentScope::Refund
+        let first_released_index = match index_opt {
+            Some(index) => index.next(),
+            None => Some(NonHardenedChildIndex::ZERO),
+        };
+        // `index_opt` = highest non-hardened index: nothing above it to release
+        let Some(first_released_index) = first_released_index else {
+            return;
+        };
+        let accounts: Vec<zip32::AccountId> = self.unified_key_store.keys().copied().collect();
+        for account_id in accounts {
+            let first_released = TransparentAddressId::new(
+                account_id,
+                TransparentScope::Refund,
+                first_released_index,
+            );
+            match self.transparent_book.release_from(first_released) {
+                Ok(()) => {}
+                // account without a viewing key: no chain in the book
+                Err(BookError::UnknownAccount) => {}
+                Err(error) => {
+                    unreachable!("`release_from` fails for an unknown account only: {error}")
                 }
-            });
+            }
         }
     }
 }
 
 #[cfg(any(test, feature = "testutils"))]
 mod test {
+    use zcash_keys::encoding::AddressCodec;
     use zcash_protocol::PoolType;
 
     use crate::wallet::LightWallet;
@@ -636,9 +642,12 @@ mod test {
                     })
                     .unwrap()
                     .encode(&self.chain_type),
-                PoolType::Transparent => {
-                    self.transparent_addresses.values().next().unwrap().clone()
-                }
+                PoolType::Transparent => self
+                    .transparent_addresses()
+                    .values()
+                    .next()
+                    .unwrap()
+                    .encode(&self.chain_type),
             }
         }
     }
@@ -647,26 +656,105 @@ mod test {
 #[cfg(test)]
 mod tests {
     use bip0039::Mnemonic;
-    use pepper_sync::keys::transparent::{self, TransparentAddressId, TransparentScope};
-    use zcash_transparent::keys::NonHardenedChildIndex;
+    use pepper_sync::keys::transparent::{TransparentAddressId, TransparentScope};
+    use zcash_keys::encoding::AddressCodec;
+    use zcash_keys::keys::transparent::NonHardenedChildIndex;
     use zingo_common_components::protocol::ActivationHeights;
     use zingo_test_vectors::seeds;
 
     use crate::config::ChainType;
     use crate::wallet::LightWallet;
+    use crate::wallet::keys::AddressOwnership;
     use crate::wallet::keys::unified::{ReceiverSelection, UnifiedAddressId};
+    use zip32::DiversifierIndex;
 
     fn regtest_wallet(mnemonic_phrase: &str) -> LightWallet {
         crate::testutils::synthetic_wallet::SyntheticWalletBuilder::new(mnemonic_phrase).build()
     }
 
+    #[test]
+    fn address_ownership_json_renders_each_case_and_the_unowned_answer() {
+        let cases = [
+            (None, r#"{"is_wallet_address":false}"#),
+            (
+                Some(AddressOwnership::Unified {
+                    account_id: zip32::AccountId::ZERO,
+                    address_index: Some(3),
+                    has_orchard: true,
+                    has_sapling: false,
+                    has_transparent: true,
+                    encoded_address: "u1stored".to_string(),
+                }),
+                r#"{"is_wallet_address":true,"address_type":"unified","address_index":3,"account_id":0,"has_orchard":true,"has_sapling":false,"has_transparent":true,"encoded_address":"u1stored"}"#,
+            ),
+            (
+                Some(AddressOwnership::Unified {
+                    account_id: zip32::AccountId::ZERO,
+                    address_index: None,
+                    has_orchard: false,
+                    has_sapling: true,
+                    has_transparent: false,
+                    encoded_address: "u1unstored".to_string(),
+                }),
+                r#"{"is_wallet_address":true,"address_type":"unified","address_index":null,"account_id":0,"has_orchard":false,"has_sapling":true,"has_transparent":false,"encoded_address":"u1unstored"}"#,
+            ),
+            (
+                Some(AddressOwnership::OrchardInternal {
+                    account_id: zip32::AccountId::ZERO,
+                    diversifier_index: DiversifierIndex::from(7u32),
+                    encoded_address: "u1change".to_string(),
+                }),
+                r#"{"is_wallet_address":true,"address_type":"orchard_internal","account_id":0,"diversifier_index":"7","encoded_address":"u1change"}"#,
+            ),
+            (
+                Some(AddressOwnership::SaplingExternal {
+                    account_id: zip32::AccountId::ZERO,
+                    diversifier_index: DiversifierIndex::from(11u32),
+                    encoded_address: "zs1sapling".to_string(),
+                }),
+                r#"{"is_wallet_address":true,"address_type":"sapling","account_id":0,"diversifier_index":"11","encoded_address":"zs1sapling"}"#,
+            ),
+            (
+                Some(AddressOwnership::Transparent {
+                    account_id: zip32::AccountId::ZERO,
+                    scope: TransparentScope::Refund,
+                    address_index: NonHardenedChildIndex::from_index(5)
+                        .expect("5 lies below the hardened range"),
+                    encoded_address: "t1refund".to_string(),
+                }),
+                r#"{"is_wallet_address":true,"address_type":"transparent","account_id":0,"scope":"refund","address_index":5,"encoded_address":"t1refund"}"#,
+            ),
+        ];
+        for (ownership, expected) in cases {
+            assert_eq!(
+                AddressOwnership::json(ownership.as_ref()).dump(),
+                expected,
+                "{ownership:?}"
+            );
+        }
+        let sapling = AddressOwnership::SaplingExternal {
+            account_id: zip32::AccountId::ZERO,
+            diversifier_index: DiversifierIndex::from(11u32),
+            encoded_address: "zs1sapling".to_string(),
+        };
+        assert_eq!(
+            sapling.to_json(),
+            AddressOwnership::json(Some(&sapling)),
+            "to_json = the owned rendering"
+        );
+    }
     /// Migrated from libtonode `fast::ensure_taddrs_from_old_seeds_work`.
     #[test]
     fn taddrs_from_old_seeds_stay_stable() {
         let wallet = regtest_wallet(seeds::HOSPITAL_MUSEUM_SEED);
         // The first taddr generated on commit 9e71a14eb424631372fd08503b1bd83ea763c7fb
         assert_eq!(
-            wallet.transparent_addresses().values().next().unwrap(),
+            wallet
+                .transparent_addresses()
+                .values()
+                .next()
+                .unwrap()
+                .encode(&wallet.chain_type()),
             "tmFLszfkjgim4zoUMAXpuohnFBAKy99rr2i"
         );
     }
@@ -739,7 +827,7 @@ uregtest1n22mmna853578fakgx6z6adn24ey5r7wfye8ulhscqc9hvm0rf5czxjuz9te0zzc8j93y35
             )
         );
         assert_eq!(
-            transparent::encode_address(&network, new_taddress),
+            new_taddress.encode(&network),
             "\
 tmQuMoTTjU3GFfTjrhPiBYihbTVfYmPk5Gr"
         );

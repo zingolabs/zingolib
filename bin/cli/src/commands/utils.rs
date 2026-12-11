@@ -8,7 +8,7 @@ use zcash_protocol::value::Zatoshis;
 
 use crate::commands::error::CommandError;
 use zingolib::data::receivers::Receivers;
-use zingolib::utils::conversion::{address_from_str, zatoshis_from_u64};
+use zingolib::utils::conversion::zatoshis_from_u64;
 use zingolib::wallet;
 
 // Parse the send arguments for `do_send`.
@@ -43,8 +43,8 @@ pub(super) fn parse_send_args(args: &[&str]) -> Result<Receivers, CommandError> 
             })
             .collect::<Result<Receivers, CommandError>>()
     } else if args.len() == 2 || args.len() == 3 {
-        let recipient_address =
-            address_from_str(args[0]).map_err(CommandError::ConversionFailed)?;
+        let recipient_address = ZcashAddress::try_from_encoded(args[0])
+            .map_err(|e| CommandError::ConversionFailed(e.into()))?;
         let amount_u64 = args[1]
             .trim()
             .parse::<u64>()
@@ -82,7 +82,7 @@ pub(super) fn parse_send_all_args(
     let address: ZcashAddress;
     let memo: Option<MemoBytes>;
     if args.len() == 1 {
-        if let Ok(addr) = address_from_str(args[0]) {
+        if let Ok(addr) = ZcashAddress::try_from_encoded(args[0]) {
             address = addr;
             memo = None;
             check_memo_compatibility(&address, &memo)?;
@@ -100,7 +100,8 @@ pub(super) fn parse_send_all_args(
             check_memo_compatibility(&address, &memo)?;
         }
     } else if args.len() == 2 {
-        address = address_from_str(args[0]).map_err(CommandError::ConversionFailed)?;
+        address = ZcashAddress::try_from_encoded(args[0])
+            .map_err(|e| CommandError::ConversionFailed(e.into()))?;
         memo = Some(
             wallet::utils::memo_bytes_from_string(args[1].to_string())
                 .map_err(CommandError::InvalidMemo)?,
@@ -122,7 +123,7 @@ pub(super) fn parse_max_send_value_args(args: &[&str]) -> Result<ZcashAddress, C
     }
     let address: ZcashAddress;
 
-    if let Ok(addr) = address_from_str(args[0]) {
+    if let Ok(addr) = ZcashAddress::try_from_encoded(args[0]) {
         address = addr;
     } else {
         let json_arg = json::parse(args[0]).map_err(|_e| CommandError::ArgNotJsonOrValidAddress)?;
@@ -162,7 +163,8 @@ fn address_from_json(json_array: &JsonValue) -> Result<ZcashAddress, CommandErro
         .ok_or(CommandError::UnexpectedType(
             "address is not a string!".to_string(),
         ))?;
-    address_from_str(address_str).map_err(CommandError::ConversionFailed)
+    ZcashAddress::try_from_encoded(address_str)
+        .map_err(|e| CommandError::ConversionFailed(e.into()))
 }
 
 fn zatoshis_from_json(json_array: &JsonValue) -> Result<Zatoshis, CommandError> {
@@ -198,9 +200,10 @@ fn memo_from_json(json_array: &JsonValue) -> Result<Option<MemoBytes>, CommandEr
 
 #[cfg(test)]
 mod tests {
+    use zcash_address::ZcashAddress;
     use zingolib::{
         data::receivers::Receiver,
-        utils::conversion::{address_from_str, zatoshis_from_u64},
+        utils::conversion::zatoshis_from_u64,
         wallet::{self, utils::memo_bytes_from_string},
     };
 
@@ -209,7 +212,7 @@ mod tests {
     #[test]
     fn parse_send_args() {
         let address_str = "zregtestsapling1fmq2ufux3gm0v8qf7x585wj56le4wjfsqsj27zprjghntrerntggg507hxh2ydcdkn7sx8kya7p";
-        let recipient_address = address_from_str(address_str).unwrap();
+        let recipient_address = ZcashAddress::try_from_encoded(address_str).unwrap();
         let value_str = "100000";
         let amount = zatoshis_from_u64(100_000).unwrap();
         let memo_str = "test memo";
@@ -245,8 +248,10 @@ mod tests {
             super::parse_send_args(&[json]).unwrap(),
             vec![
                 Receiver {
-                    recipient_address: address_from_str("tmBsTi2xWTjUdEXnuTceL7fecEQKeWaPDJd")
-                        .unwrap(),
+                    recipient_address: ZcashAddress::try_from_encoded(
+                        "tmBsTi2xWTjUdEXnuTceL7fecEQKeWaPDJd"
+                    )
+                    .unwrap(),
                     amount: zatoshis_from_u64(50_000).unwrap(),
                     memo: None
                 },
@@ -361,7 +366,7 @@ mod tests {
     #[test]
     fn parse_send_all_args() {
         let address_str = "zregtestsapling1fmq2ufux3gm0v8qf7x585wj56le4wjfsqsj27zprjghntrerntggg507hxh2ydcdkn7sx8kya7p";
-        let address = address_from_str(address_str).unwrap();
+        let address = ZcashAddress::try_from_encoded(address_str).unwrap();
         let memo_str = "test memo";
         let memo = wallet::utils::memo_bytes_from_string(memo_str.to_string()).unwrap();
 
@@ -391,8 +396,9 @@ mod tests {
 
     #[test]
     fn check_memo_compatibility() {
-        let sapling_address = address_from_str("zregtestsapling1fmq2ufux3gm0v8qf7x585wj56le4wjfsqsj27zprjghntrerntggg507hxh2ydcdkn7sx8kya7p").unwrap();
-        let transparent_address = address_from_str("tmBsTi2xWTjUdEXnuTceL7fecEQKeWaPDJd").unwrap();
+        let sapling_address = ZcashAddress::try_from_encoded("zregtestsapling1fmq2ufux3gm0v8qf7x585wj56le4wjfsqsj27zprjghntrerntggg507hxh2ydcdkn7sx8kya7p").unwrap();
+        let transparent_address =
+            ZcashAddress::try_from_encoded("tmBsTi2xWTjUdEXnuTceL7fecEQKeWaPDJd").unwrap();
         let memo = memo_bytes_from_string("test memo".to_string()).unwrap();
 
         // shielded address with memo

@@ -3,12 +3,13 @@
 /// Not to be used for internal logic in the system.
 use std::cmp::Ordering;
 
+use zcash_keys::encoding::AddressCodec;
 use zcash_protocol::memo::Memo;
 
-use pepper_sync::keys::transparent::{self, TransparentScope};
+use pepper_sync::keys::transparent::TransparentScope;
 use pepper_sync::wallet::{
     KeyIdInterface, NoteInterface, OutgoingNoteInterface, OutputInterface, TransactionRecord,
-    TransparentCoin,
+    TransparentOutput,
 };
 use zcash_keys::address::Address;
 use zcash_transparent::address::TransparentAddress;
@@ -18,9 +19,9 @@ use super::LightWallet;
 use super::error::SummaryError;
 use super::transaction::SpendsByPool;
 use data::{
-    BasicCoinSummary, BasicNoteSummary, CoinSummary, NoteSummaries, NoteSummary,
-    OutgoingCoinSummary, OutgoingNoteSummary, Scope, SendType, TransactionKind,
-    TransactionSummaries, TransactionSummary,
+    BasicNoteSummary, BasicTransparentOutputSummary, NoteSummaries, NoteSummary,
+    OutgoingNoteSummary, OutgoingTransparentOutputSummary, Scope, SendType, TransactionKind,
+    TransactionSummaries, TransactionSummary, TransparentOutputSummary,
 };
 
 pub mod data;
@@ -117,13 +118,13 @@ impl LightWallet {
                         )
                     })
                     .collect::<Vec<_>>();
-                let transparent_coins = transaction
-                    .transparent_coins()
+                let transparent_outputs = transaction
+                    .transparent_outputs()
                     .iter()
                     .map(|output| {
                         let spend_status = self.output_spend_status(output, &pending_spends);
 
-                        BasicCoinSummary::from_parts(
+                        BasicTransparentOutputSummary::from_parts(
                             output.value(),
                             spend_status,
                             output.output_id().output_index(),
@@ -205,10 +206,10 @@ impl LightWallet {
                     })
                     .collect::<Vec<_>>();
 
-                let outgoing_transparent_coins = if kind == TransactionKind::Received {
+                let outgoing_transparent_outputs = if kind == TransactionKind::Received {
                     Vec::new()
                 } else {
-                    self.outgoing_coin_summaries(transaction, &spends)
+                    self.outgoing_transparent_output_summaries(transaction, &spends)
                 };
 
                 // add price to transaction summary
@@ -248,11 +249,11 @@ impl LightWallet {
                     ironwood_notes,
                     orchard_notes,
                     sapling_notes,
-                    transparent_coins,
+                    transparent_outputs,
                     outgoing_ironwood_notes,
                     outgoing_orchard_notes,
                     outgoing_sapling_notes,
-                    outgoing_transparent_coins,
+                    outgoing_transparent_outputs,
                     op_return_data: super::transparent::op_return_texts(transaction.transaction()),
                 })
             })
@@ -275,24 +276,23 @@ impl LightWallet {
         Ok(TransactionSummaries::new(transaction_summaries))
     }
 
-    fn outgoing_coin_summaries(
+    fn outgoing_transparent_output_summaries(
         &self,
         transaction: &TransactionRecord,
         spends: &SpendsByPool<'_>,
-    ) -> Vec<OutgoingCoinSummary> {
+    ) -> Vec<OutgoingTransparentOutputSummary> {
         let tex_recipients = self.tex_recipients(spends);
         transaction
             .transaction()
             .transparent_bundle()
             .map_or(Vec::new(), |bundle| {
                 bundle
-                    .vout
+                    .vout()
                     .iter()
                     .enumerate()
                     .filter_map(|(output_index, transparent_output)| {
-                        transparent_output
-                            .recipient_address()
-                            .map(|address| OutgoingCoinSummary {
+                        transparent_output.recipient_address().map(|address| {
+                            OutgoingTransparentOutputSummary {
                                 value: transparent_output.value().into_u64(),
                                 recipient: match address {
                                     TransparentAddress::PublicKeyHash(hash)
@@ -300,12 +300,13 @@ impl LightWallet {
                                     {
                                         Address::Tex(hash).encode(&self.chain_type)
                                     }
-                                    _ => transparent::encode_address(&self.chain_type, address),
+                                    _ => address.encode(&self.chain_type),
                                 },
                                 output_index: output_index
                                     .try_into()
                                     .expect("a transaction holds fewer than 2^32 outputs"),
-                            })
+                            }
+                        })
                     })
                     .collect()
             })
@@ -376,32 +377,35 @@ impl LightWallet {
     }
 
     #[must_use]
-    pub fn coin_summaries(&self, include_spent_coins: bool) -> Vec<CoinSummary> {
+    pub fn transparent_output_summaries(
+        &self,
+        include_spent_transparent_outputs: bool,
+    ) -> Vec<TransparentOutputSummary> {
         let pending_spends = pepper_sync::pending_spends(&self.wallet_transactions);
-        self.wallet_outputs::<TransparentCoin>()
+        self.wallet_outputs::<TransparentOutput>()
             .into_iter()
-            .filter(|&coin| {
-                if include_spent_coins {
+            .filter(|&transparent_output| {
+                if include_spent_transparent_outputs {
                     true
                 } else {
-                    coin.spending_transaction().is_none()
-                        && !pending_spends.contains_key(&coin.output_id())
+                    transparent_output.spending_transaction().is_none()
+                        && !pending_spends.contains_key(&transparent_output.output_id())
                 }
             })
-            .map(|coin| {
-                let transaction = self.output_transaction(coin);
+            .map(|transparent_output| {
+                let transaction = self.output_transaction(transparent_output);
 
-                CoinSummary {
-                    value: coin.value(),
+                TransparentOutputSummary {
+                    value: transparent_output.value(),
                     status: transaction.status(),
                     block_height: transaction.status().get_height(),
-                    spend_status: self.output_spend_status(coin, &pending_spends),
+                    spend_status: self.output_spend_status(transparent_output, &pending_spends),
                     time: transaction.datetime(),
-                    txid: coin.output_id().txid(),
-                    output_index: coin.output_id().output_index(),
-                    account_id: coin.key_id().account_id(),
-                    scope: coin.key_id().scope(),
-                    address_index: coin.key_id().address_index().index(),
+                    txid: transparent_output.output_id().txid(),
+                    output_index: transparent_output.output_id().output_index(),
+                    account_id: transparent_output.key_id().account_id(),
+                    scope: transparent_output.key_id().scope(),
+                    address_index: transparent_output.key_id().address_index().index(),
                 }
             })
             .collect()
@@ -468,16 +472,18 @@ mod tests {
     #[test]
     fn tex_recipients_are_read_only_for_a_spend_of_refund_coins_alone() {
         use pepper_sync::keys::transparent::{TransparentAddressId, TransparentScope};
-        use pepper_sync::wallet::TransparentCoin;
+        use pepper_sync::wallet::TransparentOutput;
+        use zcash_keys::keys::transparent::NonHardenedChildIndex;
         use zcash_protocol::value::Zatoshis;
         use zcash_transparent::address::Script;
-        use zcash_transparent::keys::NonHardenedChildIndex;
+        use zcash_transparent::bundle::TxOut;
+        use zl_common::engine::TransparentOutputOps as _;
         use zl_common::memo;
 
         use crate::wallet::transaction::SpendsByPool;
 
         const RECORDED: memo::TexHash = [2; memo::TEX_HASH_LEN];
-        const COIN_VALUE: Zatoshis = Zatoshis::const_from_u64(10_000);
+        const OUTPUT_VALUE: Zatoshis = Zatoshis::const_from_u64(10_000);
         let mut wallet = regtest_wallet(seeds::HOSPITAL_MUSEUM_SEED);
         let funding_txid = TxId::from_bytes([1; 32]);
         let change_memo = memo::create_wallet_internal_memo(
@@ -502,21 +508,19 @@ mod tests {
                 vec![],
             ),
         );
-        let coin = |scope, output_index| {
-            TransparentCoin::new_for_test(
+        let output = |scope, output_index| {
+            TransparentOutput::from_parts(
                 OutputId::new(funding_txid, output_index),
                 TransparentAddressId::new(
                     zip32::AccountId::ZERO,
                     scope,
                     NonHardenedChildIndex::ZERO,
                 ),
-                String::new(),
-                Script::default(),
-                COIN_VALUE,
+                TxOut::new(OUTPUT_VALUE, Script::default()),
             )
         };
-        let refund_coin = coin(TransparentScope::Refund, 1);
-        let external_coin = coin(TransparentScope::External, 2);
+        let refund_output = output(TransparentScope::Refund, 1);
+        let external_output = output(TransparentScope::External, 2);
         let spends = |transparent| SpendsByPool {
             transparent,
             sapling: Vec::new(),
@@ -525,11 +529,11 @@ mod tests {
         };
 
         assert_eq!(
-            wallet.tex_recipients(&spends(vec![&refund_coin])),
+            wallet.tex_recipients(&spends(vec![&refund_output])),
             [RECORDED]
         );
         assert_eq!(
-            wallet.tex_recipients(&spends(vec![&refund_coin, &external_coin])),
+            wallet.tex_recipients(&spends(vec![&refund_output, &external_output])),
             Vec::<memo::TexHash>::new()
         );
     }
@@ -901,7 +905,7 @@ mod tests {
             .orchard_note(value)
             .ironwood_note(value)
             .sapling_note(value)
-            .transparent_coin(value)
+            .transparent_output(value)
             .build();
         let client = LightClient::new_for_test(wallet).await;
         check_client_balances!(client, i: value o: value s: value t: value);

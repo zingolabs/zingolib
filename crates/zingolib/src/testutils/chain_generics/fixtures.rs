@@ -15,7 +15,7 @@ use crate::testutils::timed;
 use crate::testutils::timestamped_test_log;
 
 const DESHIELD_PAYMENTS: [u64; 2] = [100_000, 4_000];
-const SHIELDABLE_COINS: usize = 1;
+const SHIELDABLE_TRANSPARENT_OUTPUTS: usize = 1;
 
 fn zatoshis(value: u64) -> Zatoshis {
     Zatoshis::from_u64(value).expect("fee-table values stay within the money range")
@@ -196,7 +196,7 @@ where
                 assert_eq!(
                     (recorded_fee, recorded_value),
                     (
-                        zatoshis(fee_tables::shield(SHIELDABLE_COINS)),
+                        zatoshis(fee_tables::shield(SHIELDABLE_TRANSPARENT_OUTPUTS)),
                         Option::unwrap(Zatoshis::from_u64(100_000).unwrap() - recorded_fee)
                     )
                 );

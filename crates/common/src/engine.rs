@@ -11,7 +11,7 @@ use zcash_protocol::{
     memo::Memo,
     value::Zatoshis,
 };
-use zcash_transparent::address::Script;
+use zcash_transparent::bundle::TxOut;
 use zip32::Scope;
 
 use crate::{
@@ -22,7 +22,7 @@ use crate::{
     wallet::{
         IronwoodNote, OrchardNote, OutgoingIronwoodNote, OutgoingNote, OutgoingOrchardNote,
         OutgoingSaplingNote, OutputId, SHARDTREE_CHECKPOINT_ROLLING_WINDOW_SIZE, SaplingNote,
-        ScanTarget, ShardTrees, TransactionRecord, TransparentCoin, TreeBounds, WalletBlock,
+        ScanTarget, ShardTrees, TransactionRecord, TransparentOutput, TreeBounds, WalletBlock,
         WalletNote,
     },
 };
@@ -99,7 +99,7 @@ impl sealed::Sealed for InitialSyncState {}
 impl sealed::Sealed for ScanTarget {}
 impl sealed::Sealed for WalletBlock {}
 impl sealed::Sealed for TransactionRecord {}
-impl sealed::Sealed for TransparentCoin {}
+impl sealed::Sealed for TransparentOutput {}
 impl<N, Nf: Copy, P> sealed::Sealed for WalletNote<N, Nf, P> {}
 impl<N, P> sealed::Sealed for OutgoingNote<N, P> {}
 impl sealed::Sealed for KeyId {}
@@ -129,7 +129,7 @@ pub struct TransactionRecordParts {
     pub status: ConfirmationStatus,
     pub transaction: zcash_primitives::transaction::Transaction,
     pub datetime: u32,
-    pub transparent_coins: Vec<TransparentCoin>,
+    pub transparent_outputs: Vec<TransparentOutput>,
     pub sapling_notes: Vec<SaplingNote>,
     pub orchard_notes: Vec<OrchardNote>,
     pub ironwood_notes: Vec<IronwoodNote>,
@@ -144,14 +144,12 @@ pub trait TransactionRecordOps: sealed::Sealed {
     fn set_refetch_nullifier_ranges(&mut self, refetch_nullifier_ranges: &[Range<BlockHeight>]);
 }
 
-pub trait TransparentCoinOps: sealed::Sealed {
+pub trait TransparentOutputOps: sealed::Sealed {
     #[must_use]
     fn from_parts(
         output_id: OutputId,
         key_id: TransparentAddressId,
-        address: String,
-        script: Script,
-        value: Zatoshis,
+        txout: TxOut<Zatoshis>,
     ) -> Self;
 }
 

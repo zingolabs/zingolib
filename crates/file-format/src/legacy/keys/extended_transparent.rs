@@ -2,7 +2,7 @@ use std::fmt;
 use std::io;
 
 use zcash_encoding::Vector;
-use zcash_transparent::keys;
+use zcash_keys::keys::transparent as keys;
 
 use zl_common::serialization::ReadableWriteable;
 
@@ -240,7 +240,10 @@ mod tests {
         let sapling_key = sapling_crypto::zip32::ExtendedSpendingKey::master(&seed)
             .expect("a 32-byte seed derives a valid sapling master key");
         let usk = legacy::legacy_sks_to_usk(&orchard_key, &sapling_key, &read_back)?;
-        assert_eq!(usk.transparent().to_bytes(), stored.account_key_bytes());
+        assert_eq!(
+            usk.transparent().map(|key| key.to_bytes()),
+            Some(stored.account_key_bytes())
+        );
         Ok(())
     }
 

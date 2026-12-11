@@ -2,10 +2,10 @@
 
 use pepper_sync::wallet::{
     IronwoodNote, KeyIdInterface, NoteInterface, OrchardNote, OutputInterface, SaplingNote,
-    TransactionRecord, TransparentCoin,
+    TransactionRecord, TransparentOutput,
 };
 use zcash_client_backend::data_api::WalletRead;
-use zcash_primitives::transaction::fees::zip317::MARGINAL_FEE;
+use zcash_primitives::transaction::coinbase;
 use zcash_protocol::consensus::COINBASE_MATURITY_BLOCKS;
 use zcash_protocol::{PoolType, value::Zatoshis};
 
@@ -14,6 +14,7 @@ use crate::utils;
 use super::{
     LightWallet,
     error::{BalanceError, KeyError},
+    fees::REVISION_1_MARGINAL_FEE,
     keys::unified::UnifiedKeyStore,
 };
 
@@ -41,9 +42,9 @@ pub struct AccountBalance {
     /// Sum of confirmed and unconfirmed sapling balances.
     pub total_sapling_balance: Option<Zatoshis>,
 
-    /// Sum of unspent transparent coin values in confirmed blocks excluding dust.
+    /// Sum of unspent transparent output values in confirmed blocks excluding dust.
     pub confirmed_transparent_balance: Option<Zatoshis>,
-    /// Sum of unspent transparent coin values in unconfirmed blocks excluding dust.
+    /// Sum of unspent transparent output values in unconfirmed blocks excluding dust.
     pub unconfirmed_transparent_balance: Option<Zatoshis>,
     /// Sum of confirmed and unconfirmed transparent balances.
     pub total_transparent_balance: Option<Zatoshis>,
@@ -174,10 +175,7 @@ impl LightWallet {
         }
 
         // Check if this is a coinbase transaction
-        let is_coinbase = transaction
-            .transaction()
-            .transparent_bundle()
-            .is_some_and(|bundle| bundle.is_coinbase());
+        let is_coinbase = coinbase::is_coinbase(transaction.transaction());
 
         if is_coinbase {
             let current_height = self
@@ -252,13 +250,13 @@ impl LightWallet {
             confirmed_sapling_balance.and_then(|confirmed| unconfirmed_sapling_balance + confirmed);
 
         let confirmed_transparent_balance =
-            match self.confirmed_balance_excluding_dust::<TransparentCoin>(account_id) {
+            match self.confirmed_balance_excluding_dust::<TransparentOutput>(account_id) {
                 Ok(zats) => Some(zats),
                 Err(BalanceError::KeyError(KeyError::NoViewCapability)) => None,
                 Err(e) => return Err(e),
             };
         let unconfirmed_transparent_balance =
-            match self.unconfirmed_balance_excluding_dust::<TransparentCoin>(account_id) {
+            match self.unconfirmed_balance_excluding_dust::<TransparentOutput>(account_id) {
                 Ok(zats) => Some(zats),
                 Err(BalanceError::KeyError(KeyError::NoViewCapability)) => None,
                 Err(e) => return Err(e),
@@ -394,7 +392,7 @@ impl LightWallet {
     {
         self.get_filtered_balance::<Op, _>(
             |output, transaction: &TransactionRecord| {
-                Op::value(output) > MARGINAL_FEE.into_u64()
+                Op::value(output) > REVISION_1_MARGINAL_FEE
                     && transaction.status().is_confirmed()
                     && self.is_transparent_output_mature::<Op>(transaction)
             },
@@ -442,7 +440,7 @@ impl LightWallet {
     {
         self.get_filtered_balance::<Op, _>(
             |note, transaction: &TransactionRecord| {
-                Op::value(note) > MARGINAL_FEE.into_u64() && transaction.status().is_pending()
+                Op::value(note) > REVISION_1_MARGINAL_FEE && transaction.status().is_pending()
             },
             account_id,
         )
@@ -486,7 +484,7 @@ impl LightWallet {
 
         let spendable_balance = self.get_filtered_balance::<N, _>(
             |note, transaction: &TransactionRecord| {
-                N::value(note) > MARGINAL_FEE.into_u64()
+                N::value(note) > REVISION_1_MARGINAL_FEE
                     && transaction.status().is_confirmed()
                     && transaction.status().get_height() <= anchor_height
                     && note.position().is_some()

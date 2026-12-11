@@ -16,7 +16,10 @@ use std::sync::{
     atomic::{self, AtomicUsize},
 };
 use tokio::sync::mpsc;
+use zcash_keys::keys::transparent::gap_limits::GapLimits;
 use zcash_protocol::{ShieldedPool, TxId, consensus::BlockHeight};
+
+use crate::keys::transparent::book::TransparentAddressBook;
 use zl_netutils::request;
 use zl_netutils::wire::Vocabulary as _;
 
@@ -224,6 +227,11 @@ pub(super) enum MockWalletError {
     AnErrorVariant(String),
 }
 
+pub(crate) fn book_of_no_account() -> TransparentAddressBook {
+    TransparentAddressBook::new([], GapLimits::default(), [])
+        .expect("a book of no account derives nothing")
+}
+
 type SyncStatePatch = Box<dyn Fn(&SyncState) -> Result<&SyncState, MockWalletError> + Send>;
 type GetBirthdayPatch = Box<dyn Fn(&BlockHeight) -> Result<BlockHeight, MockWalletError> + Send>;
 pub(super) struct MockWallet {
@@ -236,7 +244,7 @@ pub(super) struct MockWallet {
     nullifier_map: NullifierMap,
     outpoint_map: BTreeMap<OutputId, ScanTarget>,
     shard_trees: ShardTrees,
-    transparent_addresses: BTreeMap<crate::keys::transparent::TransparentAddressId, String>,
+    transparent_book: TransparentAddressBook,
 }
 impl MockWalletError {}
 
@@ -315,7 +323,7 @@ impl MockWalletBuilder {
             nullifier_map: self.nullifier_map,
             outpoint_map: self.outpoint_map,
             shard_trees: self.shard_trees,
-            transparent_addresses: BTreeMap::new(),
+            transparent_book: book_of_no_account(),
         }
     }
 }
@@ -385,22 +393,14 @@ impl SyncWallet for MockWallet {
         Ok(())
     }
 
-    fn get_transparent_addresses(
-        &self,
-    ) -> Result<
-        &std::collections::BTreeMap<crate::keys::transparent::TransparentAddressId, String>,
-        Self::Error,
-    > {
-        Ok(&self.transparent_addresses)
+    fn get_transparent_address_book(&self) -> Result<&TransparentAddressBook, Self::Error> {
+        Ok(&self.transparent_book)
     }
 
-    fn get_transparent_addresses_mut(
+    fn get_transparent_address_book_mut(
         &mut self,
-    ) -> Result<
-        &mut std::collections::BTreeMap<crate::keys::transparent::TransparentAddressId, String>,
-        Self::Error,
-    > {
-        Ok(&mut self.transparent_addresses)
+    ) -> Result<&mut TransparentAddressBook, Self::Error> {
+        Ok(&mut self.transparent_book)
     }
 
     fn set_save_flag(&mut self) -> Result<(), Self::Error> {

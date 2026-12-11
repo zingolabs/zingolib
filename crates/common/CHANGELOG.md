@@ -21,6 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `KeyError`, `encode_ufvk` and the `KEY_TYPE_EMPTY`, `KEY_TYPE_VIEW` and
   `KEY_TYPE_SPEND` constants. `UnifiedKeyStore::determine_nth_valid_sapling_diversifier`
   is public.
+- `keys::transparent::book` module: `TransparentAddressBook`, the watch set
+  and reservation state of a wallet's transparent receivers, with `BookError`,
+  `NewlyWatched` and `Reserved`. `TransparentScope::ALL` lists the scopes, and
+  a `zcash_keys` `TransparentKeyScope` converts to a `TransparentScope` or
+  fails with `UnsupportedTransparentKeyScope`.
 - `serialization` module: the `ReadableWriteable` trait, its implementations
   for the legacy orchard and sapling key types, and `read_version`, which
   reads a serialized version byte and refuses one above the given version.
@@ -47,12 +52,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `pepper-sync`, which re-exports each item at its old path. The `wallet`
   module holds `ScanTarget`, `TreeBounds`, `OutputId`, `NullifierMap`,
   `WalletBlock`, `TransactionRecord`, `WalletNote`, `OutgoingNote`,
-  `TransparentCoin`, `ShardTrees`, the note and shard store aliases, the
+  `TransparentOutput`, `ShardTrees`, the note and shard store aliases, the
   output traits, `PoolActivation`, `pool_upgrade`, `MAX_REORG_ALLOWANCE` and
   `SHARDTREE_CHECKPOINT_ROLLING_WINDOW_SIZE`. The `keys` module gains `KeyId`,
-  `AddressIndex`, `decode_address`, `decode_unified_address` and the
+  `AddressIndex` and the
   `keys::transparent` module with `TransparentAddressId`, `TransparentScope`
-  and `encode_address`. The `shardtree_ext` module holds the domain-typed
+  and `derive_address`. The `shardtree_ext` module holds the domain-typed
   wrappers over the boolean operations of shardtree.
   `wallet::parse_encoded_memos` reads the wallet's encoded memos from a list
   of notes, and `TransactionRecord::change_memos` reads them from the
@@ -75,7 +80,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   record. It holds one sealed extension trait per type, which no other crate
   can implement:
   `SyncStateOps`, `InitialSyncStateOps`, `ScanTargetOps`, `WalletBlockOps`,
-  `TransactionRecordOps`, `TransparentCoinOps`, `WalletNoteOps`,
+  `TransactionRecordOps`, `TransparentOutputOps`, `WalletNoteOps`,
   `OutgoingNoteOps`, `KeyIdOps` and `ShardTreesOps`. It also holds
   `ScanTargetOrigin`, `VerifyEnd`, `empty_shard_tree`, `overlaps`,
   `encode_orchard_receiver`, `SHARD_HEIGHT` and `VERIFY_BLOCK_RANGE_SIZE`.
@@ -98,6 +103,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and is not written to the wallet file.
 
 ### Changed
+- **Breaking:** `keys::KeyError` gains `TransparentAddressBook`, which holds a
+  `BookError`, and `PostQuantumReceiverUnsupported`.
+- `config::TransparentAddressDiscovery::gap_limits` gives the lookahead
+  window of each scope as `zcash_keys` `GapLimits`: the gap limit for a
+  searched scope and zero for one left out.
+- `TransparentAddressBook::add_account` adds an account's viewing key, and
+  `reserved_count` gives how many receivers of a chain are handed out or
+  found in use. `BookError` gains `AccountExists`.
+- **Breaking:** the Zcash stack moves to the librustzcash NU8 pre-release
+  cohort: `zcash_keys` 0.18.0-pre.1, `zcash_primitives` 0.32.0-pre.1,
+  `zcash_protocol` 0.12.0-pre.1, `zcash_address` 0.15.0-pre.1,
+  `zcash_transparent` 0.13.0-pre.1, `zcash_encoding` 0.6.0-pre.0, `orchard`
+  0.17.0-pre.0, `sapling-crypto` 0.10.0-pre.0, and the unreleased
+  `zcash_client_backend` built beside them. Every type these crates export
+  through this crate's API is the type of that cohort.
+- `ChainType` answers `None` for the activation height of
+  `NetworkUpgrade::Nu8` on every chain. Mainnet and testnet name no NU8
+  height, and a regtest chain cannot set one, because
+  `zingo_common_components` 0.4.0 `ActivationHeights` ends at NU7.
+- The memo codec reads a receiver of typecode `0x04` as
+  `Receiver::PqP2sh`, the ZIP 273 post-quantum receiver, where it read
+  `Receiver::Unknown`. The bytes written for it are unchanged.
+- A unified spending key that lacks a pool's key converts to
+  `KeyError::NoSpendCapability` for that pool.
 
 ### Deprecated
 

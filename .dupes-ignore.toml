@@ -103,10 +103,6 @@ fingerprint = "62c194186215cf1c"
 reason = "baseline at 639986655: exact group of 2, first member zingolib/src/wallet/zcb_traits.rs:770"
 
 [[ignore]]
-fingerprint = "636ffb32a09b2fa2"
-reason = "baseline at 639986655: exact group of 2, first member zingolib/src/wallet/keys/unified.rs:337"
-
-[[ignore]]
 fingerprint = "6b31fa28e613abd8"
 reason = "baseline at 639986655: exact group of 7, first member zingolib/src/perspective/value_transfer.rs:264"
 
@@ -277,10 +273,6 @@ reason = "baseline at 639986655: exact group of 2, first member pepper-sync/src/
 [[ignore]]
 fingerprint = "f1f496cb19e7a753"
 reason = "baseline at 639986655: exact group of 3, first member zingolib/src/lightclient/migrate.rs:122"
-
-[[ignore]]
-fingerprint = "f2c9d666dea70234"
-reason = "baseline at 639986655: exact group of 3, first member pepper-sync/src/keys/transparent.rs:126"
 
 [[ignore]]
 fingerprint = "f378d9b9fe7b334d"

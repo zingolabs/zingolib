@@ -3,10 +3,10 @@ use std::collections::BTreeSet;
 use pepper_sync::wallet::{
     IronwoodNote, KeyIdInterface, NoteInterface, OrchardNote, OutputInterface, SaplingNote,
 };
-use zcash_primitives::transaction::fees::zip317::MARGINAL_FEE;
 
 use crate::testutils::mock_indexer::PoolNullifier;
 use crate::wallet::LightWallet;
+use crate::wallet::fees::REVISION_1_MARGINAL_FEE;
 
 /// The reconciliation invariant: no note the wallet counts as spendable has a
 /// nullifier the chain has revealed. `revealed` is the mock chain's ground
@@ -46,7 +46,7 @@ pub fn wallet_reconciliation_violations(
             let counted = note.spending_transaction().is_none()
                 && !pending_spends.contains_key(&note.output_id())
                 && note.key_id().account_id() == account
-                && note.value() > MARGINAL_FEE.into_u64()
+                && note.value() > REVISION_1_MARGINAL_FEE
                 && note
                     .nullifier()
                     .is_some_and(|nullifier| sapling.contains(&nullifier.to_vec()));
@@ -61,7 +61,7 @@ pub fn wallet_reconciliation_violations(
             let counted = note.spending_transaction().is_none()
                 && !pending_spends.contains_key(&note.output_id())
                 && note.key_id().account_id() == account
-                && note.value() > MARGINAL_FEE.into_u64()
+                && note.value() > REVISION_1_MARGINAL_FEE
                 && note
                     .nullifier()
                     .is_some_and(|nullifier| orchard.contains(nullifier.to_bytes().as_ref()));
@@ -76,7 +76,7 @@ pub fn wallet_reconciliation_violations(
             let counted = note.spending_transaction().is_none()
                 && !pending_spends.contains_key(&note.output_id())
                 && note.key_id().account_id() == account
-                && note.value() > MARGINAL_FEE.into_u64()
+                && note.value() > REVISION_1_MARGINAL_FEE
                 && note
                     .nullifier()
                     .is_some_and(|nullifier| ironwood.contains(nullifier.to_bytes().as_ref()));

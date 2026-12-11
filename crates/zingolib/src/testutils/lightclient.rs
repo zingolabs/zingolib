@@ -102,7 +102,7 @@ pub mod from_inputs {
         raw_receivers
             .into_iter()
             .map(|(address, amount, memo)| {
-                let recipient_address = crate::utils::conversion::address_from_str(address)
+                let recipient_address = zcash_address::ZcashAddress::try_from_encoded(address)
                     .expect("should be a valid address");
                 let amount = crate::utils::conversion::zatoshis_from_u64(amount)
                     .expect("should be inside the range of valid zatoshis");

@@ -7,6 +7,7 @@ use zcash_primitives::{block::BlockHash, transaction::TxId};
 use zcash_protocol::consensus::BlockHeight;
 use zcash_protocol::{PoolType, ShieldedPool};
 
+use crate::keys::transparent::book::BookError;
 use crate::{protocol, wallet::OutputId};
 
 /// The separator between two layers of a rendered cause chain.
@@ -82,9 +83,9 @@ where
         /// The tree size the wallet's history accounts for.
         calculated_size: u32,
     },
-    /// Transparent address derivation error.
-    #[error("transparent address derivation error. {0}")]
-    TransparentAddressDerivationError(bip32::Error),
+    /// Transparent address book error.
+    #[error("transparent address book error. {0}")]
+    TransparentAddressBookError(BookError),
     /// Wallet error.
     #[error("wallet error. {0}")]
     WalletError(E),
@@ -181,7 +182,7 @@ impl<E: std::fmt::Debug + std::fmt::Display> SyncError<E> {
             | SyncError::BirthdayBelowSapling(..)
             | SyncError::ShardTreeError(_)
             | SyncError::TruncationError(..)
-            | SyncError::TransparentAddressDerivationError(_)
+            | SyncError::TransparentAddressBookError(_)
             | SyncError::WalletError(_)
             | SyncError::SyncStatusError(_) => SyncRecoveryObservables::Abort,
         }
@@ -343,12 +344,9 @@ pub enum ScanError {
         "compact transaction contained transparent output with value {0} which is outside the valid zatoshi range"
     )]
     TransparentOutputInvalidValue(u64),
-    /// All transparent addresses are already in use.
-    #[error("all transparent addresses are already in use")]
-    AllAddressesInUse,
-    /// Transparent address derivation error.
-    #[error("transparent address derivation error. {0}")]
-    TransparentAddressDerivationError(bip32::Error),
+    /// Transparent address book error.
+    #[error("transparent address book error. {0}")]
+    TransparentAddressBookError(BookError),
 }
 
 /// The encoding of a compact Sapling output or compact Orchard action was invalid.

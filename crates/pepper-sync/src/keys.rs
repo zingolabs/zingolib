@@ -16,7 +16,7 @@ use zip32::Scope;
 
 use crate::engine::KeyIdOps;
 pub(crate) use zl_common::engine::encode_orchard_receiver;
-pub use zl_common::keys::{AddressIndex, KeyId, decode_address, decode_unified_address};
+pub use zl_common::keys::{AddressIndex, KeyId};
 
 pub mod transparent;
 

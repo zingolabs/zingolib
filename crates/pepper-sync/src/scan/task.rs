@@ -2,6 +2,7 @@ use std::{
     borrow::BorrowMut,
     collections::{BTreeMap, BTreeSet, HashMap},
     ops::Range,
+    sync::Arc,
     time::Duration,
 };
 
@@ -21,7 +22,7 @@ use crate::{
     client::{self, FetchRequest},
     config::PerformanceLevel,
     error::{ScanError, ServerError, SyncError, stream_error_is_retryable},
-    keys::transparent::TransparentAddressId,
+    keys::transparent::book::TransparentAddressBook,
     protocol,
     sync::{self, ScanPriority, ScanRange},
     utils::block,
@@ -134,8 +135,6 @@ pub(crate) struct Scanner<P> {
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
     consensus_parameters: P,
     ufvks: HashMap<AccountId, UnifiedFullViewingKey>,
-    transparent_gap_limit: u32,
-    pub(crate) transparent_gap_addresses: HashMap<String, TransparentAddressId>,
 }
 
 impl<P> Scanner<P>
@@ -147,7 +146,6 @@ where
         scan_results_sender: mpsc::UnboundedSender<(ScanLoad, Result<ScanResults, ScanError>)>,
         fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
         ufvks: HashMap<AccountId, UnifiedFullViewingKey>,
-        transparent_gap_limit: u32,
     ) -> Self {
         let workers: Vec<ScanWorker<P>> = Vec::with_capacity(MAX_WORKER_POOLSIZE);
 
@@ -163,8 +161,6 @@ where
             fetch_request_sender,
             consensus_parameters,
             ufvks,
-            transparent_gap_limit,
-            transparent_gap_addresses: HashMap::new(),
         }
     }
 
@@ -194,19 +190,6 @@ where
             worker.results_arrived(&arrived);
         }
         self.load_order.admit(load, scan_results)
-    }
-
-    /// Applies the changes to the transparent gap addresses found by a scan.
-    ///
-    /// The gap addresses found in use are removed and the gap addresses derived to replace them are added.
-    pub(crate) fn update_transparent_gap_addresses(
-        &mut self,
-        new_inuse_addresses: &HashMap<String, TransparentAddressId>,
-        new_gap_addresses: HashMap<String, TransparentAddressId>,
-    ) {
-        self.transparent_gap_addresses
-            .retain(|address, _| !new_inuse_addresses.contains_key(address));
-        self.transparent_gap_addresses.extend(new_gap_addresses);
     }
 
     pub(crate) fn launch(&mut self, performance_level: PerformanceLevel) {
@@ -268,7 +251,6 @@ where
             self.scan_results_sender.clone(),
             self.fetch_request_sender.clone(),
             self.ufvks.clone(),
-            self.transparent_gap_limit,
         );
         worker.run(max_outputs);
         self.workers.push(worker);
@@ -403,7 +385,6 @@ where
                     &self.consensus_parameters,
                     wallet,
                     nullifier_map_limit_exceeded,
-                    self.transparent_gap_addresses.clone(),
                     self.next_task_id,
                 )? {
                     self.in_flight_tasks
@@ -833,7 +814,6 @@ pub(crate) struct ScanWorker<P> {
     scan_results_sender: mpsc::UnboundedSender<(ScanLoad, Result<ScanResults, ScanError>)>,
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
     ufvks: HashMap<AccountId, UnifiedFullViewingKey>,
-    transparent_gap_limit: u32,
 }
 
 impl<P> ScanWorker<P>
@@ -846,7 +826,6 @@ where
         scan_results_sender: mpsc::UnboundedSender<(ScanLoad, Result<ScanResults, ScanError>)>,
         fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
         ufvks: HashMap<AccountId, UnifiedFullViewingKey>,
-        transparent_gap_limit: u32,
     ) -> Self {
         Self {
             id,
@@ -855,7 +834,6 @@ where
             scan_results_sender,
             fetch_request_sender,
             ufvks,
-            transparent_gap_limit,
         }
     }
 
@@ -874,7 +852,6 @@ where
         let fetch_request_sender = self.fetch_request_sender.clone();
         let consensus_parameters = self.consensus_parameters.clone();
         let ufvks = self.ufvks.clone();
-        let transparent_gap_limit = self.transparent_gap_limit;
 
         let handle = tokio::spawn(async move {
             while let Some(scan_task) = scan_task_receiver.recv().await {
@@ -890,7 +867,6 @@ where
                     &ufvks,
                     scan_task,
                     max_outputs,
-                    transparent_gap_limit,
                 )
                 .await;
                 let _ignore_error = scan_results_sender.send((load, scan_results));
@@ -1041,8 +1017,8 @@ pub(crate) struct ScanTask {
     pub(crate) start_seam_block: Option<WalletBlock>,
     pub(crate) end_seam_block: Option<WalletBlock>,
     pub(crate) scan_targets: BTreeSet<ScanTarget>,
-    pub(crate) transparent_inuse_addresses: HashMap<String, TransparentAddressId>,
-    pub(crate) transparent_gap_addresses: HashMap<String, TransparentAddressId>,
+    // wallet's book when the task was selected (shared by the loads the task splits into)
+    pub(crate) transparent_book: Arc<TransparentAddressBook>,
     pub(crate) transparent_scan_floor: BlockHeight,
     // the session's chain height when the task was selected, which the rolling checkpoint window hangs from,
     // and the wallet's highest scanned block then, which places the anchor boundaries of each load with the
@@ -1059,8 +1035,7 @@ impl ScanTask {
         start_seam_block: Option<WalletBlock>,
         end_seam_block: Option<WalletBlock>,
         scan_targets: BTreeSet<ScanTarget>,
-        transparent_inuse_addresses: HashMap<String, TransparentAddressId>,
-        transparent_gap_addresses: HashMap<String, TransparentAddressId>,
+        transparent_book: Arc<TransparentAddressBook>,
         transparent_scan_floor: BlockHeight,
         chain_height: BlockHeight,
         highest_scanned_height: BlockHeight,
@@ -1072,8 +1047,7 @@ impl ScanTask {
             start_seam_block,
             end_seam_block,
             scan_targets,
-            transparent_inuse_addresses,
-            transparent_gap_addresses,
+            transparent_book,
             transparent_scan_floor,
             chain_height,
             highest_scanned_height,
@@ -1145,8 +1119,7 @@ impl ScanTask {
                 start_seam_block: self.start_seam_block,
                 end_seam_block: upper_task_first_block,
                 scan_targets: lower_task_scan_targets,
-                transparent_inuse_addresses: self.transparent_inuse_addresses.clone(),
-                transparent_gap_addresses: self.transparent_gap_addresses.clone(),
+                transparent_book: Arc::clone(&self.transparent_book),
                 transparent_scan_floor: self.transparent_scan_floor,
                 chain_height: self.chain_height,
                 highest_scanned_height: self.highest_scanned_height,
@@ -1161,8 +1134,7 @@ impl ScanTask {
                 start_seam_block: lower_task_last_block,
                 end_seam_block: self.end_seam_block,
                 scan_targets: upper_task_scan_targets,
-                transparent_inuse_addresses: self.transparent_inuse_addresses,
-                transparent_gap_addresses: self.transparent_gap_addresses,
+                transparent_book: self.transparent_book,
                 transparent_scan_floor: self.transparent_scan_floor,
                 chain_height: self.chain_height,
                 highest_scanned_height: self.highest_scanned_height,

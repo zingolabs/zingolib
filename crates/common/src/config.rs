@@ -5,6 +5,7 @@ use std::io::{Read, Write};
 
 #[cfg(feature = "serialization")]
 use byteorder::{ReadBytesExt, WriteBytesExt};
+use zcash_keys::keys::transparent::gap_limits::GapLimits;
 
 /// Performance level.
 ///
@@ -216,6 +217,24 @@ impl TransparentAddressDiscovery {
                 refund: false,
             },
         }
+    }
+
+    /// Lookahead window per scope: `gap_limit` if searched, 0 if left out
+    #[must_use]
+    pub fn gap_limits(&self) -> GapLimits {
+        let limit_of = |searched: bool| {
+            if searched {
+                u32::from(self.gap_limit)
+            } else {
+                0
+            }
+        };
+
+        GapLimits::new(
+            limit_of(self.scopes.external),
+            limit_of(self.scopes.internal),
+            limit_of(self.scopes.refund),
+        )
     }
 }
 

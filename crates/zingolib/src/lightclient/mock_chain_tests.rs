@@ -355,9 +355,7 @@ async fn max_send_value_to_shielded_empties_the_wallet() {
     let past_max = (max_send_value + one_zat).unwrap();
     assert!(matches!(
         from_inputs::propose(&mut sender, vec![(&recipient, past_max.into_u64(), None)]).await,
-        Err(ProposeSendError::Proposal(
-            zcash_client_backend::data_api::error::Error::InsufficientFunds { .. }
-        ))
+        Err(ProposeSendError::Proposal(refusal)) if matches!(*refusal, zcash_client_backend::data_api::error::Error::InsufficientFunds { .. })
     ));
 
     from_inputs::quick_send(
@@ -559,11 +557,11 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         )],
         orchard_notes: vec![],
         sapling_notes: vec![],
-        transparent_coins: vec![],
+        transparent_outputs: vec![],
         outgoing_ironwood_notes: vec![],
         outgoing_orchard_notes: vec![],
         outgoing_sapling_notes: vec![],
-        outgoing_transparent_coins: vec![],
+        outgoing_transparent_outputs: vec![],
         op_return_data: vec![],
     };
 
@@ -599,7 +597,7 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         )],
         orchard_notes: vec![],
         sapling_notes: vec![],
-        transparent_coins: vec![],
+        transparent_outputs: vec![],
         outgoing_ironwood_notes: vec![],
         outgoing_orchard_notes: vec![],
         outgoing_sapling_notes: vec![OutgoingNoteSummary {
@@ -611,7 +609,7 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
             account_id: zip32::AccountId::ZERO,
             scope: SummaryScope::from(zip32::Scope::External),
         }],
-        outgoing_transparent_coins: vec![],
+        outgoing_transparent_outputs: vec![],
         op_return_data: vec![],
     };
 
@@ -640,11 +638,11 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         )],
         orchard_notes: vec![],
         sapling_notes: vec![],
-        transparent_coins: vec![],
+        transparent_outputs: vec![],
         outgoing_ironwood_notes: vec![],
         outgoing_orchard_notes: vec![],
         outgoing_sapling_notes: vec![],
-        outgoing_transparent_coins: vec![],
+        outgoing_transparent_outputs: vec![],
         op_return_data: vec![],
     };
     from_inputs::quick_send(
@@ -732,11 +730,11 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         )],
         orchard_notes: vec![],
         sapling_notes: vec![],
-        transparent_coins: vec![],
+        transparent_outputs: vec![],
         outgoing_ironwood_notes: vec![],
         outgoing_orchard_notes: vec![],
         outgoing_sapling_notes: vec![],
-        outgoing_transparent_coins: vec![],
+        outgoing_transparent_outputs: vec![],
         op_return_data: vec![],
     };
 
@@ -780,11 +778,11 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         )],
         orchard_notes: vec![],
         sapling_notes: vec![],
-        transparent_coins: vec![],
+        transparent_outputs: vec![],
         outgoing_ironwood_notes: vec![],
         outgoing_orchard_notes: vec![],
         outgoing_sapling_notes: vec![],
-        outgoing_transparent_coins: vec![],
+        outgoing_transparent_outputs: vec![],
         op_return_data: vec![],
     };
     let summary_external_sapling_2 = TransactionSummary {
@@ -809,7 +807,7 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         )],
         orchard_notes: vec![],
         sapling_notes: vec![],
-        transparent_coins: vec![],
+        transparent_outputs: vec![],
         outgoing_ironwood_notes: vec![],
         outgoing_orchard_notes: vec![],
         outgoing_sapling_notes: vec![OutgoingNoteSummary {
@@ -821,7 +819,7 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
             account_id: zip32::AccountId::ZERO,
             scope: SummaryScope::from(zip32::Scope::External),
         }],
-        outgoing_transparent_coins: vec![],
+        outgoing_transparent_outputs: vec![],
         op_return_data: vec![],
     };
 
@@ -857,11 +855,11 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
         )],
         orchard_notes: vec![],
         sapling_notes: vec![],
-        transparent_coins: vec![],
+        transparent_outputs: vec![],
         outgoing_ironwood_notes: vec![],
         outgoing_orchard_notes: vec![],
         outgoing_sapling_notes: vec![],
-        outgoing_transparent_coins: vec![],
+        outgoing_transparent_outputs: vec![],
         op_return_data: vec![],
     };
 
@@ -994,7 +992,7 @@ async fn from_t_z_o_tz_to_zo_tzo_to_orchard() {
     bump_and_check!(o: 0 i: 10_000 s: 10_000 t: 510_000);
     assert_eq!(get_fees_paid_by_client(&client).await, total_expected_fee);
 
-    // 8 shield both coins: 20_000 (2 t-in, 2 orchard)
+    // 8 shield both transparent outputs: 20_000 (2 t-in, 2 orchard)
     client.quick_shield(zip32::AccountId::ZERO).await.unwrap();
     bump_and_check!(o: 0 i: 500_000 s: 10_000 t: 0);
     total_expected_fee += 20_000;
@@ -1019,38 +1017,40 @@ async fn from_t_z_o_tz_to_zo_tzo_to_orchard() {
     // 10b transparent-to-transparent is refused: transparent funds are
     // not send-spendable, and the 20_000 shielded leftover cannot pay
     // the 10_000 payment plus its 25_000 fee.
-    match from_inputs::quick_send(&mut client, vec![(&pmc_taddr, 10_000, None)]).await {
-        Err(LightClientError::SendError(SendError::ProposeSendError(
-            ProposeSendError::Proposal(
-                zcash_client_backend::data_api::error::Error::InsufficientFunds {
-                    available,
-                    required,
-                },
-            ),
-        ))) => {
-            assert_eq!(available, Zatoshis::from_u64(20_000).unwrap());
-            assert_eq!(required, Zatoshis::from_u64(35_000).unwrap());
-        }
-        other => panic!("expected InsufficientFunds, got {other:?}"),
-    }
+    let Err(LightClientError::SendError(SendError::ProposeSendError(ProposeSendError::Proposal(
+        refusal,
+    )))) = from_inputs::quick_send(&mut client, vec![(&pmc_taddr, 10_000, None)]).await
+    else {
+        panic!("expected a refused proposal")
+    };
+    let zcash_client_backend::data_api::error::Error::InsufficientFunds {
+        available,
+        required,
+    } = *refusal
+    else {
+        panic!("expected InsufficientFunds, got {refusal:?}")
+    };
+    assert_eq!(available, Zatoshis::const_from_u64(20_000));
+    assert_eq!(required, Zatoshis::const_from_u64(35_000));
     bump_and_check!(o: 0 i: 10_000 s: 10_000 t: 465_000);
     assert_eq!(get_fees_paid_by_client(&client).await, total_expected_fee);
 
     // 11 transparent-to-sapling likewise refused.
-    match from_inputs::quick_send(&mut client, vec![(&pmc_sapling, 50_000, None)]).await {
-        Err(LightClientError::SendError(SendError::ProposeSendError(
-            ProposeSendError::Proposal(
-                zcash_client_backend::data_api::error::Error::InsufficientFunds {
-                    available,
-                    required,
-                },
-            ),
-        ))) => {
-            assert_eq!(available, Zatoshis::from_u64(20_000).unwrap());
-            assert_eq!(required, Zatoshis::from_u64(70_000).unwrap());
-        }
-        other => panic!("expected InsufficientFunds, got {other:?}"),
-    }
+    let Err(LightClientError::SendError(SendError::ProposeSendError(ProposeSendError::Proposal(
+        refusal,
+    )))) = from_inputs::quick_send(&mut client, vec![(&pmc_sapling, 50_000, None)]).await
+    else {
+        panic!("expected a refused proposal")
+    };
+    let zcash_client_backend::data_api::error::Error::InsufficientFunds {
+        available,
+        required,
+    } = *refusal
+    else {
+        panic!("expected InsufficientFunds, got {refusal:?}")
+    };
+    assert_eq!(available, Zatoshis::const_from_u64(20_000));
+    assert_eq!(required, Zatoshis::const_from_u64(70_000));
     bump_and_check!(o: 0 i: 10_000 s: 10_000 t: 465_000);
     assert_eq!(get_fees_paid_by_client(&client).await, total_expected_fee);
 
@@ -1523,6 +1523,151 @@ async fn transparent_funds_in_blocks_unscanned_by_previous_sync_session_are_dete
     client.sync_to_tip_and_await().await.unwrap();
 
     check_client_balances!(client, i: 0 o: 0 s: 0 t: 50_000);
+}
+
+/// A wallet restored from its seed has handed out transparent address 0 only, with a gap limit of 3.
+/// Two payments were mined before its first sync:
+/// - to address 2, inside the first lookahead window (1, 2, 3)
+/// - to address 5, inside the window only once the payment to 2 has moved it (3, 4, 5)
+///
+/// Address discovery finds both, and the wallet holds every address up to the highest one paid.
+#[tokio::test]
+async fn first_sync_discovers_payments_past_the_first_lookahead_window() {
+    use std::collections::BTreeMap;
+
+    use pepper_sync::keys::transparent::TransparentScope;
+    use zcash_keys::encoding::AddressCodec as _;
+
+    let mut net = MockNet::launch().await;
+    net.chain.write().await.mine_empty_blocks(10);
+    let mut settings = crate::testutils::default_test_wallet_settings();
+    settings.sync_config.transparent_address_discovery.gap_limit = 3;
+    let mut client = net.client(HOSPITAL_MUSEUM, Some(settings.clone())).await;
+
+    // second wallet of the same seed: hands out the addresses `client` has not
+    let same_seed = net.client(HOSPITAL_MUSEUM, Some(settings)).await;
+    let mut address_at_index = BTreeMap::new();
+    for _ in 1..=5 {
+        let (id, address) = same_seed
+            .wallet()
+            .write()
+            .await
+            .generate_transparent_address(zip32::AccountId::ZERO, false)
+            .unwrap();
+        address_at_index.insert(
+            id.address_index().index(),
+            address.encode(&client.chain_type()),
+        );
+    }
+    fund(
+        &net,
+        vec![
+            (&address_at_index[&2], 20_000, None),
+            (&address_at_index[&5], 50_000, None),
+        ],
+        1,
+    )
+    .await;
+
+    client.sync_and_await().await.unwrap();
+
+    check_client_balances!(client, i: 0 o: 0 s: 0 t: 70_000);
+    let wallet = client.wallet().read().await;
+    let held_indexes: Vec<u32> = wallet
+        .transparent_addresses()
+        .keys()
+        .map(|id| id.address_index().index())
+        .collect();
+    assert_eq!(held_indexes, [0, 1, 2, 3, 4, 5]);
+    let watched_external_indexes: Vec<u32> = wallet
+        .transparent_address_book()
+        .watched()
+        .filter(|(id, _)| id.scope() == TransparentScope::External)
+        .map(|(id, _)| id.address_index().index())
+        .collect();
+    assert_eq!(watched_external_indexes, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+}
+
+/// The wallet file stores the ids of the addresses handed out or found in use, nothing else of the address book.
+/// A wallet read back from its file rebuilds the same book, and still finds a payment inside its lookahead window.
+#[tokio::test]
+async fn wallet_read_from_file_rebuilds_the_same_transparent_address_book() {
+    use std::collections::BTreeMap;
+
+    use pepper_sync::keys::transparent::TransparentScope;
+    use zcash_keys::encoding::AddressCodec as _;
+
+    let mut net = MockNet::launch().await;
+    net.chain.write().await.mine_empty_blocks(10);
+    let mut settings = crate::testutils::default_test_wallet_settings();
+    settings.sync_config.transparent_address_discovery.gap_limit = 3;
+    let mut client = net.client(HOSPITAL_MUSEUM, Some(settings.clone())).await;
+
+    // second wallet of the same seed: hands out the addresses `client` has not
+    let same_seed = net.client(HOSPITAL_MUSEUM, Some(settings)).await;
+    let mut address_at_index = BTreeMap::new();
+    for _ in 1..=5 {
+        let (id, address) = same_seed
+            .wallet()
+            .write()
+            .await
+            .generate_transparent_address(zip32::AccountId::ZERO, false)
+            .unwrap();
+        address_at_index.insert(
+            id.address_index().index(),
+            address.encode(&client.chain_type()),
+        );
+    }
+
+    // payment to address 2: wallet holds 0, 1, 2 and watches through 5
+    fund(&net, vec![(&address_at_index[&2], 20_000, None)], 1).await;
+    client.sync_and_await().await.unwrap();
+    let (addresses_before, watched_before) = {
+        let wallet = client.wallet().read().await;
+        (
+            wallet.transparent_addresses(),
+            wallet
+                .transparent_address_book()
+                .watched()
+                .collect::<Vec<_>>(),
+        )
+    };
+    let held_indexes_before: Vec<u32> = addresses_before
+        .keys()
+        .map(|id| id.address_index().index())
+        .collect();
+    assert_eq!(held_indexes_before, [0, 1, 2]);
+
+    client.save_task().await;
+    client.wait_for_save().await;
+    client.shutdown_save_task().await.unwrap();
+    drop(client);
+    let mut read_from_file = net.client_from_file(0).await;
+
+    {
+        let wallet = read_from_file.wallet().read().await;
+        assert_eq!(wallet.transparent_addresses(), addresses_before);
+        assert_eq!(
+            wallet
+                .transparent_address_book()
+                .watched()
+                .collect::<Vec<_>>(),
+            watched_before
+        );
+        // paid address 2 counts as used again: none of the held addresses is free to be released
+        assert_eq!(
+            wallet
+                .transparent_address_book()
+                .unused_reserved(zip32::AccountId::ZERO, TransparentScope::External)
+                .unwrap(),
+            0
+        );
+    }
+
+    // payment to address 5, the last address of the rebuilt window
+    fund(&net, vec![(&address_at_index[&5], 50_000, None)], 1).await;
+    read_from_file.sync_and_await().await.unwrap();
+    check_client_balances!(read_from_file, i: 0 o: 0 s: 0 t: 70_000);
 }
 
 /// How a continuous sync session learns that the block at its chain tip was re-orged away.
@@ -2082,7 +2227,14 @@ async fn a_backend_fee_above_standard_raises_the_effective_rule() {
         })
     );
     let rule = client.wallet().read().await.effective_fee_rule();
-    assert_eq!(rule.marginal_fee().into_u64(), 7_000);
+    assert_eq!(
+        rule.marginal_fee(
+            &client.chain_type(),
+            BlockHeight::from_u32(SYNCED_TIP_HEIGHT)
+        )
+        .into_u64(),
+        7_000
+    );
     assert_eq!(
         rule.grace_actions(),
         zcash_primitives::transaction::fees::zip317::GRACE_ACTIONS
@@ -2110,7 +2262,14 @@ async fn a_backend_fee_in_the_revision_2_band_is_honored() {
         wait_until_scanned_to(&client, SYNCED_TIP_HEIGHT).await;
 
         let rule = client.wallet().read().await.effective_fee_rule();
-        assert_eq!(rule.marginal_fee().into_u64(), fee_zat);
+        assert_eq!(
+            rule.marginal_fee(
+                &client.chain_type(),
+                BlockHeight::from_u32(SYNCED_TIP_HEIGHT)
+            )
+            .into_u64(),
+            fee_zat
+        );
     }
 
     let mut net = MockNet::launch().await;
@@ -2127,7 +2286,11 @@ async fn a_backend_fee_in_the_revision_2_band_is_honored() {
 
     let rule = client.wallet().read().await.effective_fee_rule();
     assert_eq!(
-        rule.marginal_fee().into_u64(),
+        rule.marginal_fee(
+            &client.chain_type(),
+            BlockHeight::from_u32(SYNCED_TIP_HEIGHT)
+        )
+        .into_u64(),
         1_000,
         "the wallet never pays under the revision in force"
     );
@@ -2155,7 +2318,11 @@ async fn an_unimplemented_standard_fee_keeps_the_standard_rule() {
     assert_eq!(client.standard_fee().await, None);
     let rule = client.wallet().read().await.effective_fee_rule();
     assert_eq!(
-        rule.marginal_fee().into_u64(),
+        rule.marginal_fee(
+            &client.chain_type(),
+            BlockHeight::from_u32(SYNCED_TIP_HEIGHT)
+        )
+        .into_u64(),
         1_000,
         "the mock chain is past the reduction, so its standard marginal is 1,000"
     );
@@ -2187,7 +2354,14 @@ async fn an_unknown_estimator_version_is_never_priced() {
         })
     );
     let rule = client.wallet().read().await.effective_fee_rule();
-    assert_eq!(rule.marginal_fee().into_u64(), 1_000);
+    assert_eq!(
+        rule.marginal_fee(
+            &client.chain_type(),
+            BlockHeight::from_u32(SYNCED_TIP_HEIGHT)
+        )
+        .into_u64(),
+        1_000
+    );
 }
 
 /// A chain that has not reached the reduction keeps the revision 1
@@ -2206,7 +2380,14 @@ async fn a_1_000_report_never_underpays_before_the_reduction() {
     let client = net.client(HOSPITAL_MUSEUM, None).await;
 
     let rule = client.wallet().read().await.effective_fee_rule();
-    assert_eq!(rule.marginal_fee().into_u64(), 5_000);
+    assert_eq!(
+        rule.marginal_fee(
+            &client.chain_type(),
+            BlockHeight::from_u32(SYNCED_TIP_HEIGHT)
+        )
+        .into_u64(),
+        5_000
+    );
 }
 
 /// Funds the client's transparent address during a continuous sync session
@@ -2319,7 +2500,7 @@ async fn previews_leave_continuous_sync_running() {
     // nothing shielded yet, so a send has no shielded funds to pay from.
     let request = crate::data::receivers::transaction_request_from_receivers(vec![
         crate::data::receivers::Receiver::new(
-            crate::utils::conversion::address_from_str(
+            zcash_address::ZcashAddress::try_from_encoded(
                 &get_base_address(&client, PoolType::ORCHARD).await,
             )
             .expect("the wallet encodes its own orchard address"),
@@ -2330,9 +2511,7 @@ async fn previews_leave_continuous_sync_running() {
     .expect("one receiver with an amount is a valid request");
     assert!(matches!(
         client.preview_send(request, zip32::AccountId::ZERO).await,
-        Err(ProposeSendError::Proposal(
-            zcash_client_backend::data_api::error::Error::InsufficientFunds { .. }
-        ))
+        Err(ProposeSendError::Proposal(refusal)) if matches!(*refusal, zcash_client_backend::data_api::error::Error::InsufficientFunds { .. })
     ));
     assert_eq!(client.sync_mode(), pepper_sync::wallet::SyncMode::Running);
 
@@ -2940,7 +3119,7 @@ mod perspective {
                     .transparent_addresses()
                     .iter()
                     .any(|(wallet_addr_id, wallet_addr)| *wallet_addr_id == id
-                        && *wallet_addr == addr.encode(&recipient.chain_type()))
+                        && *wallet_addr == addr)
             );
         }
     }
@@ -3867,9 +4046,9 @@ mod strict_chain {
             .iter()
             .find(|summary| summary.txid == *txid)
             .unwrap()
-            .outgoing_transparent_coins
+            .outgoing_transparent_outputs
             .iter()
-            .map(|coin| coin.recipient.clone())
+            .map(|output| output.recipient.clone())
             .collect()
     }
 
@@ -4428,9 +4607,9 @@ mod strict_chain {
         assert_eq!(failed.kind, TransactionKind::Sent(SendType::Shield));
         assert!(failed.fee.is_some());
         assert_eq!(failed.pools_sent_from, vec![PoolType::TRANSPARENT]);
-        assert_eq!(failed.outgoing_transparent_coins, vec![]);
+        assert_eq!(failed.outgoing_transparent_outputs, vec![]);
 
-        // The released coin is still the wallet's whole transparent balance.
+        // The released transparent output is still the wallet's whole transparent balance.
         shielder.sync_and_await().await.unwrap();
         check_client_balances!(shielder, i: 0 o: 0 s: 0 t: FUNDING);
     }

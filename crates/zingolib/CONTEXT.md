@@ -18,7 +18,7 @@
 
 **Spend-Evidence Ceiling** — The block height through which the wallet's evidence of spends and transaction inclusion is complete: every block at or below it has been scanned with its nullifiers mapped, so a note spent or a transaction mined at or below this height is provably visible. Distinct from chain height (highest known header, which may exceed what scanning has reached) and from the highest scanned block (scan ranges complete out of order, and a scanned-but-unmapped block still lacks spend evidence). Judgments that condemn bind to the Spend-Evidence Ceiling. Declaring a transaction expired-unmined or a migration part dead is such a judgment. Judgments that plan forward may use chain height. Counted from the wallet birthday upward, where the Spend-Evidence Floor is counted from the chain height downward. *Avoid*: Spend-Evidence Height, the name this term carried until 2026-11-19.
 
-**Spend-Evidence Floor** — The lowest block height from which the wallet's evidence of spends is complete up to the chain height. For a shielded note, every block at or above the floor has been scanned. A scanned block may still await its nullifier mapping, so the absence of a recorded spend proves a shielded note unspent when two conditions hold: the note is mined at or above the floor, and every block range whose nullifiers the wallet must refetch for the note has been scanned with its nullifiers mapped. For a transparent coin the floor sits lower, because the wallet learns every transaction that spends its transparent coins before scanning begins. There, the floor is the lowest height above which no block range the wallet has prioritised for scanning remains unscanned, and a coin mined at or above it with no recorded spend is unspent. A note mined below the floor may have a spend in an unscanned block above it, even when the note sits at or below the Spend-Evidence Ceiling. Judgments that vouch bind to the Spend-Evidence Floor. Declaring a note spendable with certainty is such a judgment. *Avoid*: spend horizon, the name this term carried in code until 2026-11-19.
+**Spend-Evidence Floor** — The lowest block height from which the wallet's evidence of spends is complete up to the chain height. For a shielded note, every block at or above the floor has been scanned. A scanned block may still await its nullifier mapping, so the absence of a recorded spend proves a shielded note unspent when two conditions hold: the note is mined at or above the floor, and every block range whose nullifiers the wallet must refetch for the note has been scanned with its nullifiers mapped. For a transparent transparent output the floor sits lower, because the wallet learns every transaction that spends its transparent transparent outputs before scanning begins. There, the floor is the lowest height above which no block range the wallet has prioritised for scanning remains unscanned, and a transparent output mined at or above it with no recorded spend is unspent. A note mined below the floor may have a spend in an unscanned block above it, even when the note sits at or below the Spend-Evidence Ceiling. Judgments that vouch bind to the Spend-Evidence Floor. Declaring a note spendable with certainty is such a judgment. *Avoid*: spend horizon, the name this term carried in code until 2026-11-19.
 
 **Re-org** — A chain reorganisation. The sync engine detects this by checking block hash continuity in a verification window at the top of the locally known chain.
 
@@ -64,13 +64,13 @@
 
 **Note** — A shielded output belonging to the Sapling, Orchard, or Ironwood pool.
 
-**Coin** — A transparent output (UTXO).
+**Transparent Output** — An output in the transparent pool (UTXO). *Avoid*: coin.
 
-**Output** — General term for either a Note or a Coin. Identified by `OutputId` (txid + output index) and tagged with `PoolType`.
+**Output** — General term for either a Note or a Transparent Output. Identified by `OutputId` (txid + output index) and tagged with `PoolType`.
 
 **Nullifier** — A one-time token derived from a Note that, when seen on-chain, proves the Note was spent.
 
-**Outpoint** — A reference to a transparent Coin (txid + output index) used to detect transparent spends.
+**Outpoint** — A reference to a Transparent Output (txid + output index) used to detect transparent spends.
 
 ---
 
@@ -98,7 +98,7 @@
 
 **LightWallet** — The wallet's internal data store. Holds keys, wallet transactions, shard trees, and sync state. Not part of the public contract — all external access is intended to go through `LightClient` passthrough methods. Direct access via the temporary `LightClient::wallet()` escape hatch is pending removal as the passthrough API is completed.
 
-**TransactionRecord** — An on-chain transaction containing wallet-relevant Notes, Coins, and spend data as decoded by the sync engine. *Avoid*: WalletTransaction (the name of the type before the rename).
+**TransactionRecord** — An on-chain transaction containing wallet-relevant Notes, Transparent Outputs, and spend data as decoded by the sync engine. *Avoid*: WalletTransaction (the name of the type before the rename).
 
 **WalletBlock** — A compact record of a scanned block, retained only at scan range bounds or when it contains wallet-relevant transactions.
 
@@ -383,7 +383,7 @@
 
 ## Utility Crates
 
-**zl-common** — A published crates.io library split out of zingolib and pepper-sync. Holds `ChainType`, the Unified Key Store, the `ReadableWriteable` serialization trait and the wallet data the sync engine writes (`WalletBlock`, `TransactionRecord`, the notes and coins, `NullifierMap`, `ShardTrees`, `ScanTarget`, the key identifiers) with its codecs, which both the wallet and the Wallet File reader use. It also holds `ConfirmationStatus`, the confirmation state of a transaction, in `status`, the encoding of the wallet's addresses in a memo field in `memo`, and the stored price data `Price` and `PriceList` in `price`. The `sync` module holds the progress record of the sync engine (`SyncState` with its scan-range logic, `InitialSyncState`, `ScanRange`, `ScanPriority`) and the `config` module holds `SyncConfig`, each with its codec.
+**zl-common** — A published crates.io library split out of zingolib and pepper-sync. Holds `ChainType`, the Unified Key Store, the `ReadableWriteable` serialization trait and the wallet data the sync engine writes (`WalletBlock`, `TransactionRecord`, the notes and transparent outputs, `NullifierMap`, `ShardTrees`, `ScanTarget`, the key identifiers) with its codecs, which both the wallet and the Wallet File reader use. It also holds `ConfirmationStatus`, the confirmation state of a transaction, in `status`, the encoding of the wallet's addresses in a memo field in `memo`, and the stored price data `Price` and `PriceList` in `price`. The `sync` module holds the progress record of the sync engine (`SyncState` with its scan-range logic, `InitialSyncState`, `ScanRange`, `ScanPriority`) and the `config` module holds `SyncConfig`, each with its codec.
 
 **zl-file-format** — A published crates.io library split out of zingolib. Holds the Wallet File as one data type with the readers of every Wallet Version and the writer of the current one.
 
