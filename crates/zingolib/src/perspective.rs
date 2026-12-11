@@ -41,10 +41,17 @@ impl TransactionSummary {
 
     /// All memos on this transaction's wallet-received shielded notes, in pool
     /// order ironwood, orchard, sapling.
+    ///
+    /// Empty text memos are left out. They are not written by a sender: the
+    /// Orchard builder pairs each spend of a legacy Orchard note with a
+    /// zero-valued note to the spent note's own address under an all-zero
+    /// memo, which decodes as empty text, and the wallet decrypts the ones
+    /// paired with its notes of internal scope.
     pub(crate) fn received_memos(&self) -> Vec<String> {
         self.shielded_notes_by_pool()
             .into_iter()
             .flat_map(|(notes, _)| notes.iter().filter_map(|note| note.memo.clone()))
+            .filter(|memo| !memo.is_empty())
             .collect()
     }
 
@@ -87,13 +94,13 @@ impl TransactionSummary {
         self.ironwood_notes.iter().map(|note| note.value).sum()
     }
 
-    /// The sum of the wallet-received shielded notes that carry a memo,
-    /// excluding memo-less change.
+    /// The sum of the wallet-received shielded notes that carry a memo counted
+    /// by [`Self::received_memos`], excluding memo-less change.
     pub(crate) fn received_memo_value(&self) -> u64 {
         self.shielded_notes_by_pool()
             .into_iter()
             .flat_map(|(notes, _)| notes.iter())
-            .filter(|note| note.memo.is_some())
+            .filter(|note| note.memo.as_ref().is_some_and(|memo| !memo.is_empty()))
             .map(|note| note.value)
             .sum()
     }
