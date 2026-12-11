@@ -183,14 +183,15 @@ impl LightClient {
         let mut wallet = self.wallet().write().await;
         let chain_type = wallet.chain_type();
 
-        let recipient = match ZcashAddress::try_from_encoded(recipient)
+        let (recipient, tex_recipients) = match ZcashAddress::try_from_encoded(recipient)
             .map_err(|e| SendError::OpReturn(WalletError::ParseError(e)))?
             .convert_if_network::<zcash_keys::address::Address>(chain_type.network_type())
         {
-            Ok(zcash_keys::address::Address::Transparent(address)) => address,
-            Ok(zcash_keys::address::Address::Tex(hash)) => {
-                zcash_transparent::address::TransparentAddress::PublicKeyHash(hash)
-            }
+            Ok(zcash_keys::address::Address::Transparent(address)) => (address, Vec::new()),
+            Ok(zcash_keys::address::Address::Tex(hash)) => (
+                zcash_transparent::address::TransparentAddress::PublicKeyHash(hash),
+                vec![hash],
+            ),
             _ => {
                 return Err(
                     SendError::OpReturn(WalletError::OpReturnRecipientNotTransparent).into(),
@@ -238,7 +239,7 @@ impl LightClient {
         })?;
 
         let deshield = wallet
-            .create_send_proposal(deshield_request, account_id)
+            .create_send_proposal_for_tex(deshield_request, account_id, tex_recipients)
             .map_err(SendError::ProposeSendError)?;
 
         Ok(OpReturnProposal::new(
@@ -2201,8 +2202,30 @@ mod op_return {
         client.wallet().read().await.chain_type().network_type()
     }
 
+    /// The TEX addresses the change memo of the deshield records.
+    fn deshield_tex_recipients(
+        proposal: &crate::data::proposal::OpReturnProposal,
+    ) -> Vec<zl_common::memo::TexHash> {
+        let change_memo = proposal
+            .deshield()
+            .steps()
+            .first()
+            .balance()
+            .proposed_change()[0]
+            .memo()
+            .expect("the deshield change carries the wallet's encoded memo");
+        let Ok(zcash_protocol::memo::Memo::Arbitrary(encoded)) =
+            zcash_protocol::memo::Memo::try_from(change_memo)
+        else {
+            panic!("the wallet's encoded memo is an arbitrary memo")
+        };
+        zl_common::memo::parse_zingo_memo(*encoded)
+            .expect("the wallet reads the memo it wrote")
+            .into_tex_recipients()
+    }
+
     /// A TEX recipient is accepted. The proposal pays the P2PKH hash it
-    /// wraps.
+    /// wraps, and the change memo of the deshield records it.
     #[tokio::test]
     async fn tex_recipient_is_accepted() {
         use zcash_address::ToAddress as _;
@@ -2220,6 +2243,24 @@ mod op_return {
             proposal.recipient(),
             &TransparentAddress::PublicKeyHash(hash)
         );
+        assert_eq!(deshield_tex_recipients(&proposal), [hash]);
+    }
+
+    /// A P2PKH recipient is recorded as no TEX address.
+    #[tokio::test]
+    async fn p2pkh_recipient_records_no_tex_address() {
+        use zcash_address::ToAddress as _;
+        let mut client = client().await;
+        let p2pkh =
+            zcash_address::ZcashAddress::from_transparent_p2pkh(network(&client).await, [4u8; 20])
+                .encode();
+
+        let proposal = client
+            .propose_send_with_op_return(&p2pkh, Zatoshis::const_from_u64(100_000), data(), ACCOUNT)
+            .await
+            .unwrap();
+
+        assert!(deshield_tex_recipients(&proposal).is_empty());
     }
 
     /// A P2SH recipient is accepted.

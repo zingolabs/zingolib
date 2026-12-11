@@ -19,6 +19,7 @@ use zcash_protocol::{
     memo::{Memo, MemoBytes},
     value::Zatoshis,
 };
+use zl_common::memo::{Recipient, TexHash};
 
 use super::{
     LightWallet,
@@ -72,7 +73,19 @@ impl LightWallet {
         request: TransactionRequest,
         account_id: zip32::AccountId,
     ) -> Result<ProportionalFeeProposal, ProposeSendError> {
-        let memo = self.change_memo_from_transaction_request(&request);
+        self.create_send_proposal_for_tex(request, account_id, Vec::new())
+    }
+
+    /// Creates a proposal from a transaction request whose change memo also
+    /// records `later_tex_recipients`, the TEX addresses a later transaction
+    /// pays with the funds this request moves.
+    pub(crate) fn create_send_proposal_for_tex(
+        &mut self,
+        request: TransactionRequest,
+        account_id: zip32::AccountId,
+        later_tex_recipients: Vec<TexHash>,
+    ) -> Result<ProportionalFeeProposal, ProposeSendError> {
+        let memo = self.change_memo_from_transaction_request(&request, later_tex_recipients);
         let input_selector = GreedyInputSelector::new();
         let chain_height =
             self.sync_state
@@ -292,8 +305,12 @@ impl LightWallet {
         }
     }
 
-    fn change_memo_from_transaction_request(&self, request: &TransactionRequest) -> MemoBytes {
-        let recipient_uas = request
+    fn change_memo_from_transaction_request(
+        &self,
+        request: &TransactionRequest,
+        later_tex_recipients: Vec<TexHash>,
+    ) -> MemoBytes {
+        let (tex_recipients, unified_recipients): (Vec<_>, Vec<_>) = request
             .payments()
             .values()
             .filter_map(|payment| {
@@ -306,22 +323,31 @@ impl LightWallet {
                     .ok()
             })
             .filter_map(|address| match address {
-                zcash_keys::address::Address::Unified(unified_address) => Some(*unified_address),
+                zcash_keys::address::Address::Unified(unified_address) => {
+                    Some(Recipient::Unified(unified_address))
+                }
+                zcash_keys::address::Address::Tex(hash) => Some(Recipient::Tex(hash)),
                 _ => None,
             })
+            .partition(|recipient| matches!(recipient, Recipient::Tex(_)));
+        let recipients = later_tex_recipients
+            .into_iter()
+            .map(Recipient::Tex)
+            .chain(tex_recipients)
+            .chain(unified_recipients)
             .collect::<Vec<_>>();
         let uas_bytes = match zl_common::memo::create_wallet_internal_memo(
             &self.chain_type,
-            recipient_uas.as_slice(),
+            recipients.as_slice(),
         ) {
             Ok(packed) => {
-                if packed.recorded < recipient_uas.len() {
+                if packed.recorded < recipients.len() {
                     log::error!(
                         "The memo field holds {} of the {} recipient addresses of this send. \
                          After a rescan the wallet will not display the sent-to address of the \
                          rest. This is a visual error only. The correct addresses were sent to.",
                         packed.recorded,
-                        recipient_uas.len()
+                        recipients.len()
                     );
                 }
                 packed.bytes
@@ -541,5 +567,35 @@ mod test {
         wallet
             .create_send_proposal(request, zip32::AccountId::ZERO)
             .expect("can propose from existing data");
+    }
+
+    #[test]
+    fn an_overflowing_change_memo_keeps_the_later_tex_recipient() {
+        use zcash_protocol::memo::Memo;
+        use zl_common::memo;
+
+        const LATER_TEX_RECIPIENT: memo::TexHash = [7; memo::TEX_HASH_LEN];
+        const OVERFLOWING_PAYMENT_COUNT: usize = 16;
+        const PAYMENT: u64 = 10_000;
+        let wallet =
+            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED).build();
+        let unified_address = synthetic_wallet::external_address(PoolType::ORCHARD);
+        let request =
+            transaction_request_from_send_inputs(vec![
+                (unified_address.as_str(), PAYMENT, None);
+                OVERFLOWING_PAYMENT_COUNT
+            ])
+            .expect("payments of a valid amount to a valid address form a request");
+
+        let change_memo =
+            wallet.change_memo_from_transaction_request(&request, vec![LATER_TEX_RECIPIENT]);
+
+        let Ok(Memo::Arbitrary(encoded)) = Memo::try_from(&change_memo) else {
+            panic!("the wallet's encoded memo is an arbitrary memo")
+        };
+        let parse =
+            || memo::parse_zingo_memo(*encoded).expect("the wallet reads the memo it wrote");
+        assert!(parse().into_unified_addresses().len() < OVERFLOWING_PAYMENT_COUNT);
+        assert_eq!(parse().into_tex_recipients(), [LATER_TEX_RECIPIENT]);
     }
 }
