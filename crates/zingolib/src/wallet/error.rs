@@ -288,6 +288,25 @@ pub enum ProposeSendError {
     TransactionRequestFailed(#[from] zcash_client_backend::zip321::Zip321Error),
 }
 
+/// Errors that can result from reserving a refund address for a counterparty.
+#[derive(Debug, thiserror::Error)]
+pub enum ReserveRefundAddressError {
+    /// The newest reserved refund addresses make an unfunded run as long as
+    /// the gap limit of transparent address discovery.
+    #[error(
+        "the newest {gap_limit} reserved refund addresses are unfunded. fund {unfunded_address} to reserve another"
+    )]
+    UnfundedRun {
+        /// The gap limit of transparent address discovery.
+        gap_limit: u8,
+        /// The newest reserved refund address, the one whose funding ends the run.
+        unfunded_address: String,
+    },
+    /// Key error.
+    #[error("{0}")]
+    Key(#[from] KeyError),
+}
+
 /// Errors that can result from funding a refund address.
 #[derive(Debug, thiserror::Error)]
 pub enum RefundAddressFundingError {

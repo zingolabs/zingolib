@@ -92,6 +92,11 @@ pub enum FailureKind {
     Migration,
     Mixnet,
     WalletChainMismatch,
+    /// `reserve_refund_address` refused: the newest reserved refund addresses
+    /// make an unfunded run as long as the gap limit of transparent address
+    /// discovery. The detail names the address whose funding, a `send` with
+    /// it as `refund_address`, ends the run.
+    UnfundedRefundRun,
 }
 
 impl FailureKind {
@@ -124,6 +129,7 @@ impl std::fmt::Display for FailureKind {
             Self::Migration => "migration",
             Self::Mixnet => "mixnet",
             Self::WalletChainMismatch => "wallet chain mismatch",
+            Self::UnfundedRefundRun => "unfunded refund run",
         })
     }
 }
@@ -3351,6 +3357,7 @@ enum NewTransparentAddress {
         encoded_address: String,
     },
     Refused(wallet::error::KeyError),
+    UnfundedRefundRun(wallet::error::ReserveRefundAddressError),
 }
 
 impl NewTransparentAddress {
@@ -3364,33 +3371,27 @@ impl NewTransparentAddress {
     /// - Reserves the next refund address in `wallet`, the address a swap
     ///   provider refunds a deposit to.
     fn refund(wallet: &mut wallet::LightWallet) -> Self {
-        Self::next_refund(wallet, wallet::LightWallet::generate_refund_addresses)
+        use wallet::error::ReserveRefundAddressError;
+
+        match wallet.reserve_refund_address(AccountId::ZERO) {
+            Ok(reserved) => Self::generated(wallet, |_| Ok(reserved)),
+            Err(ReserveRefundAddressError::Key(refusal)) => Self::Refused(refusal),
+            Err(run @ ReserveRefundAddressError::UnfundedRun { .. }) => {
+                Self::UnfundedRefundRun(run)
+            }
+        }
     }
 
     fn derived_refund(wallet: &mut wallet::LightWallet) -> Self {
-        Self::next_refund(wallet, |wallet, n, account| {
-            wallet.derive_refund_addresses(n, account)
-        })
-    }
-
-    fn next_refund(
-        wallet: &mut wallet::LightWallet,
-        addresses: impl FnOnce(
-            &mut wallet::LightWallet,
-            usize,
-            AccountId,
-        ) -> Result<
-            Vec<(transparent::TransparentAddressId, TransparentAddress)>,
-            wallet::error::KeyError,
-        >,
-    ) -> Self {
         Self::generated(wallet, |wallet| {
-            addresses(wallet, 1, AccountId::ZERO).map(|addresses| {
-                addresses
-                    .into_iter()
-                    .next()
-                    .expect("a request for one address yields one address")
-            })
+            wallet
+                .derive_refund_addresses(1, AccountId::ZERO)
+                .map(|addresses| {
+                    addresses
+                        .into_iter()
+                        .next()
+                        .expect("a request for one address yields one address")
+                })
         })
     }
 
@@ -3428,6 +3429,9 @@ impl Report for NewTransparentAddress {
             }
             .pretty(2)),
             Self::Refused(refusal) => Err(FailureKind::Wallet.with(chain_text(&refusal))),
+            Self::UnfundedRefundRun(run) => {
+                Err(FailureKind::UnfundedRefundRun.with(chain_text(&run)))
+            }
         }
     }
 }
@@ -3475,6 +3479,24 @@ mod refund_address_tests {
                 .as_str()
                 .is_some_and(|address| address.starts_with("t1"))
         );
+    }
+
+    #[test]
+    fn an_unfunded_run_fails_as_its_own_kind_and_names_the_address_to_fund() {
+        let report = NewTransparentAddress::UnfundedRefundRun(
+            wallet::error::ReserveRefundAddressError::UnfundedRun {
+                gap_limit: 10,
+                unfunded_address: "t1newest".to_string(),
+            },
+        )
+        .report();
+        assert!(matches!(
+            report,
+            Err(ZingolibError::Failed {
+                failure: FailureKind::UnfundedRefundRun,
+                detail,
+            }) if detail.contains("t1newest")
+        ));
     }
 }
 

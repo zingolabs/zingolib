@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `FailureKind::UnfundedRefundRun`, the failure of `reserve_refund_address`
+  when the newest 10 reserved refund addresses are unfunded. Its detail names
+  the newest of them. A `send` with an empty `send_json` list and that
+  address as `refund_address` funds it, and the next reservation goes
+  through.
 - `send` and `preview_send` take an optional `refund_address`, a refund
   address `reserve_refund_address` reserved. The transfer pays it 100
   zatoshis beside the receivers of `send_json`, so the address a swap order
@@ -102,6 +107,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   three proposing calls now say so.
 
 ### Changed
+- BREAKING: `reserve_refund_address` fails with
+  `FailureKind::UnfundedRefundRun` when the newest 10 reserved refund
+  addresses are unfunded, where it reserved without bound. A wallet restored
+  from its seed stops looking for refund addresses after 10 unfunded ones in
+  a row, so an address reserved past them would hide a refund (issue #3151).
+  An address is funded once a transaction that has not failed pays it: the
+  deposit of its order through `send`'s `refund_address`, or the provider.
 - **Breaking:** `ZingolibError` exposes its fields to Kotlin and Swift. Every
   variant that held a `String` is now the one variant `Failed`. `Failed` has
   two fields. `failure` is a value of the new enum `FailureKind`, and it names

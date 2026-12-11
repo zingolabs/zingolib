@@ -17,7 +17,7 @@ use zip32::DiversifierIndex;
 
 use super::{
     LightWallet,
-    error::{KeyError, RefundAddressFundingError},
+    error::{KeyError, RefundAddressFundingError, ReserveRefundAddressError},
 };
 use crate::data::receivers::Receiver;
 
@@ -259,6 +259,72 @@ impl LightWallet {
         self.save_required = true;
 
         Ok(refund_addresses)
+    }
+
+    /// Reserves the next refund address of `account_id` for a counterparty to
+    /// hold, as a swap order names one to its provider.
+    ///
+    /// Such an address stays unfunded until its order's deposit funds it or
+    /// the provider pays it. A wallet restored from its seed stops looking
+    /// for refund addresses after a run of unfunded ones as long as the gap
+    /// limit of transparent address discovery, so the reservation is refused
+    /// with [`ReserveRefundAddressError::UnfundedRun`] when the newest
+    /// reserved addresses already make such a run. A send of
+    /// [`Self::refund_address_funding`] for the address the error names ends
+    /// the run. A gap limit of zero lifts the refusal.
+    pub fn reserve_refund_address(
+        &mut self,
+        account_id: zip32::AccountId,
+    ) -> Result<(TransparentAddressId, TransparentAddress), ReserveRefundAddressError> {
+        let gap_limit = self
+            .wallet_settings
+            .sync_config
+            .transparent_address_discovery
+            .gap_limit;
+        if let Some(unfunded_address) = self.unfunded_refund_run(account_id, gap_limit) {
+            return Err(ReserveRefundAddressError::UnfundedRun {
+                gap_limit,
+                unfunded_address,
+            });
+        }
+
+        Ok(self
+            .generate_refund_addresses(1, account_id)?
+            .into_iter()
+            .next()
+            .expect("a request for one address yields one address"))
+    }
+
+    /// The newest reserved refund address of `account_id`, when it and the
+    /// reserved refund addresses before it make a run of `length` unfunded
+    /// addresses. An address is funded once a transaction that has not
+    /// failed pays it a coin.
+    fn unfunded_refund_run(&self, account_id: zip32::AccountId, length: u8) -> Option<String> {
+        let funded: BTreeSet<&str> = self
+            .wallet_transactions
+            .values()
+            .filter(|transaction| !transaction.status().is_failed())
+            .flat_map(|transaction| transaction.transparent_coins())
+            .map(|coin| coin.address())
+            .collect();
+        let newest: Vec<&String> = self
+            .transparent_addresses
+            .iter()
+            .rev()
+            .filter(|(address_id, _)| {
+                address_id.scope() == TransparentScope::Refund
+                    && address_id.account_id() == account_id
+            })
+            .map(|(_, address)| address)
+            .take(usize::from(length))
+            .collect();
+
+        (length > 0
+            && newest.len() == usize::from(length)
+            && newest
+                .iter()
+                .all(|address| !funded.contains(address.as_str())))
+        .then(|| newest[0].clone())
     }
 
     /// The payment that funds `refund_address`, a reserved refund-scope
