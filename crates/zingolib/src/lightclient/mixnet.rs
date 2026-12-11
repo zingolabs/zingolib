@@ -1136,7 +1136,8 @@ mod tests {
         use crate::testutils::synthetic_wallet::SyntheticWalletBuilder;
 
         fn wallet() -> crate::wallet::LightWallet {
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED).build()
+            SyntheticWalletBuilder::new(crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
+                .build()
         }
 
         #[tokio::test]
@@ -1338,7 +1339,8 @@ mod tests {
         use crate::testutils::synthetic_wallet::SyntheticWalletBuilder;
 
         fn wallet() -> crate::wallet::LightWallet {
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED).build()
+            SyntheticWalletBuilder::new(crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
+                .build()
         }
 
         #[tokio::test]
@@ -1671,7 +1673,8 @@ mod tests {
         use crate::testutils::synthetic_wallet::SyntheticWalletBuilder;
 
         fn wallet() -> crate::wallet::LightWallet {
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED).build()
+            SyntheticWalletBuilder::new(crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
+                .build()
         }
 
         /// The exit this harness announces as bound, and the first the
@@ -1827,7 +1830,8 @@ mod tests {
         use crate::testutils::synthetic_wallet::SyntheticWalletBuilder;
 
         fn wallet() -> crate::wallet::LightWallet {
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED).build()
+            SyntheticWalletBuilder::new(crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
+                .build()
         }
 
         /// - Binds a lazy Session Indexer on the client without dialing it.

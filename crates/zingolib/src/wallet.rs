@@ -521,10 +521,10 @@ impl LightWallet {
 mod tests {
     use std::num::NonZeroU32;
 
+    use crate::testutils::test_vectors::seeds;
     use incrementalmerkletree::frontier::CommitmentTree;
     use orchard::tree::MerkleHashOrchard;
     use zcash_protocol::consensus::BlockHeight;
-    use zingo_test_vectors::seeds;
 
     use super::LightWallet;
     use crate::config::{ChainType, WalletConfig};

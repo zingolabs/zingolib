@@ -414,10 +414,10 @@ impl LightWallet {
 
 #[cfg(test)]
 mod tests {
+    use crate::testutils::test_vectors::seeds;
     use pepper_sync::wallet::{IronwoodNote, OrchardNote, OutputId, TransactionRecord};
     use zcash_primitives::transaction::TxId;
     use zcash_protocol::memo::Memo;
-    use zingo_test_vectors::seeds;
     use zl_common::status::ConfirmationStatus;
 
     use crate::mocks::orchard_note::OrchardCryptoNoteBuilder;

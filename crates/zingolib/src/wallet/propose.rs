@@ -461,10 +461,11 @@ mod test {
     /// it directly from synthetic wallet data alone.
     #[test]
     fn proposal_targets_best_pool_per_unified_address() {
-        let mut wallet =
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-                .ironwood_note(100_000)
-                .build();
+        let mut wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .ironwood_note(100_000)
+        .build();
         let chain = wallet.chain_type;
 
         let (_, orchard_only) = wallet
@@ -517,11 +518,12 @@ mod test {
     /// over from the original).
     #[test]
     fn propose_orchard_dust_to_sapling() {
-        let mut wallet =
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-                .orchard_note(100_000)
-                .orchard_note(4_000)
-                .build();
+        let mut wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .orchard_note(100_000)
+        .orchard_note(4_000)
+        .build();
 
         let sapling_destination = synthetic_wallet::external_address(PoolType::SAPLING);
 
@@ -544,10 +546,11 @@ mod test {
     /// proposing requires. The synthetic builder fabricates that state.
     #[test]
     fn propose_100_000_to_self() {
-        let mut wallet =
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-                .orchard_note(200_000)
-                .build();
+        let mut wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .orchard_note(200_000)
+        .build();
 
         let pool = PoolType::Shielded(ShieldedPool::Orchard);
         let self_address = wallet.get_address(pool);
@@ -569,8 +572,10 @@ mod test {
         const LATER_TEX_RECIPIENT: memo::TexHash = [7; memo::TEX_HASH_LEN];
         const OVERFLOWING_PAYMENT_COUNT: usize = 16;
         const PAYMENT: u64 = 10_000;
-        let wallet =
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED).build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .build();
         let unified_address = synthetic_wallet::external_address(PoolType::ORCHARD);
         let request =
             transaction_request_from_send_inputs(vec![

@@ -27,10 +27,10 @@ testutils = [
     "perspective",
     "zl-netutils/testutils",
     "portpicker",
-    "zingo_test_vectors",
     "tempfile",
     "pepper-sync/test-features",
-    "dep:zaino-proto",
+    "dep:tonic",
+    "dep:prost",
     "dep:tokio-stream",
 ]
 # The testnet cells of `tests/testnet.rs`, through zingolib's
@@ -82,11 +82,9 @@ zcash_transparent = { workspace = true, features = ["transparent-inputs"] }
 zl-common = { workspace = true }
 zl-file-format = { workspace = true, features = ["legacy"] }
 zl-netutils = { workspace = true, features = ["diag-serde"] }
-zingo_test_vectors = { workspace = true, optional = true }
 zip32.workspace = true
-zaino-proto = { version = "0.2.0", default-features = false, features = [
-    "grpc_proxy_server",
-], optional = true }
+tonic = { workspace = true, optional = true }
+prost = { workspace = true, optional = true }
 tokio-stream = { workspace = true, optional = true }
 # Source = workspace [patch.crates-io] (whole librustzcash stack → one upstream rev)
 zcash_pool_migration = { version = "=0.2.0", default-features = false }
@@ -121,10 +119,8 @@ rand_chacha = "0.10"
 tempfile = { workspace = true }
 tokio-stream.workspace = true
 tracing-subscriber = { workspace = true }
-zaino-proto = { version = "0.2.0", default-features = false, features = [
-    "grpc_proxy_server",
-] }
-zingo_test_vectors = { workspace = true }
+tonic.workspace = true
+prost.workspace = true
 serde_json.workspace = true
 
 [badges]

@@ -9,10 +9,9 @@
 //! (gRPC over tonic), while tests can supply a mock implementor with no
 //! network dependency.
 //!
-//! All proto types come from
-//! [`lightwallet-protocol`](https://crates.io/crates/lightwallet-protocol)
-//! and are re-exported via `pub use lightwallet_protocol` so consumers do
-//! not need an additional dependency.
+//! All proto types are generated at build time from the definitions of
+//! [`zcash/lightwallet-protocol`](https://github.com/zcash/lightwallet-protocol)
+//! in `proto/walletrpc`, and are public in [`lightwallet_protocol`].
 //!
 //! # Feature gates
 //!
@@ -77,7 +76,15 @@ mod rpc;
 pub mod time;
 pub mod wire;
 pub use error::*;
-pub use lightwallet_protocol;
+
+/// gRPC bindings of the lightwallet protocol (package `cash.z.wallet.sdk.rpc`).
+pub mod lightwallet_protocol {
+    tonic::include_proto!("cash.z.wallet.sdk.rpc");
+
+    pub use compact_tx_streamer_client::CompactTxStreamerClient;
+    #[cfg(feature = "testutils")]
+    pub use compact_tx_streamer_server::{CompactTxStreamer, CompactTxStreamerServer};
+}
 pub use network_access::NetworkAccess;
 pub use tonic::{Status, Streaming, TimeoutExpired};
 
