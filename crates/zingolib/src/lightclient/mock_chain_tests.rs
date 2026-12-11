@@ -23,7 +23,7 @@ use crate::wallet::keys::unified::ReceiverSelection;
 mod property;
 mod twins;
 
-const HOSPITAL_MUSEUM: &str = zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED;
+const HOSPITAL_MUSEUM: &str = crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED;
 const FUNDING: u64 = 100_000;
 const REWARD_ZATS: u64 = 625_000;
 const REWARD: Zatoshis = Zatoshis::const_from_u64(REWARD_ZATS);
@@ -500,9 +500,9 @@ async fn self_send_to_t_displays_as_one_transaction() {
 /// protects.
 #[tokio::test]
 async fn send_to_transparent_and_sapling_maintain_balance() {
+    use crate::testutils::test_vectors::TEST_TXID;
     use pepper_sync::keys::KeyId;
     use zcash_protocol::consensus::BlockHeight;
-    use zingo_test_vectors::TEST_TXID;
     use zl_common::status::ConfirmationStatus;
 
     use crate::testutils::{
@@ -2301,7 +2301,7 @@ async fn a_backend_fee_in_the_revision_2_band_is_honored() {
 /// revision the chain is in prices every proposal.
 #[tokio::test]
 async fn an_unimplemented_standard_fee_keeps_the_standard_rule() {
-    use zaino_proto::tonic::Code;
+    use tonic::Code;
 
     let mut net = MockNet::launch().await;
     net.chain.write().await.mine_empty_blocks(SYNCED_TIP_HEIGHT);
@@ -2698,7 +2698,7 @@ async fn wait_until_open_mempool_streams(net: &MockNet, expected: usize) {
 /// mempool, so the monitor has nothing to send and only the shutdown flag can stop it.
 #[tokio::test]
 async fn mempool_stream_closes_when_sync_returns_an_error() {
-    use zaino_proto::tonic::Code;
+    use tonic::Code;
 
     use crate::testutils::mock_indexer::{Fault, Rpc};
 
@@ -2727,7 +2727,7 @@ async fn mempool_stream_closes_when_sync_returns_an_error() {
 /// the request when the session ends, and sync returns once the monitor has stopped.
 #[tokio::test]
 async fn sync_returns_while_the_indexer_refuses_the_mempool_stream() {
-    use zaino_proto::tonic::Code;
+    use tonic::Code;
 
     use crate::testutils::mock_indexer::{Fault, Rpc};
 
@@ -3531,7 +3531,7 @@ async fn a_session_stopped_between_the_loads_of_a_task_spends_from_the_last_load
 mod strict_chain {
     use std::time::Duration;
 
-    use zaino_proto::tonic::Code;
+    use tonic::Code;
     use zcash_protocol::consensus::COINBASE_MATURITY_BLOCKS;
     use zcash_protocol::value::Zatoshis;
     use zl_common::status::ConfirmationStatus;
@@ -5225,7 +5225,7 @@ mod boundary_pruning {
     use pepper_sync::sync::MAX_SHARDTREE_CHECKPOINTS;
     use pepper_sync::wallet::{NoteInterface, OrchardNote, OutputId, OutputInterface};
     use shardtree::store::ShardStore as _;
-    use zaino_proto::tonic::Code;
+    use tonic::Code;
     use zcash_client_backend::data_api::anchor_retention::{
         AnchorRetention, AnchorRetentionInterval,
     };

@@ -700,20 +700,6 @@ checksum = "3cff57e3fb66fb8077cb7f5de37442fff99b4ee99d71e6b946ad9b6b7246c27c"
 
 [[package]]
 name = "bip0039"
-version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "568b6890865156d9043af490d4c4081c385dd68ea10acd6ca15733d511e6b51c"
-dependencies = [
- "hmac 0.12.1",
- "pbkdf2 0.12.2",
- "rand 0.8.7",
- "sha2 0.10.9",
- "unicode-normalization",
- "zeroize",
-]
-
-[[package]]
-name = "bip0039"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2da3803045ec5ba2ee8f65eb36b29115ec8a05fe519a7ae023c84770bd5f676b"
@@ -4271,16 +4257,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lightwallet-protocol"
-version = "0.5.0"
-source = "git+https://github.com/zingolabs/lightwallet-protocol-rust?rev=554197558c1fac19554c8c38d01479d2b82b9a38#554197558c1fac19554c8c38d01479d2b82b9a38"
-dependencies = [
- "prost 0.14.4",
- "tonic",
- "tonic-prost",
-]
-
-[[package]]
 name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4323,6 +4299,38 @@ name = "log"
 version = "0.4.33"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0ceec5bc11778974d1bcb055b18002eba7f4b3518b6a0081b3af5f21666da9ad"
+
+[[package]]
+name = "logos"
+version = "0.16.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "43aa7fd33c3475f72ae40d32be4e4b317123328ccd0d82bc6e5d201255b43a2b"
+dependencies = [
+ "logos-derive",
+]
+
+[[package]]
+name = "logos-codegen"
+version = "0.16.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5b90b35c1a21797fd0906d863686fb868f7320207e4181c0806ed35492a8524a"
+dependencies = [
+ "fnv",
+ "proc-macro2",
+ "quote",
+ "regex-automata",
+ "regex-syntax",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "logos-derive"
+version = "0.16.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b915f4c80ef3d8d1108ceb52f698129f02f7d9c1b30b82b2c57b7aa391b4735"
+dependencies = [
+ "logos-codegen",
+]
 
 [[package]]
 name = "lru-slab"
@@ -4376,6 +4384,28 @@ name = "memuse"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d97bbf43eb4f088f8ca469930cde17fa036207c9a5e02ccc5107c4e8b17c964"
+
+[[package]]
+name = "miette"
+version = "7.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5f98efec8807c63c752b5bd61f862c165c115b0a35685bdcfd9238c7aeb592b7"
+dependencies = [
+ "cfg-if",
+ "miette-derive",
+ "unicode-width 0.1.14",
+]
+
+[[package]]
+name = "miette-derive"
+version = "7.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "db5b29714e950dbb20d5e6f74f9dcec4edbcc1067bb7f8ed198c097b8c1a818b"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "mime"
@@ -7166,6 +7196,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "prost-reflect"
+version = "0.16.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01b80ea363c31af2de2b92e3c07ed1156628f7838c4afb4df75ee78a37fedbd1"
+dependencies = [
+ "logos",
+ "miette",
+ "prost 0.14.4",
+ "prost-types",
+]
+
+[[package]]
 name = "prost-types"
 version = "0.14.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7192,6 +7234,33 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3e36c2f31e0a47f9280fb347ef5e461ffcd2c52dd520d8e216b52f93b0b0d7d6"
 dependencies = [
  "thiserror 1.0.69",
+]
+
+[[package]]
+name = "protox"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f43240d7f22cf77d1625885e547acf874dd63cd2790f29f4a38e86256f41996f"
+dependencies = [
+ "bytes",
+ "miette",
+ "prost 0.14.4",
+ "prost-reflect",
+ "prost-types",
+ "protox-parse",
+ "thiserror 2.0.19",
+]
+
+[[package]]
+name = "protox-parse"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "34efee6fad0cf6d71642d20a66bfe0c281919c9577e7c66d20360dfcb7549272"
+dependencies = [
+ "logos",
+ "miette",
+ "prost-types",
+ "thiserror 2.0.19",
 ]
 
 [[package]]
@@ -7944,7 +8013,7 @@ dependencies = [
  "nix",
  "radix_trie",
  "unicode-segmentation",
- "unicode-width",
+ "unicode-width 0.2.2",
  "utf8parse",
  "windows-sys 0.61.2",
 ]
@@ -9247,7 +9316,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ecfad6c3abc80a577f2b91c1e412ee57e7a060d430b553c1b0c940974ebcd49"
 dependencies = [
  "smawk",
- "unicode-width",
+ "unicode-width 0.2.2",
 ]
 
 [[package]]
@@ -9899,6 +9968,12 @@ name = "unicode-segmentation"
 version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c6f5d3c3b1bf09027a88a6bc961fc00497d651009560b5463668dc81b0fa87a8"
+
+[[package]]
+name = "unicode-width"
+version = "0.1.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7dd6e30e90baa6f72411720665d41d89b9a3d039dc45b8faea1ddd07f617f6af"
 
 [[package]]
 name = "unicode-width"
@@ -10797,31 +10872,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "zaino-proto"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "120e9bb92547921333d63d8dc96ca7489694d5a87dc6e805152468bdd435646b"
-dependencies = [
- "prost 0.14.4",
- "tonic",
- "tonic-prost",
- "tonic-prost-build",
-]
-
-[[package]]
-name = "zaino-proto"
-version = "0.2.0"
-source = "git+https://github.com/zingolabs/zaino.git?rev=2e2816cb3755e7ff4d18bed1a96b95dc07c1549c#2e2816cb3755e7ff4d18bed1a96b95dc07c1549c"
-dependencies = [
- "prost 0.14.4",
- "prost-build",
- "tonic",
- "tonic-build",
- "tonic-prost",
- "tonic-prost-build",
-]
-
-[[package]]
 name = "zcash_address"
 version = "0.15.0-pre.1"
 source = "git+https://github.com/zcash/librustzcash?rev=df0f125e68356f62cb42d9fba4a8c30246b4b391#df0f125e68356f62cb42d9fba4a8c30246b4b391"
@@ -11152,28 +11202,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "zingo_grpc_proxy"
-version = "0.1.0"
-source = "git+https://github.com/zingolabs/grpc_proxy.git?rev=bad24e29529a0bb381f71f02f977752c20c26613#bad24e29529a0bb381f71f02f977752c20c26613"
-dependencies = [
- "zaino-proto 0.2.0 (git+https://github.com/zingolabs/zaino.git?rev=2e2816cb3755e7ff4d18bed1a96b95dc07c1549c)",
-]
-
-[[package]]
-name = "zingo_test_vectors"
-version = "0.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0610b074a9384c4e22c387637b8c24fff121a931f417de76212e12102bca0554"
-dependencies = [
- "bip0039 0.12.0",
-]
-
-[[package]]
 name = "zingolib"
 version = "8.0.0"
 dependencies = [
  "bech32",
- "bip0039 0.14.0",
+ "bip0039",
  "blake2b_simd",
  "byteorder",
  "chrono",
@@ -11190,6 +11223,7 @@ dependencies = [
  "pepper-sync",
  "portpicker",
  "proptest",
+ "prost 0.14.4",
  "rand 0.10.2",
  "rand_chacha 0.10.0",
  "sapling-crypto",
@@ -11201,9 +11235,9 @@ dependencies = [
  "thiserror 2.0.19",
  "tokio",
  "tokio-stream",
+ "tonic",
  "tracing",
  "tracing-subscriber",
- "zaino-proto 0.2.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "zcash_address",
  "zcash_client_backend",
  "zcash_encoding",
@@ -11213,7 +11247,6 @@ dependencies = [
  "zcash_proofs",
  "zcash_protocol",
  "zcash_transparent",
- "zingo_test_vectors",
  "zingolib",
  "zip32",
  "zl-common",
@@ -11237,15 +11270,12 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.19",
  "tokio",
- "tokio-stream",
  "tonic",
  "tracing-subscriber",
  "zcash_address",
  "zcash_client_backend",
  "zcash_keys",
  "zcash_protocol",
- "zingo_grpc_proxy",
- "zingo_test_vectors",
  "zingolib",
  "zip32",
  "zl-netutils",
@@ -11330,7 +11360,7 @@ dependencies = [
 name = "zl-common"
 version = "0.1.0"
 dependencies = [
- "bip0039 0.14.0",
+ "bip0039",
  "bip32 0.6.0",
  "byteorder",
  "hex",
@@ -11359,7 +11389,7 @@ name = "zl-file-format"
 version = "0.1.0"
 dependencies = [
  "append-only-vec",
- "bip0039 0.14.0",
+ "bip0039",
  "bip32 0.6.0",
  "blake2b_simd",
  "bs58",
@@ -11395,7 +11425,6 @@ dependencies = [
  "hyper 1.13.0",
  "hyper-rustls 0.27.10",
  "hyper-util",
- "lightwallet-protocol",
  "nym-bandwidth-fetcher",
  "nym-client-core",
  "nym-client-core-config-types",
@@ -11410,6 +11439,8 @@ dependencies = [
  "nym-statistics-common",
  "nym-topology",
  "nym-validator-client",
+ "prost 0.14.4",
+ "protox",
  "rand 0.10.2",
  "reqwest 0.12.28",
  "rustls 0.23.46",
@@ -11422,6 +11453,8 @@ dependencies = [
  "tokio-socks",
  "tokio-stream",
  "tonic",
+ "tonic-prost",
+ "tonic-prost-build",
  "tower",
  "webpki-roots 1.0.12",
  "x509-parser",

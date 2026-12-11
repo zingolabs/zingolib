@@ -668,8 +668,10 @@ pub mod proposal {
             let mut builder = Self::new();
             builder
                 .recipient_address(
-                    ZcashAddress::try_from_encoded(zingo_test_vectors::REG_O_ADDR_FROM_ABANDONART)
-                        .unwrap(),
+                    ZcashAddress::try_from_encoded(
+                        crate::testutils::test_vectors::REG_O_ADDR_FROM_ABANDONART,
+                    )
+                    .unwrap(),
                 )
                 .amount(Zatoshis::from_u64(100_000).unwrap());
             builder
