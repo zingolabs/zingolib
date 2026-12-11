@@ -1677,6 +1677,76 @@ mod built_transaction_shape {
         );
     }
 
+    /// Spending a legacy Orchard note of internal scope makes the Orchard
+    /// builder pay a zero-valued note with an all-zero memo back to the spent
+    /// note's own address, which the wallet decrypts as an empty text memo.
+    /// That is not a memo: a send that spends change creates its send value
+    /// transfer and no memo-to-self.
+    #[tokio::test]
+    async fn send_spending_orchard_change_creates_no_memo_to_self() {
+        use zcash_address::ToAddress as _;
+        use zcash_client_backend::zip321::{Payment, TransactionRequest};
+        use zcash_protocol::consensus::Parameters as _;
+        use zcash_protocol::value::Zatoshis;
+
+        use crate::perspective::value_transfer::{SentValueTransfer, ValueTransferKind};
+
+        let payment_value = 100_000_000;
+        let tip = 20;
+        let mut wallet =
+            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
+                .tip(tip)
+                .build();
+        synthetic_wallet::inject_confirmed_orchard_notes_of_scope(
+            &mut wallet,
+            1,
+            1_000_000_000,
+            tip,
+            zip32::Scope::Internal,
+        );
+        let recipient = zcash_address::ZcashAddress::from_transparent_p2pkh(
+            wallet.chain_type().network_type(),
+            [7; 20],
+        );
+        let mut client = LightClient::new_for_test(wallet).await;
+
+        let request = TransactionRequest::new(vec![Payment::without_memo(
+            recipient,
+            Zatoshis::from_u64(payment_value).unwrap(),
+        )])
+        .unwrap();
+        let proposal = client
+            .propose_send(request, zip32::AccountId::ZERO)
+            .await
+            .unwrap();
+        let txids = client
+            .wallet()
+            .write()
+            .await
+            .calculate_transactions(proposal, zip32::AccountId::ZERO)
+            .await
+            .unwrap();
+        assert_eq!(txids.len(), 1);
+
+        let wallet = client.wallet();
+        let wallet = wallet.read().await;
+        let value_transfers = wallet.value_transfers(false).await.unwrap();
+        let send_transfers = value_transfers
+            .iter()
+            .filter(|value_transfer| value_transfer.txid == txids[0])
+            .collect::<Vec<_>>();
+        assert_eq!(
+            send_transfers.len(),
+            1,
+            "a send without a memo creates a single value transfer: {send_transfers:?}"
+        );
+        assert_eq!(
+            send_transfers[0].kind,
+            ValueTransferKind::Sent(SentValueTransfer::Send),
+        );
+        assert_eq!(send_transfers[0].value, payment_value);
+    }
+
     /// A send to the wallet's own address without a memo spends a note and
     /// the rest of it returns as shielded change of internal scope. Its value
     /// transfer must report the payment, not the change.
