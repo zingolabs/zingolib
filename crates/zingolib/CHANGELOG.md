@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `LightWallet::reserve_refund_address(account_id)` reserves the next refund
+  address for a counterparty to hold, as a swap order names one to its
+  provider. It refuses with `ReserveRefundAddressError::UnfundedRun` when the
+  newest reserved refund addresses make an unfunded run as long as the gap
+  limit of transparent address discovery, 10 by default. A wallet restored
+  from its seed stops looking after such a run, so an address reserved past
+  it would hide a refund (issue #3151). The error names the newest reserved
+  address, and a send of its `refund_address_funding` ends the run. A send
+  to a TEX address and an OP_RETURN send reserve as before, since each funds
+  the address it reserves. A gap limit of zero lifts the refusal.
 - `LightWallet::refund_address_funding(refund_address, account_id)` makes
   the payment that funds a reserved refund address with
   `wallet::keys::REFUND_ADDRESS_FUNDING`, 100 zatoshis. A swap order names a

@@ -1920,26 +1920,66 @@ mod refund_address_funding {
         SelfSendValueTransfer, SentValueTransfer, ValueTransfer, ValueTransferKind,
     };
     use crate::testutils::synthetic_wallet::{self, SyntheticWalletBuilder};
-    use crate::wallet::error::RefundAddressFundingError;
+    use crate::wallet::LightWallet;
+    use crate::wallet::error::{RefundAddressFundingError, ReserveRefundAddressError};
     use crate::wallet::keys::REFUND_ADDRESS_FUNDING;
 
     const ACCOUNT: zip32::AccountId = zip32::AccountId::ZERO;
     const TIP: u32 = 20;
+    const GAP_LIMIT: u8 = 3;
     const EPHEMERAL_DESHIELD: ValueTransferKind = ValueTransferKind::Sent(
         SentValueTransfer::SendToSelf(SelfSendValueTransfer::EphemeralDeshield),
     );
 
-    /// A client that holds one spendable note and one reserved refund
-    /// address, with that address.
-    async fn client_with_reserved_refund_address() -> (LightClient, String) {
+    /// A wallet that holds one spendable note and discovers transparent
+    /// addresses up to `gap_limit`.
+    fn wallet_with_gap_limit(gap_limit: u8) -> LightWallet {
         let mut wallet =
             SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
                 .tip(TIP)
                 .build();
         synthetic_wallet::inject_confirmed_orchard_notes(&mut wallet, 1, 1_000_000_000, TIP);
-        let (refund_id, _) = wallet.generate_refund_addresses(1, ACCOUNT).unwrap()[0];
-        let refund_address = wallet.transparent_addresses()[&refund_id].clone();
+        wallet
+            .wallet_settings
+            .sync_config
+            .transparent_address_discovery
+            .gap_limit = gap_limit;
+        wallet
+    }
+
+    /// Reserves the next refund address of `wallet` and returns it encoded.
+    fn reserve(wallet: &mut LightWallet) -> Result<String, ReserveRefundAddressError> {
+        let (refund_id, _) = wallet.reserve_refund_address(ACCOUNT)?;
+        Ok(wallet.transparent_addresses()[&refund_id].clone())
+    }
+
+    /// A client that holds one spendable note and one reserved refund
+    /// address, with that address.
+    async fn client_with_reserved_refund_address() -> (LightClient, String) {
+        let mut wallet = wallet_with_gap_limit(GAP_LIMIT);
+        let refund_address = reserve(&mut wallet).unwrap();
         (LightClient::new_for_test(wallet).await, refund_address)
+    }
+
+    /// A client whose wallet reserved a run of `GAP_LIMIT` refund addresses
+    /// and funded none, with the newest of them.
+    async fn client_with_unfunded_run() -> (LightClient, String) {
+        let mut wallet = wallet_with_gap_limit(GAP_LIMIT);
+        let newest = (0..GAP_LIMIT)
+            .map(|_| reserve(&mut wallet).unwrap())
+            .last()
+            .unwrap();
+        (LightClient::new_for_test(wallet).await, newest)
+    }
+
+    /// Whether the next reservation of `client` is refused for the unfunded
+    /// run that ends at `newest`.
+    async fn refuses_for_run(client: &LightClient, newest: &str) -> bool {
+        matches!(
+            reserve(&mut *client.wallet().write().await),
+            Err(ReserveRefundAddressError::UnfundedRun { gap_limit: GAP_LIMIT, unfunded_address })
+                if unfunded_address == newest
+        )
     }
 
     /// Builds the transactions that pay `deposit` and fund `refund_address`.
@@ -2057,6 +2097,46 @@ mod refund_address_funding {
                 .refund_address_funding(&refund_address, ACCOUNT)
                 .is_ok()
         );
+    }
+
+    /// A reservation is refused once the newest reserved refund addresses
+    /// make an unfunded run as long as the gap limit. The refusal names the
+    /// newest of them.
+    #[tokio::test]
+    async fn an_unfunded_run_refuses_the_next_reservation() {
+        let (client, newest) = client_with_unfunded_run().await;
+
+        assert!(refuses_for_run(&client, &newest).await);
+    }
+
+    /// Funding the address the refusal names ends the run, and the next
+    /// reservation goes through.
+    #[tokio::test]
+    async fn funding_the_named_address_ends_the_run() {
+        let (mut client, newest) = client_with_unfunded_run().await;
+
+        calculate_funding(&mut client, None, &newest).await;
+
+        assert!(reserve(&mut *client.wallet().write().await).is_ok());
+    }
+
+    /// A funding that fails leaves the run as it was.
+    #[tokio::test]
+    async fn a_failed_funding_leaves_the_run() {
+        let (mut client, newest) = client_with_unfunded_run().await;
+
+        let txids = calculate_funding(&mut client, None, &newest).await;
+        super::fail_unsent(&mut *client.wallet().write().await, &txids, 0);
+
+        assert!(refuses_for_run(&client, &newest).await);
+    }
+
+    /// A gap limit of zero lifts the refusal.
+    #[test]
+    fn a_zero_gap_limit_reserves_without_bound() {
+        let mut wallet = wallet_with_gap_limit(0);
+
+        assert!((0..=GAP_LIMIT).all(|_| reserve(&mut wallet).is_ok()));
     }
 }
 
