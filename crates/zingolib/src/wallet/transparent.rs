@@ -265,6 +265,7 @@ impl LightWallet {
         let build_result = builder
             .build(
                 &signing_set,
+                &zcash_transparent::builder::NoPqKeys,
                 &[],
                 &[],
                 crate::utils::system_rng(),

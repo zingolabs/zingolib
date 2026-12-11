@@ -99,9 +99,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **Breaking:** the Zcash stack moves to the librustzcash NU8 pre-release
-  cohort: `zcash_keys` 0.18.0-pre.0, `zcash_primitives` 0.32.0-pre.0,
-  `zcash_protocol` 0.12.0-pre.0, `zcash_address` 0.15.0-pre.0,
-  `zcash_transparent` 0.13.0-pre.0, `zcash_encoding` 0.6.0-pre.0, `orchard`
+  cohort: `zcash_keys` 0.18.0-pre.1, `zcash_primitives` 0.32.0-pre.1,
+  `zcash_protocol` 0.12.0-pre.1, `zcash_address` 0.15.0-pre.1,
+  `zcash_transparent` 0.13.0-pre.1, `zcash_encoding` 0.6.0-pre.0, `orchard`
   0.17.0-pre.0, `sapling-crypto` 0.10.0-pre.0, and the unreleased
   `zcash_client_backend` built beside them. Every type these crates export
   through this crate's API is the type of that cohort.

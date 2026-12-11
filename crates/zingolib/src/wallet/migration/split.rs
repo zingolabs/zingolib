@@ -823,6 +823,7 @@ impl crate::wallet::LightWallet {
         let build_result = builder
             .build(
                 &zcash_transparent::builder::TransparentSigningSet::new(),
+                &zcash_transparent::builder::NoPqKeys,
                 usk.sapling().cloned().as_slice(),
                 &[orchard_sk.into()],
                 crate::utils::system_rng(),
