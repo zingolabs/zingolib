@@ -1525,6 +1525,151 @@ async fn transparent_funds_in_blocks_unscanned_by_previous_sync_session_are_dete
     check_client_balances!(client, i: 0 o: 0 s: 0 t: 50_000);
 }
 
+/// A wallet restored from its seed has handed out transparent address 0 only, with a gap limit of 3.
+/// Two payments were mined before its first sync:
+/// - to address 2, inside the first lookahead window (1, 2, 3)
+/// - to address 5, inside the window only once the payment to 2 has moved it (3, 4, 5)
+///
+/// Address discovery finds both, and the wallet holds every address up to the highest one paid.
+#[tokio::test]
+async fn first_sync_discovers_payments_past_the_first_lookahead_window() {
+    use std::collections::BTreeMap;
+
+    use pepper_sync::keys::transparent::TransparentScope;
+    use zcash_keys::encoding::AddressCodec as _;
+
+    let mut net = MockNet::launch().await;
+    net.chain.write().await.mine_empty_blocks(10);
+    let mut settings = crate::testutils::default_test_wallet_settings();
+    settings.sync_config.transparent_address_discovery.gap_limit = 3;
+    let mut client = net.client(HOSPITAL_MUSEUM, Some(settings.clone())).await;
+
+    // second wallet of the same seed: hands out the addresses `client` has not
+    let same_seed = net.client(HOSPITAL_MUSEUM, Some(settings)).await;
+    let mut address_at_index = BTreeMap::new();
+    for _ in 1..=5 {
+        let (id, address) = same_seed
+            .wallet()
+            .write()
+            .await
+            .generate_transparent_address(zip32::AccountId::ZERO, false)
+            .unwrap();
+        address_at_index.insert(
+            id.address_index().index(),
+            address.encode(&client.chain_type()),
+        );
+    }
+    fund(
+        &net,
+        vec![
+            (&address_at_index[&2], 20_000, None),
+            (&address_at_index[&5], 50_000, None),
+        ],
+        1,
+    )
+    .await;
+
+    client.sync_and_await().await.unwrap();
+
+    check_client_balances!(client, i: 0 o: 0 s: 0 t: 70_000);
+    let wallet = client.wallet().read().await;
+    let held_indexes: Vec<u32> = wallet
+        .transparent_addresses()
+        .keys()
+        .map(|id| id.address_index().index())
+        .collect();
+    assert_eq!(held_indexes, [0, 1, 2, 3, 4, 5]);
+    let watched_external_indexes: Vec<u32> = wallet
+        .transparent_address_book()
+        .watched()
+        .filter(|(id, _)| id.scope() == TransparentScope::External)
+        .map(|(id, _)| id.address_index().index())
+        .collect();
+    assert_eq!(watched_external_indexes, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+}
+
+/// The wallet file stores the ids of the addresses handed out or found in use, nothing else of the address book.
+/// A wallet read back from its file rebuilds the same book, and still finds a payment inside its lookahead window.
+#[tokio::test]
+async fn wallet_read_from_file_rebuilds_the_same_transparent_address_book() {
+    use std::collections::BTreeMap;
+
+    use pepper_sync::keys::transparent::TransparentScope;
+    use zcash_keys::encoding::AddressCodec as _;
+
+    let mut net = MockNet::launch().await;
+    net.chain.write().await.mine_empty_blocks(10);
+    let mut settings = crate::testutils::default_test_wallet_settings();
+    settings.sync_config.transparent_address_discovery.gap_limit = 3;
+    let mut client = net.client(HOSPITAL_MUSEUM, Some(settings.clone())).await;
+
+    // second wallet of the same seed: hands out the addresses `client` has not
+    let same_seed = net.client(HOSPITAL_MUSEUM, Some(settings)).await;
+    let mut address_at_index = BTreeMap::new();
+    for _ in 1..=5 {
+        let (id, address) = same_seed
+            .wallet()
+            .write()
+            .await
+            .generate_transparent_address(zip32::AccountId::ZERO, false)
+            .unwrap();
+        address_at_index.insert(
+            id.address_index().index(),
+            address.encode(&client.chain_type()),
+        );
+    }
+
+    // payment to address 2: wallet holds 0, 1, 2 and watches through 5
+    fund(&net, vec![(&address_at_index[&2], 20_000, None)], 1).await;
+    client.sync_and_await().await.unwrap();
+    let (addresses_before, watched_before) = {
+        let wallet = client.wallet().read().await;
+        (
+            wallet.transparent_addresses(),
+            wallet
+                .transparent_address_book()
+                .watched()
+                .collect::<Vec<_>>(),
+        )
+    };
+    let held_indexes_before: Vec<u32> = addresses_before
+        .keys()
+        .map(|id| id.address_index().index())
+        .collect();
+    assert_eq!(held_indexes_before, [0, 1, 2]);
+
+    client.save_task().await;
+    client.wait_for_save().await;
+    client.shutdown_save_task().await.unwrap();
+    drop(client);
+    let mut read_from_file = net.client_from_file(0).await;
+
+    {
+        let wallet = read_from_file.wallet().read().await;
+        assert_eq!(wallet.transparent_addresses(), addresses_before);
+        assert_eq!(
+            wallet
+                .transparent_address_book()
+                .watched()
+                .collect::<Vec<_>>(),
+            watched_before
+        );
+        // paid address 2 counts as used again: none of the held addresses is free to be released
+        assert_eq!(
+            wallet
+                .transparent_address_book()
+                .unused_reserved(zip32::AccountId::ZERO, TransparentScope::External)
+                .unwrap(),
+            0
+        );
+    }
+
+    // payment to address 5, the last address of the rebuilt window
+    fund(&net, vec![(&address_at_index[&5], 50_000, None)], 1).await;
+    read_from_file.sync_and_await().await.unwrap();
+    check_client_balances!(read_from_file, i: 0 o: 0 s: 0 t: 70_000);
+}
+
 /// How a continuous sync session learns that the block at its chain tip was re-orged away.
 enum ReorgDetection {
     /// The chain is extended past the wallet's height before the session next checks for new blocks. The continuity
