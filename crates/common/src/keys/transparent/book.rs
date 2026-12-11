@@ -4,8 +4,8 @@
 //! - Derivation + window placement = upstream `gap_limits` (chain cursors = only arithmetic here)
 
 use std::collections::{BTreeMap, HashMap};
+use std::hash::{Hash, Hasher};
 
-use zcash_address::unified::PqP2shReceiver;
 use zcash_keys::address::{Address, TransparentReceiver};
 use zcash_keys::keys::transparent::gap_limits::{
     AddressStore, GapAddressesError, GapLimits, ReconcileOutcome, generate_address_list,
@@ -84,20 +84,26 @@ struct Chain {
     used: u32,
 }
 
+// TODO: key `ids` by `TransparentReceiver` once upstream derives `Hash` for it (both variants already do)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ReceiverKey(TransparentReceiver);
+
+impl Hash for ReceiverKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        match self.0 {
+            TransparentReceiver::Legacy(address) => {
+                0u8.hash(state);
+                address.hash(state);
+            }
+            TransparentReceiver::PqP2sh(receiver) => {
+                1u8.hash(state);
+                receiver.hash(state);
+            }
+        }
+    }
+}
+
 /// Watch set and reservation state of the wallet's transparent receivers.
-// TODO: one map keyed by `TransparentReceiver` once upstream derives `Hash` for it (both variants already do)
-//
-//     pub struct TransparentAddressBook {
-//         keys: BTreeMap<AccountId, UnifiedFullViewingKey>,
-//         limits: GapLimits,
-//         chains: BTreeMap<(AccountId, TransparentScope), Chain>,
-//         ids: HashMap<TransparentReceiver, TransparentAddressId>,
-//     }
-//
-//     pub fn id_of(&self, receiver: &TransparentReceiver) -> Option<TransparentAddressId> {
-//         self.ids.get(receiver).copied()
-//     }
-//
 // TODO: fill post-quantum chains once upstream exposes the receiver list on the viewing key (zcash/librustzcash#3556)
 //
 //     // in `store`, per chain index (`PqP2shReceivers::get` = upstream, list exported by the spending-key holder)
@@ -106,14 +112,13 @@ struct Chain {
 //         None => TransparentReceiver::Legacy(address),
 //     };
 //     chain.receivers.push(receiver);
-//     self.ids.insert(receiver, id);
+//     self.ids.insert(ReceiverKey(receiver), id);
 #[derive(Debug, Clone)]
 pub struct TransparentAddressBook {
     keys: BTreeMap<AccountId, UnifiedFullViewingKey>,
     limits: GapLimits,
     chains: BTreeMap<(AccountId, TransparentScope), Chain>,
-    legacy: HashMap<TransparentAddress, TransparentAddressId>,
-    pq: HashMap<PqP2shReceiver, TransparentAddressId>,
+    ids: HashMap<ReceiverKey, TransparentAddressId>,
 }
 
 fn child_index(count: u32) -> Result<NonHardenedChildIndex, BookError> {
@@ -138,8 +143,7 @@ impl TransparentAddressBook {
             keys: keys.into_iter().collect(),
             limits,
             chains: BTreeMap::new(),
-            legacy: HashMap::new(),
-            pq: HashMap::new(),
+            ids: HashMap::new(),
         };
         let accounts: Vec<AccountId> = book.keys.keys().copied().collect();
         for account in accounts {
@@ -162,10 +166,7 @@ impl TransparentAddressBook {
 
     #[must_use]
     pub fn id_of(&self, receiver: &TransparentReceiver) -> Option<TransparentAddressId> {
-        match receiver {
-            TransparentReceiver::Legacy(address) => self.legacy.get(address).copied(),
-            TransparentReceiver::PqP2sh(receiver) => self.pq.get(receiver).copied(),
-        }
+        self.ids.get(&ReceiverKey(*receiver)).copied()
     }
 
     #[must_use]
@@ -363,7 +364,7 @@ impl TransparentAddressBook {
             let id = TransparentAddressId::new(account, scope, index);
             let receiver = TransparentReceiver::Legacy(address);
             chain.receivers.push(receiver);
-            self.legacy.insert(address, id);
+            self.ids.insert(ReceiverKey(receiver), id);
             stored.push((id, receiver));
         }
 
