@@ -24,6 +24,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   truncated below it.
 
 ### Changed
+- **Breaking:** the sync engine reads and moves the wallet's
+  `keys::transparent::book::TransparentAddressBook` where it kept its own
+  maps of transparent addresses. `SyncWallet::get_transparent_address_book`
+  and `get_transparent_address_book_mut` replace
+  `get_transparent_addresses` and `get_transparent_addresses_mut`. Address
+  discovery searches every receiver the book watches. A payment in a
+  confirmed transaction marks its receiver used, which moves the lookahead
+  window of its chain. A payment in a pending transaction is matched against
+  the receivers the wallet handed out and marks none used.
+- **Breaking:** `SyncError::TransparentAddressBookError` replaces
+  `TransparentAddressDerivationError`, and
+  `ScanError::TransparentAddressBookError` replaces `AllAddressesInUse` and
+  `TransparentAddressDerivationError`. Each holds a `BookError`.
 - **Breaking:** `wallet::TransparentCoin` is `wallet::TransparentOutput` and
   `TransparentCoinOps` is `TransparentOutputOps`. The output holds the
   `zcash_transparent::bundle::TxOut` the chain carried, which `txout`

@@ -103,6 +103,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and is not written to the wallet file.
 
 ### Changed
+- **Breaking:** `keys::KeyError` gains `TransparentAddressBook`, which holds a
+  `BookError`, and `PostQuantumReceiverUnsupported`.
+- `config::TransparentAddressDiscovery::gap_limits` gives the lookahead
+  window of each scope as `zcash_keys` `GapLimits`: the gap limit for a
+  searched scope and zero for one left out.
+- `TransparentAddressBook::add_account` adds an account's viewing key, and
+  `reserved_count` gives how many receivers of a chain are handed out or
+  found in use. `BookError` gains `AccountExists`.
 - **Breaking:** the Zcash stack moves to the librustzcash NU8 pre-release
   cohort: `zcash_keys` 0.18.0-pre.1, `zcash_primitives` 0.32.0-pre.1,
   `zcash_protocol` 0.12.0-pre.1, `zcash_address` 0.15.0-pre.1,

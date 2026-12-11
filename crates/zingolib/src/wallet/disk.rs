@@ -6,7 +6,10 @@ use zcash_protocol::consensus;
 
 use zl_file_format::{MigrationSection, WalletFile, WalletFileParts, WalletFileRef};
 
-use super::LightWallet;
+use pepper_sync::keys::transparent::book::BookError;
+use pepper_sync::wallet::OutputInterface as _;
+
+use super::{LightWallet, transparent_book_of};
 use crate::config::ChainType;
 use crate::wallet::migration::{MigrationState, store};
 
@@ -50,7 +53,8 @@ impl LightWallet {
     /// Deserialize into `reader`
     // TODO: update to return WalletError
     pub fn read<R: Read>(reader: R, chain_type: ChainType) -> io::Result<Self> {
-        let mut wallet = Self::from_file(WalletFile::read(reader, chain_type)?);
+        let mut wallet = Self::from_file(WalletFile::read(reader, chain_type)?)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         wallet.raise_birthday_to_sapling_activation();
         Ok(wallet)
     }
@@ -86,7 +90,7 @@ impl LightWallet {
         zl_file_format::read_recovery_info(reader)
     }
 
-    fn from_file(file: WalletFile<MigrationState>) -> Self {
+    fn from_file(file: WalletFile<MigrationState>) -> Result<Self, BookError> {
         let WalletFileParts {
             read_version,
             chain_type,
@@ -105,7 +109,23 @@ impl LightWallet {
             price_list,
             migration,
         } = file.into_parts();
-        Self {
+        let mut transparent_book = transparent_book_of(
+            &unified_key_store,
+            &wallet_settings,
+            transparent_addresses.into_keys(),
+        )?;
+        // used counts = not on file, rebuilt from the confirmed payments the wallet holds
+        for transaction in wallet_transactions.values() {
+            if !transaction.status().is_confirmed() {
+                continue;
+            }
+            for transparent_output in transaction.transparent_outputs() {
+                let _searched_by_next_discovery =
+                    transparent_book.record_use(transparent_output.key_id())?;
+            }
+        }
+
+        Ok(Self {
             current_version: Self::serialized_version(),
             read_version,
             chain_type,
@@ -114,7 +134,7 @@ impl LightWallet {
             birthday_adjusted_from: None,
             unified_key_store,
             unified_addresses,
-            transparent_addresses,
+            transparent_book,
             wallet_blocks,
             wallet_transactions,
             nullifier_map,
@@ -128,7 +148,7 @@ impl LightWallet {
             standard_fee: None,
             output_locks: crate::wallet::locks::OutputLocks::default(),
             save_required: false,
-        }
+        })
     }
 
     fn file_ref(&mut self) -> WalletFileRef<'_, MigrationState> {
@@ -138,7 +158,7 @@ impl LightWallet {
             birthday: self.birthday,
             unified_key_store: &self.unified_key_store,
             unified_addresses: &self.unified_addresses,
-            transparent_addresses: &self.transparent_addresses,
+            transparent_addresses: self.transparent_addresses(),
             wallet_blocks: &self.wallet_blocks,
             wallet_transactions: &self.wallet_transactions,
             nullifier_map: &self.nullifier_map,

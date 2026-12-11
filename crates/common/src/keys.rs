@@ -506,6 +506,10 @@ pub enum KeyError {
     /// Invalid mnemonic phrase.
     #[error("Invalid mnemonic phrase: {0}")]
     InvalidMnemonicPhrase(#[from] bip0039::Error),
+    #[error("Transparent address book error. {0}")]
+    TransparentAddressBook(#[from] transparent::book::BookError),
+    #[error("Transparent receiver is post-quantum and has no legacy address")]
+    PostQuantumReceiverUnsupported,
 }
 
 impl From<bip32::Error> for KeyError {

@@ -280,7 +280,7 @@ impl WalletRead for LightWallet {
         _include_change: bool,
         _include_standalone_receivers: bool,
     ) -> Result<HashMap<TransparentAddress, TransparentAddressMetadata>, Self::Error> {
-        self.transparent_addresses
+        self.transparent_addresses()
             .iter()
             .filter(|(address_id, _)| {
                 address_id.account_id() == account && address_id.scope() != TransparentScope::Refund
@@ -304,7 +304,7 @@ impl WalletRead for LightWallet {
         _exposure_depth: u32,
         _exclude_used: bool,
     ) -> Result<HashMap<TransparentAddress, TransparentAddressMetadata>, Self::Error> {
-        self.transparent_addresses
+        self.transparent_addresses()
             .iter()
             .filter(|(address_id, _)| {
                 address_id.account_id() == account && address_id.scope() == TransparentScope::Refund

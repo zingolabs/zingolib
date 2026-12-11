@@ -236,7 +236,7 @@ impl LightWallet {
         let chain_type = self.chain_type;
 
         let transparent_addresses: Vec<TransparentAddress> =
-            self.transparent_addresses.values().copied().collect();
+            self.transparent_addresses().into_values().collect();
 
         let proposed_shield = zcash_client_backend::data_api::wallet::propose_shielding::<
             LightWallet,

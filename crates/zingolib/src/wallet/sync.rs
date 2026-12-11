@@ -1,10 +1,9 @@
 //! Trait implementations for interfacing [`crate::wallet::LightWallet`] with [`pepper_sync`] sync engine.
 
 use std::collections::{BTreeMap, HashMap};
-use zcash_transparent::address::TransparentAddress;
 
 use pepper_sync::{
-    keys::transparent::TransparentAddressId,
+    keys::transparent::book::TransparentAddressBook,
     wallet::{
         NullifierMap, OutputId, ScanTarget, ShardTrees, SyncState, WalletBlock,
         traits::{
@@ -129,16 +128,14 @@ impl SyncWallet for LightWallet {
         Ok(())
     }
 
-    fn get_transparent_addresses(
-        &self,
-    ) -> Result<&BTreeMap<TransparentAddressId, TransparentAddress>, Self::Error> {
-        Ok(&self.transparent_addresses)
+    fn get_transparent_address_book(&self) -> Result<&TransparentAddressBook, Self::Error> {
+        Ok(&self.transparent_book)
     }
 
-    fn get_transparent_addresses_mut(
+    fn get_transparent_address_book_mut(
         &mut self,
-    ) -> Result<&mut BTreeMap<TransparentAddressId, TransparentAddress>, Self::Error> {
-        Ok(&mut self.transparent_addresses)
+    ) -> Result<&mut TransparentAddressBook, Self::Error> {
+        Ok(&mut self.transparent_book)
     }
 
     fn set_save_flag(&mut self) -> Result<(), Self::Error> {

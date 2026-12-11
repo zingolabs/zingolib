@@ -1,6 +1,7 @@
 use std::{
     array::TryFromSliceError,
     collections::{BTreeMap, BTreeSet, HashMap},
+    sync::Arc,
 };
 use zcash_transparent::address::TransparentAddress;
 
@@ -20,10 +21,12 @@ use crate::engine::ScanTargetOps;
 use crate::{
     client::FetchRequest,
     error::{ScanError, ServerError},
-    keys::transparent::TransparentAddressId,
+    keys::transparent::{TransparentAddressId, book::TransparentAddressBook},
     sync::ScanPriority,
     utils::{block, transaction},
-    wallet::{NullifierMap, OutputId, ScanTarget, TransactionRecord, WalletBlock},
+    wallet::{
+        NullifierMap, OutputId, OutputInterface as _, ScanTarget, TransactionRecord, WalletBlock,
+    },
     witness::{self, LocatedTreeData, WitnessData},
 };
 
@@ -95,8 +98,8 @@ struct ScanData {
     decrypted_scan_targets: BTreeSet<ScanTarget>,
     decrypted_note_data: DecryptedNoteData,
     witness_data: WitnessData,
-    new_transparent_inuse_addresses: HashMap<TransparentAddress, TransparentAddressId>,
-    new_transparent_gap_addresses: HashMap<TransparentAddress, TransparentAddressId>,
+    transparent_book: TransparentAddressBook,
+    transparent_used: BTreeSet<TransparentAddressId>,
 }
 
 #[derive(Debug)]
@@ -110,10 +113,8 @@ pub(crate) struct ScanResults {
     pub(crate) sapling_located_trees: Vec<LocatedTreeData<sapling_crypto::Node>>,
     pub(crate) orchard_located_trees: Vec<LocatedTreeData<MerkleHashOrchard>>,
     pub(crate) ironwood_located_trees: Vec<LocatedTreeData<MerkleHashOrchard>>,
-    /// Transparent gap addresses found in use by scanning.
-    pub(crate) new_transparent_inuse_addresses: HashMap<TransparentAddress, TransparentAddressId>,
-    /// Transparent gap addresses derived to replace the gap addresses found in use.
-    pub(crate) new_transparent_gap_addresses: HashMap<TransparentAddress, TransparentAddressId>,
+    /// Watched transparent receivers a scanned block pays.
+    pub(crate) transparent_used: BTreeSet<TransparentAddressId>,
 }
 
 pub(crate) struct DecryptedNoteData {
@@ -144,7 +145,6 @@ pub(crate) async fn scan<P>(
     ufvks: &HashMap<AccountId, UnifiedFullViewingKey>,
     scan_task: ScanTask,
     max_outputs: usize,
-    transparent_gap_limit: u32,
 ) -> Result<ScanResults, ScanError>
 where
     P: consensus::Parameters + Sync + Send + 'static,
@@ -156,8 +156,7 @@ where
         start_seam_block,
         end_seam_block,
         mut scan_targets,
-        mut transparent_inuse_addresses,
-        transparent_gap_addresses,
+        transparent_book,
         transparent_scan_floor,
         chain_height,
         highest_scanned_height,
@@ -198,8 +197,7 @@ where
             sapling_located_trees: Vec::new(),
             orchard_located_trees: Vec::new(),
             ironwood_located_trees: Vec::new(),
-            new_transparent_inuse_addresses: HashMap::new(),
-            new_transparent_gap_addresses: HashMap::new(),
+            transparent_used: BTreeSet::new(),
         });
     }
 
@@ -223,7 +221,7 @@ where
     let consensus_parameters_clone = consensus_parameters.clone();
     let ufvks_clone = ufvks.clone();
     let initial_scan_data_clone = initial_scan_data.clone();
-    let transparent_inuse_addresses_clone = transparent_inuse_addresses.clone();
+    let transparent_book = Arc::unwrap_or_clone(transparent_book);
     let scan_data = tokio::task::spawn_blocking(move || {
         scan_compact_blocks(
             compact_blocks,
@@ -231,9 +229,7 @@ where
             &ufvks_clone,
             initial_scan_data_clone,
             max_outputs / 8,
-            transparent_inuse_addresses_clone,
-            transparent_gap_addresses,
-            transparent_gap_limit,
+            transparent_book,
             transparent_scan_floor,
             &checkpoint_heights,
         )
@@ -248,12 +244,17 @@ where
         mut decrypted_scan_targets,
         decrypted_note_data,
         witness_data,
-        new_transparent_inuse_addresses,
-        new_transparent_gap_addresses,
+        transparent_book,
+        mut transparent_used,
     } = scan_data;
 
     scan_targets.append(&mut decrypted_scan_targets);
-    transparent_inuse_addresses.extend(new_transparent_inuse_addresses.clone());
+    // TODO: match post-quantum receivers once a stored transparent output can hold one
+    let transparent_watched_addresses: HashMap<TransparentAddress, TransparentAddressId> =
+        transparent_book
+            .watched()
+            .filter_map(|(address_id, receiver)| Some((*receiver.legacy()?, address_id)))
+            .collect();
 
     let ScannedTransactions {
         transactions: wallet_transactions,
@@ -266,9 +267,15 @@ where
         decrypted_note_data,
         &wallet_blocks,
         &mut outpoints,
-        transparent_inuse_addresses,
+        transparent_watched_addresses,
     )
     .await?;
+    // below the transparent scan floor = no compact pass, so uses come from the transactions scanned
+    for transaction in wallet_transactions.values() {
+        for output in transaction.transparent_outputs() {
+            transparent_used.insert(output.key_id());
+        }
+    }
 
     let WitnessData {
         sapling_initial_position,
@@ -311,8 +318,7 @@ where
         sapling_located_trees,
         orchard_located_trees,
         ironwood_located_trees,
-        new_transparent_inuse_addresses,
-        new_transparent_gap_addresses,
+        transparent_used,
     })
 }
 

@@ -2,7 +2,7 @@ use std::{
     cmp,
     collections::{BTreeMap, BTreeSet, HashMap},
 };
-use zcash_transparent::address::TransparentAddress;
+use zcash_keys::address::TransparentReceiver;
 
 use incrementalmerkletree::{Marking, Position, Retention};
 use orchard::tree::MerkleHashOrchard;
@@ -24,13 +24,10 @@ use crate::engine::{ScanTargetOps, WalletBlockOps, WalletBlockParts};
 use crate::{
     client::{self, FetchRequest},
     error::{ContinuityError, ScanError, ServerError},
-    keys::{
-        self, KeyId, ScanningKeyOps, ScanningKeys,
-        transparent::{TransparentAddressId, TransparentScope},
-    },
+    keys::{KeyId, ScanningKeyOps, ScanningKeys, transparent::book::TransparentAddressBook},
     scan::collect_outpoints_compact,
     utils::{block, get_compact_action, get_compact_output_description, transaction},
-    wallet::{KeyIdInterface as _, NullifierMap, OutputId, ScanTarget, TreeBounds, WalletBlock},
+    wallet::{NullifierMap, OutputId, ScanTarget, TreeBounds, WalletBlock},
     witness::WitnessData,
 };
 
@@ -49,9 +46,7 @@ pub(super) fn scan_compact_blocks<P>(
     ufvks: &HashMap<AccountId, UnifiedFullViewingKey>,
     initial_scan_data: InitialScanData,
     output_decryptions_in_batch: usize,
-    transparent_inuse_addresses: HashMap<TransparentAddress, TransparentAddressId>,
-    mut transparent_gap_addresses: HashMap<TransparentAddress, TransparentAddressId>,
-    transparent_gap_limit: u32,
+    mut transparent_book: TransparentAddressBook,
     transparent_scan_floor: BlockHeight,
     checkpoint_heights: &BTreeSet<BlockHeight>,
 ) -> Result<ScanData, ScanError>
@@ -220,11 +215,11 @@ where
         }
     }
 
-    // retry transparent compact block scanning until the gap limit has been satisfied
-    let mut new_transparent_inuse_addresses = HashMap::new();
-    let mut new_transparent_gap_addresses = HashMap::new();
-    'gap: loop {
-        let mut gap_addresses_in_use = BTreeSet::new();
+    // use of a watched receiver → `record_use` moves its chain's lookahead window
+    // window moved → another pass (receivers that entered it unchecked in the blocks already passed)
+    let mut transparent_used = BTreeSet::new();
+    loop {
+        let mut window_moved = false;
 
         for block in transparent_scan_blocks {
             let block_height = block::get_compact_height(block);
@@ -232,130 +227,37 @@ where
             for transaction in &block.vtx {
                 let txid = transaction::get_compact_txid(transaction);
 
-                // check transparent outputs against inuse and gap addresses
                 for output in transaction.vout.iter() {
                     let output = zcash_transparent::bundle::TxOut::new(
                         Zatoshis::from_u64(output.value)
                             .map_err(|_| ScanError::TransparentOutputInvalidValue(output.value))?,
                         script_from_bytes(output.script_pub_key.clone()),
                     );
-                    if let Some(address) = output.recipient_address() {
-                        if let Some((_address, _key_id)) =
-                            transparent_inuse_addresses.get_key_value(&address)
-                        {
-                            decrypted_scan_targets.insert(ScanTarget::internal(block_height, txid));
-                        }
-                        if let Some((_address, key_id)) =
-                            transparent_gap_addresses.get_key_value(&address)
-                        {
-                            // NOTE: the new transparent in-use addresses do not need to be appended to the transparent
-                            // in-use addresses in this loop as the scan target has already been added here
-                            gap_addresses_in_use.insert(*key_id);
-                            decrypted_scan_targets.insert(ScanTarget::internal(block_height, txid));
-                        }
+                    let Some(address) = output.recipient_address() else {
+                        continue;
+                    };
+                    let Some(address_id) =
+                        transparent_book.id_of(&TransparentReceiver::Legacy(address))
+                    else {
+                        continue;
+                    };
+                    decrypted_scan_targets.insert(ScanTarget::internal(block_height, txid));
+                    let first_use_found = transparent_used.insert(address_id);
+                    if !first_use_found {
+                        continue;
+                    }
+                    let newly_watched = transparent_book
+                        .record_use(address_id)
+                        .map_err(ScanError::TransparentAddressBookError)?;
+                    if !newly_watched.is_empty() {
+                        window_moved = true;
                     }
                 }
             }
         }
 
-        if gap_addresses_in_use.is_empty() {
-            break 'gap;
-        }
-
-        for (account_id, ufvk) in ufvks.iter() {
-            let Some(account_pubkey) = ufvk.p2pkh() else {
-                continue;
-            };
-
-            for scope in [
-                TransparentScope::External,
-                TransparentScope::Internal,
-                TransparentScope::Refund,
-            ] {
-                // TODO: collect as nonempty?
-                let gap_addresses_in_use_scoped = gap_addresses_in_use
-                    .iter()
-                    .filter(|id| id.account_id() == *account_id && id.scope() == scope)
-                    .collect::<Vec<_>>();
-
-                if gap_addresses_in_use_scoped.is_empty() {
-                    continue;
-                }
-
-                // NOTE: the `gap_addresses_in_use` cannot be used to determine the first gap address index as there is no
-                // guarantee the first gap address is in use
-                let lowest_gap_address_index = transparent_gap_addresses
-                .values()
-                .filter(|id| id.account_id() == *account_id && id.scope() == scope)
-                .map(TransparentAddressId::address_index)
-                .min()
-                .expect(
-                    "gap addresses must exist as some are guaranteed to be in use in this scope",
-                );
-                let highest_gap_address_index_in_use = gap_addresses_in_use_scoped
-                    .last()
-                    .expect("non-empty in this scope")
-                    .address_index();
-                let no_of_gap_addresses_in_use = highest_gap_address_index_in_use
-                    .saturating_sub(lowest_gap_address_index.index())
-                    .index()
-                    + 1;
-                // NOTE: if we saturating add `gap_limit` to directly find the first index to derive we will not error if
-                // all addresses are already in use
-                let mut address_index_for_derivation = lowest_gap_address_index
-                    .saturating_add(transparent_gap_limit - 1)
-                    .next()
-                    .ok_or_else(|| ScanError::AllAddressesInUse)?;
-                let highest_address_index_for_derivation = address_index_for_derivation
-                    .index()
-                    .saturating_add(no_of_gap_addresses_in_use - 1);
-                loop {
-                    // derive new gap address for each gap address in use
-                    let new_gap_address_id =
-                        TransparentAddressId::new(*account_id, scope, address_index_for_derivation);
-                    let new_gap_address = keys::transparent::derive_address(
-                        account_pubkey,
-                        new_gap_address_id.scope(),
-                        new_gap_address_id.address_index(),
-                    )
-                    .map_err(ScanError::TransparentAddressDerivationError)?;
-                    transparent_gap_addresses.insert(new_gap_address, new_gap_address_id);
-                    new_transparent_gap_addresses.insert(new_gap_address, new_gap_address_id);
-
-                    // move the used gap address into inuse addresses
-                    let new_inuse_address = transparent_gap_addresses
-                        .iter()
-                        .find(|(_address, id)| {
-                            id.account_id() == *account_id
-                                && id.scope() == scope
-                                && id.address_index().index()
-                                    == new_gap_address_id
-                                        .address_index()
-                                        .index()
-                                        .checked_sub(transparent_gap_limit)
-                                        .expect("new gap address index was derived directly from transparent gap addresses. should never underflow!")
-                        })
-                        .expect("new gap address index was derived directly from transparent gap addresses. should always exist!")
-                        .0
-                        .clone();
-                    let new_inuse_address_entry = transparent_gap_addresses
-                        .remove_entry(&new_inuse_address)
-                        .expect("must exist in this scope!");
-                    // a gap address derived during this scan is also moved if it is found in use
-                    new_transparent_gap_addresses.remove(&new_inuse_address_entry.0);
-                    new_transparent_inuse_addresses
-                        .insert(new_inuse_address_entry.0, new_inuse_address_entry.1);
-
-                    // increment the address index until we have derived all the new gap addresses
-                    if address_index_for_derivation.index() < highest_address_index_for_derivation {
-                        address_index_for_derivation = address_index_for_derivation
-                            .next()
-                            .ok_or_else(|| ScanError::AllAddressesInUse)?;
-                    } else {
-                        break;
-                    }
-                }
-            }
+        if !window_moved {
+            break;
         }
     }
 
@@ -366,8 +268,8 @@ where
         decrypted_scan_targets,
         decrypted_note_data,
         witness_data,
-        new_transparent_inuse_addresses,
-        new_transparent_gap_addresses,
+        transparent_book,
+        transparent_used,
     })
 }
 
@@ -711,7 +613,10 @@ fn set_checkpoint_retentions<L>(
 mod tests {
     use orchard::note_encryption as orchard_encryption;
     use sapling_crypto::note_encryption as sapling_encryption;
+    use zcash_keys::keys::transparent::gap_limits::GapLimits;
     use zcash_primitives::transaction::TxId;
+
+    use crate::keys::transparent::{TransparentAddressId, TransparentScope};
 
     use super::*;
 
@@ -884,9 +789,7 @@ mod tests {
             &HashMap::new(),
             initial_scan_data(100),
             100,
-            HashMap::new(),
-            HashMap::new(),
-            10,
+            crate::mocks::book_of_no_account(),
             BlockHeight::from_u32(0),
             &BTreeSet::new(),
         )
@@ -918,9 +821,7 @@ mod tests {
             &HashMap::new(),
             initial_scan_data(100),
             100,
-            HashMap::new(),
-            HashMap::new(),
-            10,
+            crate::mocks::book_of_no_account(),
             BlockHeight::from_u32(0),
             &BTreeSet::from([BlockHeight::from_u32(101)]),
         )
@@ -955,9 +856,7 @@ mod tests {
             &HashMap::new(),
             initial_scan_data(0),
             100,
-            HashMap::new(),
-            HashMap::new(),
-            10,
+            crate::mocks::book_of_no_account(),
             BlockHeight::from_u32(0),
             &BTreeSet::new(),
         );
@@ -1106,25 +1005,43 @@ mod tests {
             .unwrap()
     }
 
-    /// The address map the scanner expects, keyed by encoded address, for the given external indexes.
-    fn external_addresses(
-        ufvk: &UnifiedFullViewingKey,
-        indexes: impl IntoIterator<Item = u32>,
-    ) -> HashMap<TransparentAddress, TransparentAddressId> {
-        indexes
-            .into_iter()
-            .map(|index| {
-                (
-                    external_address(ufvk, index),
-                    TransparentAddressId::new(
-                        AccountId::ZERO,
-                        TransparentScope::External,
-                        zcash_keys::keys::transparent::NonHardenedChildIndex::from_index(index)
-                            .expect("the test indexes are non-hardened"),
-                    ),
-                )
-            })
+    fn external_id(index: u32) -> TransparentAddressId {
+        TransparentAddressId::new(
+            AccountId::ZERO,
+            TransparentScope::External,
+            zcash_keys::keys::transparent::NonHardenedChildIndex::from_index(index)
+                .expect("the test indexes are non-hardened"),
+        )
+    }
+
+    // external chain = only chain watched in these tests, so child indexes name its receivers
+    fn used(scan_data: &ScanData) -> Vec<u32> {
+        let used_ids = scan_data.transparent_used.iter();
+        used_ids.map(|id| id.address_index().index()).collect()
+    }
+
+    fn reserved(scan_data: &ScanData) -> Vec<u32> {
+        let reserved_entries = scan_data.transparent_book.reserved();
+        reserved_entries
+            .map(|(id, _)| id.address_index().index())
             .collect()
+    }
+
+    fn watched(scan_data: &ScanData) -> Vec<u32> {
+        let watched_entries = scan_data.transparent_book.watched();
+        watched_entries
+            .map(|(id, _)| id.address_index().index())
+            .collect()
+    }
+
+    /// Book of account zero: external index 0 reserved, external lookahead of `GAP_LIMIT`, no other window.
+    fn book_reserving_external_zero(ufvk: &UnifiedFullViewingKey) -> TransparentAddressBook {
+        TransparentAddressBook::new(
+            [(AccountId::ZERO, ufvk.clone())],
+            GapLimits::new(GAP_LIMIT, 0, 0),
+            [external_id(0)],
+        )
+        .unwrap()
     }
 
     /// A block with one transaction paying the external address at `index`.
@@ -1143,26 +1060,10 @@ mod tests {
         compact_block
     }
 
-    fn scan_block(
-        ufvk: &UnifiedFullViewingKey,
-        compact_block: protocol::CompactBlock,
-        inuse_addresses: &HashMap<TransparentAddress, TransparentAddressId>,
-        gap_addresses: &HashMap<TransparentAddress, TransparentAddressId>,
-    ) -> ScanData {
-        scan_block_above_floor(
-            ufvk,
-            compact_block,
-            inuse_addresses,
-            gap_addresses,
-            BlockHeight::from_u32(0),
-        )
-    }
-
     fn scan_block_above_floor(
         ufvk: &UnifiedFullViewingKey,
         compact_block: protocol::CompactBlock,
-        inuse_addresses: &HashMap<TransparentAddress, TransparentAddressId>,
-        gap_addresses: &HashMap<TransparentAddress, TransparentAddressId>,
+        transparent_book: TransparentAddressBook,
         transparent_scan_floor: BlockHeight,
     ) -> ScanData {
         scan_compact_blocks(
@@ -1171,102 +1072,57 @@ mod tests {
             &HashMap::from([(AccountId::ZERO, ufvk.clone())]),
             initial_scan_data(10),
             100,
-            inuse_addresses.clone(),
-            gap_addresses.clone(),
-            GAP_LIMIT,
+            transparent_book,
             transparent_scan_floor,
             &BTreeSet::new(),
         )
         .unwrap()
     }
 
-    /// Funding a gap address moves it, and every gap address below it, to in-use, and derives new gap addresses
-    /// so the gap limit is kept past the highest address in use. The new gap addresses are then used to scan
-    /// the next block, so an address just past the gap is not found and the last address in the gap is.
+    /// Payment to a window receiver is found, reserves every receiver up to it, and moves the window past it.
+    /// Payment past the window is not found.
     #[test]
-    fn gap_addresses_move_to_inuse_and_are_replaced() {
+    fn payment_inside_the_window_is_found_and_moves_the_window() {
         let ufvk = transparent_test_ufvk();
-        let mut inuse_addresses = external_addresses(&ufvk, [0]);
-        let mut gap_addresses = external_addresses(&ufvk, 1..=3);
+        let floor = BlockHeight::from_u32(0);
+        // reserved [0], window [1, 2, 3]
+        let book = book_reserving_external_zero(&ufvk);
 
-        // fund index 3 only: the unfunded 1 and 2 move to in-use with it
-        let block_a = block_funding_external_address(&ufvk, 100, 3);
-        let scan_data = scan_block(&ufvk, block_a, &inuse_addresses, &gap_addresses);
-        assert_eq!(
-            scan_data.new_transparent_inuse_addresses,
-            external_addresses(&ufvk, 1..=3)
-        );
-        assert_eq!(
-            scan_data.new_transparent_gap_addresses,
-            external_addresses(&ufvk, 4..=6)
-        );
+        // last receiver of the window
+        let pays_3 = block_funding_external_address(&ufvk, 100, 3);
+        let scan_data = scan_block_above_floor(&ufvk, pays_3, book, floor);
         assert_eq!(scan_data.decrypted_scan_targets.len(), 1);
-        inuse_addresses.extend(scan_data.new_transparent_inuse_addresses);
-        gap_addresses = scan_data.new_transparent_gap_addresses;
+        assert_eq!(used(&scan_data), [3]);
+        assert_eq!(reserved(&scan_data), [0, 1, 2, 3]);
+        assert_eq!(watched(&scan_data), [0, 1, 2, 3, 4, 5, 6]);
 
-        // fund index 7, one past the gap: nothing is found and the gap is unchanged
-        let block_b = block_funding_external_address(&ufvk, 101, 7);
-        let scan_data = scan_block(&ufvk, block_b, &inuse_addresses, &gap_addresses);
-        assert!(scan_data.new_transparent_inuse_addresses.is_empty());
-        assert!(scan_data.new_transparent_gap_addresses.is_empty());
-        assert!(scan_data.decrypted_scan_targets.is_empty());
-
-        // fund index 6, the last address in the gap: 4 to 6 move to in-use
-        let block_c = block_funding_external_address(&ufvk, 102, 6);
-        let scan_data = scan_block(&ufvk, block_c, &inuse_addresses, &gap_addresses);
-        assert_eq!(
-            scan_data.new_transparent_inuse_addresses,
-            external_addresses(&ufvk, 4..=6)
-        );
-        assert_eq!(
-            scan_data.new_transparent_gap_addresses,
-            external_addresses(&ufvk, 7..=9)
-        );
-        assert_eq!(scan_data.decrypted_scan_targets.len(), 1);
-        inuse_addresses.extend(scan_data.new_transparent_inuse_addresses);
-        assert_eq!(inuse_addresses, external_addresses(&ufvk, 0..=6));
+        // one past the moved window
+        let pays_7 = block_funding_external_address(&ufvk, 101, 7);
+        let scan_data = scan_block_above_floor(&ufvk, pays_7, scan_data.transparent_book, floor);
+        assert_eq!(scan_data.decrypted_scan_targets.len(), 0);
+        assert_eq!(used(&scan_data), [] as [u32; 0]);
+        assert_eq!(reserved(&scan_data), [0, 1, 2, 3]);
+        assert_eq!(watched(&scan_data), [0, 1, 2, 3, 4, 5, 6]);
     }
 
-    /// Only the gap addresses derived by the scan are returned. The gap addresses above the highest address found
-    /// in use are already held by the scanner.
+    /// Receiver outside the window when its output is read, inside once a later output of the block moves the
+    /// window: found by the scan's next pass over the block.
     #[test]
-    fn new_gap_addresses_are_the_derived_addresses() {
+    fn payment_brought_into_the_window_by_a_later_output_is_found() {
         let ufvk = transparent_test_ufvk();
-        let inuse_addresses = external_addresses(&ufvk, [0]);
-        let gap_addresses = external_addresses(&ufvk, 1..=3);
+        // reserved [0], window [1, 2, 3]
+        let book = book_reserving_external_zero(&ufvk);
 
-        let block = block_funding_external_address(&ufvk, 100, 1);
-        let scan_data = scan_block(&ufvk, block, &inuse_addresses, &gap_addresses);
-        assert_eq!(
-            scan_data.new_transparent_inuse_addresses,
-            external_addresses(&ufvk, [1])
-        );
-        assert_eq!(
-            scan_data.new_transparent_gap_addresses,
-            external_addresses(&ufvk, [4])
-        );
-    }
+        // one transaction: output to 5 (outside the window), then output to 3 (moves the window to [4, 5, 6])
+        let mut pays_5_then_3 = block_funding_external_address(&ufvk, 100, 5);
+        let output_to_3 = block_funding_external_address(&ufvk, 100, 3).vtx[0].vout[0].clone();
+        pays_5_then_3.vtx[0].vout.push(output_to_3);
 
-    /// A gap address derived by the scan and then found in use by the same scan is returned as in-use only.
-    #[test]
-    fn derived_gap_addresses_found_in_use_are_new_inuse_addresses() {
-        let ufvk = transparent_test_ufvk();
-        let inuse_addresses = external_addresses(&ufvk, [0]);
-        let gap_addresses = external_addresses(&ufvk, 1..=3);
-
-        // index 5 is only a gap address once funding index 3 has derived 4 to 6
-        let mut block = block_funding_external_address(&ufvk, 100, 3);
-        let funding_past_gap = block_funding_external_address(&ufvk, 100, 5).vtx.remove(0);
-        block.vtx[0].vout.extend(funding_past_gap.vout);
-        let scan_data = scan_block(&ufvk, block, &inuse_addresses, &gap_addresses);
-        assert_eq!(
-            scan_data.new_transparent_inuse_addresses,
-            external_addresses(&ufvk, 1..=5)
-        );
-        assert_eq!(
-            scan_data.new_transparent_gap_addresses,
-            external_addresses(&ufvk, 6..=8)
-        );
+        let scan_data =
+            scan_block_above_floor(&ufvk, pays_5_then_3, book, BlockHeight::from_u32(0));
+        assert_eq!(used(&scan_data), [3, 5]);
+        assert_eq!(reserved(&scan_data), [0, 1, 2, 3, 4, 5]);
+        assert_eq!(watched(&scan_data), [0, 1, 2, 3, 4, 5, 6, 7, 8]);
     }
 
     /// Only the transparent inputs of blocks above the transparent scan floor are collected, as transparent address
@@ -1299,9 +1155,7 @@ mod tests {
             &HashMap::new(),
             initial_scan_data(10),
             100,
-            HashMap::new(),
-            HashMap::new(),
-            GAP_LIMIT,
+            crate::mocks::book_of_no_account(),
             BlockHeight::from_u32(100),
             &BTreeSet::new(),
         )
@@ -1316,41 +1170,35 @@ mod tests {
         );
     }
 
-    /// Transparent outputs of blocks at or below the transparent scan floor are not checked against the in-use and
-    /// gap addresses, as transparent address discovery has already located all relevant transactions at or below the
+    /// Transparent outputs of blocks at or below the transparent scan floor are not checked against the watched
+    /// receivers, as transparent address discovery has already located all relevant transactions at or below the
     /// floor. The same blocks are scanned above the floor to show the outputs would otherwise be found.
     #[test]
     fn transparent_outputs_only_scanned_above_transparent_scan_floor() {
         let ufvk = transparent_test_ufvk();
-        let inuse_addresses = external_addresses(&ufvk, [0]);
-        let gap_addresses = external_addresses(&ufvk, 1..=3);
+        // block at height 100 pays window receiver 2 (book: reserved [0], window [1, 2, 3])
+        let pays_2 = block_funding_external_address(&ufvk, 100, 2);
 
-        for (index, expected_new_inuse_addresses) in
-            [(0, HashMap::new()), (2, external_addresses(&ufvk, 1..=2))]
-        {
-            let scan_data = scan_block_above_floor(
-                &ufvk,
-                block_funding_external_address(&ufvk, 100, index),
-                &inuse_addresses,
-                &gap_addresses,
-                BlockHeight::from_u32(100),
-            );
-            assert!(scan_data.decrypted_scan_targets.is_empty());
-            assert!(scan_data.new_transparent_inuse_addresses.is_empty());
-            assert!(scan_data.new_transparent_gap_addresses.is_empty());
+        let floor_at_the_block = BlockHeight::from_u32(100);
+        let scan_data = scan_block_above_floor(
+            &ufvk,
+            pays_2.clone(),
+            book_reserving_external_zero(&ufvk),
+            floor_at_the_block,
+        );
+        assert_eq!(scan_data.decrypted_scan_targets.len(), 0);
+        assert_eq!(used(&scan_data), [] as [u32; 0]);
+        assert_eq!(reserved(&scan_data), [0]);
 
-            let scan_data = scan_block_above_floor(
-                &ufvk,
-                block_funding_external_address(&ufvk, 100, index),
-                &inuse_addresses,
-                &gap_addresses,
-                BlockHeight::from_u32(99),
-            );
-            assert_eq!(scan_data.decrypted_scan_targets.len(), 1);
-            assert_eq!(
-                scan_data.new_transparent_inuse_addresses,
-                expected_new_inuse_addresses
-            );
-        }
+        let floor_below_the_block = BlockHeight::from_u32(99);
+        let scan_data = scan_block_above_floor(
+            &ufvk,
+            pays_2,
+            book_reserving_external_zero(&ufvk),
+            floor_below_the_block,
+        );
+        assert_eq!(scan_data.decrypted_scan_targets.len(), 1);
+        assert_eq!(used(&scan_data), [2]);
+        assert_eq!(reserved(&scan_data), [0, 1, 2]);
     }
 }

@@ -1,6 +1,6 @@
 //! Entrypoint for sync engine
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::convert::Infallible;
 use std::future::Future;
 use std::ops::{Bound, Range};
@@ -318,7 +318,6 @@ where
         scan_results_sender,
         fetch_request_sender.clone(),
         ufvks.clone(),
-        config.transparent_address_discovery.gap_limit as u32,
     );
     scanner.launch(config.performance_level);
 
@@ -513,18 +512,15 @@ where
             // scanned. these blocks are above the transparent scan floor of the previous sync session, which
             // address discovery searches from.
             tracing::debug!("Sync stage: discovering transparent addresses.");
-            scanner.transparent_gap_addresses.extend(
-                transparent::address_discovery(
-                    consensus_parameters,
-                    wallet.clone(),
-                    fetch_request_sender.clone(),
-                    &ufvks,
-                    last_known_chain_height,
-                    chain_height,
-                    config.transparent_address_discovery.clone(),
-                )
-                .await?,
-            );
+            transparent::address_discovery(
+                consensus_parameters,
+                wallet.clone(),
+                fetch_request_sender.clone(),
+                last_known_chain_height,
+                chain_height,
+                config.transparent_address_discovery.clone(),
+            )
+            .await?;
 
             // transparent address discovery has located all relevant transactions up to the chain height. only the
             // compact block transparent data of blocks mined after this is scanned.
@@ -613,8 +609,6 @@ where
                     for (load, scan_results) in scanner.admit_scan_results(load, scan_results) {
                         let mut wallet_guard = wallet.write().await;
                         let ProcessedScanResults {
-                            new_transparent_inuse_addresses,
-                            new_transparent_gap_addresses,
                             reorg_detection_start_height,
                         } = process_scan_results(
                             consensus_parameters,
@@ -634,18 +628,6 @@ where
                                 .get_sync_state()
                                 .map_err(SyncError::WalletError)?
                                 .scan_ranges(),
-                        );
-                        // only the changes to the gap addresses are applied. scan results without compact block
-                        // transparent data, such as re-fetched nullifiers, carry no changes and leave the gap addresses
-                        // as they are.
-                        // NOTE: this is safe in the current architecture as the correct set of gap addressses will be
-                        // determined before scanning begins and these changes will only come from the latest newly mined
-                        // block(s). If the sync engine is modified so there are cases where compact blocks may be scanned
-                        // for transparent data out-of-order, more checks must be applied here to ensure gap addresses are
-                        // not lost and correctly follow on from the wallets current in-use address list.
-                        scanner.update_transparent_gap_addresses(
-                            &new_transparent_inuse_addresses,
-                            new_transparent_gap_addresses,
                         );
                         if let Some(reorg_detection_start_height) = reorg_detection_start_height {
                             // the scanner only scans ranges with `Verify` priority while verifying, and a new continuous
@@ -1093,11 +1075,12 @@ where
         panic!("this fn is for unconfirmed transactions only");
     }
 
+    // reserved receivers only (unconfirmed payment = no use, so no window receiver gets an output)
     let transparent_addresses: HashMap<TransparentAddress, TransparentAddressId> = wallet
-        .get_transparent_addresses()
+        .get_transparent_address_book()
         .map_err(SyncError::WalletError)?
-        .iter()
-        .map(|(id, address)| (*address, *id))
+        .reserved()
+        .filter_map(|(address_id, receiver)| Some((*receiver.legacy()?, address_id)))
         .collect();
     let mut pending_transaction_nullifiers = NullifierMap::new();
     let mut pending_transaction_outpoints = BTreeMap::new();
@@ -1268,10 +1251,6 @@ async fn mempool_drain_verdict(
 /// Wallet updates from [`process_scan_results`] that must also be applied to the [`Scanner`].
 #[derive(Debug, Default)]
 struct ProcessedScanResults {
-    /// Transparent gap addresses found in use by scanning.
-    new_transparent_inuse_addresses: HashMap<TransparentAddress, TransparentAddressId>,
-    /// Transparent gap addresses derived to replace the gap addresses found in use.
-    new_transparent_gap_addresses: HashMap<TransparentAddress, TransparentAddressId>,
     /// The height of the first block of a scan range that failed the continuity check with the block below it. The
     /// first blocks of the scan range have been set to `Verify`, so the scanner must return to verifying, and a
     /// re-org they detect is measured from this height.
@@ -1351,8 +1330,7 @@ where
                 sapling_located_trees,
                 orchard_located_trees,
                 ironwood_located_trees,
-                new_transparent_inuse_addresses,
-                new_transparent_gap_addresses,
+                transparent_used,
             } = results;
 
             wallet
@@ -1381,8 +1359,6 @@ where
                     );
 
                     return Ok(ProcessedScanResults {
-                        new_transparent_inuse_addresses,
-                        new_transparent_gap_addresses,
                         reorg_detection_start_height: None,
                     });
                 }
@@ -1556,7 +1532,7 @@ where
                     sapling_located_trees,
                     orchard_located_trees,
                     ironwood_located_trees,
-                    &new_transparent_inuse_addresses,
+                    &transparent_used,
                 )
                 .await?;
                 spend::apply_transparent_spends(wallet, transparent_spend_scan_targets)
@@ -1588,8 +1564,6 @@ where
             tracing::debug!("Scan results processed.");
 
             Ok(ProcessedScanResults {
-                new_transparent_inuse_addresses,
-                new_transparent_gap_addresses,
                 reorg_detection_start_height: None,
             })
         }
@@ -1672,7 +1646,6 @@ where
 
                 Ok(ProcessedScanResults {
                     reorg_detection_start_height: Some(height),
-                    ..Default::default()
                 })
             } else {
                 Err(scan_results
@@ -2173,7 +2146,7 @@ async fn update_wallet_data<W>(
     sapling_located_trees: Vec<LocatedTreeData<sapling_crypto::Node>>,
     orchard_located_trees: Vec<LocatedTreeData<MerkleHashOrchard>>,
     ironwood_located_trees: Vec<LocatedTreeData<MerkleHashOrchard>>,
-    new_transparent_inuse_addresses: &HashMap<TransparentAddress, TransparentAddressId>,
+    transparent_used: &BTreeSet<TransparentAddressId>,
 ) -> Result<(), SyncError<W::Error>>
 where
     W: SyncWallet
@@ -2261,11 +2234,14 @@ where
     wallet
         .append_outpoints(outpoints)
         .map_err(SyncError::WalletError)?;
-    let wallet_transparent_addresses = wallet
-        .get_transparent_addresses_mut()
+    let transparent_book = wallet
+        .get_transparent_address_book_mut()
         .map_err(SyncError::WalletError)?;
-    for (address, id) in new_transparent_inuse_addresses {
-        wallet_transparent_addresses.insert(*id, *address);
+    for address_id in transparent_used {
+        // re-check of scanned blocks = next session's address discovery (searches from the scan floor)
+        let _searched_by_next_discovery = transparent_book
+            .record_use(*address_id)
+            .map_err(SyncError::TransparentAddressBookError)?;
     }
 
     Ok(())
@@ -4814,7 +4790,6 @@ mod test {
             sync::{ProcessedScanResults, ScanPriority, ScanRange, process_scan_results},
             wallet::{NullifierMap, SyncState, traits::SyncWallet as _},
         };
-        use zcash_transparent::address::TransparentAddress;
 
         use super::NETWORK;
         const BIRTHDAY: u32 = 1;
@@ -4867,13 +4842,11 @@ mod test {
                 BlockHeight::from_u32(BIRTHDAY)..BlockHeight::from_u32(CHAIN_HEIGHT),
                 ScanPriority::Scanning,
             )]);
-            let gap_address = (
-                TransparentAddress::PublicKeyHash([0; 20]),
-                TransparentAddressId::new(
-                    zip32::AccountId::ZERO,
-                    TransparentScope::External,
-                    NonHardenedChildIndex::ZERO,
-                ),
+            // mock wallet's book holds no account: `record_use` of this id would fail the processing
+            let used_address_id = TransparentAddressId::new(
+                zip32::AccountId::ZERO,
+                TransparentScope::External,
+                NonHardenedChildIndex::ZERO,
             );
 
             let processed = process(
@@ -4891,14 +4864,12 @@ mod test {
                     sapling_located_trees: Vec::new(),
                     orchard_located_trees: Vec::new(),
                     ironwood_located_trees: Vec::new(),
-                    new_transparent_inuse_addresses: HashMap::from([gap_address]),
-                    new_transparent_gap_addresses: HashMap::from([gap_address]),
+                    transparent_used: BTreeSet::from([used_address_id]),
                 }),
             )
             .await;
 
-            assert!(processed.new_transparent_inuse_addresses.is_empty());
-            assert!(processed.new_transparent_gap_addresses.is_empty());
+            assert_eq!(processed.reorg_detection_start_height, None);
             assert_eq!(
                 wallet.get_sync_state().unwrap().scan_ranges(),
                 [ScanRange::from_parts(
@@ -5390,8 +5361,7 @@ mod test {
                 sapling_located_trees: Vec::new(),
                 orchard_located_trees: Vec::new(),
                 ironwood_located_trees: Vec::new(),
-                new_transparent_inuse_addresses: HashMap::new(),
-                new_transparent_gap_addresses: HashMap::new(),
+                transparent_used: BTreeSet::new(),
             }
         }
 
@@ -5440,8 +5410,7 @@ mod test {
                     LOCATED_TREE_SIZE,
                 ),
                 ironwood_located_trees: Vec::new(),
-                new_transparent_inuse_addresses: HashMap::new(),
-                new_transparent_gap_addresses: HashMap::new(),
+                transparent_used: BTreeSet::new(),
             }
         }
 
@@ -5622,8 +5591,7 @@ mod test {
                 sapling_located_trees: Vec::new(),
                 orchard_located_trees: Vec::new(),
                 ironwood_located_trees: Vec::new(),
-                new_transparent_inuse_addresses: HashMap::new(),
-                new_transparent_gap_addresses: HashMap::new(),
+                transparent_used: BTreeSet::new(),
             };
 
             let result = process(
@@ -5663,8 +5631,7 @@ mod test {
                 sapling_located_trees: Vec::new(),
                 orchard_located_trees: Vec::new(),
                 ironwood_located_trees: Vec::new(),
-                new_transparent_inuse_addresses: HashMap::new(),
-                new_transparent_gap_addresses: HashMap::new(),
+                transparent_used: BTreeSet::new(),
             };
 
             let result = process(
@@ -6380,19 +6347,6 @@ mod test {
             ] {
                 assert_eq!(selected.in_flight(), ScanPriority::Scanning);
             }
-        }
-    }
-
-    /// The empty result of a discarded or re-org-handled load.
-    mod processed_scan_results {
-        use crate::sync::ProcessedScanResults;
-
-        #[test]
-        fn default_carries_no_addresses() {
-            let processed = ProcessedScanResults::default();
-
-            assert!(processed.new_transparent_inuse_addresses.is_empty());
-            assert!(processed.new_transparent_gap_addresses.is_empty());
         }
     }
 

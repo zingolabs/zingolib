@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use pepper_sync::{
-    keys::transparent::{TransparentAddressId, TransparentScope},
+    keys::transparent::{TransparentAddressId, TransparentScope, book::BookError},
     wallet::{KeyIdInterface, TransparentOutput},
 };
 use unified::{ReceiverSelection, UnifiedAddressId, UnifiedKeyStore};
@@ -185,43 +185,57 @@ impl LightWallet {
         account_id: zip32::AccountId,
         enforce_no_gap: bool,
     ) -> Result<(TransparentAddressId, TransparentAddress), KeyError> {
-        let latest_address = self
-            .transparent_addresses
-            .iter()
-            .filter(|(address_id, _)| {
-                address_id.scope() == TransparentScope::External
-                    && address_id.account_id() == account_id
-            })
-            .max_by_key(|(address_id, _)| address_id.address_index());
-        if enforce_no_gap
-            && let Some((_, address)) = latest_address
-            && !self
+        if !self.unified_key_store.contains_key(&account_id) {
+            return Err(KeyError::NoAccountKeys);
+        }
+        let reserved_count = self
+            .transparent_book
+            .reserved_count(account_id, TransparentScope::External)?;
+        // wallet outputs, not the book's used count (payment in an unconfirmed transaction lifts the gap error)
+        if enforce_no_gap && reserved_count > 0 {
+            let latest_address_id = TransparentAddressId::new(
+                account_id,
+                TransparentScope::External,
+                NonHardenedChildIndex::from_index(reserved_count - 1)
+                    .ok_or(KeyError::InvalidNonHardenedChildIndex)?,
+            );
+            let latest_address = self.reserved_legacy_address(latest_address_id)?;
+            let latest_address_is_paid = self
                 .wallet_outputs::<TransparentOutput>()
                 .iter()
-                .any(|&output| output.address() == Some(*address))
-        {
-            return Err(KeyError::GapError);
+                .any(|&output| output.address() == Some(latest_address));
+            if !latest_address_is_paid {
+                return Err(KeyError::GapError);
+            }
         }
 
-        let address_index =
-            latest_address.map_or(Ok(NonHardenedChildIndex::ZERO), |(address_index, _)| {
-                address_index
-                    .address_index()
-                    .next()
-                    .ok_or(KeyError::InvalidNonHardenedChildIndex)
-            })?;
-        let address_id =
-            TransparentAddressId::new(account_id, TransparentScope::External, address_index);
-        let external_address = self
-            .unified_key_store
-            .get(&account_id)
-            .ok_or(KeyError::NoAccountKeys)?
-            .generate_transparent_address(address_id.address_index(), address_id.scope())?;
-        self.transparent_addresses
-            .insert(address_id, external_address);
+        let reserved = self
+            .transparent_book
+            .reserve_next(account_id, TransparentScope::External)?;
+        // receivers that entered the window: searched by the next sync's address discovery
+        let _searched_by_next_discovery = reserved.newly_watched;
+        let external_address = *reserved
+            .receiver
+            .legacy()
+            .ok_or(KeyError::PostQuantumReceiverUnsupported)?;
         self.save_required = true;
 
-        Ok((address_id, external_address))
+        Ok((reserved.id, external_address))
+    }
+
+    fn reserved_legacy_address(
+        &self,
+        address_id: TransparentAddressId,
+    ) -> Result<TransparentAddress, KeyError> {
+        let receiver = self
+            .transparent_book
+            .receiver(address_id)
+            .ok_or(KeyError::InvalidNonHardenedChildIndex)?;
+
+        receiver
+            .legacy()
+            .copied()
+            .ok_or(KeyError::PostQuantumReceiverUnsupported)
     }
 
     /// Derives, without reserving, the next `n` refund-scope (ephemeral)
@@ -243,21 +257,14 @@ impl LightWallet {
         n: usize,
         account_id: zip32::AccountId,
     ) -> Result<Vec<(TransparentAddressId, TransparentAddress)>, KeyError> {
-        let first_index = self
-            .transparent_addresses
-            .keys()
-            .filter(|&address_id| {
-                address_id.scope() == TransparentScope::Refund
-                    && address_id.account_id() == account_id
-            })
-            .map(|&address_id| address_id.address_index())
-            .max()
-            .map_or(Ok(NonHardenedChildIndex::ZERO), |address_index| {
-                address_index
-                    .next()
-                    .ok_or(KeyError::InvalidNonHardenedChildIndex)
-            })?
-            .index() as usize;
+        let unified_key = self
+            .unified_key_store
+            .get(&account_id)
+            .ok_or(KeyError::NoAccountKeys)?;
+        // derived from the key, not read from the book (`n` may reach past the lookahead window)
+        let first_index =
+            self.transparent_book
+                .reserved_count(account_id, TransparentScope::Refund)? as usize;
 
         (first_index..(first_index + n))
             .map(|address_index| {
@@ -267,10 +274,7 @@ impl LightWallet {
                     NonHardenedChildIndex::from_index(address_index as u32)
                         .ok_or(KeyError::InvalidNonHardenedChildIndex)?,
                 );
-                let refund_address = self
-                    .unified_key_store
-                    .get(&account_id)
-                    .ok_or(KeyError::NoAccountKeys)?
+                let refund_address = unified_key
                     .generate_transparent_address(address_id.address_index(), address_id.scope())?;
 
                 Ok((address_id, refund_address))
@@ -285,10 +289,21 @@ impl LightWallet {
         n: usize,
         account_id: zip32::AccountId,
     ) -> Result<Vec<(TransparentAddressId, TransparentAddress)>, KeyError> {
-        let refund_addresses = self.derive_refund_addresses(n, account_id)?;
-        for (address_id, refund_address) in &refund_addresses {
-            self.transparent_addresses
-                .insert(*address_id, *refund_address);
+        if !self.unified_key_store.contains_key(&account_id) {
+            return Err(KeyError::NoAccountKeys);
+        }
+        let mut refund_addresses = Vec::with_capacity(n);
+        for _ in 0..n {
+            let reserved = self
+                .transparent_book
+                .reserve_next(account_id, TransparentScope::Refund)?;
+            // receivers that entered the window: searched by the next sync's address discovery
+            let _searched_by_next_discovery = reserved.newly_watched;
+            let refund_address = *reserved
+                .receiver
+                .legacy()
+                .ok_or(KeyError::PostQuantumReceiverUnsupported)?;
+            refund_addresses.push((reserved.id, refund_address));
         }
         self.save_required = true;
 
@@ -416,16 +431,22 @@ impl LightWallet {
         Ok(ordinal - FIRST_ORDINAL)
     }
 
-    /// Returns the address identifier if the given `address` is one of the wallet's derived addresses.
+    /// Returns the address identifier if the given `address` was handed out by the wallet or found in use
+    /// (lookahead window left out).
     #[must_use]
     pub fn is_transparent_wallet_address(
         &self,
         address: &TransparentAddress,
     ) -> Option<TransparentAddressId> {
-        self.transparent_addresses
-            .iter()
-            .find(|(_, wallet_address)| *wallet_address == address)
-            .map(|(address_id, _)| *address_id)
+        let address_id = self
+            .transparent_book
+            .id_of(&TransparentReceiver::Legacy(*address))?;
+        let reserved_count = self
+            .transparent_book
+            .reserved_count(address_id.account_id(), address_id.scope())
+            .ok()?;
+
+        (address_id.address_index().index() < reserved_count).then_some(address_id)
     }
 
     /// Returns the account id and diversifier index if the given `address` is derived from the wallet's sapling FVKs. External scope only.
@@ -543,24 +564,45 @@ impl LightWallet {
             if !paid || live {
                 return;
             }
-            self.transparent_addresses_mut().remove(&id);
+            self.transparent_book
+                .release_from(id)
+                .expect("an id listed by the book belongs to one of its chains");
+            let still_reserved = self.is_transparent_wallet_address(&address).is_some();
+            // confirmed use pins the receiver: nothing further to release
+            if still_reserved {
+                return;
+            }
         }
     }
 
-    /// Removes any refund address in the wallet above the given index.
+    /// Returns any refund address above the given index to the lookahead window, in every account.
+    /// Refund addresses found in use on chain stay.
     ///
-    /// If `index_opt` is `None`, remove all refund addresses.
+    /// If `index_opt` is `None`, every refund address not found in use is returned.
     pub(crate) fn truncate_refund_addresses(&mut self, index_opt: Option<NonHardenedChildIndex>) {
-        if let Some(current_highest_index) = self.highest_refund_address_index()
-            && index_opt.is_none_or(|index| current_highest_index > index)
-        {
-            self.transparent_addresses_mut().retain(|id, _| {
-                if let Some(index) = index_opt {
-                    !(id.scope() == TransparentScope::Refund && id.address_index() > index)
-                } else {
-                    id.scope() != TransparentScope::Refund
+        let first_released_index = match index_opt {
+            Some(index) => index.next(),
+            None => Some(NonHardenedChildIndex::ZERO),
+        };
+        // `index_opt` = highest non-hardened index: nothing above it to release
+        let Some(first_released_index) = first_released_index else {
+            return;
+        };
+        let accounts: Vec<zip32::AccountId> = self.unified_key_store.keys().copied().collect();
+        for account_id in accounts {
+            let first_released = TransparentAddressId::new(
+                account_id,
+                TransparentScope::Refund,
+                first_released_index,
+            );
+            match self.transparent_book.release_from(first_released) {
+                Ok(()) => {}
+                // account without a viewing key: no chain in the book
+                Err(BookError::UnknownAccount) => {}
+                Err(error) => {
+                    unreachable!("`release_from` fails for an unknown account only: {error}")
                 }
-            });
+            }
         }
     }
 }
@@ -601,7 +643,7 @@ mod test {
                     .unwrap()
                     .encode(&self.chain_type),
                 PoolType::Transparent => self
-                    .transparent_addresses
+                    .transparent_addresses()
                     .values()
                     .next()
                     .unwrap()

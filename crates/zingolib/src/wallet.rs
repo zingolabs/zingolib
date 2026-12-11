@@ -8,6 +8,7 @@ use bip0039::Mnemonic;
 
 use pepper_sync::sync::MAX_REORG_ALLOWANCE;
 use zcash_keys::address::UnifiedAddress;
+use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_keys::keys::transparent::NonHardenedChildIndex;
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::consensus::BlockHeight;
@@ -15,6 +16,7 @@ use zcash_protocol::consensus::BlockHeight;
 use zl_netutils::lightwallet_protocol::StandardFee;
 
 use pepper_sync::keys::transparent::TransparentScope;
+use pepper_sync::keys::transparent::book::{BookError, TransparentAddressBook};
 use pepper_sync::wallet::{KeyIdInterface, PoolActivation, ScanTarget, ShardTrees};
 use pepper_sync::{
     keys::transparent::TransparentAddressId,
@@ -57,6 +59,28 @@ pub use pepper_sync::config::{
 };
 pub use zl_file_format::{RecoveryInfo, WalletSettings};
 
+/// Book of every account that holds a viewing key, with `reserved` handed out and the settings' lookahead windows.
+pub(crate) fn transparent_book_of(
+    unified_key_store: &BTreeMap<zip32::AccountId, UnifiedKeyStore>,
+    wallet_settings: &WalletSettings,
+    reserved: impl IntoIterator<Item = TransparentAddressId>,
+) -> Result<TransparentAddressBook, BookError> {
+    let viewing_keys = unified_key_store
+        .iter()
+        .filter_map(|(account_id, unified_key)| {
+            Some((
+                *account_id,
+                UnifiedFullViewingKey::try_from(unified_key).ok()?,
+            ))
+        });
+    let gap_limits = wallet_settings
+        .sync_config
+        .transparent_address_discovery
+        .gap_limits();
+
+    TransparentAddressBook::new(viewing_keys, gap_limits, reserved)
+}
+
 /// Base data required to construct a new [`crate::wallet::LightWallet`].
 pub(crate) struct WalletBase {
     pub(crate) unified_key_store: BTreeMap<zip32::AccountId, UnifiedKeyStore>,
@@ -92,8 +116,7 @@ pub struct LightWallet {
     pub unified_key_store: BTreeMap<zip32::AccountId, UnifiedKeyStore>,
     /// `Unified_addresses`
     unified_addresses: BTreeMap<UnifiedAddressId, UnifiedAddress>,
-    /// Transparent addresses
-    transparent_addresses: BTreeMap<TransparentAddressId, TransparentAddress>,
+    transparent_book: TransparentAddressBook,
     /// Wallet blocks
     pub wallet_blocks: BTreeMap<BlockHeight, WalletBlock>,
     /// Wallet transactions
@@ -173,22 +196,19 @@ impl LightWallet {
             unified_addresses.insert(unified_address_id, first_unified_address.clone());
         }
 
-        let mut transparent_addresses = BTreeMap::new();
-        let transparent_address_id = TransparentAddressId::new(
+        let first_transparent_address_id = TransparentAddressId::new(
             zip32::AccountId::ZERO,
             TransparentScope::External,
             NonHardenedChildIndex::ZERO,
         );
-        match unified_key.generate_transparent_address(
-            transparent_address_id.address_index(),
-            transparent_address_id.scope(),
-        ) {
-            Ok(first_transparent_address) => {
-                transparent_addresses.insert(transparent_address_id, first_transparent_address);
-            }
-            Err(KeyError::NoViewCapability) => (),
-            Err(e) => return Err(e.into()),
-        }
+        let holds_transparent_key =
+            UnifiedFullViewingKey::try_from(unified_key).is_ok_and(|ufvk| ufvk.p2pkh().is_some());
+        let transparent_book = transparent_book_of(
+            &unified_key_store,
+            &wallet_settings,
+            holds_transparent_key.then_some(first_transparent_address_id),
+        )
+        .map_err(KeyError::TransparentAddressBook)?;
 
         let mut wallet = Self {
             current_version: LightWallet::serialized_version(),
@@ -199,7 +219,7 @@ impl LightWallet {
             birthday_adjusted_from: None,
             unified_key_store,
             unified_addresses,
-            transparent_addresses,
+            transparent_book,
             wallet_blocks: BTreeMap::new(),
             wallet_transactions: HashMap::new(),
             nullifier_map: NullifierMap::new(),
@@ -330,25 +350,26 @@ impl LightWallet {
         )
     }
 
-    /// Returns transparent addresses.
+    /// Watch set and reservation state of the wallet's transparent receivers.
     #[must_use]
-    pub fn transparent_addresses(&self) -> &BTreeMap<TransparentAddressId, TransparentAddress> {
-        &self.transparent_addresses
+    pub fn transparent_address_book(&self) -> &TransparentAddressBook {
+        &self.transparent_book
     }
 
-    /// Returns transparent addresses as mutable reference.
+    /// Returns the transparent addresses handed out or found in use (lookahead window left out).
     #[must_use]
-    pub(crate) fn transparent_addresses_mut(
-        &mut self,
-    ) -> &mut BTreeMap<TransparentAddressId, TransparentAddress> {
-        &mut self.transparent_addresses
+    pub fn transparent_addresses(&self) -> BTreeMap<TransparentAddressId, TransparentAddress> {
+        self.transparent_book
+            .reserved()
+            .filter_map(|(address_id, receiver)| Some((address_id, *receiver.legacy()?)))
+            .collect()
     }
 
     /// Returns transparent addresses in a JSON array.
     #[must_use]
     pub fn transparent_addresses_json(&self) -> json::JsonValue {
         json::JsonValue::Array(
-            self.transparent_addresses
+            self.transparent_addresses()
                 .iter()
                 .map(|(id, transparent_address)| {
                     json::object! {
@@ -390,14 +411,18 @@ impl LightWallet {
                 .next()
                 .ok_or(WalletError::AccountCreationFailed)
         })?;
-        self.unified_key_store.insert(
+        let unified_key = UnifiedKeyStore::new_from_mnemonic(
+            self.chain_type(),
+            self.mnemonic().ok_or(WalletError::MnemonicNotFound)?,
             account_id,
-            UnifiedKeyStore::new_from_mnemonic(
-                self.chain_type(),
-                self.mnemonic().ok_or(WalletError::MnemonicNotFound)?,
-                account_id,
-            )?,
-        );
+        )?;
+        let ufvk = UnifiedFullViewingKey::try_from(&unified_key)?;
+        // window of a new account: nothing reserved, searched by the next sync's address discovery
+        let _searched_by_next_discovery = self
+            .transparent_book
+            .add_account(account_id, ufvk)
+            .map_err(KeyError::TransparentAddressBook)?;
+        self.unified_key_store.insert(account_id, unified_key);
         self.save_required = true;
 
         Ok(())

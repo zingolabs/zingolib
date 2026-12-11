@@ -1,14 +1,11 @@
 use std::sync::atomic;
-use zcash_transparent::address::TransparentAddress;
 
-use zcash_keys::keys::transparent::NonHardenedChildIndex;
-use zcash_protocol::consensus::{MAIN_NETWORK, MainNetwork};
+use zcash_protocol::consensus::MAIN_NETWORK;
 
-use crate::{keys::transparent::TransparentScope, mocks};
+use crate::mocks;
 
 use super::*;
 
-const GAP_LIMIT: u32 = 3;
 const AWAITED_HEIGHT: u32 = 120;
 const OTHER_HEIGHT: u32 = 110;
 
@@ -68,65 +65,6 @@ fn an_arrival_of_another_scan_task_keeps_the_wait() {
 fn an_arrival_with_nothing_awaited_leaves_nothing_awaited() {
     let arrived = load_key(TaskId::first(), AWAITED_HEIGHT);
     assert_eq!(awaited_after(None, &arrived), None);
-}
-
-/// An address map as held by the scanner, for the given external indexes.
-fn external_addresses(
-    indexes: impl IntoIterator<Item = u32>,
-) -> HashMap<TransparentAddress, TransparentAddressId> {
-    indexes
-        .into_iter()
-        .map(|index| {
-            (
-                TransparentAddress::PublicKeyHash(
-                    [u8::try_from(index).expect("the test indexes fit one byte"); 20],
-                ),
-                TransparentAddressId::new(
-                    AccountId::ZERO,
-                    TransparentScope::External,
-                    NonHardenedChildIndex::from_index(index).unwrap(),
-                ),
-            )
-        })
-        .collect()
-}
-
-fn scanner_with_gap_addresses(
-    gap_addresses: HashMap<TransparentAddress, TransparentAddressId>,
-) -> Scanner<MainNetwork> {
-    let (scan_results_sender, _) = mpsc::unbounded_channel();
-    let (fetch_request_sender, _) = mpsc::unbounded_channel();
-    let mut scanner = Scanner::new(
-        MAIN_NETWORK,
-        scan_results_sender,
-        fetch_request_sender,
-        HashMap::new(),
-        GAP_LIMIT,
-    );
-    scanner.transparent_gap_addresses = gap_addresses;
-    scanner
-}
-
-/// Scan results without compact block transparent data, such as re-fetched nullifiers, carry no changes to the
-/// gap addresses. The scanner keeps the gap addresses it holds.
-#[test]
-fn gap_addresses_are_kept_when_scan_results_carry_no_changes() {
-    let mut scanner = scanner_with_gap_addresses(external_addresses(1..=3));
-
-    scanner.update_transparent_gap_addresses(&HashMap::new(), HashMap::new());
-
-    assert_eq!(scanner.transparent_gap_addresses, external_addresses(1..=3));
-}
-
-/// The gap addresses found in use are removed and the gap addresses derived to replace them are added. The gap
-/// addresses above the highest address found in use are kept.
-#[test]
-fn gap_addresses_found_in_use_are_replaced() {
-    let mut scanner = scanner_with_gap_addresses(external_addresses(1..=3));
-
-    scanner.update_transparent_gap_addresses(&external_addresses(1..=2), external_addresses(4..=5));
-
-    assert_eq!(scanner.transparent_gap_addresses, external_addresses(3..=5));
 }
 
 const SCAN_RANGE_END: u32 = 20;
@@ -378,8 +316,7 @@ fn scan_task_that_holds_no_block() -> ScanTask {
         None,
         None,
         BTreeSet::new(),
-        HashMap::new(),
-        HashMap::new(),
+        Arc::new(mocks::book_of_no_account()),
         height,
         height,
         height,

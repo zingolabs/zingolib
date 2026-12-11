@@ -113,6 +113,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `{"is_wallet_address": false}`.
 
 ### Changed
+- **Breaking:** the wallet keeps its transparent receivers in a
+  `TransparentAddressBook`, which `LightWallet::transparent_address_book`
+  returns. `LightWallet::transparent_addresses` returns an owned map of the
+  addresses handed out or found in use, where it returned a reference. A
+  refund address released after a failed send stays if a confirmed
+  transaction paid it. A key error from the book is
+  `KeyError::TransparentAddressBook`. The wallet file is unchanged.
 - **Breaking:** "coin" is "transparent output" in every name.
   `wallet::summary::data::CoinSummary`, `BasicCoinSummary`,
   `OutgoingCoinSummary`, `BasicCoinSummaries` and `OutgoingCoinSummaries` are

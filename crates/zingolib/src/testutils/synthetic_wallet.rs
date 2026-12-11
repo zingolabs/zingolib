@@ -407,11 +407,11 @@ pub(crate) fn external_transparent_pubkey_hash() -> [u8; 20] {
 
     let stranger = stranger_wallet();
     let Some(TransparentAddress::PublicKeyHash(taddr_bytes)) =
-        stranger.transparent_addresses().values().next()
+        stranger.transparent_addresses().into_values().next()
     else {
         panic!("a wallet-generated first taddr is p2pkh")
     };
-    *taddr_bytes
+    taddr_bytes
 }
 
 #[cfg(test)]

@@ -25,6 +25,8 @@ type Entry = (TransparentAddressId, TransparentReceiver);
 pub enum BookError {
     #[error("no viewing key held for the account")]
     UnknownAccount,
+    #[error("viewing key already held for the account")]
+    AccountExists,
     #[error("transparent key scope outside external, internal and refund")]
     UnsupportedScope,
     #[error("transparent address derivation failed. {0}")]
@@ -166,9 +168,42 @@ impl TransparentAddressBook {
         Ok(book)
     }
 
+    /// Starts every chain of `account` with nothing reserved and derives its lookahead windows.
+    pub fn add_account(
+        &mut self,
+        account: AccountId,
+        key: UnifiedFullViewingKey,
+    ) -> Result<NewlyWatched, BookError> {
+        if self.keys.contains_key(&account) {
+            return Err(BookError::AccountExists);
+        }
+        self.keys.insert(account, key);
+        let mut newly_watched = NewlyWatched::default();
+        for scope in TransparentScope::ALL {
+            self.chains.insert((account, scope), Chain::default());
+            newly_watched.append(self.fill_window(account, scope)?);
+        }
+
+        Ok(newly_watched)
+    }
+
     #[must_use]
     pub fn limits(&self) -> GapLimits {
         self.limits
+    }
+
+    /// Receivers of the chain handed out or found in use (= child index the next reservation takes).
+    pub fn reserved_count(
+        &self,
+        account: AccountId,
+        scope: TransparentScope,
+    ) -> Result<u32, BookError> {
+        let chain = self
+            .chains
+            .get(&(account, scope))
+            .ok_or(BookError::UnknownAccount)?;
+
+        Ok(chain.reserved)
     }
 
     #[must_use]
@@ -432,5 +467,193 @@ impl AddressStore for Window<'_> {
         _added: &[(Address, TransparentAddress, NonHardenedChildIndex)],
     ) -> Result<ReconcileOutcome, BookError> {
         Ok(ReconcileOutcome::Unchanged)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use zcash_keys::keys::UnifiedSpendingKey;
+    use zcash_protocol::consensus::MAIN_NETWORK;
+
+    use super::super::derive_address;
+    use super::*;
+
+    const ACCOUNT: AccountId = AccountId::ZERO;
+
+    // every test but the first watches the external chain only (internal + refund limit = 0),
+    // so a list of child indexes names its receivers
+    fn child_indexes(entries: impl IntoIterator<Item = Entry>) -> Vec<u32> {
+        entries
+            .into_iter()
+            .map(|(id, _)| id.address_index().index())
+            .collect()
+    }
+
+    /// Receiver the book watches under an id = address the wallet derives (and signs for) under that id.
+    #[test]
+    fn every_watched_receiver_is_the_address_the_wallet_derives_for_its_id() {
+        let ufvk = UnifiedSpendingKey::from_seed(&MAIN_NETWORK, &[7; 32], ACCOUNT)
+            .unwrap()
+            .to_unified_full_viewing_key();
+        let book =
+            TransparentAddressBook::new([(ACCOUNT, ufvk.clone())], GapLimits::new(2, 2, 2), [])
+                .unwrap();
+
+        let watched_ids: Vec<(TransparentScope, u32)> = book
+            .watched()
+            .map(|(id, _)| (id.scope(), id.address_index().index()))
+            .collect();
+        assert_eq!(
+            watched_ids,
+            [
+                (TransparentScope::External, 0),
+                (TransparentScope::External, 1),
+                (TransparentScope::Internal, 0),
+                (TransparentScope::Internal, 1),
+                (TransparentScope::Refund, 0),
+                (TransparentScope::Refund, 1),
+            ]
+        );
+
+        let account_pubkey = ufvk.p2pkh().unwrap();
+        for (id, receiver) in book.watched() {
+            let wallet_derived =
+                derive_address(account_pubkey, id.scope(), id.address_index()).unwrap();
+            assert_eq!(
+                receiver,
+                TransparentReceiver::Legacy(wallet_derived),
+                "{id:?}"
+            );
+            assert_eq!(book.id_of(&receiver), Some(id));
+            assert_eq!(book.receiver(id), Some(receiver));
+        }
+    }
+
+    /// Watch set = reserved receivers + the next `gap limit` receivers, after every change to either.
+    #[test]
+    fn window_is_always_gap_limit_receivers_past_the_reserved_ones() {
+        let ufvk = UnifiedSpendingKey::from_seed(&MAIN_NETWORK, &[7; 32], ACCOUNT)
+            .unwrap()
+            .to_unified_full_viewing_key();
+        let mut book =
+            TransparentAddressBook::new([(ACCOUNT, ufvk)], GapLimits::new(3, 0, 0), []).unwrap();
+        assert_eq!(child_indexes(book.reserved()), [] as [u32; 0]);
+        assert_eq!(child_indexes(book.watched()), [0, 1, 2]);
+
+        // wallet hands out an address
+        let handed_out = book
+            .reserve_next(ACCOUNT, TransparentScope::External)
+            .unwrap();
+        assert_eq!(handed_out.id.address_index().index(), 0);
+        assert_eq!(child_indexes(handed_out.newly_watched), [3]);
+        assert_eq!(child_indexes(book.reserved()), [0]);
+        assert_eq!(child_indexes(book.watched()), [0, 1, 2, 3]);
+
+        // chain pays a receiver inside the window
+        let paid = TransparentAddressId::new(
+            ACCOUNT,
+            TransparentScope::External,
+            NonHardenedChildIndex::from_index(2).unwrap(),
+        );
+        let newly_watched = book.record_use(paid).unwrap();
+        assert_eq!(child_indexes(newly_watched), [4, 5]);
+        assert_eq!(child_indexes(book.reserved()), [0, 1, 2]);
+        assert_eq!(child_indexes(book.watched()), [0, 1, 2, 3, 4, 5]);
+
+        // gap limit 3 → 5
+        let newly_watched = book.set_limits(GapLimits::new(5, 0, 0)).unwrap();
+        assert_eq!(child_indexes(newly_watched), [6, 7]);
+        assert_eq!(child_indexes(book.reserved()), [0, 1, 2]);
+        assert_eq!(child_indexes(book.watched()), [0, 1, 2, 3, 4, 5, 6, 7]);
+
+        // gap limit 5 → 1 (receiver once watched is never dropped)
+        let newly_watched = book.set_limits(GapLimits::new(1, 0, 0)).unwrap();
+        assert_eq!(child_indexes(newly_watched), [] as [u32; 0]);
+        assert_eq!(child_indexes(book.watched()), [0, 1, 2, 3, 4, 5, 6, 7]);
+    }
+
+    /// Release gives back handed-out receivers nothing paid, for the next reservation to reuse.
+    /// Receiver at or below one paid on chain stays reserved.
+    #[test]
+    fn release_returns_unpaid_receivers_and_keeps_paid_ones() {
+        let ufvk = UnifiedSpendingKey::from_seed(&MAIN_NETWORK, &[7; 32], ACCOUNT)
+            .unwrap()
+            .to_unified_full_viewing_key();
+        let mut book =
+            TransparentAddressBook::new([(ACCOUNT, ufvk)], GapLimits::new(3, 0, 0), []).unwrap();
+        for expected_index in 0..4 {
+            let handed_out = book
+                .reserve_next(ACCOUNT, TransparentScope::External)
+                .unwrap();
+            assert_eq!(handed_out.id.address_index().index(), expected_index);
+        }
+        let paid = TransparentAddressId::new(
+            ACCOUNT,
+            TransparentScope::External,
+            NonHardenedChildIndex::from_index(1).unwrap(),
+        );
+        let _window_already_past_index_1 = book.record_use(paid).unwrap();
+        assert_eq!(child_indexes(book.reserved()), [0, 1, 2, 3]);
+        assert_eq!(child_indexes(book.watched()), [0, 1, 2, 3, 4, 5, 6]);
+
+        // asks for everything from index 0 back: paid 1 (and 0 below it) stay
+        let first_released = TransparentAddressId::new(
+            ACCOUNT,
+            TransparentScope::External,
+            NonHardenedChildIndex::ZERO,
+        );
+        book.release_from(first_released).unwrap();
+        assert_eq!(child_indexes(book.reserved()), [0, 1]);
+        assert_eq!(
+            child_indexes(book.watched()),
+            [0, 1, 2, 3, 4, 5, 6],
+            "released receivers stay watched"
+        );
+
+        let handed_out_again = book
+            .reserve_next(ACCOUNT, TransparentScope::External)
+            .unwrap();
+        assert_eq!(handed_out_again.id.address_index().index(), 2);
+        assert_eq!(
+            child_indexes(handed_out_again.newly_watched),
+            [] as [u32; 0]
+        );
+    }
+
+    /// Account joins with one full window and nothing reserved, joins once, and must join before use.
+    #[test]
+    fn account_is_added_once_and_unknown_accounts_are_refused() {
+        let ufvk = UnifiedSpendingKey::from_seed(&MAIN_NETWORK, &[7; 32], ACCOUNT)
+            .unwrap()
+            .to_unified_full_viewing_key();
+        let mut book = TransparentAddressBook::new([], GapLimits::new(3, 0, 0), []).unwrap();
+        let external_zero = TransparentAddressId::new(
+            ACCOUNT,
+            TransparentScope::External,
+            NonHardenedChildIndex::ZERO,
+        );
+
+        assert!(matches!(
+            book.reserve_next(ACCOUNT, TransparentScope::External),
+            Err(BookError::UnknownAccount)
+        ));
+        assert!(matches!(
+            book.record_use(external_zero),
+            Err(BookError::UnknownAccount)
+        ));
+        assert!(matches!(
+            book.release_from(external_zero),
+            Err(BookError::UnknownAccount)
+        ));
+
+        let newly_watched = book.add_account(ACCOUNT, ufvk.clone()).unwrap();
+        assert_eq!(child_indexes(newly_watched), [0, 1, 2]);
+        assert_eq!(child_indexes(book.reserved()), [] as [u32; 0]);
+        assert_eq!(child_indexes(book.watched()), [0, 1, 2]);
+
+        assert!(matches!(
+            book.add_account(ACCOUNT, ufvk),
+            Err(BookError::AccountExists)
+        ));
     }
 }
