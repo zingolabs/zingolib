@@ -45,7 +45,10 @@ mod tests {
     const ACTIVATION: u32 = 10;
 
     fn chain_activating_nu7_at(height: Option<u32>) -> ChainType {
-        ChainType::Regtest(mock_activation_heights_with(|era| era.set_nu7(height)))
+        ChainType::Regtest(mock_activation_heights_with(|era| crate::LocalNetwork {
+            nu7: height.map(BlockHeight::from_u32),
+            ..era
+        }))
     }
 
     /// The delta flips at the activation height itself, since a transaction

@@ -2564,7 +2564,10 @@ mod tests {
     fn wallet_with_migration_note(tip: u32) -> (LightWallet, BoundNote) {
         wallet_with_migration_note_on(
             tip,
-            crate::testutils::mock_activation_heights_with(|era| era.set_nu7(None)),
+            crate::testutils::mock_activation_heights_with(|era| crate::LocalNetwork {
+                nu7: None,
+                ..era
+            }),
         )
     }
 
@@ -2572,7 +2575,7 @@ mod tests {
     /// schedule.
     fn wallet_with_migration_note_on(
         tip: u32,
-        heights: zingo_common_components::protocol::ActivationHeights,
+        heights: crate::LocalNetwork,
     ) -> (LightWallet, BoundNote) {
         let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
             .activation_heights(heights)
@@ -2959,7 +2962,10 @@ mod tests {
             // Boundary 864 opens the last bucket below the activation, and the
             // grid's next boundary is 1_296.
             let heights = || {
-                crate::testutils::mock_activation_heights_with(|era| era.set_nu7(Some(ACTIVATION)))
+                crate::testutils::mock_activation_heights_with(|era| crate::LocalNetwork {
+                    nu7: Some(BlockHeight::from_u32(ACTIVATION)),
+                    ..era
+                })
             };
             for (tip, expected_target) in
                 [(999u32, 865u32), (1_000, ACTIVATION), (1_200, ACTIVATION)]

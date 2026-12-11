@@ -59,6 +59,7 @@ use zcash_primitives::transaction::{
 use zcash_protocol::consensus::{
     BlockHeight, BranchId, COINBASE_MATURITY_BLOCKS, NetworkUpgrade, Parameters,
 };
+use zcash_protocol::local_consensus::LocalNetwork;
 use zcash_protocol::value::{ZatBalance, Zatoshis};
 use zcash_protocol::{PoolType, ShieldedPool};
 use zcash_transparent::address::Script;
@@ -67,7 +68,6 @@ use zcash_transparent::bundle::{
     MapAuth as TransparentMapAuth, OutPoint, TxIn,
 };
 use zcash_transparent::sighash::TransparentAuthorizingContext;
-use zingo_common_components::protocol::ActivationHeights;
 
 use crate::config::{ChainType, ClientConfig, ClientConfigBuilder, WalletConfig};
 use crate::lightclient::LightClient;
@@ -556,7 +556,7 @@ pub struct ServeCounts {
 
 /// The fabricated chain: blocks, transactions, tree states, mempool.
 pub struct MockChain {
-    activation_heights: ActivationHeights,
+    activation_heights: LocalNetwork,
     /// `blocks[i]` is the block at height `i + 1`.
     blocks: Vec<CompactBlock>,
     transactions: HashMap<TxId, Mined>,
@@ -1016,7 +1016,7 @@ impl MockChain {
     }
 
     /// Creates an empty regtest chain with the given activation schedule.
-    pub fn with_activation_heights(activation_heights: ActivationHeights) -> Self {
+    pub fn with_activation_heights(activation_heights: LocalNetwork) -> Self {
         let sapling_tree = SaplingTree::empty();
         let orchard_tree = OrchardTree::empty();
         let ironwood_tree = OrchardTree::empty();
@@ -1058,7 +1058,7 @@ impl MockChain {
     }
 
     /// Returns the activation schedule.
-    pub fn activation_heights(&self) -> ActivationHeights {
+    pub fn activation_heights(&self) -> LocalNetwork {
         self.activation_heights
     }
 
@@ -2741,7 +2741,7 @@ impl ConductChain for MockNet {
     }
 }
 
-fn ironwood_era(activation_heights: ActivationHeights, height: BlockHeight) -> bool {
+fn ironwood_era(activation_heights: LocalNetwork, height: BlockHeight) -> bool {
     let branch_id = BranchId::for_height(&ChainType::Regtest(activation_heights), height);
     matches!(TxVersion::suggested_for_branch(branch_id), TxVersion::V6)
 }
@@ -2754,7 +2754,7 @@ fn faucet_tip(height: BlockHeight) -> u32 {
 /// - Panics when an activation in `activation_heights` falls between `height` and the faucet's
 ///   proposal height, one above its clamped tip.
 pub async fn faucet_funding_transaction_on(
-    activation_heights: ActivationHeights,
+    activation_heights: LocalNetwork,
     height: BlockHeight,
     receivers: Vec<(&str, u64, Option<&str>)>,
 ) -> Vec<u8> {
@@ -2817,7 +2817,7 @@ async fn next_shielded_coinbase(chain: &MockChain, miner: &str, reward: Zatoshis
 /// - Panics when an activation in `activation_heights` falls between `height` and the faucet's
 ///   proposal height, one above its clamped tip.
 pub async fn shielded_coinbase_transaction(
-    activation_heights: ActivationHeights,
+    activation_heights: LocalNetwork,
     height: BlockHeight,
     miner: &str,
     reward: Zatoshis,
@@ -2874,7 +2874,7 @@ mod tests {
         chain
     }
 
-    fn pre_ironwood_activation_heights() -> ActivationHeights {
+    fn pre_ironwood_activation_heights() -> LocalNetwork {
         crate::testutils::mock_activation_heights_deferring_nu6_3(1_000)
     }
 

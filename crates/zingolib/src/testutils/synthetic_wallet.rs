@@ -34,10 +34,10 @@ use zcash_primitives::transaction::TxId;
 #[cfg(test)]
 use zcash_protocol::PoolType;
 use zcash_protocol::consensus::BlockHeight;
+use zcash_protocol::local_consensus::LocalNetwork;
 use zcash_protocol::memo::Memo;
 use zcash_protocol::value::Zatoshis;
 use zcash_transparent::bundle::TxOut;
-use zingo_common_components::protocol::ActivationHeights;
 use zl_common::engine::TransparentOutputOps;
 use zl_common::status::ConfirmationStatus;
 
@@ -58,7 +58,7 @@ use zcash_address::ZcashAddress;
 pub struct SyntheticWalletBuilder {
     mnemonic: String,
     tip: u32,
-    activation_heights: ActivationHeights,
+    activation_heights: LocalNetwork,
     ironwood_note_values: Vec<u64>,
     orchard_note_values: Vec<u64>,
     sapling_note_values: Vec<u64>,
@@ -76,7 +76,7 @@ impl SyntheticWalletBuilder {
             mnemonic: mnemonic.to_string(),
             tip: 20,
             activation_heights: crate::testutils::mock_activation_heights_with(|era| {
-                era.set_nu7(None)
+                LocalNetwork { nu7: None, ..era }
             }),
             ironwood_note_values: Vec::new(),
             orchard_note_values: Vec::new(),
@@ -95,7 +95,7 @@ impl SyntheticWalletBuilder {
     /// Overrides the regtest activation-height schedule (default: every
     /// expressible upgrade active at height 1). The gap-4 boundary cells
     /// use this to position an activation just above the synced tip.
-    pub fn activation_heights(mut self, heights: ActivationHeights) -> Self {
+    pub fn activation_heights(mut self, heights: LocalNetwork) -> Self {
         self.activation_heights = heights;
         self
     }

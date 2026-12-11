@@ -71,5 +71,4 @@ simple-mermaid.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
-zcash_protocol = { workspace = true, features = [ "local-consensus"] }
 zl-common = { workspace = true, features = ["test-features"] }

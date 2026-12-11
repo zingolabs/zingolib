@@ -23,7 +23,6 @@ use zcash_protocol::TxId;
 use zcash_protocol::consensus::NetworkType;
 use zcash_protocol::value::Zatoshis;
 
-use zingo_common_components::protocol::ActivationHeights;
 use zingolib::data::{PollReport, proposal};
 use zingolib::lightclient::migrate::{
     ImmediateMigrationPhase, ImmediateMigrationStatus, PartSendResult, SplitOutcome, SplitPhase,
@@ -985,7 +984,7 @@ fn parse_address(address: &str) -> Result<String, CommandError> {
         [
             zingolib::config::ChainType::Mainnet,
             zingolib::config::ChainType::Testnet,
-            zingolib::config::ChainType::Regtest(ActivationHeights::default()),
+            zingolib::config::ChainType::DEFAULT_REGTEST,
         ]
         .iter()
         .find_map(|chain| Address::decode(chain, address).zip(Some(*chain)))

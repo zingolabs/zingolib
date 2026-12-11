@@ -5,8 +5,8 @@ use zcash_address::ZcashAddress;
 use zcash_protocol::PoolType;
 use zcash_protocol::ShieldedPool;
 use zcash_protocol::consensus::BlockHeight;
+use zcash_protocol::local_consensus::LocalNetwork;
 use zcash_protocol::value::Zatoshis;
-use zingo_common_components::protocol::ActivationHeights;
 
 use crate::check_client_balances;
 use crate::lightclient::LightClient;
@@ -79,8 +79,8 @@ enum MirrorMismatch {
 }
 
 fn mirror_mismatch(
-    built_for: (ActivationHeights, BlockHeight),
-    chain: (ActivationHeights, BlockHeight),
+    built_for: (LocalNetwork, BlockHeight),
+    chain: (LocalNetwork, BlockHeight),
 ) -> Option<MirrorMismatch> {
     if built_for.0 != chain.0 {
         Some(MirrorMismatch::ActivationHeights)
@@ -2370,7 +2370,7 @@ async fn an_unknown_estimator_version_is_never_priced() {
 #[tokio::test]
 async fn a_1_000_report_never_underpays_before_the_reduction() {
     let mut net = MockNet::launch_with(MockChain::with_activation_heights(
-        mock_activation_heights_with(|era| era.set_nu7(None)),
+        mock_activation_heights_with(|era| crate::LocalNetwork { nu7: None, ..era }),
     ))
     .await;
     net.chain.write().await.standard_fee = StandardFeeReport {

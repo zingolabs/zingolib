@@ -14,7 +14,6 @@ use zcash_keys::keys::transparent::NonHardenedChildIndex;
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::consensus::{self, BlockHeight};
 
-use zingo_common_components::protocol::ActivationHeights;
 use zl_common::price::PriceList;
 
 use crate::{
@@ -138,7 +137,7 @@ fn chain_type_from_tag(tag: u8) -> io::Result<ChainType> {
     match tag {
         0 => Ok(ChainType::Mainnet),
         1 => Ok(ChainType::Testnet),
-        2 => Ok(ChainType::Regtest(ActivationHeights::default())),
+        2 => Ok(ChainType::DEFAULT_REGTEST),
         other => Err(Error::new(
             ErrorKind::InvalidData,
             format!("invalid chain type index stored in wallet file: {}", other,),
@@ -389,7 +388,7 @@ pub fn read_chain(bytes: &[u8]) -> io::Result<ChainType> {
         ..32 => [
             ChainType::Mainnet,
             ChainType::Testnet,
-            ChainType::Regtest(ActivationHeights::default()),
+            ChainType::DEFAULT_REGTEST,
         ]
         .into_iter()
         .find(|chain| WalletFile::<RawMigration>::read(bytes, *chain).is_ok())

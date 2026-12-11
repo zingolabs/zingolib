@@ -53,7 +53,6 @@ zl-netutils = { version = "7.0.0", path = "crates/netutils", features = [
   "globally-public-transparent",
 ] }
 zingolib-nym-proxy-ffi = { version = "0.1.0", path = "crates/netutils/nym-proxy-ffi" }
-zingo_common_components = "0.4.0"
 tokio-stream = "0.1"
 
 ### Zcash
@@ -79,7 +78,7 @@ zcash_primitives = { version = "=0.32.0-pre.1", features = [
   "non-standard-fees",
 ] }
 zcash_proofs = "=0.32.0-pre.0"
-zcash_protocol = "=0.12.0-pre.1" # public API (TODO: remove from public API)
+zcash_protocol = { version = "=0.12.0-pre.1", features = ["local-consensus"] } # public API (TODO: remove from public API)
 zcash_transparent = "=0.13.0-pre.1"
 
 ### Blockchain Protocol

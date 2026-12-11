@@ -1281,19 +1281,10 @@ mod tests {
     /// shape whose ambient post-sync refresh must not block synchronization
     /// (branch `fix/refresh_part_witnesses`).
     fn no_nu6_3_wallet() -> crate::wallet::LightWallet {
-        let heights = zingo_common_components::protocol::ActivationHeights::builder()
-            .set_overwinter(Some(1))
-            .set_sapling(Some(1))
-            .set_blossom(Some(1))
-            .set_heartwood(Some(1))
-            .set_canopy(Some(1))
-            .set_nu5(Some(1))
-            .set_nu6(Some(1))
-            .set_nu6_1(Some(1))
-            .set_nu6_2(Some(1))
-            .set_nu6_3(None)
-            .set_nu7(None)
-            .build();
+        let heights = crate::LocalNetwork {
+            nu6_3: None,
+            ..crate::config::ChainType::DEFAULT_REGTEST_NETWORK
+        };
         crate::testutils::synthetic_wallet::SyntheticWalletBuilder::new(
             zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
         )

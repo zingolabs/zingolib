@@ -103,6 +103,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and is not written to the wallet file.
 
 ### Changed
+- **Breaking:** `chain::ChainType::Regtest` holds a `zcash_protocol`
+  `local_consensus::LocalNetwork`, where it held the `ActivationHeights` of
+  `zingo_common_components`. The crate no longer depends on
+  `zingo_common_components`. A regtest chain can activate NU8 through the
+  `nu8` field. `ChainType::DEFAULT_REGTEST` and
+  `ChainType::DEFAULT_REGTEST_NETWORK` give the chain that the name
+  `regtest` parses to: every network upgrade through NU6.3 at block 1.
 - **Breaking:** `keys::KeyError` gains `TransparentAddressBook`, which holds a
   `BookError`, and `PostQuantumReceiverUnsupported`.
 - `config::TransparentAddressDiscovery::gap_limits` gives the lookahead
