@@ -33,7 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   leaves out internal-scope notes, which are change.
 - `value_transfers` lists step one of a send to a TEX address or of an
   OP_RETURN send with kind
-  `tex-deshield` and the amount paid to the wallet's ephemeral address as its
+  `ephemeral-deshield` and the amount paid to the wallet's ephemeral address as its
   value. It listed `send-to-self` with a value that added the shielded
   change.
 - `network on` binds the Session Indexer before it bootstraps the mixnet,

@@ -288,6 +288,17 @@ pub enum ProposeSendError {
     TransactionRequestFailed(#[from] zcash_client_backend::zip321::Zip321Error),
 }
 
+/// Errors that can result from funding a refund address.
+#[derive(Debug, thiserror::Error)]
+pub enum RefundAddressFundingError {
+    /// The address is outside the reserved refund addresses of the sending account.
+    #[error("{0} is outside the reserved refund addresses of the sending account")]
+    Unreserved(String),
+    /// Address parse error.
+    #[error("address parse error. {0}")]
+    AddressParseError(#[from] zcash_address::ParseError),
+}
+
 /// Errors that can result from constructing shield proposals.
 #[derive(Debug, thiserror::Error)]
 pub enum ProposeShieldError {

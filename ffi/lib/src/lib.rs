@@ -3683,9 +3683,9 @@ fn proposal_destination_pools<FeeRuleT, NoteRef>(
     pools
 }
 
-/// The request `send` and `preview_send` take: a JSON list of
-/// `{ address, amount, memo? }` receivers.
-fn send_request_from_json(send_json: &str) -> Result<TransactionRequest, ZingolibError> {
+/// The receivers `send` and `preview_send` take: a JSON list of
+/// `{ address, amount, memo? }`.
+fn send_receivers_from_json(send_json: &str) -> Result<Receivers, ZingolibError> {
     let json_args = json::parse(send_json).map_err(in_context(
         FailureKind::InvalidInput,
         "it is not a valid JSON",
@@ -3722,6 +3722,31 @@ fn send_request_from_json(send_json: &str) -> Result<TransactionRequest, Zingoli
             amount,
             memo,
         });
+    }
+
+    Ok(receivers)
+}
+
+/// The request `send` and `preview_send` propose: `receivers`, and with a
+/// `refund_address` the payment that funds it, which the wallet makes for
+/// a refund address it has reserved.
+///
+/// - Blocks the calling thread on the runtime until it holds the wallet read
+///   lock, when a `refund_address` is given.
+fn send_request(
+    lightclient: &LightClient,
+    mut receivers: Receivers,
+    refund_address: Option<String>,
+) -> Result<TransactionRequest, ZingolibError> {
+    if let Some(refund_address) = refund_address {
+        receivers.push(
+            RT.block_on(lightclient.wallet().read())
+                .refund_address_funding(&refund_address, AccountId::ZERO)
+                .map_err(in_context(
+                    FailureKind::InvalidInput,
+                    "invalid refund address",
+                ))?,
+        );
     }
 
     transaction_request_from_receivers(receivers)
@@ -3809,24 +3834,36 @@ fn shield_answer(
 /// Proposes a transfer, for `confirm` to transmit. Answers the fee and the
 /// pools, what `preview_send` answers without proposing.
 ///
+/// `refund_address` is a refund address `reserve_refund_address` reserved,
+/// the one a swap order named to its provider. The transfer pays it 100
+/// zatoshis beside the receivers of `send_json`, which puts the address on
+/// chain for a wallet restored from its seed to find. The deposit of a swap
+/// passes it. With an empty `send_json` list the transfer funds the address
+/// alone.
+///
 /// The stored proposal holds sync paused until it is settled: `confirm`
 /// transmits it, `decline` drops it. Nothing else resumes a continuous sync
 /// session, so a caller that only wants the fee calls `preview_send`.
-#[uniffi::export]
-pub fn send(send_json: String) -> Result<String, ZingolibError> {
-    let request = send_request_from_json(&send_json)?;
+#[uniffi::export(default(refund_address = None))]
+pub fn send(send_json: String, refund_address: Option<String>) -> Result<String, ZingolibError> {
+    let receivers = send_receivers_from_json(&send_json)?;
     with_initialized_lightclient(|lightclient| {
+        let request = send_request(lightclient, receivers, refund_address)?;
         send_answer(RT.block_on(lightclient.propose_send(request, AccountId::ZERO)))
     })
 }
 
-/// `send`'s answer for `send_json`, without storing a proposal or pausing
-/// sync: the fee and pools to show while the user is still deciding. The
-/// request is not sendable from here; `send` proposes it.
-#[uniffi::export]
-pub fn preview_send(send_json: String) -> Result<String, ZingolibError> {
-    let request = send_request_from_json(&send_json)?;
+/// `send`'s answer for `send_json` and `refund_address`, without storing a
+/// proposal or pausing sync: the fee and pools to show while the user is
+/// still deciding. The request is not sendable from here; `send` proposes it.
+#[uniffi::export(default(refund_address = None))]
+pub fn preview_send(
+    send_json: String,
+    refund_address: Option<String>,
+) -> Result<String, ZingolibError> {
+    let receivers = send_receivers_from_json(&send_json)?;
     with_initialized_lightclient_read(|lightclient| {
+        let request = send_request(lightclient, receivers, refund_address)?;
         send_answer(RT.block_on(lightclient.preview_send(request, AccountId::ZERO)))
     })
 }

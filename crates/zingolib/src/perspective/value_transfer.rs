@@ -38,11 +38,14 @@ pub enum SelfSendValueTransfer {
     Shield,
     /// Sending memo to a wallet's own address.
     MemoToSelf,
-    /// Deshielding funds to one of the wallet's own refund (ephemeral) addresses as the first step of a
-    /// TEX send. The value is the amount paid to those addresses, leaving out the shielded change.
+    /// Deshielding funds to one of the wallet's own refund (ephemeral) addresses. The value is the
+    /// amount paid to those addresses, leaving out the shielded change.
     ///
-    /// The first step of an OP_RETURN send has the same shape and is given this kind too.
-    TexDeshield,
+    /// Three sends create one: the first step of a TEX send, the first step of an OP_RETURN send,
+    /// and a send that funds a reserved refund address, as a swap deposit does. The name covers all
+    /// three by the scope of the address paid. "Refund deshield" would read as the wallet receiving
+    /// a refund, which is a [`ValueTransferKind::Received`] value transfer.
+    EphemeralDeshield,
     /// Migrating funds from the Orchard pool into the wallet's own Ironwood pool
     /// (an Orchard -> Ironwood self-send), as part of the NU6.3 migration.
     Migration,
@@ -58,7 +61,7 @@ impl std::fmt::Display for ValueTransferKind {
                     SelfSendValueTransfer::Basic => write!(f, "send-to-self"),
                     SelfSendValueTransfer::Shield => write!(f, "shield"),
                     SelfSendValueTransfer::MemoToSelf => write!(f, "memo-to-self"),
-                    SelfSendValueTransfer::TexDeshield => write!(f, "tex-deshield"),
+                    SelfSendValueTransfer::EphemeralDeshield => write!(f, "ephemeral-deshield"),
                     SelfSendValueTransfer::Migration => write!(f, "migration"),
                 },
             },

@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `send` and `preview_send` take an optional `refund_address`, a refund
+  address `reserve_refund_address` reserved. The transfer pays it 100
+  zatoshis beside the receivers of `send_json`, so the address a swap order
+  named to its provider is on chain and a wallet restored from its seed finds
+  it (issue #3151). The deposit of a swap passes the address its order
+  named. With an empty `send_json` list the transfer funds the address alone.
+  An address the wallet has not reserved is an `InvalidInput` error. The
+  argument defaults to none, so a call without it is unchanged.
+- `get_value_transfers` answers the amount a send paid to one of the wallet's
+  refund addresses, beside its other recipients, as a value transfer of kind
+  `ephemeral-deshield`.
 - `mixnet_fetch(url, timeout_ms)` GETs one `https` URL on port 443 over the
   mixnet and answers `{ status, body, via_socks5, rtt_ms }`. Every HTTP
   status is a response, so the caller reads `status`. The call makes one
@@ -239,7 +250,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that leaves out internal-scope notes, which are change.
 - `get_value_transfers` answers step one of a send to a TEX address or of an
   OP_RETURN send with kind
-  `tex-deshield` and the amount paid to the wallet's ephemeral address as its
+  `ephemeral-deshield` and the amount paid to the wallet's ephemeral address as its
   value. It answered `send-to-self` with a value that added the shielded
   change.
 - `run_sync` gives `Offline` for a wallet with no indexer, and `Panic` when

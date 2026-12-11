@@ -1580,7 +1580,7 @@ mod built_transaction_shape {
         assert_eq!(
             step_one_transfers[0].kind,
             ValueTransferKind::Sent(SentValueTransfer::SendToSelf(
-                SelfSendValueTransfer::TexDeshield
+                SelfSendValueTransfer::EphemeralDeshield
             )),
         );
         assert_eq!(
@@ -1904,6 +1904,159 @@ mod transparent_policy {
                 }
             )))
         ));
+    }
+}
+
+#[cfg(test)]
+mod refund_address_funding {
+    use nonempty::NonEmpty;
+    use zcash_primitives::transaction::TxId;
+    use zcash_protocol::PoolType;
+    use zcash_protocol::value::Zatoshis;
+
+    use crate::data::receivers::{Receiver, transaction_request_from_receivers};
+    use crate::lightclient::LightClient;
+    use crate::perspective::value_transfer::{
+        SelfSendValueTransfer, SentValueTransfer, ValueTransfer, ValueTransferKind,
+    };
+    use crate::testutils::synthetic_wallet::{self, SyntheticWalletBuilder};
+    use crate::wallet::error::RefundAddressFundingError;
+    use crate::wallet::keys::REFUND_ADDRESS_FUNDING;
+
+    const ACCOUNT: zip32::AccountId = zip32::AccountId::ZERO;
+    const TIP: u32 = 20;
+    const EPHEMERAL_DESHIELD: ValueTransferKind = ValueTransferKind::Sent(
+        SentValueTransfer::SendToSelf(SelfSendValueTransfer::EphemeralDeshield),
+    );
+
+    /// A client that holds one spendable note and one reserved refund
+    /// address, with that address.
+    async fn client_with_reserved_refund_address() -> (LightClient, String) {
+        let mut wallet =
+            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
+                .tip(TIP)
+                .build();
+        synthetic_wallet::inject_confirmed_orchard_notes(&mut wallet, 1, 1_000_000_000, TIP);
+        let (refund_id, _) = wallet.generate_refund_addresses(1, ACCOUNT).unwrap()[0];
+        let refund_address = wallet.transparent_addresses()[&refund_id].clone();
+        (LightClient::new_for_test(wallet).await, refund_address)
+    }
+
+    /// Builds the transactions that pay `deposit` and fund `refund_address`.
+    async fn calculate_funding(
+        client: &mut LightClient,
+        deposit: Option<Receiver>,
+        refund_address: &str,
+    ) -> NonEmpty<TxId> {
+        let funding = client
+            .wallet()
+            .read()
+            .await
+            .refund_address_funding(refund_address, ACCOUNT)
+            .unwrap();
+        let request =
+            transaction_request_from_receivers(deposit.into_iter().chain([funding]).collect())
+                .unwrap();
+        let proposal = client.propose_send(request, ACCOUNT).await.unwrap();
+        client
+            .wallet()
+            .write()
+            .await
+            .calculate_transactions(proposal, ACCOUNT)
+            .await
+            .unwrap()
+    }
+
+    async fn value_transfers_of(client: &LightClient, txid: TxId) -> Vec<ValueTransfer> {
+        client
+            .wallet()
+            .read()
+            .await
+            .value_transfers(false)
+            .await
+            .unwrap()
+            .iter()
+            .filter(|value_transfer| value_transfer.txid == txid)
+            .cloned()
+            .collect()
+    }
+
+    fn assert_funds_the_refund_address(value_transfer: &ValueTransfer) {
+        assert_eq!(value_transfer.kind, EPHEMERAL_DESHIELD);
+        assert_eq!(value_transfer.value, REFUND_ADDRESS_FUNDING.into_u64());
+    }
+
+    /// A deposit that carries the funding is one transaction with two value
+    /// transfers: the deposit, and the funding as an ephemeral deshield.
+    #[tokio::test]
+    async fn a_deposit_funds_its_refund_address() {
+        let (mut client, refund_address) = client_with_reserved_refund_address().await;
+        let deposit_value = 100_000_000;
+        let deposit = Receiver::new(
+            synthetic_wallet::external_zcash_address(PoolType::TRANSPARENT),
+            Zatoshis::const_from_u64(deposit_value),
+            None,
+        );
+
+        let txids = calculate_funding(&mut client, Some(deposit), &refund_address).await;
+        assert_eq!(txids.len(), 1);
+
+        let value_transfers = value_transfers_of(&client, txids[0]).await;
+        assert_eq!(value_transfers.len(), 2, "{value_transfers:?}");
+        assert_eq!(
+            value_transfers[0].kind,
+            ValueTransferKind::Sent(SentValueTransfer::Send)
+        );
+        assert_eq!(value_transfers[0].value, deposit_value);
+        assert_funds_the_refund_address(&value_transfers[1]);
+        assert_eq!(value_transfers[1].pools_received, [PoolType::TRANSPARENT]);
+    }
+
+    /// A request made of the funding alone is a transaction whose one value
+    /// transfer is the funding.
+    #[tokio::test]
+    async fn a_funding_sends_alone() {
+        let (mut client, refund_address) = client_with_reserved_refund_address().await;
+
+        let txids = calculate_funding(&mut client, None, &refund_address).await;
+        assert_eq!(txids.len(), 1);
+
+        let value_transfers = value_transfers_of(&client, txids[0]).await;
+        assert_eq!(value_transfers.len(), 1, "{value_transfers:?}");
+        assert_funds_the_refund_address(&value_transfers[0]);
+    }
+
+    /// The address a quote derived is refused until an order reserves it.
+    #[tokio::test]
+    async fn a_derived_address_is_refused() {
+        let (client, _) = client_with_reserved_refund_address().await;
+        let wallet = client.wallet();
+        let wallet = wallet.read().await;
+        let (_, derived) = wallet.derive_refund_addresses(1, ACCOUNT).unwrap()[0];
+        let derived = pepper_sync::keys::transparent::encode_address(&wallet.chain_type(), derived);
+
+        assert!(matches!(
+            wallet.refund_address_funding(&derived, ACCOUNT),
+            Err(RefundAddressFundingError::Unreserved(address)) if address == derived
+        ));
+    }
+
+    /// A deposit that fails leaves its refund address reserved, so the
+    /// retry funds the address the provider holds.
+    #[tokio::test]
+    async fn a_failed_funding_keeps_the_address_reserved() {
+        let (mut client, refund_address) = client_with_reserved_refund_address().await;
+        let txids = calculate_funding(&mut client, None, &refund_address).await;
+
+        let wallet = client.wallet();
+        let mut wallet = wallet.write().await;
+        super::fail_unsent(&mut wallet, &txids, 0);
+
+        assert!(
+            wallet
+                .refund_address_funding(&refund_address, ACCOUNT)
+                .is_ok()
+        );
     }
 }
 

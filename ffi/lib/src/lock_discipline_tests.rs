@@ -424,7 +424,10 @@ fn preview_send_refuses_beside_a_held_read_guard() {
     init_offline_wallet();
     let outcome = outcome_under_held_read_lock(|| {
         let address = get_developer_donation_address().expect("static address");
-        preview_send(format!(r#"[{{"address":"{address}","amount":50000}}]"#))
+        preview_send(
+            format!(r#"[{{"address":"{address}","amount":50000}}]"#),
+            None,
+        )
     });
     assert!(
         outcome
