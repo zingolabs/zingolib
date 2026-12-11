@@ -9,13 +9,13 @@ mod common;
 use pepper_sync::wallet::{IronwoodNote, OutputId, TransactionRecord};
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::memo::Memo;
-use zingo_test_vectors::seeds;
 use zingolib::ZENNIES_FOR_ZINGO_REGTEST_ADDRESS;
 use zingolib::config::ChainType;
 use zingolib::mocks::orchard_note::OrchardCryptoNoteBuilder;
 use zingolib::perspective::value_transfer::{
     SelfSendValueTransfer, SentValueTransfer, ValueTransferKind, ValueTransfers,
 };
+use zingolib::testutils::test_vectors::seeds;
 use zingolib::wallet::keys::unified::ReceiverSelection;
 use zl_common::status::ConfirmationStatus;
 

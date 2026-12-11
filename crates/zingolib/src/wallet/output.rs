@@ -731,7 +731,7 @@ mod tests {
     const ACCOUNT: zip32::AccountId = zip32::AccountId::ZERO;
 
     fn funded_wallet() -> LightWallet {
-        SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
+        SyntheticWalletBuilder::new(crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
             .tip(20)
             .orchard_note(100_000)
             .orchard_note(5_000)

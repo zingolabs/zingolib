@@ -1,5 +1,5 @@
 use proptest::prelude::*;
-use zaino_proto::tonic::Code;
+use tonic::Code;
 use zcash_protocol::{PoolType, ShieldedPool};
 
 use super::*;

@@ -2,7 +2,7 @@
 
 #[cfg(test)]
 mod test {
-    use zingo_test_vectors::seeds;
+    use crate::testutils::test_vectors::seeds;
 
     use crate::{
         config::{ClientConfig, IndexerChoice, WalletConfig},
@@ -178,15 +178,17 @@ mod test {
         use crate::testutils::synthetic_wallet::SyntheticWalletBuilder;
         use zl_common::status::ConfirmationStatus;
 
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .orchard_note(100_000)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .orchard_note(100_000)
+        .build();
         let mut client = LightClient::new_for_test(wallet).await;
 
         // Proposing stores the proposal in the wallet, as it always has.
         from_inputs::propose(
             &mut client,
-            vec![(zingo_test_vectors::EXT_TADDR, 10_000, None)],
+            vec![(crate::testutils::test_vectors::EXT_TADDR, 10_000, None)],
         )
         .await
         .unwrap();

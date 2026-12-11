@@ -109,7 +109,7 @@ fn interactive_mode_redirects_tracing_to_log_file() {
 #[cfg(feature = "nym")]
 const EXPECTED_ERROR: &str = "pepper_sync::client::fetch";
 
-/// Starts a mock gRPC server where all methods return `DEADLINE_EXCEEDED`.
+/// Starts a mock indexer whose first `GetLightdInfo` returns `DEADLINE_EXCEEDED`.
 /// The `#[instrument(err)]` on pepper_sync's `get_lightd_info`, sync's first
 /// RPC, emits a tracing ERROR when sync calls it and gets the error back.
 ///
@@ -123,27 +123,14 @@ const EXPECTED_ERROR: &str = "pepper_sync::client::fetch";
 #[cfg(feature = "nym")]
 #[tokio::test]
 async fn tracing_error_from_pepper_sync_goes_to_log_file() {
-    use zingo_grpc_proxy::tonic_reexport as tonic;
-    use zingo_grpc_proxy::{CompactTxStreamerServer, ConfigurableMockStreamer, MockConfig};
+    use zingolib::testutils::mock_indexer::{Fault, MockNet, Rpc};
 
-    let config = MockConfig::all_error(tonic::Code::DeadlineExceeded, EXPECTED_ERROR);
-    let svc = CompactTxStreamerServer::new(ConfigurableMockStreamer::new(config));
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind mock server");
-    let port = listener.local_addr().expect("local addr").port();
-    let server_uri = format!("http://127.0.0.1:{port}");
-
-    let incoming = tokio_stream::wrappers::TcpListenerStream::new(listener);
-    tokio::spawn(async move {
-        tonic::transport::Server::builder()
-            .add_service(svc)
-            .serve_with_incoming(incoming)
-            .await
-            .ok();
-    });
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let net = MockNet::launch().await;
+    net.chain.write().await.faults.inject(
+        Rpc::LightdInfo,
+        Fault::Fail(tonic::Code::DeadlineExceeded, EXPECTED_ERROR.to_string()),
+    );
+    let server_uri = net.indexer_uri().to_string();
 
     let tmp = tempfile::tempdir().expect("create temp dir");
     let log_path = tmp.path().join("cli.log");

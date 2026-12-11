@@ -212,6 +212,7 @@ impl SyncShardTrees for LightWallet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutils::test_vectors::seeds;
     use crate::{
         config::{ChainType, WalletConfig},
         mocks::default_zaddr,
@@ -219,7 +220,6 @@ mod tests {
         wallet::LightWallet,
     };
     use sapling_crypto::zip32::DiversifiableFullViewingKey;
-    use zingo_test_vectors::seeds;
     use zip32::DiversifierIndex;
 
     fn test_wallet() -> LightWallet {

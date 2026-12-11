@@ -33,8 +33,7 @@ use std::time::Duration;
 use tokio::sync::{RwLock, mpsc};
 use tokio_stream::Stream;
 
-use zaino_proto::prost;
-use zaino_proto::tonic::{self, Code, Request, Response, Status};
+use tonic::{Code, Request, Response, Status};
 use zl_netutils::lightwallet_protocol::{
     Address, AddressList, Balance, BlockId, BlockRange, ChainMetadata, ChainSpec, CompactBlock,
     CompactOrchardAction, CompactSaplingOutput, CompactSaplingSpend, CompactTx, CompactTxIn,
@@ -2768,9 +2767,10 @@ pub async fn faucet_funding_transaction_on(
         tip + 1
     );
     let total: u64 = receivers.iter().map(|(_, value, _)| value).sum();
-    let builder = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::ABANDON_ART_SEED)
-        .activation_heights(activation_heights)
-        .tip(tip);
+    let builder =
+        SyntheticWalletBuilder::new(crate::testutils::test_vectors::seeds::ABANDON_ART_SEED)
+            .activation_heights(activation_heights)
+            .tip(tip);
     let wallet = if ironwood {
         builder.ironwood_note(total + FAUCET_HEADROOM)
     } else {

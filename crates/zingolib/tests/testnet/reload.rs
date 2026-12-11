@@ -1,9 +1,9 @@
 use std::time::Duration;
 
-use zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED;
 use zingolib::config::{ChainType, ClientConfig, WalletConfig};
 use zingolib::lightclient::LightClient;
 use zingolib::perspective::sync_progress;
+use zingolib::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED;
 use zingolib::testutils::{default_test_wallet_settings, tempfile::TempDir};
 
 use super::TESTNET_INDEXER;

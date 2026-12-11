@@ -1100,7 +1100,7 @@ mod tests {
     /// dust line (`MARGINAL_FEE`) that budgeted selection would also
     /// refuse to spend.
     fn funded_wallet() -> LightWallet {
-        SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
+        SyntheticWalletBuilder::new(crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
             .tip(20)
             .sapling_note(50_000)
             .orchard_note(100_000)
@@ -1291,10 +1291,12 @@ mod tests {
     /// `InsufficientFunds` instead of pruning the dust.
     #[test]
     fn ironwood_noteref_pool_label_round_trips_through_exclude() {
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .ironwood_note(100_000)
-            .ironwood_note(100_000)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .ironwood_note(100_000)
+        .ironwood_note(100_000)
+        .build();
 
         let confirmations_policy =
             ConfirmationsPolicy::new_symmetrical(1.try_into().expect("nonzero"), false);

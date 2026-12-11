@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `testutils::test_vectors`, under the `testutils` feature, holds the seeds,
+  addresses and txid that tests share.
 - `BasicNoteSummary::key_id` and `BasicTransparentOutputSummary::key_id` identify the key
   each wallet-received output of a `TransactionSummary` belongs to: account
   and scope for a note, and account, scope and address index for a transparent output.
@@ -113,6 +115,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `{"is_wallet_address": false}`.
 
 ### Changed
+- The `testutils` feature no longer depends on `zingo_test_vectors` or
+  `zaino-proto`. The mock indexer takes `tonic` and `prost` directly.
 - **Breaking:** `config::ChainType::Regtest` holds a `zcash_protocol`
   `LocalNetwork`, which the crate re-exports where it re-exported
   `ActivationHeights`. The crate no longer depends on

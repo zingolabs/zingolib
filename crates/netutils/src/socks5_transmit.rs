@@ -31,11 +31,11 @@ use tonic::transport::{Channel, ClientTlsConfig, Endpoint};
 
 use crate::SendRejection;
 use crate::crypto::ensure_default_crypto_provider;
-use crate::rpc;
-use lightwallet_protocol::{
+use crate::lightwallet_protocol::{
     BlockId, ChainSpec, CompactTxStreamerClient, Empty, LightdInfo, RawTransaction, StandardFee,
     TxFilter,
 };
+use crate::rpc;
 
 /// Why a SOCKS5-tunneled operation did not complete, typed by the connection
 /// phase that failed and carrying that phase's complete underlying data
