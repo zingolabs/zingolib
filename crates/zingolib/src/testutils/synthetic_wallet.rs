@@ -454,13 +454,25 @@ pub fn mark_orchard_notes_spent(
 /// spends one of these notes is matched by nullifier and the note is marked
 /// spent.
 pub fn inject_confirmed_orchard_notes(wallet: &mut LightWallet, count: u32, value: u64, tip: u32) {
+    inject_confirmed_orchard_notes_of_scope(wallet, count, value, tip, zip32::Scope::External);
+}
+
+/// [`inject_confirmed_orchard_notes`] with the notes held at the wallet's
+/// address of `scope`: internal scope makes them change notes.
+pub fn inject_confirmed_orchard_notes_of_scope(
+    wallet: &mut LightWallet,
+    count: u32,
+    value: u64,
+    tip: u32,
+    scope: zip32::Scope,
+) {
     let orchard_fvk: orchard::keys::FullViewingKey = wallet
         .unified_key_store
         .get(&zip32::AccountId::ZERO)
         .expect("account zero exists")
         .try_into()
         .expect("mnemonic wallets carry an orchard key");
-    let recipient = orchard_fvk.address_at(0u32, zip32::Scope::External);
+    let recipient = orchard_fvk.address_at(0u32, scope);
 
     for index in 0..count {
         // The same txid range the builder uses for orchard notes, clear of
@@ -483,7 +495,7 @@ pub fn inject_confirmed_orchard_notes(wallet: &mut LightWallet, count: u32, valu
         let note = OrchardNote::new_for_test(
             OutputId::new(txid, 0),
             zip32::AccountId::ZERO,
-            zip32::Scope::External,
+            scope,
             crypto_note,
             Memo::Empty,
             Some(Position::from(u64::from(index))),
