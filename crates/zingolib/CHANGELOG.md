@@ -136,6 +136,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tag. Every type these crates export through this crate's API is the type
   of that cohort. The wallet builds no version 7 transaction and derives no
   post-quantum key: NU8 has no activation height on mainnet or testnet.
+- **Breaking:** `ProposeSendError::Proposal`, `ProposeShieldError::Component`
+  and `CalculateTransactionError::Calculation` hold the
+  `zcash_client_backend` error in a `Box`. The alignment of that error rose
+  from 8 to 16 in the cohort, which padded every error that holds it. A
+  caller that matched the error inside one of these variants now binds the
+  box and matches its contents.
 - **Breaking:** `WalletWrite::put_blocks` on `LightWallet` returns
   `PutBlocksError`, the error type the cohort's trait names.
 - A unified address's transparent receiver is read as a wallet address only

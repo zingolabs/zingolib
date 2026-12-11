@@ -1902,11 +1902,11 @@ mod transparent_policy {
         assert!(matches!(
             sent_transaction_error,
             LightClientError::SendError(SendError::ProposeSendError(ProposeSendError::Proposal(
-                zcash_client_backend::data_api::error::Error::InsufficientFunds {
-                    available: _,
-                    required: _
-                }
-            )))
+                refusal
+            ))) if matches!(
+                *refusal,
+                zcash_client_backend::data_api::error::Error::InsufficientFunds { .. }
+            )
         ));
     }
 }

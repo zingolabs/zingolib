@@ -314,7 +314,9 @@ impl LightClient {
     ) -> Result<Zatoshis, ProposeSendError> {
         match self.preview_send_all(address, None, account_id).await {
             Ok(proposal) => Ok(recipient_amount(&proposal)),
-            Err(ProposeSendError::Proposal(ProposalError::InsufficientFunds { .. })) => {
+            Err(ProposeSendError::Proposal(refusal))
+                if matches!(*refusal, ProposalError::InsufficientFunds { .. }) =>
+            {
                 Ok(Zatoshis::ZERO)
             }
             Err(e) => Err(e),
@@ -355,9 +357,14 @@ mod shielding {
             .await
             .create_shield_proposal(zip32::AccountId::ZERO);
         match propose_shield_result {
-            Err(ProposeShieldError::Component(
-                zcash_client_backend::data_api::error::Error::ScanRequired,
-            )) => true,
+            Err(ProposeShieldError::Component(refusal))
+                if matches!(
+                    *refusal,
+                    zcash_client_backend::data_api::error::Error::ScanRequired
+                ) =>
+            {
+                true
+            }
             _ => panic!("Unexpected error state!"),
         };
     }
@@ -417,18 +424,18 @@ mod send_all {
             )
             .await;
 
-        match proposal_error {
-            Err(ProposeSendError::Proposal(
-                zcash_client_backend::data_api::error::Error::InsufficientFunds {
-                    available: a,
-                    required: r,
-                },
-            )) => {
-                assert_eq!(a, Zatoshis::const_from_u64(10_000));
-                assert_eq!(r, Zatoshis::const_from_u64(20_001));
-            }
-            _ => panic!("expected an InsufficientFunds error"),
-        }
+        let Err(ProposeSendError::Proposal(refusal)) = proposal_error else {
+            panic!("expected a refused proposal")
+        };
+        let zcash_client_backend::data_api::error::Error::InsufficientFunds {
+            available,
+            required,
+        } = *refusal
+        else {
+            panic!("expected an InsufficientFunds error")
+        };
+        assert_eq!(available, Zatoshis::const_from_u64(10_000));
+        assert_eq!(required, Zatoshis::const_from_u64(20_001));
     }
 
     /// Migrated from libtonode `send_all::ptfm_zero_value`: a send-all
@@ -451,18 +458,18 @@ mod send_all {
             )
             .await;
 
-        match proposal_error {
-            Err(ProposeSendError::Proposal(
-                zcash_client_backend::data_api::error::Error::InsufficientFunds {
-                    available: a,
-                    required: r,
-                },
-            )) => {
-                assert_eq!(a, Zatoshis::const_from_u64(20_000));
-                assert_eq!(r, Zatoshis::const_from_u64(20_001));
-            }
-            _ => panic!("expected an InsufficientFunds error"),
-        }
+        let Err(ProposeSendError::Proposal(refusal)) = proposal_error else {
+            panic!("expected a refused proposal")
+        };
+        let zcash_client_backend::data_api::error::Error::InsufficientFunds {
+            available,
+            required,
+        } = *refusal
+        else {
+            panic!("expected an InsufficientFunds error")
+        };
+        assert_eq!(available, Zatoshis::const_from_u64(20_000));
+        assert_eq!(required, Zatoshis::const_from_u64(20_001));
     }
 
     /// Migrated from libtonode `send_all::ptfm_general`: a send-all from a
@@ -648,9 +655,7 @@ mod send_all {
                     zip32::AccountId::ZERO
                 )
                 .await,
-            Err(ProposeSendError::Proposal(
-                zcash_client_backend::data_api::error::Error::ScanRequired
-            ))
+            Err(ProposeSendError::Proposal(refusal)) if matches!(*refusal, zcash_client_backend::data_api::error::Error::ScanRequired)
         ));
     }
 
@@ -694,11 +699,7 @@ mod send_all {
             .await;
         assert!(matches!(
             proposal_error,
-            Err(ProposeSendError::Proposal(
-                zcash_client_backend::data_api::error::Error::Payment(
-                    zcash_client_backend::zip321::PaymentError::TransparentMemo
-                )
-            ))
+            Err(ProposeSendError::Proposal(refusal)) if matches!(*refusal, zcash_client_backend::data_api::error::Error::Payment( zcash_client_backend::zip321::PaymentError::TransparentMemo ))
         ));
     }
 
@@ -724,9 +725,7 @@ mod send_all {
             .await;
         assert!(matches!(
             proposal_error,
-            Err(ProposeSendError::Proposal(
-                zcash_client_backend::data_api::error::Error::ScanRequired
-            ))
+            Err(ProposeSendError::Proposal(refusal)) if matches!(*refusal, zcash_client_backend::data_api::error::Error::ScanRequired)
         ));
     }
 
@@ -779,9 +778,7 @@ mod send_all {
             client
                 .propose_send(past_request, zip32::AccountId::ZERO)
                 .await,
-            Err(ProposeSendError::Proposal(
-                zcash_client_backend::data_api::error::Error::InsufficientFunds { .. }
-            ))
+            Err(ProposeSendError::Proposal(refusal)) if matches!(*refusal, zcash_client_backend::data_api::error::Error::InsufficientFunds { .. })
         ));
     }
 
@@ -826,9 +823,7 @@ mod send_all {
             client
                 .propose_send(past_request, zip32::AccountId::ZERO)
                 .await,
-            Err(ProposeSendError::Proposal(
-                zcash_client_backend::data_api::error::Error::InsufficientFunds { .. }
-            ))
+            Err(ProposeSendError::Proposal(refusal)) if matches!(*refusal, zcash_client_backend::data_api::error::Error::InsufficientFunds { .. })
         ));
     }
 

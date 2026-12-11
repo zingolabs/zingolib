@@ -88,12 +88,11 @@ impl LightWallet {
     ) -> Result<ProportionalFeeProposal, ProposeSendError> {
         let memo = self.change_memo_from_transaction_request(&request, later_tex_recipients);
         let input_selector = GreedyInputSelector::new();
-        let chain_height =
-            self.sync_state
-                .last_known_chain_height()
-                .ok_or(ProposeSendError::Proposal(
-                    zcash_client_backend::data_api::error::Error::ScanRequired,
-                ))?;
+        let chain_height = self.sync_state.last_known_chain_height().ok_or_else(|| {
+            ProposeSendError::Proposal(Box::new(
+                zcash_client_backend::data_api::error::Error::ScanRequired,
+            ))
+        })?;
         let change_strategy = zcash_client_backend::fees::zip317::SingleOutputChangeStrategy::new(
             self.effective_fee_rule(),
             Some(memo),
@@ -124,7 +123,7 @@ impl LightWallet {
             None,
             None,
         )
-        .map_err(ProposeSendError::Proposal)
+        .map_err(|error| ProposeSendError::Proposal(Box::new(error)))
     }
 
     /// Creates a proposal that sends the whole shielded spendable balance,
@@ -161,12 +160,13 @@ impl LightWallet {
 
         for _ in 0..SEND_ALL_PROPOSAL_ATTEMPTS {
             let attempt = self.create_send_proposal(request(amount)?, account_id);
-            let Err(ProposeSendError::Proposal(
-                zcash_client_backend::data_api::error::Error::InsufficientFunds {
-                    required,
-                    available,
-                },
-            )) = &attempt
+            let Err(ProposeSendError::Proposal(refusal)) = &attempt else {
+                return attempt;
+            };
+            let zcash_client_backend::data_api::error::Error::InsufficientFunds {
+                required,
+                available,
+            } = refusal.as_ref()
             else {
                 return attempt;
             };
@@ -211,7 +211,7 @@ impl LightWallet {
             &LockedInputPolicy::Exclude,
             None,
         )
-        .map_err(ProposeSendError::Proposal)
+        .map_err(|error| ProposeSendError::Proposal(Box::new(error)))
     }
 
     /// The shield operation consumes a proposal that transfers value
@@ -260,7 +260,7 @@ impl LightWallet {
             zcash_client_backend::data_api::CoinbaseFilter::AllTransparentOutputs,
             None,
         )
-        .map_err(ProposeShieldError::Component)?;
+        .map_err(|error| ProposeShieldError::Component(Box::new(error)))?;
 
         for step in proposed_shield.steps().iter() {
             if step

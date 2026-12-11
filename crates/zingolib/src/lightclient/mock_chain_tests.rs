@@ -355,9 +355,7 @@ async fn max_send_value_to_shielded_empties_the_wallet() {
     let past_max = (max_send_value + one_zat).unwrap();
     assert!(matches!(
         from_inputs::propose(&mut sender, vec![(&recipient, past_max.into_u64(), None)]).await,
-        Err(ProposeSendError::Proposal(
-            zcash_client_backend::data_api::error::Error::InsufficientFunds { .. }
-        ))
+        Err(ProposeSendError::Proposal(refusal)) if matches!(*refusal, zcash_client_backend::data_api::error::Error::InsufficientFunds { .. })
     ));
 
     from_inputs::quick_send(
@@ -1019,38 +1017,40 @@ async fn from_t_z_o_tz_to_zo_tzo_to_orchard() {
     // 10b transparent-to-transparent is refused: transparent funds are
     // not send-spendable, and the 20_000 shielded leftover cannot pay
     // the 10_000 payment plus its 25_000 fee.
-    match from_inputs::quick_send(&mut client, vec![(&pmc_taddr, 10_000, None)]).await {
-        Err(LightClientError::SendError(SendError::ProposeSendError(
-            ProposeSendError::Proposal(
-                zcash_client_backend::data_api::error::Error::InsufficientFunds {
-                    available,
-                    required,
-                },
-            ),
-        ))) => {
-            assert_eq!(available, Zatoshis::from_u64(20_000).unwrap());
-            assert_eq!(required, Zatoshis::from_u64(35_000).unwrap());
-        }
-        other => panic!("expected InsufficientFunds, got {other:?}"),
-    }
+    let Err(LightClientError::SendError(SendError::ProposeSendError(ProposeSendError::Proposal(
+        refusal,
+    )))) = from_inputs::quick_send(&mut client, vec![(&pmc_taddr, 10_000, None)]).await
+    else {
+        panic!("expected a refused proposal")
+    };
+    let zcash_client_backend::data_api::error::Error::InsufficientFunds {
+        available,
+        required,
+    } = *refusal
+    else {
+        panic!("expected InsufficientFunds, got {refusal:?}")
+    };
+    assert_eq!(available, Zatoshis::const_from_u64(20_000));
+    assert_eq!(required, Zatoshis::const_from_u64(35_000));
     bump_and_check!(o: 0 i: 10_000 s: 10_000 t: 465_000);
     assert_eq!(get_fees_paid_by_client(&client).await, total_expected_fee);
 
     // 11 transparent-to-sapling likewise refused.
-    match from_inputs::quick_send(&mut client, vec![(&pmc_sapling, 50_000, None)]).await {
-        Err(LightClientError::SendError(SendError::ProposeSendError(
-            ProposeSendError::Proposal(
-                zcash_client_backend::data_api::error::Error::InsufficientFunds {
-                    available,
-                    required,
-                },
-            ),
-        ))) => {
-            assert_eq!(available, Zatoshis::from_u64(20_000).unwrap());
-            assert_eq!(required, Zatoshis::from_u64(70_000).unwrap());
-        }
-        other => panic!("expected InsufficientFunds, got {other:?}"),
-    }
+    let Err(LightClientError::SendError(SendError::ProposeSendError(ProposeSendError::Proposal(
+        refusal,
+    )))) = from_inputs::quick_send(&mut client, vec![(&pmc_sapling, 50_000, None)]).await
+    else {
+        panic!("expected a refused proposal")
+    };
+    let zcash_client_backend::data_api::error::Error::InsufficientFunds {
+        available,
+        required,
+    } = *refusal
+    else {
+        panic!("expected InsufficientFunds, got {refusal:?}")
+    };
+    assert_eq!(available, Zatoshis::const_from_u64(20_000));
+    assert_eq!(required, Zatoshis::const_from_u64(70_000));
     bump_and_check!(o: 0 i: 10_000 s: 10_000 t: 465_000);
     assert_eq!(get_fees_paid_by_client(&client).await, total_expected_fee);
 
@@ -2366,9 +2366,7 @@ async fn previews_leave_continuous_sync_running() {
     .expect("one receiver with an amount is a valid request");
     assert!(matches!(
         client.preview_send(request, zip32::AccountId::ZERO).await,
-        Err(ProposeSendError::Proposal(
-            zcash_client_backend::data_api::error::Error::InsufficientFunds { .. }
-        ))
+        Err(ProposeSendError::Proposal(refusal)) if matches!(*refusal, zcash_client_backend::data_api::error::Error::InsufficientFunds { .. })
     ));
     assert_eq!(client.sync_mode(), pepper_sync::wallet::SyncMode::Running);
 

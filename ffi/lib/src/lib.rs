@@ -3239,9 +3239,14 @@ pub fn get_spendable_balance_with_address(address: String) -> Result<String, Zin
         RT.block_on(async move {
             let bal = match lightclient.max_send_value(address, AccountId::ZERO).await {
                 Ok(bal) => bal,
-                Err(ProposeSendError::Proposal(
-                    zcash_client_backend::data_api::error::Error::ScanRequired,
-                )) => Zatoshis::ZERO,
+                Err(ProposeSendError::Proposal(refusal))
+                    if matches!(
+                        *refusal,
+                        zcash_client_backend::data_api::error::Error::ScanRequired
+                    ) =>
+                {
+                    Zatoshis::ZERO
+                }
                 Err(e) => return Err(ffi_error(SendError::from(e).into())),
             };
             Ok(object! { "spendable_balance" => bal.into_u64() }.pretty(2))
