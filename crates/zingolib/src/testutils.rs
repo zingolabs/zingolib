@@ -71,6 +71,7 @@ pub mod migration;
 pub mod mock_indexer;
 pub mod socks5_relay;
 pub mod synthetic_wallet;
+pub mod test_vectors;
 
 // Re-export test dependencies for convenience
 pub use portpicker;

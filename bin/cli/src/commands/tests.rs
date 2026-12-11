@@ -1028,7 +1028,10 @@ mod offline_contract {
     /// An Indexerless client over an empty synthetic wallet.
     fn offline_client() -> LightClient {
         RT.block_on(LightClient::new_for_test(
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED).build(),
+            SyntheticWalletBuilder::new(
+                zingolib::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+            )
+            .build(),
         ))
     }
 
@@ -1037,10 +1040,12 @@ mod offline_contract {
     /// material to work with.
     fn funded_offline_client() -> LightClient {
         RT.block_on(LightClient::new_for_test(
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-                .orchard_note(100_000_000)
-                .transparent_output(50_000_000)
-                .build(),
+            SyntheticWalletBuilder::new(
+                zingolib::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+            )
+            .orchard_note(100_000_000)
+            .transparent_output(50_000_000)
+            .build(),
         ))
     }
 
@@ -1740,7 +1745,10 @@ mod finding_pins {
     #[allow(dead_code)]
     fn offline_client() -> LightClient {
         RT.block_on(LightClient::new_for_test(
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED).build(),
+            SyntheticWalletBuilder::new(
+                zingolib::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+            )
+            .build(),
         ))
     }
 
@@ -1881,7 +1889,10 @@ mod posture_surface {
         use super::super::{CommandError, RT, dispatch_parsed, parse_command_tokens};
 
         let mut client = RT.block_on(LightClient::new_for_test(
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED).build(),
+            SyntheticWalletBuilder::new(
+                zingolib::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+            )
+            .build(),
         ));
         let tokens: Vec<String> = ["network", "off"].map(String::from).into();
         let report = parse_command_tokens(&tokens)
@@ -1905,7 +1916,10 @@ mod posture_surface {
         };
 
         let mut client = RT.block_on(LightClient::new_for_test(
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED).build(),
+            SyntheticWalletBuilder::new(
+                zingolib::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+            )
+            .build(),
         ));
         let tokens: Vec<String> = ["network", "on"].map(String::from).into();
         let error = parse_command_tokens(&tokens)
@@ -1971,7 +1985,10 @@ mod posture_surface {
             .parse()
             .expect("the literal is a well-formed https URI");
         let mut client = RT.block_on(LightClient::new_for_test(
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED).build(),
+            SyntheticWalletBuilder::new(
+                zingolib::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+            )
+            .build(),
         ));
         {
             // The lazy `indexer` still needs a runtime to live in.
@@ -1999,8 +2016,10 @@ mod posture_surface {
         use super::super::RT;
 
         let mut net = RT.block_on(MockNet::launch());
-        let mut client =
-            RT.block_on(net.client(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED, None));
+        let mut client = RT.block_on(net.client(
+            zingolib::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+            None,
+        ));
         // The unconsented posture over a reachable indexer: the URI is held,
         // nothing is dialed, and no mixnet slot is attached.
         RT.block_on(client.go_offline());
@@ -2061,7 +2080,10 @@ mod attached_exit_reporting {
         });
 
         let mut client = LightClient::new_for_test(
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED).build(),
+            SyntheticWalletBuilder::new(
+                zingolib::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+            )
+            .build(),
         )
         .await;
         client

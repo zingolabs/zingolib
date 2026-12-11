@@ -364,7 +364,7 @@ impl SyntheticWalletBuilder {
 }
 
 #[cfg(test)]
-const STRANGER_SEED: &str = zingo_test_vectors::seeds::ABANDON_ART_SEED;
+const STRANGER_SEED: &str = crate::testutils::test_vectors::seeds::ABANDON_ART_SEED;
 
 #[cfg(test)]
 fn stranger_wallet() -> LightWallet {

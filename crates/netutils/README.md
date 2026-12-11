@@ -17,10 +17,11 @@ The trait is implementation-agnostic: production code uses the provided
 `GrpcIndexer` (gRPC over tonic), while tests can supply a mock implementor
 with no network dependency.
 
-All proto types are provided by
-[`lightwallet-protocol`](https://crates.io/crates/lightwallet-protocol)
-and re-exported via `pub use lightwallet_protocol` so consumers do not need
-an additional dependency.
+All proto types are generated at build time from the definitions of
+[`zcash/lightwallet-protocol`](https://github.com/zcash/lightwallet-protocol),
+copied unchanged into `proto/walletrpc` at tag `v0.6.0`, and are public in
+the `lightwallet_protocol` module. To move to a later protocol release,
+replace the two `.proto` files with those of its tag.
 
 ## Usage
 

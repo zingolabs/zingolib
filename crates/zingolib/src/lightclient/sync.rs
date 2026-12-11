@@ -470,8 +470,10 @@ mod tests {
     /// An offline client whose sync-mode atomic the tests drive directly.
     /// No engine runs, so every observed transition is the guard's own.
     async fn offline_client(mode: SyncMode) -> LightClient {
-        let wallet =
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED).build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .build();
         let client = LightClient::new_for_test(wallet).await;
         client
             .sync_mode

@@ -2577,11 +2577,13 @@ mod tests {
         tip: u32,
         heights: crate::LocalNetwork,
     ) -> (LightWallet, BoundNote) {
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .activation_heights(heights)
-            .orchard_note(NOTE_VALUE)
-            .tip(tip)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .activation_heights(heights)
+        .orchard_note(NOTE_VALUE)
+        .tip(tip)
+        .build();
         let bound_note = wallet
             .wallet_transactions
             .values()
@@ -3237,11 +3239,13 @@ mod tests {
 
         // The wallet holds the migration's bound orchard note AND an
         // ironwood note from an ordinary receive, unrelated to migration.
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .orchard_note(NOTE_VALUE)
-            .ironwood_note(77_777)
-            .tip(360)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .orchard_note(NOTE_VALUE)
+        .ironwood_note(77_777)
+        .tip(360)
+        .build();
         let bound_note = wallet
             .wallet_transactions
             .values()
@@ -3283,10 +3287,12 @@ mod tests {
         use crate::wallet::migration::plan_hash;
 
         // A single messy-valued note guarantees splitting is required.
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .orchard_note(1_234_567_890)
-            .tip(360)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .orchard_note(1_234_567_890)
+        .tip(360)
+        .build();
         let mut client = LightClient::new_for_test(wallet).await;
 
         let plan = client
@@ -3329,10 +3335,12 @@ mod tests {
     async fn planned_phase_status_projects_the_plan() {
         use crate::wallet::migration::plan_hash;
 
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .orchard_note(1_234_567_890)
-            .tip(360)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .orchard_note(1_234_567_890)
+        .tip(360)
+        .build();
         let mut client = LightClient::new_for_test(wallet).await;
 
         let plan = client
@@ -3383,10 +3391,11 @@ mod tests {
 
         // Every confirmed note is gone (spent into the round); the round's
         // outputs live only in a transmitted, unconfirmed transaction.
-        let mut wallet =
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-                .tip(360)
-                .build();
+        let mut wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .tip(360)
+        .build();
         let round_txid = TxId::from_bytes([7; 32]);
         let outputs = [600_000_000u64, 600_000_000]
             .iter()
@@ -4384,7 +4393,7 @@ mod tests {
         use crate::lightclient::error::{LightClientError, MigrationError};
         use crate::wallet::migration::split::CANONICAL_PART_FEE;
 
-        const SEED: &str = zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED;
+        const SEED: &str = crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED;
 
         /// A scheduled migration drives its own splitting and reserves notes
         /// for its parts, so the fused path must refuse rather than race it.
@@ -4525,7 +4534,7 @@ mod tests {
         use super::*;
         use crate::wallet::error::WalletError;
 
-        const SEED: &str = zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED;
+        const SEED: &str = crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED;
 
         /// Headers reach 600, scanning stopped at the old tip 360.
         fn stall_past_scanned_tip(wallet: &mut LightWallet) {
@@ -4704,12 +4713,13 @@ mod tests {
         /// from unconfirmed transactions.
         #[tokio::test]
         async fn confirmed_round_above_the_anchor_defers() {
-            let mut wallet =
-                SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-                    .orchard_note(NOTE_VALUE)
-                    .orchard_note(2 * NOTE_VALUE)
-                    .tip(360)
-                    .build();
+            let mut wallet = SyntheticWalletBuilder::new(
+                crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+            )
+            .orchard_note(NOTE_VALUE)
+            .orchard_note(2 * NOTE_VALUE)
+            .tip(360)
+            .build();
             // Anchor below the second note's confirmation height.
             wallet.wallet_settings.min_confirmations =
                 NonZeroU32::new(360).expect("non-zero literal");
@@ -4767,11 +4777,12 @@ mod tests {
         #[tokio::test]
         async fn confirmed_split_binds_and_schedules() {
             const PART_READY: u64 = NOTE_VALUE + CANONICAL_PART_FEE;
-            let mut wallet =
-                SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-                    .orchard_note(PART_READY)
-                    .tip(360)
-                    .build();
+            let mut wallet = SyntheticWalletBuilder::new(
+                crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+            )
+            .orchard_note(PART_READY)
+            .tip(360)
+            .build();
             let confirmed = creating_txid(&wallet, PART_READY);
             let params = MigrationParams::provisional(wallet.chain_type());
             wallet.migration = Some(splitting_state(

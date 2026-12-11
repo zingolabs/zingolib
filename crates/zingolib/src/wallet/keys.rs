@@ -655,11 +655,11 @@ mod test {
 
 #[cfg(test)]
 mod tests {
+    use crate::testutils::test_vectors::seeds;
     use bip0039::Mnemonic;
     use pepper_sync::keys::transparent::{TransparentAddressId, TransparentScope};
     use zcash_keys::encoding::AddressCodec;
     use zcash_keys::keys::transparent::NonHardenedChildIndex;
-    use zingo_test_vectors::seeds;
 
     use crate::config::ChainType;
     use crate::wallet::LightWallet;

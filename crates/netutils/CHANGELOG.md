@@ -71,6 +71,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `NymProxyError::MalformedExitNode` before any network use.
 
 ### Changed
+- **Breaking:** `lightwallet_protocol` is a module of this crate, generated
+  at build time from the `.proto` files of `zcash/lightwallet-protocol`
+  v0.6.0 in `proto/walletrpc`. It was a re-export of the
+  `lightwallet-protocol` crate, which this crate no longer depends on. The
+  same files produced that crate's code, so every message, the client and
+  their paths are unchanged, except that the nested path
+  `lightwallet_protocol::cash::z::wallet::sdk::rpc` is gone. The server
+  items `CompactTxStreamer` and `CompactTxStreamerServer` exist only under
+  the `testutils` feature. The build needs no `protoc`.
 - The `nym` feature builds on the Nym 3.0.1 release. `nym-sdk` and its
   thirteen pinned sibling crates move from 1.21.6 to 3.0.1. No public
   item of this crate changes.

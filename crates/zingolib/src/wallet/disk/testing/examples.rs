@@ -4,7 +4,7 @@ use http::Uri;
 
 use zcash_protocol::{PoolType, ShieldedPool};
 
-use zingo_test_vectors::seeds;
+use crate::testutils::test_vectors::seeds;
 use zl_netutils::default_indexer;
 
 use crate::config::{ChainType, ClientConfig, WalletConfig};

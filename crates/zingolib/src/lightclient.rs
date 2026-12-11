@@ -598,7 +598,7 @@ impl LightClient {
     /// # tokio::runtime::Runtime::new().expect("a tokio runtime builds in a doc-test").block_on(async {
     /// // The synthetic wallet is regtest, which has no Default Indexer.
     /// let mut client = LightClient::new_for_test(
-    ///     SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED).build(),
+    ///     SyntheticWalletBuilder::new(crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED).build(),
     /// ).await;
     /// assert_eq!(client.indexer_uri(), None);
     /// assert!(matches!(
@@ -826,13 +826,13 @@ impl std::fmt::Debug for LightClient {
 mod tests {
     use std::io::{Cursor, Read};
 
+    use crate::testutils::test_vectors::seeds::CHIMNEY_BETTER_SEED;
     use crate::{
         config::{ChainType, ClientConfig, WalletConfig},
         lightclient::{LightClient, error::LightClientError},
         testutils::default_test_wallet_settings,
     };
     use tempfile::TempDir;
-    use zingo_test_vectors::seeds::CHIMNEY_BETTER_SEED;
 
     #[tokio::test]
     async fn new_wallet_from_phrase() {
@@ -1032,9 +1032,10 @@ mod tests {
         /// rendering happens only at presentation boundaries.
         #[tokio::test]
         async fn info_failure_stays_out_of_the_data_channel() {
-            let wallet =
-                SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-                    .build();
+            let wallet = SyntheticWalletBuilder::new(
+                crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+            )
+            .build();
             let mut client = LightClient::new_for_test(wallet).await;
 
             let error = client

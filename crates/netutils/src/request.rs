@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use lightwallet_protocol::{BlockId, BlockRange, PoolType, TxFilter};
+use crate::lightwallet_protocol::{BlockId, BlockRange, PoolType, TxFilter};
 
 const NO_INDEX: u64 = 0;
 

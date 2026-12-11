@@ -446,7 +446,7 @@ mod tests {
     }
 
     fn synced_wallet() -> LightWallet {
-        SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
+        SyntheticWalletBuilder::new(crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
             .tip(TIP)
             .build()
     }

@@ -1172,13 +1172,15 @@ mod built_transaction_shape {
     #[tokio::test]
     async fn expiry_and_branch_id_derive_from_synced_height() {
         let tip = 20;
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .orchard_note(100_000)
-            .tip(tip)
-            // The NU7 expiry delta under test needs the NU7-active
-            // schedule, which the builder default defers.
-            .activation_heights(crate::testutils::mock_activation_heights())
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .orchard_note(100_000)
+        .tip(tip)
+        // The NU7 expiry delta under test needs the NU7-active
+        // schedule, which the builder default defers.
+        .activation_heights(crate::testutils::mock_activation_heights())
+        .build();
         let chain = wallet.chain_type();
 
         let (target, expiry, branch_id) = build_one_send(wallet).await;
@@ -1207,12 +1209,14 @@ mod built_transaction_shape {
     #[tokio::test]
     async fn four_transparent_output_shield_builds_and_nets_input_minus_fee() {
         let transparent_output_value = 1_000_000u64;
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .transparent_output(transparent_output_value)
-            .transparent_output(transparent_output_value)
-            .transparent_output(transparent_output_value)
-            .transparent_output(transparent_output_value)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .transparent_output(transparent_output_value)
+        .transparent_output(transparent_output_value)
+        .transparent_output(transparent_output_value)
+        .transparent_output(transparent_output_value)
+        .build();
         let mut client = LightClient::new_for_test(wallet).await;
 
         let proposal = client.propose_shield(zip32::AccountId::ZERO).await.unwrap();
@@ -1270,10 +1274,12 @@ mod built_transaction_shape {
         use zcash_client_backend::zip321::{Payment, TransactionRequest};
         use zcash_protocol::value::Zatoshis;
 
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .sapling_note(20_000)
-            .sapling_note(30_000)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .sapling_note(20_000)
+        .sapling_note(30_000)
+        .build();
         let mut client = LightClient::new_for_test(wallet).await;
 
         // 25_000 plus the 20_000 ZIP-317 fee (two sapling spends covering
@@ -1361,9 +1367,11 @@ mod built_transaction_shape {
 
         let note_value = 200_000u64;
         let sent_value = 50_000u64;
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .orchard_note(note_value)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .orchard_note(note_value)
+        .build();
         let mut client = LightClient::new_for_test(wallet).await;
 
         let request = TransactionRequest::new(vec![Payment::without_memo(
@@ -1442,9 +1450,11 @@ mod built_transaction_shape {
         use zcash_transparent::address::TransparentAddress;
 
         let payment_value = 100_000;
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .orchard_note(5_000_000)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .orchard_note(5_000_000)
+        .build();
         let mut client = LightClient::new_for_test(wallet).await;
 
         // A TEX destination derived from an external wallet's first
@@ -1540,10 +1550,11 @@ mod built_transaction_shape {
         // transaction reveals. Inject a note with its real nullifier so step
         // one is recognised as spending it.
         let tip = 20;
-        let mut wallet =
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-                .tip(tip)
-                .build();
+        let mut wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .tip(tip)
+        .build();
         synthetic_wallet::inject_confirmed_orchard_notes(&mut wallet, 1, note_value, tip);
         let mut client = LightClient::new_for_test(wallet).await;
 
@@ -1616,10 +1627,11 @@ mod built_transaction_shape {
         // transaction reveals. Inject a note with its real nullifier so the
         // transaction is recognised as spending it.
         let tip = 20;
-        let mut wallet =
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-                .tip(tip)
-                .build();
+        let mut wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .tip(tip)
+        .build();
         synthetic_wallet::inject_confirmed_orchard_notes(&mut wallet, 1, 1_000_000_000, tip);
         // The wallet's own sapling address: an orchard receiver would route
         // the payment into Ironwood, which reads as a migration.
@@ -1699,10 +1711,11 @@ mod built_transaction_shape {
         // transaction reveals. Inject a note with its real nullifier so the
         // transaction is recognised as spending it.
         let tip = 20;
-        let mut wallet =
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-                .tip(tip)
-                .build();
+        let mut wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .tip(tip)
+        .build();
         synthetic_wallet::inject_confirmed_orchard_notes(&mut wallet, 1, 1_000_000_000, tip);
         // The wallet's own sapling address: an orchard receiver would route
         // the payment into Ironwood, which reads as a migration.
@@ -1796,8 +1809,10 @@ mod built_transaction_shape {
             heights,
             boundary,
             zcash_primitives::transaction::builder::BLOSSOM_DEFAULT_TX_EXPIRY_DELTA,
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-                .orchard_note(100_000),
+            SyntheticWalletBuilder::new(
+                crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+            )
+            .orchard_note(100_000),
         )
         .await;
     }
@@ -1816,8 +1831,10 @@ mod built_transaction_shape {
             heights,
             boundary,
             crate::wallet::expiry::NU7_TX_EXPIRY_DELTA,
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-                .ironwood_note(100_000),
+            SyntheticWalletBuilder::new(
+                crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+            )
+            .ironwood_note(100_000),
         )
         .await;
     }
@@ -1827,7 +1844,7 @@ mod built_transaction_shape {
 mod test {
     //! all tests below (and in this mod) use example wallets, which describe real-world chains.
 
-    use zingo_test_vectors::seeds;
+    use crate::testutils::test_vectors::seeds;
 
     use crate::{
         config::{ClientConfig, WalletConfig},
@@ -1877,9 +1894,11 @@ mod transparent_policy {
     #[tokio::test]
     async fn t_incoming_t_outgoing_disallowed() {
         let value = 100_000;
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .transparent_output(value)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .transparent_output(value)
+        .build();
         let mut client = LightClient::new_for_test(wallet).await;
 
         let transaction = client
@@ -1900,7 +1919,7 @@ mod transparent_policy {
         let sent_value = 20_000;
         let sent_transaction_error = from_inputs::quick_send(
             &mut client,
-            vec![(zingo_test_vectors::EXT_TADDR, sent_value, None)],
+            vec![(crate::testutils::test_vectors::EXT_TADDR, sent_value, None)],
         )
         .await
         .unwrap_err();
@@ -1932,17 +1951,21 @@ mod op_return {
     const ACCOUNT: zip32::AccountId = zip32::AccountId::ZERO;
 
     async fn client() -> LightClient {
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .orchard_note(1_000_000)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .orchard_note(1_000_000)
+        .build();
         LightClient::new_for_test(wallet).await
     }
 
     async fn proposal(client: &mut LightClient) -> OpReturnProposal {
         client
             .create_op_return_proposal(
-                zcash_address::ZcashAddress::try_from_encoded(zingo_test_vectors::EXT_TADDR)
-                    .expect("EXT_TADDR parses"),
+                zcash_address::ZcashAddress::try_from_encoded(
+                    crate::testutils::test_vectors::EXT_TADDR,
+                )
+                .expect("EXT_TADDR parses"),
                 Zatoshis::const_from_u64(100_000),
                 OpReturnData::new(b"payload".to_vec()).unwrap(),
                 ACCOUNT,
