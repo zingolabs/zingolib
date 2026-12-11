@@ -8,6 +8,8 @@ use zip32::AccountId;
 
 use crate::wallet::KeyIdInterface;
 
+pub mod book;
+
 pub fn derive_address(
     account_pubkey: &AccountPubKey,
     scope: TransparentScope,
@@ -93,6 +95,14 @@ impl std::fmt::Display for TransparentScope {
     }
 }
 
+impl TransparentScope {
+    pub const ALL: [TransparentScope; 3] = [
+        TransparentScope::External,
+        TransparentScope::Internal,
+        TransparentScope::Refund,
+    ];
+}
+
 impl From<TransparentScope> for TransparentKeyScope {
     fn from(value: TransparentScope) -> Self {
         match value {
@@ -100,6 +110,28 @@ impl From<TransparentScope> for TransparentKeyScope {
             TransparentScope::Internal => TransparentKeyScope::INTERNAL,
             TransparentScope::Refund => TransparentKeyScope::EPHEMERAL,
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("transparent key scope outside external, internal and refund")]
+pub struct UnsupportedTransparentKeyScope;
+
+impl TryFrom<TransparentKeyScope> for TransparentScope {
+    type Error = UnsupportedTransparentKeyScope;
+
+    fn try_from(value: TransparentKeyScope) -> Result<Self, UnsupportedTransparentKeyScope> {
+        if value == TransparentKeyScope::EXTERNAL {
+            return Ok(TransparentScope::External);
+        }
+        if value == TransparentKeyScope::INTERNAL {
+            return Ok(TransparentScope::Internal);
+        }
+        if value == TransparentKeyScope::EPHEMERAL {
+            return Ok(TransparentScope::Refund);
+        }
+
+        Err(UnsupportedTransparentKeyScope)
     }
 }
 

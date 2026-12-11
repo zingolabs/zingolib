@@ -21,6 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `KeyError`, `encode_ufvk` and the `KEY_TYPE_EMPTY`, `KEY_TYPE_VIEW` and
   `KEY_TYPE_SPEND` constants. `UnifiedKeyStore::determine_nth_valid_sapling_diversifier`
   is public.
+- `keys::transparent::book` module: `TransparentAddressBook`, the watch set
+  and reservation state of a wallet's transparent receivers, with `BookError`,
+  `NewlyWatched` and `Reserved`. `TransparentScope::ALL` lists the scopes, and
+  a `zcash_keys` `TransparentKeyScope` converts to a `TransparentScope` or
+  fails with `UnsupportedTransparentKeyScope`.
 - `serialization` module: the `ReadableWriteable` trait, its implementations
   for the legacy orchard and sapling key types, and `read_version`, which
   reads a serialized version byte and refuses one above the given version.

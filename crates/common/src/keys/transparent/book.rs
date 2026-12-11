@@ -16,7 +16,8 @@ use zcash_keys::keys::{AddressGenerationError, UnifiedAddressRequest, UnifiedFul
 use zcash_transparent::address::TransparentAddress;
 use zip32::AccountId;
 
-use super::{TransparentAddressId, TransparentScope};
+use super::{TransparentAddressId, TransparentScope, UnsupportedTransparentKeyScope};
+use crate::wallet::KeyIdInterface as _;
 
 type Entry = (TransparentAddressId, TransparentReceiver);
 
@@ -32,6 +33,12 @@ pub enum BookError {
     IndexSpaceExhausted,
     #[error("derived transparent address does not extend its chain")]
     NonContiguous,
+}
+
+impl From<UnsupportedTransparentKeyScope> for BookError {
+    fn from(_: UnsupportedTransparentKeyScope) -> Self {
+        BookError::UnsupportedScope
+    }
 }
 
 impl From<GapAddressesError<BookError>> for BookError {
@@ -258,15 +265,20 @@ impl TransparentAddressBook {
         self.fill_windows()
     }
 
-    fn entries(&self, count: impl Fn(&Chain) -> usize + 'static) -> impl Iterator<Item = Entry> + '_ {
-        self.chains.iter().flat_map(move |(&(account, scope), chain)| {
-            (0u32..)
-                .zip(chain.receivers.iter().take(count(chain)))
-                .filter_map(move |(index, receiver)| {
-                    let index = NonHardenedChildIndex::from_index(index)?;
-                    Some((TransparentAddressId::new(account, scope, index), *receiver))
-                })
-        })
+    fn entries(
+        &self,
+        count: impl Fn(&Chain) -> usize + 'static,
+    ) -> impl Iterator<Item = Entry> + '_ {
+        self.chains
+            .iter()
+            .flat_map(move |(&(account, scope), chain)| {
+                (0u32..)
+                    .zip(chain.receivers.iter().take(count(chain)))
+                    .filter_map(move |(index, receiver)| {
+                        let index = NonHardenedChildIndex::from_index(index)?;
+                        Some((TransparentAddressId::new(account, scope, index), *receiver))
+                    })
+            })
     }
 
     fn reserve_through(&mut self, id: TransparentAddressId) -> Result<(), BookError> {
