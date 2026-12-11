@@ -295,6 +295,7 @@ impl LightWallet {
         Ok(refund_addresses)
     }
 
+    #[cfg(feature = "perspective")]
     pub(crate) fn holds_address(&self, address: &Address) -> bool {
         match address {
             Address::Unified(unified) => {
