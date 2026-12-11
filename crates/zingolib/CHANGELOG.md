@@ -8,6 +8,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `LightWallet::refund_address_funding(refund_address, account_id)` makes
+  the payment that funds a reserved refund address with
+  `wallet::keys::REFUND_ADDRESS_FUNDING`, 100 zatoshis. A swap order names a
+  refund address to its provider and nothing pays it unless the swap is
+  refunded, so a wallet restored from its seed stops looking before it
+  reaches an address behind ten such orders (issue #3151). A deposit whose
+  request carries this payment puts the address on chain. A request of the
+  payment alone funds the address in its own transaction. An address the
+  account has not reserved is refused with
+  `RefundAddressFundingError::Unreserved`.
+- A send that pays other recipients and one of the wallet's own refund
+  (ephemeral) addresses lists the amount paid to that address as a
+  `SelfSendValueTransfer::EphemeralDeshield` value transfer beside its sent
+  value transfers.
 - `BasicNoteSummary::key_id` and `BasicCoinSummary::key_id` identify the key
   each wallet-received output of a `TransactionSummary` belongs to: account
   and scope for a note, and account, scope and address index for a coin.
@@ -107,9 +121,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **Breaking:** `SelfSendValueTransfer::Refund` is renamed
-  `SelfSendValueTransfer::TexDeshield` and displays as `tex-deshield` in place
-  of `refund`. The old name read as receiving a refund, where the transfer
-  sends the wallet's own funds to one of its refund addresses.
+  `SelfSendValueTransfer::EphemeralDeshield` and displays as
+  `ephemeral-deshield` in place of `refund`. The old name read as receiving a
+  refund, where the transfer sends the wallet's own funds to one of its
+  refund (ephemeral) addresses. The new name covers every send that does so:
+  step one of a send to a TEX address, step one of an OP_RETURN send, and a
+  send that funds a reserved refund address.
 - **Breaking:** `BasicNoteSummary::from_parts` and
   `BasicCoinSummary::from_parts` take the output's `key_id` as a last
   argument.
@@ -225,6 +242,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   names it through `zingolib` or `zl-common`.
 
 ### Fixed
+- A send that fails leaves a refund address reserved when the coin it paid
+  the address was a `REFUND_ADDRESS_FUNDING`. The address was reserved before
+  the send, for an order whose provider still holds it.
 - The spendable balance no longer drops to zero, and a proposal no longer
   fails for lack of funds, each time a block is mined while the wallet is
   syncing. A newly mined block made every note and coin unspendable until it
@@ -243,7 +263,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   external address is still counted.
 - Step one of a send to a TEX address or of an OP_RETURN send, which pays
   one of the wallet's own refund (ephemeral) addresses, is a
-  `SelfSendValueTransfer::TexDeshield` value transfer whose value is the
+  `SelfSendValueTransfer::EphemeralDeshield` value transfer whose value is the
   amount paid to that address. It was a
   `SelfSendValueTransfer::Basic` whose value added the shielded change, so a
   1 ZEC send from a 10 ZEC note read as nearly 10 ZEC.

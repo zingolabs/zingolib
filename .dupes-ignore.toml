@@ -299,8 +299,12 @@ fingerprint = "624700e8593e4294"
 reason = "trait delegation pair: one type implementing two traits cannot share the impl, so the Sapling prover adapter's SpendProver and OutputProver methods delegate identically"
 
 [[ignore]]
-fingerprint = "5fa706d93b4b84d6"
+fingerprint = "220fd3051bc82934"
 reason = "FFI export pair send/preview_send: the same call under the write lock storing and under the read lock previewing (zingolib#3104)"
+
+[[ignore]]
+fingerprint = "32088497b2df0251"
+reason = "FFI export pair send/preview_send, their lock closures: the same call under the write lock storing and under the read lock previewing (zingolib#3104)"
 
 [[ignore]]
 fingerprint = "186f0ce75040647b"

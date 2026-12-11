@@ -76,12 +76,12 @@ set_config_wallet_to_test() -> Result<String, ZingolibError>
 set_config_wallet_to_prod(settings: SyncSettings) -> Result<String, ZingolibError>
 get_config_wallet_performance() -> Result<String, ZingolibError>
 get_wallet_version() -> Result<String, ZingolibError>
-send(send_json: String) -> Result<String, ZingolibError>
+#[uniffi::export(default(refund_address = None))] send(send_json: String, refund_address: Option<String>) -> Result<String, ZingolibError>
 send_all(address: String, memo: String) -> Result<String, ZingolibError>
 shield() -> Result<String, ZingolibError>
 confirm() -> Result<String, ZingolibError>
 decline() -> Result<String, ZingolibError>
-preview_send(send_json: String) -> Result<String, ZingolibError>
+#[uniffi::export(default(refund_address = None))] preview_send(send_json: String, refund_address: Option<String>) -> Result<String, ZingolibError>
 preview_send_all(address: String, memo: String) -> Result<String, ZingolibError>
 preview_shield() -> Result<String, ZingolibError>
 send_swap_deposit(vault_address: String, amount: u64, memo_hex: String) -> Result<String, ZingolibError>

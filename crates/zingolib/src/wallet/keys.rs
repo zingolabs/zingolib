@@ -7,7 +7,7 @@ use pepper_sync::{
         decode_address,
         transparent::{self, TransparentAddressId, TransparentScope},
     },
-    wallet::{KeyIdInterface, TransparentCoin},
+    wallet::{KeyIdInterface, OutputInterface, TransparentCoin},
 };
 use unified::{ReceiverSelection, UnifiedAddressId, UnifiedKeyStore};
 use zcash_keys::address::{Address, UnifiedAddress};
@@ -15,7 +15,19 @@ use zcash_transparent::address::TransparentAddress;
 use zcash_transparent::keys::NonHardenedChildIndex;
 use zip32::DiversifierIndex;
 
-use super::{LightWallet, error::KeyError};
+use super::{
+    LightWallet,
+    error::{KeyError, RefundAddressFundingError},
+};
+use crate::data::receivers::Receiver;
+
+/// The value a send pays a reserved refund address to put it on chain. It
+/// clears the 54 zatoshi dust threshold of a P2PKH output, under which a node
+/// refuses to relay the transaction. A TEX or OP_RETURN deshield pays its
+/// refund address at least the fee of the transaction that spends it, so a
+/// coin of this value is always a funding.
+pub const REFUND_ADDRESS_FUNDING: zcash_protocol::value::Zatoshis =
+    zcash_protocol::value::Zatoshis::const_from_u64(100);
 
 pub mod unified;
 
@@ -247,6 +259,41 @@ impl LightWallet {
         self.save_required = true;
 
         Ok(refund_addresses)
+    }
+
+    /// The payment that funds `refund_address`, a reserved refund-scope
+    /// address of `account_id`, with [`REFUND_ADDRESS_FUNDING`].
+    ///
+    /// A swap provider is told a refund address when an order is placed, and
+    /// the order's deposit pays some other address. Adding this payment to
+    /// the deposit's receivers puts the refund address on chain, where
+    /// transparent address discovery finds it in a wallet restored from its
+    /// seed. A request made of this payment alone funds the address in a
+    /// transaction of its own.
+    pub fn refund_address_funding(
+        &self,
+        refund_address: &str,
+        account_id: zip32::AccountId,
+    ) -> Result<Receiver, RefundAddressFundingError> {
+        let reserved = self
+            .transparent_addresses
+            .iter()
+            .any(|(address_id, encoded_address)| {
+                address_id.scope() == TransparentScope::Refund
+                    && address_id.account_id() == account_id
+                    && encoded_address == refund_address
+            });
+        if !reserved {
+            return Err(RefundAddressFundingError::Unreserved(
+                refund_address.to_string(),
+            ));
+        }
+
+        Ok(Receiver::new(
+            zcash_address::ZcashAddress::try_from_encoded(refund_address)?,
+            REFUND_ADDRESS_FUNDING,
+            None,
+        ))
     }
 
     /// Returns a [`crate::wallet::keys::WalletAddressRef`] if the `encoded_address` is in the wallet's address lists.
@@ -540,6 +587,11 @@ impl LightWallet {
             .map(|id| id.address_index())
     }
 
+    /// Releases the highest refund addresses of each account that only failed
+    /// transactions paid, the reservations a failed TEX or OP_RETURN send
+    /// made. A coin of [`REFUND_ADDRESS_FUNDING`] is passed over: it funds an
+    /// address reserved before its transaction, which a swap provider still
+    /// holds as the refund address of an order.
     pub(crate) fn truncate_failed_refund_addresses(&mut self) {
         let accounts: BTreeSet<zip32::AccountId> = self
             .transparent_addresses()
@@ -568,11 +620,9 @@ impl LightWallet {
             let mut paid = false;
             let mut live = false;
             for transaction in self.wallet_transactions.values() {
-                if transaction
-                    .transparent_coins()
-                    .iter()
-                    .any(|coin| coin.address() == address)
-                {
+                if transaction.transparent_coins().iter().any(|coin| {
+                    coin.address() == address && coin.value() != REFUND_ADDRESS_FUNDING.into_u64()
+                }) {
                     paid = true;
                     live |= !transaction.status().is_failed();
                 }

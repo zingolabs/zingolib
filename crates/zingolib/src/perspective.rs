@@ -138,6 +138,23 @@ fn self_send_value_transfer(
     )
 }
 
+/// The value transfer of the coins a send to other recipients also paid to
+/// the wallet's own refund (ephemeral) addresses. `None` when it paid none.
+fn ephemeral_deshield_value_transfer(transaction: &TransactionSummary) -> Option<ValueTransfer> {
+    transaction.pays_refund_address().then(|| {
+        ValueTransfer::from_summary(
+            transaction,
+            ValueTransferKind::Sent(SentValueTransfer::SendToSelf(
+                SelfSendValueTransfer::EphemeralDeshield,
+            )),
+            transaction.refund_received_value(),
+            None,
+            vec![PoolType::TRANSPARENT],
+            Vec::new(),
+        )
+    })
+}
+
 /// Pairs each note with `pool`, for chaining outgoing notes across pools.
 fn tag_pool(
     notes: &[OutgoingNoteSummary],
@@ -279,6 +296,11 @@ impl LightWallet {
                     // if recipient_ua is available it overrides recipient_address
                     value_transfers.append(&mut create_send_value_transfers(self, &transaction)?);
 
+                    // create 1 ephemeral deshield transfer if this also paid one of the wallet's
+                    // refund (ephemeral) addresses, as a swap deposit that funds its refund
+                    // address does
+                    value_transfers.extend(ephemeral_deshield_value_transfer(&transaction));
+
                     // create 1 memo-to-self if any number of memos are received in the sending transaction
                     let memos = transaction.received_memos();
                     if !memos.is_empty() {
@@ -300,8 +322,9 @@ impl LightWallet {
                     ));
                 }
                 TransactionKind::Sent(SendType::SendToSelf) => {
-                    // create 1 tex deshield transfer if this paid one of the wallet's refund
-                    // (ephemeral) addresses as step one of a TEX or OP_RETURN send, valued at the
+                    // create 1 ephemeral deshield transfer if this paid one of the wallet's refund
+                    // (ephemeral) addresses, as step one of a TEX or OP_RETURN send and a
+                    // transaction that only funds a reserved refund address do, valued at the
                     // refund coins alone so the shielded change is left out, else
                     // 1 migration transfer if this moved Orchard funds into the Ironwood
                     // pool (migration parts self-receive an empty Ironwood memo, so this must win
@@ -314,7 +337,7 @@ impl LightWallet {
                     let memos = transaction.received_memos();
                     let (self_send_kind, value) = if transaction.pays_refund_address() {
                         (
-                            SelfSendValueTransfer::TexDeshield,
+                            SelfSendValueTransfer::EphemeralDeshield,
                             transaction.refund_received_value(),
                         )
                     } else if transaction.is_orchard_to_ironwood_migration() {
