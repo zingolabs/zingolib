@@ -232,12 +232,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   counts against an output only once it is scanned and holds a spend of it.
   This covers at most 10 unscanned blocks above the height the wallet caught
   up to, and never a block mined while the wallet was not syncing.
-- A transaction that spends a legacy Orchard change note no longer creates
-  a memo-to-self value transfer of 0 ZEC with an empty memo beside its own
-  value transfer, and a send-to-self that spends one is no longer a
-  memo-to-self. The Orchard builder pairs each such spend with a zero-valued
-  note under an all-zero memo, which the wallet read as a memo. An empty
-  text memo on a note the wallet received is no longer a memo.
 - A memo-to-self value transfer of a send-to-self transaction has the value
   of the notes that carry a memo. Its value added the shielded change, so a
   0 ZEC memo-to-self read as nearly the whole spent note.
