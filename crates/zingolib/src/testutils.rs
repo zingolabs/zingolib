@@ -8,8 +8,9 @@ use pepper_sync::config::{PerformanceLevel, SyncConfig, TransparentAddressDiscov
 use zcash_address::unified::Fvk;
 use zcash_keys::address::UnifiedAddress;
 use zcash_keys::encoding::AddressCodec;
+use zcash_protocol::consensus::BlockHeight;
+use zcash_protocol::local_consensus::LocalNetwork;
 use zcash_protocol::{PoolType, ShieldedPool, consensus};
-use zingo_common_components::protocol::{ActivationHeights, ActivationHeightsBuilder};
 
 use crate::lightclient::LightClient;
 use crate::lightclient::error::LightClientError;
@@ -24,37 +25,40 @@ use crate::wallet::summary::data::{
 /// NU7 active at height 1, so a mock chain validates the branch id mainnet
 /// carries from the NU7 activation.
 #[must_use]
-pub fn mock_activation_heights() -> ActivationHeights {
+pub fn mock_activation_heights() -> LocalNetwork {
     mock_activation_heights_with(|era| era)
 }
 
-/// The in-process era with `adjust` applied to its builder, for a test that
+/// The in-process era with `adjust` applied to it, for a test that
 /// moves one activation to make a boundary or switches one off.
 pub fn mock_activation_heights_with(
-    adjust: impl FnOnce(ActivationHeightsBuilder) -> ActivationHeightsBuilder,
-) -> ActivationHeights {
-    const GENESIS_SUCCESSOR: Option<u32> = Some(1);
-    adjust(
-        ActivationHeights::builder()
-            .set_overwinter(GENESIS_SUCCESSOR)
-            .set_sapling(GENESIS_SUCCESSOR)
-            .set_blossom(GENESIS_SUCCESSOR)
-            .set_heartwood(GENESIS_SUCCESSOR)
-            .set_canopy(GENESIS_SUCCESSOR)
-            .set_nu5(GENESIS_SUCCESSOR)
-            .set_nu6(GENESIS_SUCCESSOR)
-            .set_nu6_1(GENESIS_SUCCESSOR)
-            .set_nu6_2(GENESIS_SUCCESSOR)
-            .set_nu6_3(GENESIS_SUCCESSOR)
-            .set_nu7(GENESIS_SUCCESSOR),
-    )
-    .build()
+    adjust: impl FnOnce(LocalNetwork) -> LocalNetwork,
+) -> LocalNetwork {
+    const GENESIS_SUCCESSOR: Option<BlockHeight> = Some(BlockHeight::from_u32(1));
+    adjust(LocalNetwork {
+        overwinter: GENESIS_SUCCESSOR,
+        sapling: GENESIS_SUCCESSOR,
+        blossom: GENESIS_SUCCESSOR,
+        heartwood: GENESIS_SUCCESSOR,
+        canopy: GENESIS_SUCCESSOR,
+        nu5: GENESIS_SUCCESSOR,
+        nu6: GENESIS_SUCCESSOR,
+        nu6_1: GENESIS_SUCCESSOR,
+        nu6_2: GENESIS_SUCCESSOR,
+        nu6_3: GENESIS_SUCCESSOR,
+        nu7: GENESIS_SUCCESSOR,
+        nu8: None,
+    })
 }
 
 /// The in-process era with NU6.3 activating at `activation` and NU7 switched off.
 #[must_use]
-pub fn mock_activation_heights_deferring_nu6_3(activation: u32) -> ActivationHeights {
-    mock_activation_heights_with(|era| era.set_nu6_3(Some(activation)).set_nu7(None))
+pub fn mock_activation_heights_deferring_nu6_3(activation: u32) -> LocalNetwork {
+    mock_activation_heights_with(|era| LocalNetwork {
+        nu6_3: Some(BlockHeight::from_u32(activation)),
+        nu7: None,
+        ..era
+    })
 }
 
 pub mod assertions;

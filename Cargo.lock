@@ -11152,15 +11152,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "zingo_common_components"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "29f41ddb12ba9aa1fdbf4025fb54639f1fddd25c6e297574922b39fabfb730d4"
-dependencies = [
- "hex",
-]
-
-[[package]]
 name = "zingo_grpc_proxy"
 version = "0.1.0"
 source = "git+https://github.com/zingolabs/grpc_proxy.git?rev=bad24e29529a0bb381f71f02f977752c20c26613#bad24e29529a0bb381f71f02f977752c20c26613"
@@ -11222,7 +11213,6 @@ dependencies = [
  "zcash_proofs",
  "zcash_protocol",
  "zcash_transparent",
- "zingo_common_components",
  "zingo_test_vectors",
  "zingolib",
  "zip32",
@@ -11254,7 +11244,6 @@ dependencies = [
  "zcash_client_backend",
  "zcash_keys",
  "zcash_protocol",
- "zingo_common_components",
  "zingo_grpc_proxy",
  "zingo_test_vectors",
  "zingolib",
@@ -11284,7 +11273,6 @@ dependencies = [
  "zcash_keys",
  "zcash_protocol",
  "zcash_transparent",
- "zingo_common_components",
  "zingolib",
  "zingolib-nym-proxy-ffi",
  "zip32",
@@ -11363,7 +11351,6 @@ dependencies = [
  "zcash_primitives",
  "zcash_protocol",
  "zcash_transparent",
- "zingo_common_components",
  "zip32",
 ]
 
@@ -11393,7 +11380,6 @@ dependencies = [
  "zcash_primitives",
  "zcash_protocol",
  "zcash_transparent",
- "zingo_common_components",
  "zip32",
  "zl-common",
 ]

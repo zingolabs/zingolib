@@ -659,7 +659,6 @@ mod tests {
     use pepper_sync::keys::transparent::{TransparentAddressId, TransparentScope};
     use zcash_keys::encoding::AddressCodec;
     use zcash_keys::keys::transparent::NonHardenedChildIndex;
-    use zingo_common_components::protocol::ActivationHeights;
     use zingo_test_vectors::seeds;
 
     use crate::config::ChainType;
@@ -766,7 +765,7 @@ mod tests {
             .unwrap()
             .to_string();
         let mut wallet = regtest_wallet(&seed_phrase);
-        let network = ChainType::Regtest(ActivationHeights::default());
+        let network = ChainType::DEFAULT_REGTEST;
 
         // The scenario ClientBuilder::build_client generates an extra
         // sapling-only address right after construction; reproduce it so the

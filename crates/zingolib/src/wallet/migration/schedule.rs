@@ -740,7 +740,7 @@ mod tests {
     /// seconds throughout.
     fn uniform_chain() -> ChainType {
         ChainType::Regtest(crate::testutils::mock_activation_heights_with(|era| {
-            era.set_nu7(None)
+            crate::LocalNetwork { nu7: None, ..era }
         }))
     }
 
@@ -1313,7 +1313,10 @@ mod tests {
 
         fn chain_activating_nu7_at(height: Option<u32>) -> ChainType {
             ChainType::Regtest(crate::testutils::mock_activation_heights_with(|era| {
-                era.set_nu7(height)
+                crate::LocalNetwork {
+                    nu7: height.map(BlockHeight::from_u32),
+                    ..era
+                }
             }))
         }
 

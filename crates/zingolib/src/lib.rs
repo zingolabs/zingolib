@@ -26,7 +26,7 @@ pub mod mocks;
 #[cfg(any(test, feature = "testutils"))]
 pub mod testutils;
 
-pub use zingo_common_components::protocol::ActivationHeights;
+pub use zcash_protocol::local_consensus::LocalNetwork;
 pub use zl_netutils::default_indexer;
 pub use zl_netutils::ensure_default_crypto_provider;
 

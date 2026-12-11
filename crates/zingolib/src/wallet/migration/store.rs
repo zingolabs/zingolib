@@ -614,7 +614,7 @@ mod tests {
     /// the renumbering.
     fn uniform_chain() -> ChainType {
         ChainType::Regtest(crate::testutils::mock_activation_heights_with(|era| {
-            era.set_nu7(None)
+            crate::LocalNetwork { nu7: None, ..era }
         }))
     }
 
@@ -841,7 +841,10 @@ mod tests {
         // M is 144. With NU7 active from the second block the grid's boundaries
         // are 0 and the multiples of 432: uniform buckets 3 and 6 open grid
         // buckets 1 and 2, uniform buckets 4 and 5 open none.
-        let scaled = ChainType::Regtest(mock_activation_heights_with(|era| era.set_nu7(Some(1))));
+        let scaled = ChainType::Regtest(mock_activation_heights_with(|era| crate::LocalNetwork {
+            nu7: Some(BlockHeight::from_u32(1)),
+            ..era
+        }));
         let uniform = uniform_chain();
         assert_eq!(planned_state().params.bucket_modulus, 144);
 

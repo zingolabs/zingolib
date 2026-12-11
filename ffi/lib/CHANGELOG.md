@@ -91,6 +91,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   three proposing calls now say so.
 
 ### Changed
+- The schedule of a `regtest:<schedule>` chain hint accepts the key `nu8`.
+  The key `all` still stops at NU6.3.
 - **Breaking:** the JSON of a transaction summary names its transparent
   outputs `transparent_outputs` and `outgoing_transparent_outputs`, where it
   named them `transparent_coins` and `outgoing_transparent_coins`.

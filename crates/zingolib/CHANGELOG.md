@@ -113,6 +113,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `{"is_wallet_address": false}`.
 
 ### Changed
+- **Breaking:** `config::ChainType::Regtest` holds a `zcash_protocol`
+  `LocalNetwork`, which the crate re-exports where it re-exported
+  `ActivationHeights`. The crate no longer depends on
+  `zingo_common_components`. `ChainType::DEFAULT_REGTEST` replaces
+  `ChainType::Regtest(ActivationHeights::default())`.
 - **Breaking:** the wallet keeps its transparent receivers in a
   `TransparentAddressBook`, which `LightWallet::transparent_address_book`
   returns. `LightWallet::transparent_addresses` returns an owned map of the

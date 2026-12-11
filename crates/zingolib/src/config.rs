@@ -251,14 +251,13 @@ pub struct NoDefaultIndexer {
 
 impl IndexerChoice {
     /// ```
-    /// use zingo_common_components::protocol::ActivationHeights;
     /// use zingolib::config::{ChainType, IndexerChoice};
     ///
     /// let mainnet = IndexerChoice::Default.resolve(&ChainType::Mainnet).expect("mainnet has a Default Indexer");
     /// assert_eq!(mainnet.and_then(|uri| uri.port_u16()), Some(443));
     /// let testnet = IndexerChoice::Default.resolve(&ChainType::Testnet).expect("testnet has a Default Indexer");
     /// assert_eq!(testnet.and_then(|uri| uri.host().map(str::to_owned)), Some("testnet.zec.rocks".to_owned()));
-    /// let regtest = ChainType::Regtest(ActivationHeights::default());
+    /// let regtest = ChainType::DEFAULT_REGTEST;
     /// assert!(IndexerChoice::Default.resolve(&regtest).is_err());
     /// assert_eq!(IndexerChoice::Offline.resolve(&ChainType::Testnet).expect("Offline needs no Default Indexer"), None);
     /// ```
@@ -382,7 +381,6 @@ impl ClientConfigBuilder {
     }
 
     /// ```
-    /// use zingo_common_components::protocol::ActivationHeights;
     /// use zingolib::config::{ChainType, ClientConfig, ClientConfigError, IndexerChoice};
     ///
     /// let mainnet = ClientConfig::builder()
@@ -403,7 +401,7 @@ impl ClientConfigBuilder {
     /// );
     ///
     /// let regtest = ClientConfig::builder()
-    ///     .set_chain_type(ChainType::Regtest(ActivationHeights::default()))
+    ///     .set_chain_type(ChainType::DEFAULT_REGTEST)
     ///     .set_indexer_choice(IndexerChoice::Default)
     ///     .build();
     /// assert!(matches!(regtest, Err(ClientConfigError::NoDefaultIndexer(_))));

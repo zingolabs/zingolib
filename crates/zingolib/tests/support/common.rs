@@ -6,7 +6,6 @@ use std::str::FromStr as _;
 use pepper_sync::wallet::{IronwoodNote, OutgoingIronwoodNote, OutputId, TransactionRecord};
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::memo::Memo;
-use zingo_common_components::protocol::ActivationHeights;
 use zingolib::config::ChainType;
 use zingolib::mocks::orchard_note::OrchardCryptoNoteBuilder;
 use zingolib::testutils::synthetic_wallet::SyntheticWalletBuilder;
@@ -30,7 +29,7 @@ pub fn own_orchard_receiver(wallet: &LightWallet) -> orchard::Address {
 
 /// The Zennies-for-Zingo unified address for the regtest chain.
 pub fn zfz_unified_address() -> zcash_client_backend::address::UnifiedAddress {
-    let network = ChainType::Regtest(ActivationHeights::default());
+    let network = ChainType::DEFAULT_REGTEST;
     let zcash_client_backend::address::Address::Unified(address) =
         zcash_client_backend::address::Address::decode(
             &network,

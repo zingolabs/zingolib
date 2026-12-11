@@ -385,7 +385,7 @@ mod tests {
         );
 
         let unreduced = ChainType::Regtest(crate::testutils::mock_activation_heights_with(|era| {
-            era.set_nu7(None)
+            crate::LocalNetwork { nu7: None, ..era }
         }));
         let rule = effective_fee_rule(
             report(1_000, STATIC_ZIP317_ESTIMATOR),
