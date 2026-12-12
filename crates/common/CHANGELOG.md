@@ -98,6 +98,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and is not written to the wallet file.
 
 ### Changed
+- `SyncStateOps::set_chain_tip_scan_range` merges the adjacent chain tip
+  ranges and splits the chain tip at the start of the latest incomplete
+  shard of the newest shielded pool, leaving two `ChainTip` ranges. A
+  caller no longer merges the `ChainTip` ranges after it.
 
 ### Deprecated
 

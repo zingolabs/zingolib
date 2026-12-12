@@ -272,6 +272,10 @@ impl SyncStateOps for SyncState {
     ///
     /// Determines the chain tip block range by finding the lowest start height of the latest incomplete shard for each
     /// shielded protocol.
+    ///
+    /// The latest incomplete shard of the newest shielded protocol is kept as a range of its own above the rest of the
+    /// chain tip. The scan selects the highest range of a priority first while nullifiers are mapped, so the
+    /// nullifiers of the blocks nearest the chain height are mapped before the nullifier map limit is reached.
     fn set_chain_tip_scan_range(
         &mut self,
         consensus_parameters: &impl consensus::Parameters,
@@ -296,13 +300,22 @@ impl SyncStateOps for SyncState {
         let chain_tip = [
             sapling_incomplete_shard,
             orchard_incomplete_shard,
-            ironwood_incomplete_shard,
+            ironwood_incomplete_shard.clone(),
         ]
         .into_iter()
         .min_by_key(|r| r.start)
         .expect("non-empty");
 
         self.punch_scan_priority(chain_tip, ScanPriority::ChainTip);
+        // the chain tip ranges of earlier sessions are merged before the split, so the split follows the newest
+        // shielded protocol's incomplete shard as it moves up the chain.
+        self.merge_scan_ranges(ScanPriority::ChainTip);
+        self.scan_ranges = split_out_overlapping(
+            std::mem::take(&mut self.scan_ranges),
+            &ironwood_incomplete_shard,
+            ScanPriority::ChainTip,
+            ScanPriority::ChainTip,
+        );
     }
 
     /// Punches in the `shielded_protocol` shard block ranges surrounding each scan target with `ScanPriority::FoundNote`.
@@ -1509,6 +1522,96 @@ mod tests {
             "ChainTip priority flooded down to {chain_tip_start} (wallet birthday is 1_000); \
              expected the chain-tip region confined to the tip shards (start >= 17_999)"
         );
+    }
+
+    fn chain_tip_block_ranges(sync_state: &SyncState) -> Vec<Range<BlockHeight>> {
+        sync_state
+            .scan_ranges()
+            .iter()
+            .filter(|range| range.priority() == ScanPriority::ChainTip)
+            .map(|range| range.block_range().clone())
+            .collect()
+    }
+
+    fn blocks(start: u32, end: u32) -> Range<BlockHeight> {
+        BlockHeight::from_u32(start)..BlockHeight::from_u32(end)
+    }
+
+    // a wallet whose sapling and orchard incomplete shards start at 17_999 and 18_499, and whose ironwood incomplete
+    // shard starts at 19_499.
+    fn sync_state_with_tip_shards() -> SyncState {
+        let mut sync_state = sync_state_with_ranges(1_000, 20_000);
+        sync_state.sapling_shard_ranges = vec![blocks(1_000, 18_000)];
+        sync_state.orchard_shard_ranges = vec![blocks(1_000, 18_500)];
+        sync_state.ironwood_shard_ranges = vec![blocks(19_000, 19_500)];
+        sync_state
+    }
+
+    /// The chain tip is two ranges, the upper one the newest shielded protocol's incomplete shard.
+    #[test]
+    fn chain_tip_is_split_at_the_newest_incomplete_shard() {
+        let mut sync_state = sync_state_with_tip_shards();
+
+        sync_state.set_chain_tip_scan_range(&TIP_ACTIVATION_NETWORK, BlockHeight::from_u32(20_000));
+
+        assert_eq!(
+            chain_tip_block_ranges(&sync_state),
+            [blocks(17_999, 19_499), blocks(19_499, 20_001)]
+        );
+    }
+
+    /// A later session moves the split up to the new incomplete shard and leaves no range at the old split.
+    #[test]
+    fn chain_tip_split_follows_the_newest_incomplete_shard() {
+        let mut sync_state = sync_state_with_tip_shards();
+        sync_state.set_chain_tip_scan_range(&TIP_ACTIVATION_NETWORK, BlockHeight::from_u32(20_000));
+        sync_state
+            .ironwood_shard_ranges
+            .push(blocks(19_499, 19_800));
+
+        sync_state.set_chain_tip_scan_range(&TIP_ACTIVATION_NETWORK, BlockHeight::from_u32(20_000));
+
+        assert_eq!(
+            chain_tip_block_ranges(&sync_state),
+            [blocks(17_999, 19_799), blocks(19_799, 20_001)]
+        );
+    }
+
+    /// A chain tip that is the newest incomplete shard alone stays one range.
+    #[test]
+    fn chain_tip_within_the_newest_incomplete_shard_is_one_range() {
+        let mut sync_state = sync_state_with_tip_shards();
+        sync_state.sapling_shard_ranges = vec![blocks(1_000, 19_900)];
+        sync_state.orchard_shard_ranges = vec![blocks(1_000, 19_900)];
+
+        sync_state.set_chain_tip_scan_range(&TIP_ACTIVATION_NETWORK, BlockHeight::from_u32(20_000));
+
+        assert_eq!(
+            chain_tip_block_ranges(&sync_state),
+            [blocks(19_499, 20_001)]
+        );
+    }
+
+    /// The upper chain tip range is scanned first while nullifiers are mapped, and the lower one first once the
+    /// nullifier map limit is exceeded.
+    #[test]
+    fn the_upper_chain_tip_range_is_selected_first_while_nullifiers_are_mapped() {
+        for (nullifier_map_limit_exceeded, selected) in [
+            (false, blocks(19_499, 20_001)),
+            (true, blocks(17_999, 19_499)),
+        ] {
+            let mut sync_state = sync_state_with_tip_shards();
+            sync_state
+                .set_chain_tip_scan_range(&TIP_ACTIVATION_NETWORK, BlockHeight::from_u32(20_000));
+
+            assert_eq!(
+                sync_state
+                    .select_scan_range(&TIP_ACTIVATION_NETWORK, nullifier_map_limit_exceeded)
+                    .map(|range| range.block_range().clone()),
+                Some(selected),
+                "nullifier map limit exceeded: {nullifier_map_limit_exceeded}"
+            );
+        }
     }
 
     #[test]
