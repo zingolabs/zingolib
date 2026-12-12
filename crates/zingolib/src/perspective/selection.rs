@@ -123,6 +123,10 @@ mod tests {
     use zl_common::status::ConfirmationStatus;
 
     use super::{OutputRole, Outputs, Selection};
+    use crate::perspective;
+    use crate::perspective::value_transfer::{
+        SelfSendValueTransfer, SentValueTransfer, ValueTransferKind,
+    };
     use crate::wallet::output::SpendStatus;
     use crate::wallet::summary::data;
 
@@ -184,6 +188,27 @@ mod tests {
             outgoing_transparent_coins: vec![],
             op_return_data: vec![],
         }
+    }
+
+    #[test]
+    fn memo_to_self_leaves_out_change_sent_to_an_external_address() {
+        let transaction = self_send(
+            vec![],
+            vec![
+                note(MEMO_NOTE_ZATS, zip32::Scope::External, Some(MEMO)),
+                note(CHANGE_ZATS, zip32::Scope::External, None),
+            ],
+            vec![],
+            vec![],
+        );
+        let value_transfer = perspective::send_to_self_value_transfer(&transaction);
+        assert_eq!(
+            value_transfer.kind,
+            ValueTransferKind::Sent(SentValueTransfer::SendToSelf(
+                SelfSendValueTransfer::MemoToSelf
+            ))
+        );
+        assert_eq!(value_transfer.value, MEMO_NOTE_ZATS);
     }
 
     #[test]
