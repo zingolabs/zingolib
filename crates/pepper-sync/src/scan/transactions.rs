@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use futures::future;
 use tokio::sync::mpsc;
-use zcash_transparent::address::TransparentAddress;
 
 use incrementalmerkletree::Position;
 use orchard::{
@@ -43,12 +42,12 @@ use crate::engine::{
 use crate::{
     client::{self, FetchRequest},
     error::{ScanError, ServerError, status_is_network_weather},
-    keys::{self, KeyId, transparent::TransparentAddressId},
+    keys::{self, KeyId, transparent::book::ReceiverIds},
     wallet::{
-        IronwoodNote, NullifierMap, OrchardNote, OutgoingIronwoodNote, OutgoingNote,
-        OutgoingNoteInterface, OutgoingOrchardNote, OutgoingSaplingNote, OutputId, SaplingNote,
-        ScanTarget, ScanTargetOrigin, TransactionRecord, TransparentOutput, WalletBlock,
-        WalletNote,
+        IronwoodNote, NullifierMap, OnChainTransparentOutput, OrchardNote, OutgoingIronwoodNote,
+        OutgoingNote, OutgoingNoteInterface, OutgoingOrchardNote, OutgoingSaplingNote, OutputId,
+        SaplingNote, ScanTarget, ScanTargetOrigin, TransactionRecord, TransparentOutput,
+        WalletBlock, WalletNote,
     },
 };
 
@@ -129,7 +128,7 @@ pub(crate) async fn scan_transactions(
     decrypted_note_data: DecryptedNoteData,
     wallet_blocks: &BTreeMap<BlockHeight, WalletBlock>,
     outpoint_map: &mut BTreeMap<OutputId, ScanTarget>,
-    transparent_inuse_addresses: HashMap<TransparentAddress, TransparentAddressId>,
+    transparent_receiver_ids: ReceiverIds,
 ) -> Result<ScannedTransactions, ScanError> {
     let mut transactions = HashMap::with_capacity(scan_targets.len());
     let mut dropped_targets = BTreeSet::new();
@@ -234,7 +233,7 @@ pub(crate) async fn scan_transactions(
             Some(&decrypted_note_data),
             &mut NullifierMap::new(),
             outpoint_map,
-            &transparent_inuse_addresses,
+            &transparent_receiver_ids,
             datetime,
         )?;
         transactions.insert(txid, wallet_transaction);
@@ -266,7 +265,7 @@ pub(crate) fn scan_transaction(
     decrypted_note_data: Option<&DecryptedNoteData>,
     nullifier_map: &mut NullifierMap,
     outpoint_map: &mut BTreeMap<OutputId, ScanTarget>,
-    transparent_inuse_addresses: &HashMap<TransparentAddress, TransparentAddressId>,
+    transparent_receiver_ids: &ReceiverIds,
     datetime: u32,
 ) -> Result<TransactionRecord, ScanError> {
     let block_height = status.get_height();
@@ -345,12 +344,11 @@ pub(crate) fn scan_transaction(
     }
 
     if let Some(bundle) = transaction.transparent_bundle() {
-        // `vout()` = legacy outputs (`pq_outputs()` pay keys this wallet never derives)
         scan_incoming_transparent_outputs(
             &mut transparent_outputs,
             txid,
-            transparent_inuse_addresses,
-            bundle.vout(),
+            transparent_receiver_ids,
+            bundle,
         );
 
         collect_outpoints(outpoint_map, txid, block_height, bundle);
@@ -500,29 +498,45 @@ fn add_unified_ovk(
     orchard_ovks.push((key_id, ovk.into()));
 }
 
-fn scan_incoming_transparent_outputs(
+/// Stores every output of `bundle` that pays a receiver in `transparent_receiver_ids`.
+/// Output index = ZIP 248 shared outpoint space (legacy outputs, then post-quantum outputs).
+fn scan_incoming_transparent_outputs<A: TransparentAuthorization>(
     transparent_outputs: &mut Vec<TransparentOutput>,
     txid: TxId,
-    transparent_inuse_addresses: &HashMap<TransparentAddress, TransparentAddressId>,
-    txouts: &[zcash_transparent::bundle::TxOut<Zatoshis>],
+    transparent_receiver_ids: &ReceiverIds,
+    bundle: &TransparentBundle<A, Zatoshis>,
 ) {
-    for (output_index, output) in txouts.iter().enumerate() {
-        if let Some(address) = output.recipient_address()
-            && let Some(key_id) = transparent_inuse_addresses.get(&address)
-        {
-            let output_id = OutputId::new(
-                txid,
-                output_index
-                    .try_into()
-                    .expect("a transaction holds fewer than 2^32 outputs"),
-            );
+    let mut on_chain_outputs = Vec::new();
+    for (legacy_index, output) in bundle.vout().iter().enumerate() {
+        let output_index =
+            u32::try_from(legacy_index).expect("a transaction holds fewer than 2^32 outputs");
+        on_chain_outputs.push((
+            output_index,
+            OnChainTransparentOutput::Legacy(output.clone()),
+        ));
+    }
+    for (post_quantum_index, output) in bundle.pq_outputs().iter().enumerate() {
+        let output_index = bundle
+            .pq_output_index(post_quantum_index)
+            .expect("a transaction holds fewer than 2^32 outputs");
+        on_chain_outputs.push((
+            output_index,
+            OnChainTransparentOutput::PostQuantum(output.clone()),
+        ));
+    }
 
-            transparent_outputs.push(TransparentOutput::from_parts(
-                output_id,
-                *key_id,
-                output.clone(),
-            ));
-        }
+    for (output_index, on_chain) in on_chain_outputs {
+        let Some(receiver) = on_chain.receiver() else {
+            continue;
+        };
+        let Some(key_id) = transparent_receiver_ids.get(&receiver) else {
+            continue;
+        };
+        transparent_outputs.push(TransparentOutput::from_parts(
+            OutputId::new(txid, output_index),
+            key_id,
+            on_chain,
+        ));
     }
 }
 
@@ -784,7 +798,7 @@ mod tests {
             DecryptedNoteData::new(),
             wallet_blocks,
             &mut BTreeMap::new(),
-            HashMap::new(),
+            ReceiverIds::default(),
         )
         .await
     }
@@ -961,5 +975,91 @@ mod tests {
 
         assert!(scanned.transactions.is_empty());
         assert!(scanned.dropped_targets.is_empty());
+    }
+
+    /// Legacy and post-quantum outputs that pay the wallet are both stored.
+    /// Post-quantum output index counts on from the legacy outputs (ZIP 248).
+    #[test]
+    fn outputs_paying_a_legacy_or_post_quantum_wallet_receiver_are_stored() {
+        use zcash_address::unified::{PqP2shReceiver, PqScheme};
+        use zcash_keys::address::TransparentReceiver;
+        use zcash_keys::keys::transparent::NonHardenedChildIndex;
+        use zcash_transparent::address::TransparentAddress;
+        use zcash_transparent::bundle::{Authorized, TxOut, pq};
+
+        use crate::keys::transparent::{TransparentAddressId, TransparentScope};
+        use crate::wallet::OutputInterface;
+
+        let value = Zatoshis::const_from_u64(10_000);
+        let txid = TxId::from_bytes([9; 32]);
+
+        // wallet watches one legacy address and one post-quantum receiver
+        let wallet_address = TransparentAddress::PublicKeyHash([2; 20]);
+        let wallet_address_id = TransparentAddressId::new(
+            AccountId::ZERO,
+            TransparentScope::External,
+            NonHardenedChildIndex::ZERO,
+        );
+        let wallet_post_quantum_id = TransparentAddressId::new(
+            AccountId::ZERO,
+            TransparentScope::PostQuantum,
+            NonHardenedChildIndex::ZERO,
+        );
+        let wallet_receivers: ReceiverIds = [
+            (
+                wallet_address_id,
+                TransparentReceiver::Legacy(wallet_address),
+            ),
+            (
+                wallet_post_quantum_id,
+                TransparentReceiver::PqP2sh(PqP2shReceiver::from_parts(PqScheme::BONSAI, [4; 32])),
+            ),
+        ]
+        .into_iter()
+        .collect();
+
+        // outpoint indexes: 0 + 1 = legacy, 2 + 3 = post-quantum
+        let strangers_legacy_output = TxOut::new(
+            value,
+            TransparentAddress::PublicKeyHash([1; 20]).script().into(),
+        );
+        let wallet_legacy_output = TxOut::new(value, wallet_address.script().into());
+        let strangers_post_quantum_output = pq::Output::new(
+            value,
+            pq::Scheme::BONSAI,
+            pq::Commitment::from_bytes([3; 32]),
+        );
+        let wallet_post_quantum_output = pq::Output::new(
+            value,
+            pq::Scheme::BONSAI,
+            pq::Commitment::from_bytes([4; 32]),
+        );
+        let bundle = TransparentBundle::from_parts(
+            vec![],
+            vec![strangers_legacy_output, wallet_legacy_output.clone()],
+            vec![],
+            vec![
+                strangers_post_quantum_output,
+                wallet_post_quantum_output.clone(),
+            ],
+            Authorized,
+        );
+
+        let mut stored = Vec::new();
+        scan_incoming_transparent_outputs(&mut stored, txid, &wallet_receivers, &bundle);
+
+        assert_eq!(stored.len(), 2);
+        assert_eq!(stored[0].output_id(), OutputId::new(txid, 1));
+        assert_eq!(stored[0].key_id(), wallet_address_id);
+        assert_eq!(
+            stored[0].on_chain(),
+            &OnChainTransparentOutput::Legacy(wallet_legacy_output)
+        );
+        assert_eq!(stored[1].output_id(), OutputId::new(txid, 3));
+        assert_eq!(stored[1].key_id(), wallet_post_quantum_id);
+        assert_eq!(
+            stored[1].on_chain(),
+            &OnChainTransparentOutput::PostQuantum(wallet_post_quantum_output)
+        );
     }
 }

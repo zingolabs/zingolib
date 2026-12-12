@@ -9,7 +9,7 @@
 use std::io::{self, Read, Write};
 
 use zcash_address::unified::{
-    Address, Container, DataTypecode, Encoding, Item as _, MetadataItem, MetadataTypecode,
+    Address, Container, DataTypecode, Encoding, Item, MetadataItem, MetadataTypecode,
     PqP2shReceiver, Receiver, Revision, Typecode, Uitem,
 };
 use zcash_encoding::{CompactSize, Vector};

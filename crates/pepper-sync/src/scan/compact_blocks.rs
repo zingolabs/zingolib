@@ -992,7 +992,7 @@ mod tests {
         ufvk: &UnifiedFullViewingKey,
         index: u32,
     ) -> zcash_transparent::address::TransparentAddress {
-        use zcash_keys::keys::transparent::{IncomingViewingKey as _, NonHardenedChildIndex};
+        use zcash_keys::keys::transparent::{IncomingViewingKey, NonHardenedChildIndex};
 
         ufvk.p2pkh()
             .expect("the test key has a transparent component")
@@ -1038,6 +1038,7 @@ mod tests {
     fn book_reserving_external_zero(ufvk: &UnifiedFullViewingKey) -> TransparentAddressBook {
         TransparentAddressBook::new(
             [(AccountId::ZERO, ufvk.clone())],
+            None,
             GapLimits::new(GAP_LIMIT, 0, 0),
             [external_id(0)],
         )

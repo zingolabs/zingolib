@@ -64,10 +64,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `LocalNetwork` gains its `nu8` field, and the transparent key types
   (`AccountPubKey`, `NonHardenedChildIndex`, `TransparentKeyScope`) come from
   `zcash_keys::keys::transparent`.
-- A scan reads a transaction's incoming transparent coins from its legacy
-  outputs alone. An output that pays a post-quantum key (ZIP 273) is never a
-  wallet coin, because the wallet derives no such key. Spend detection reads
-  every outpoint the transaction spends.
+- A scan of a full transaction reads its incoming transparent outputs from its
+  legacy outputs and its post-quantum outputs (ZIP 273), and matches both
+  against the receivers of the wallet's transparent address book. It stores a
+  post-quantum output under its index in the shared outpoint space of ZIP
+  248, after the legacy outputs. Spend detection reads every outpoint the
+  transaction spends.
+- Transparent address discovery asks the server for the history of each
+  post-quantum receiver the wallet watches, once NU8 is active at the chain
+  height. The lightwalletd protocol names no post-quantum receiver, so the
+  request carries the unified address that holds the receiver alone. Only
+  zingolib's mock indexer answers that request today, and the form of the
+  request is provisional until the protocol can name a post-quantum receiver
+  (zcash/librustzcash#3538). A compact block holds no post-quantum output,
+  so a payment is found through this request or in a transaction the sync
+  fetches for another reason.
+- After each scan result, a sync moves the ZIP 333 window of a post-quantum
+  receiver whose payment has 100 confirmations at the chain height.
 - A scan requests a wallet transaction from the server together with every
   other transaction of its block. At 0.7.0 a scan requested the wallet's
   transactions alone, which showed the server which transactions belong to

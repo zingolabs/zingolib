@@ -115,6 +115,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `config::TransparentAddressDiscovery::gap_limits` gives the lookahead
   window of each scope as `zcash_keys` `GapLimits`: the gap limit for a
   searched scope and zero for one left out.
+- **Breaking:** `TransparentScope` gains `PostQuantum`, the chain of an
+  account's ZIP 333 post-quantum receivers, whose address index is the ZIP 333
+  key index. It has no BIP 44 key scope: `TransparentKeyScope` converts from a
+  `TransparentScope` with `TryFrom`, which fails with `NoBip44KeyScope`, and
+  `derive_address` returns a `DeriveAddressError`.
+- **Breaking:** `TransparentAddressBook::new` takes an optional `PqKeySource`,
+  which derives the ZIP 333 keys of each account from the wallet seed. The
+  book holds the post-quantum receivers in the `PostQuantum` chain, in the
+  external scope, with the Bonsai scheme and the regular mode. It follows the
+  ZIP 333 window of size 1: it watches one key index past the settled ones,
+  `reserve_next` fails with `BookError::PostQuantumWindowFull` at the window
+  end, `record_settled` moves the window, and `release_from` fails with
+  `BookError::PostQuantumIssued`. `pq_signing_key` gives the key origin and
+  public key of a receiver. A book without a key source holds no
+  post-quantum receiver. ZIP 333 allows no Mainnet key yet.
+- `UnifiedKeyStore::holds_transparent_key` says whether the key store can
+  derive transparent addresses.
+- **Breaking:** a `wallet::TransparentOutput`, the wallet's record of an
+  output it owns, holds an `OnChainTransparentOutput`, the output as its
+  transaction carries it: a legacy `TxOut` or a ZIP 273 post-quantum output.
+  `on_chain` returns it, `legacy_txout` returns the legacy `TxOut` as an
+  `Option`, and `TransparentOutputOps::from_parts` takes an
+  `OnChainTransparentOutput`. `OnChainTransparentOutput::receiver` gives the
+  receiver that the output pays, and
+  `wallet::post_quantum_output` gives the post-quantum output that pays a
+  receiver. The record is written as version 3, which stores the output
+  format. Versions 1 and 2 still read, and an earlier release refuses a
+  version 3 record.
+- `keys::transparent::book::ReceiverIds` looks up the id of a receiver in a
+  set of book entries, and `wallet::settled_post_quantum_receivers` lists the
+  post-quantum receivers paid with `PQ_SETTLEMENT_DEPTH` confirmations.
 - `TransparentAddressBook::add_account` adds an account's viewing key, and
   `reserved_count` gives how many receivers of a chain are handed out or
   found in use. `BookError` gains `AccountExists`.

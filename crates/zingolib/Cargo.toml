@@ -78,6 +78,7 @@ zcash_primitives = { workspace = true }
 # only: build.rs fetches the sapling params; runtime code never downloads.
 zcash_proofs = { workspace = true }
 zcash_protocol = { workspace = true }
+zcash_script = { workspace = true }
 zcash_transparent = { workspace = true, features = ["transparent-inputs"] }
 zl-common = { workspace = true }
 zl-file-format = { workspace = true, features = ["legacy"] }

@@ -152,6 +152,11 @@ impl UnifiedKeyStore {
         Ok(unified_address)
     }
 
+    #[must_use]
+    pub fn holds_transparent_key(&self) -> bool {
+        UnifiedFullViewingKey::try_from(self).is_ok_and(|ufvk| ufvk.p2pkh().is_some())
+    }
+
     /// Generates a transparent address for the given `address_index` and `scope`.
     pub fn generate_transparent_address(
         &self,
@@ -510,6 +515,23 @@ pub enum KeyError {
     TransparentAddressBook(#[from] transparent::book::BookError),
     #[error("Transparent receiver is post-quantum and has no legacy address")]
     PostQuantumReceiverUnsupported,
+}
+
+impl From<transparent::NoBip44KeyScope> for KeyError {
+    fn from(_: transparent::NoBip44KeyScope) -> Self {
+        Self::PostQuantumReceiverUnsupported
+    }
+}
+
+impl From<transparent::DeriveAddressError> for KeyError {
+    fn from(value: transparent::DeriveAddressError) -> Self {
+        match value {
+            transparent::DeriveAddressError::Bip32(error) => Self::from(error),
+            transparent::DeriveAddressError::PostQuantumScope => {
+                Self::PostQuantumReceiverUnsupported
+            }
+        }
+    }
 }
 
 impl From<bip32::Error> for KeyError {

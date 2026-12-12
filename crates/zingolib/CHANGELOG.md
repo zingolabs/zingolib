@@ -10,6 +10,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `testutils::test_vectors`, under the `testutils` feature, holds the seeds,
   addresses and txid that tests share.
+- `LightWallet::generate_post_quantum_address` issues the next ZIP 333
+  post-quantum receiver of an account as a unified address that holds that
+  receiver alone. ZIP 333 lets a wallet issue one key index past the settled
+  ones, so a second call fails with `BookError::PostQuantumWindowFull` until
+  a payment to the first address has 100 confirmations.
+  `LightClient::generate_post_quantum_address` writes the wallet file before
+  it returns the address, and fails with `PostQuantumAddressError`.
+  `LightWallet::address_ownership` reports such an address as
+  `AddressOwnership::Transparent` with the scope
+  `TransparentScope::PostQuantum`, and
+  `LightWallet::transparent_wallet_receiver_id` gives the id of a legacy or
+  post-quantum receiver the wallet has issued. The wallet finds payments to
+  the address and counts them in its transparent balance. It cannot spend
+  or shield them yet: that arrives with post-quantum spending in
+  `zcash_client_backend` (zcash/librustzcash#3540). The ZIP 333 key
+  derivation is provisional, so an address may change when the ZIP is final.
 - `BasicNoteSummary::key_id` and `BasicTransparentOutputSummary::key_id` identify the key
   each wallet-received output of a `TransactionSummary` belongs to: account
   and scope for a note, and account, scope and address index for a transparent output.
@@ -150,8 +166,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   have no release in the cohort, so the workspace builds the whole
   librustzcash stack from one upstream commit, upstream main after the
   `zcash_keys-0.18.0-pre.1` tag. Every type these crates export through this crate's API is the type
-  of that cohort. The wallet builds no version 7 transaction and derives no
-  post-quantum key: NU8 has no activation height on mainnet or testnet.
+  of that cohort. The wallet builds no version 7 transaction: NU8 has no
+  activation height on mainnet or testnet. A wallet that holds its seed
+  derives the ZIP 333 post-quantum receiver at key index 0 of each account on
+  testnet and regtest, and keeps it in its transparent address book. It
+  derives none on mainnet, where ZIP 333 allows no key yet.
 - **Breaking:** `ProposeSendError::Proposal`, `ProposeShieldError::Component`
   and `CalculateTransactionError::Calculation` hold the
   `zcash_client_backend` error in a `Box`. The alignment of that error rose

@@ -10,22 +10,34 @@ use crate::wallet::KeyIdInterface;
 
 pub mod book;
 
+#[derive(Debug, thiserror::Error)]
+pub enum DeriveAddressError {
+    #[error(transparent)]
+    Bip32(#[from] bip32::Error),
+    #[error("post-quantum scope derives no legacy address")]
+    PostQuantumScope,
+}
+
+/// Legacy address of a BIP 44 scope (post-quantum receivers come from the address book alone).
 pub fn derive_address(
     account_pubkey: &AccountPubKey,
     scope: TransparentScope,
     address_index: NonHardenedChildIndex,
-) -> Result<TransparentAddress, bip32::Error> {
-    match scope {
+) -> Result<TransparentAddress, DeriveAddressError> {
+    let address = match scope {
         TransparentScope::External => account_pubkey
             .derive_external_ivk()?
-            .derive_address(address_index),
+            .derive_address(address_index)?,
         TransparentScope::Internal => account_pubkey
             .derive_internal_ivk()?
-            .derive_address(address_index),
+            .derive_address(address_index)?,
         TransparentScope::Refund => account_pubkey
             .derive_ephemeral_ivk()?
-            .derive_ephemeral_address(address_index),
-    }
+            .derive_ephemeral_address(address_index)?,
+        TransparentScope::PostQuantum => return Err(DeriveAddressError::PostQuantumScope),
+    };
+
+    Ok(address)
 }
 
 /// Unique ID for transparent addresses.
@@ -70,15 +82,16 @@ impl KeyIdInterface for TransparentAddressId {
     }
 }
 
-/// Child index for the `change` path level in the BIP44 hierarchy (a.k.a. scope/chain).
+/// Chain of one account's transparent receivers.
+///
+/// - `External`, `Internal`, `Refund` = `change` path level of the BIP 44 hierarchy
+/// - `PostQuantum` = external scope of the ZIP 333 key tree (address index = ZIP 333 key index)
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TransparentScope {
-    /// External scope
     External,
-    /// Internal scope (a.k.a. change)
     Internal,
-    /// Refund scope (a.k.a. ephemeral)
     Refund,
+    PostQuantum,
 }
 
 impl std::fmt::Display for TransparentScope {
@@ -90,25 +103,34 @@ impl std::fmt::Display for TransparentScope {
                 TransparentScope::External => "external",
                 TransparentScope::Internal => "internal",
                 TransparentScope::Refund => "refund",
+                TransparentScope::PostQuantum => "post_quantum",
             }
         )
     }
 }
 
 impl TransparentScope {
-    pub const ALL: [TransparentScope; 3] = [
+    pub const ALL: [TransparentScope; 4] = [
         TransparentScope::External,
         TransparentScope::Internal,
         TransparentScope::Refund,
+        TransparentScope::PostQuantum,
     ];
 }
 
-impl From<TransparentScope> for TransparentKeyScope {
-    fn from(value: TransparentScope) -> Self {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("post-quantum scope has no BIP 44 key scope")]
+pub struct NoBip44KeyScope;
+
+impl TryFrom<TransparentScope> for TransparentKeyScope {
+    type Error = NoBip44KeyScope;
+
+    fn try_from(value: TransparentScope) -> Result<Self, NoBip44KeyScope> {
         match value {
-            TransparentScope::External => TransparentKeyScope::EXTERNAL,
-            TransparentScope::Internal => TransparentKeyScope::INTERNAL,
-            TransparentScope::Refund => TransparentKeyScope::EPHEMERAL,
+            TransparentScope::External => Ok(TransparentKeyScope::EXTERNAL),
+            TransparentScope::Internal => Ok(TransparentKeyScope::INTERNAL),
+            TransparentScope::Refund => Ok(TransparentKeyScope::EPHEMERAL),
+            TransparentScope::PostQuantum => Err(NoBip44KeyScope),
         }
     }
 }
@@ -143,6 +165,7 @@ impl TryFrom<u8> for TransparentScope {
             0 => Ok(TransparentScope::External),
             1 => Ok(TransparentScope::Internal),
             2 => Ok(TransparentScope::Refund),
+            3 => Ok(TransparentScope::PostQuantum),
             _ => Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "invalid scope value",

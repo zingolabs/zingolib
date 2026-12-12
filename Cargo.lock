@@ -11104,6 +11104,7 @@ dependencies = [
  "secp256k1 0.33.1",
  "sha2 0.10.9",
  "zcash_script",
+ "zeroize",
  "zpq-blake2-160",
 ]
 
@@ -11246,6 +11247,7 @@ dependencies = [
  "zcash_primitives",
  "zcash_proofs",
  "zcash_protocol",
+ "zcash_script",
  "zcash_transparent",
  "zingolib",
  "zip32",
@@ -11362,6 +11364,7 @@ version = "0.1.0"
 dependencies = [
  "bip0039",
  "bip32 0.6.0",
+ "blake2b_simd",
  "byteorder",
  "hex",
  "incrementalmerkletree",

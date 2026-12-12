@@ -472,12 +472,12 @@ mod tests {
     #[test]
     fn tex_recipients_are_read_only_for_a_spend_of_refund_coins_alone() {
         use pepper_sync::keys::transparent::{TransparentAddressId, TransparentScope};
-        use pepper_sync::wallet::TransparentOutput;
+        use pepper_sync::wallet::{OnChainTransparentOutput, TransparentOutput};
         use zcash_keys::keys::transparent::NonHardenedChildIndex;
         use zcash_protocol::value::Zatoshis;
         use zcash_transparent::address::Script;
         use zcash_transparent::bundle::TxOut;
-        use zl_common::engine::TransparentOutputOps as _;
+        use zl_common::engine::TransparentOutputOps;
         use zl_common::memo;
 
         use crate::wallet::transaction::SpendsByPool;
@@ -516,7 +516,7 @@ mod tests {
                     scope,
                     NonHardenedChildIndex::ZERO,
                 ),
-                TxOut::new(OUTPUT_VALUE, Script::default()),
+                OnChainTransparentOutput::Legacy(TxOut::new(OUTPUT_VALUE, Script::default())),
             )
         };
         let refund_output = output(TransparentScope::Refund, 1);
