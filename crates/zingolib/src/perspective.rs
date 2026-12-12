@@ -74,6 +74,15 @@ fn self_send_value_transfer(
     )
 }
 
+fn memo_to_self_beside_send(transaction: &TransactionSummary) -> Option<ValueTransfer> {
+    let payment = selection::of(
+        transaction,
+        selection::Outputs::InRole(selection::OutputRole::Payment),
+    );
+    (!payment.memos().is_empty())
+        .then(|| self_send_value_transfer(transaction, SelfSendValueTransfer::MemoToSelf, &payment))
+}
+
 fn send_to_self_value_transfer(transaction: &TransactionSummary) -> ValueTransfer {
     let refund = selection::of(
         transaction,
@@ -218,17 +227,7 @@ impl LightWallet {
                     value_transfers.append(&mut create_send_value_transfers(self, &transaction)?);
 
                     // create 1 memo-to-self if any number of memos are received in the sending transaction
-                    let payment = selection::of(
-                        &transaction,
-                        selection::Outputs::InRole(selection::OutputRole::Payment),
-                    );
-                    if !payment.memos().is_empty() {
-                        value_transfers.push(self_send_value_transfer(
-                            &transaction,
-                            SelfSendValueTransfer::MemoToSelf,
-                            &payment,
-                        ));
-                    }
+                    value_transfers.extend(memo_to_self_beside_send(&transaction));
                 }
                 TransactionKind::Sent(SendType::Shield) => {
                     // create 1 shielding value transfer for each pool shielded to

@@ -212,6 +212,45 @@ mod tests {
     }
 
     #[test]
+    fn memo_to_self_beside_a_send_leaves_out_change_sent_to_an_external_address() {
+        let transaction = data::TransactionSummary {
+            kind: data::TransactionKind::Sent(data::SendType::Send),
+            ..self_send(
+                vec![],
+                vec![
+                    note(MEMO_NOTE_ZATS, zip32::Scope::External, Some(MEMO)),
+                    note(CHANGE_ZATS, zip32::Scope::External, None),
+                ],
+                vec![],
+                vec![],
+            )
+        };
+        assert_eq!(
+            perspective::memo_to_self_beside_send(&transaction)
+                .map(|value_transfer| value_transfer.value),
+            Some(MEMO_NOTE_ZATS)
+        );
+    }
+
+    #[test]
+    fn memo_on_a_note_of_internal_scope_still_makes_a_memo_to_self() {
+        let transaction = self_send(
+            vec![],
+            vec![note(CHANGE_ZATS, zip32::Scope::Internal, Some(MEMO))],
+            vec![],
+            vec![],
+        );
+        let value_transfer = perspective::send_to_self_value_transfer(&transaction);
+        assert_eq!(
+            value_transfer.kind,
+            ValueTransferKind::Sent(SentValueTransfer::SendToSelf(
+                SelfSendValueTransfer::MemoToSelf
+            ))
+        );
+        assert_eq!(value_transfer.memos, vec![MEMO.to_owned()]);
+    }
+
+    #[test]
     fn payment_selection_leaves_change_out_of_every_field() {
         let transaction = self_send(
             vec![note(PAYMENT_ZATS, zip32::Scope::External, None)],
