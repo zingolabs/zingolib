@@ -36,8 +36,8 @@ use tokio_stream::Stream;
 use tonic::{Code, Request, Response, Status};
 use zl_netutils::lightwallet_protocol::{
     Address, AddressList, Balance, BlockId, BlockRange, ChainMetadata, ChainSpec, CompactBlock,
-    CompactOrchardAction, CompactSaplingOutput, CompactSaplingSpend, CompactTx, CompactTxIn,
-    CompactTxStreamer, CompactTxStreamerServer, Duration as ProtoDuration, Empty,
+    CompactOrchardAction, CompactPqTxOut, CompactSaplingOutput, CompactSaplingSpend, CompactTx,
+    CompactTxIn, CompactTxStreamer, CompactTxStreamerServer, Duration as ProtoDuration, Empty,
     GetAddressUtxosArg, GetAddressUtxosReply, GetAddressUtxosReplyList, GetMempoolTxRequest,
     GetSubtreeRootsArg, LightdInfo, PingResponse, PoolType as ProtoPoolType, RawTransaction,
     SendResponse, StandardFee, SubtreeRoot, TransparentAddressBlockFilter, TreeState, TxFilter,
@@ -49,9 +49,18 @@ use incrementalmerkletree::frontier::CommitmentTree;
 use orchard::circuit::{OrchardCircuitVersion, VerifyingKey as OrchardVerifyingKey};
 use orchard::tree::MerkleHashOrchard;
 use sapling_crypto::circuit::{OutputVerifyingKey, SpendVerifyingKey};
+use zcash_keys::address::TransparentReceiver;
 use zcash_primitives::merkle_tree::{HashSer, read_commitment_tree, write_commitment_tree};
 use zcash_primitives::transaction::components::transparent::read_script;
-use zcash_primitives::transaction::sighash::{PrecomputedSighashData, SignableInput};
+use zcash_primitives::transaction::fees::transparent::{
+    InputSize, OutputView, standard_p2pkh_input_size,
+};
+use zcash_primitives::transaction::fees::zip317::{
+    P2PKH_STANDARD_INPUT_SIZE, P2PKH_STANDARD_OUTPUT_SIZE, REVISION_3_INPUT_BYTES_PER_ACTION,
+};
+use zcash_primitives::transaction::sighash::{
+    PrecomputedSighashData, SignableInput, V7SighashData, V7SignatureContext,
+};
 use zcash_primitives::transaction::{
     Authorized, Transaction, TransactionData, TxId, TxVersion, coinbase,
 };
@@ -62,11 +71,19 @@ use zcash_protocol::local_consensus::LocalNetwork;
 use zcash_protocol::value::{ZatBalance, Zatoshis};
 use zcash_protocol::{PoolType, ShieldedPool};
 use zcash_transparent::address::Script;
+use zcash_transparent::bundle::pq::verification::BonsaiSignatureChecker;
 use zcash_transparent::bundle::{
     Authorization as TransparentAuthorization, Authorized as TransparentAuthorized,
-    MapAuth as TransparentMapAuth, OutPoint, TxIn,
+    MapAuth as TransparentMapAuth, OutPoint, TxIn, pq,
 };
-use zcash_transparent::sighash::TransparentAuthorizingContext;
+use zcash_transparent::sighash::{TransparentAuthorizingContext, TransparentSigningContext};
+
+use pepper_sync::wallet::{
+    OnChainTransparentOutput, OutputId, TransactionRecord, TransparentOutput, post_quantum_output,
+};
+use zcash_address::unified::PqP2shReceiver;
+use zl_common::engine::TransparentOutputOps;
+use zl_common::status::ConfirmationStatus;
 
 use crate::config::{ChainType, ClientConfig, ClientConfigBuilder, WalletConfig};
 use crate::lightclient::LightClient;
@@ -88,6 +105,8 @@ type TransparentBundle<A> = zcash_transparent::bundle::Bundle<A, Zatoshis>;
 const MIN_MEMPOOL_FEE_RATE_ZAT_PER_KB: u64 = 100;
 const BYTES_PER_KB: u64 = 1000;
 const BLOCK_UNPAID_ACTION_LIMIT: usize = 50;
+/// ZIP 317 Revision 3: post-quantum input bytes that weigh as one legacy input byte
+const PQ_INPUT_BYTES_PER_LEGACY_INPUT_BYTE: usize = 5;
 pub(crate) const VALIDATOR_MISC_CODE: i32 = -1;
 const VALIDATOR_DESERIALIZATION_CODE: i32 = -22;
 pub(crate) const VALIDATOR_VERIFY_CODE: i32 = -25;
@@ -126,6 +145,8 @@ pub struct Rules {
     pub sapling_bundles: bool,
     pub orchard_bundles: bool,
     pub standard_scripts: bool,
+    /// Whether every post-quantum input must satisfy the output it spends (ZIP 273).
+    pub post_quantum_spends: bool,
 }
 
 impl Rules {
@@ -141,6 +162,7 @@ impl Rules {
         sapling_bundles: true,
         orchard_bundles: true,
         standard_scripts: true,
+        post_quantum_spends: true,
     };
 
     /// The rule set with every check disabled.
@@ -155,6 +177,7 @@ impl Rules {
         sapling_bundles: false,
         orchard_bundles: false,
         standard_scripts: false,
+        post_quantum_spends: false,
     };
 }
 
@@ -251,6 +274,10 @@ pub enum Rejection {
     UnknownInput(OutPoint),
     /// The transparent input was already spent.
     SpentInput(OutPoint),
+    /// A legacy input names a post-quantum output, or a post-quantum input names a legacy output.
+    WrongInputFormat(OutPoint),
+    /// The post-quantum input does not satisfy the output it spends (ZIP 273).
+    InvalidPostQuantumSpend(OutPoint),
     /// A coinbase output was spent before maturity.
     ImmatureCoinbase {
         /// The height of the coinbase block.
@@ -324,6 +351,18 @@ impl fmt::Display for Rejection {
             Self::SpentInput(outpoint) => write!(
                 f,
                 "transparent input {}:{} was already spent",
+                TxId::from_bytes(*outpoint.hash()),
+                outpoint.n()
+            ),
+            Self::WrongInputFormat(outpoint) => write!(
+                f,
+                "transparent input {}:{} names an output of the other format",
+                TxId::from_bytes(*outpoint.hash()),
+                outpoint.n()
+            ),
+            Self::InvalidPostQuantumSpend(outpoint) => write!(
+                f,
+                "post-quantum input {}:{} does not satisfy the output it spends",
                 TxId::from_bytes(*outpoint.hash()),
                 outpoint.n()
             ),
@@ -521,7 +560,22 @@ type MempoolSubscriber = mpsc::UnboundedSender<Result<RawTransaction, Status>>;
 struct MempoolState {
     nullifiers: BTreeSet<PoolNullifier>,
     spends: HashSet<OutPoint>,
-    outputs: HashMap<OutPoint, TxOut>,
+    outputs: HashMap<OutPoint, OnChainTransparentOutput>,
+}
+
+/// Output of `bundle` at ZIP 248 outpoint index `n` (legacy outputs first, then post-quantum outputs).
+fn output_at<A: TransparentAuthorization>(
+    bundle: &TransparentBundle<A>,
+    n: u32,
+) -> Option<OnChainTransparentOutput> {
+    let index = n as usize;
+    if let Some(txout) = bundle.vout().get(index) {
+        return Some(OnChainTransparentOutput::Legacy(txout.clone()));
+    }
+    let post_quantum_index = index.checked_sub(bundle.vout().len())?;
+    let output = bundle.pq_outputs().get(post_quantum_index)?;
+
+    Some(OnChainTransparentOutput::PostQuantum(output.clone()))
 }
 
 #[derive(Debug, Default)]
@@ -629,6 +683,7 @@ struct RequestedPools {
     sapling: bool,
     orchard: bool,
     ironwood: bool,
+    pq_transparent: bool,
 }
 
 impl RequestedPools {
@@ -640,6 +695,7 @@ impl RequestedPools {
                 sapling: true,
                 orchard: true,
                 ironwood: true,
+                pq_transparent: false,
             });
         }
         let mut pools = Self {
@@ -647,6 +703,7 @@ impl RequestedPools {
             sapling: false,
             orchard: false,
             ironwood: false,
+            pq_transparent: false,
         };
         for pool_type in &range.pool_types {
             match ProtoPoolType::try_from(*pool_type) {
@@ -654,12 +711,7 @@ impl RequestedPools {
                 Ok(ProtoPoolType::Sapling) => pools.sapling = true,
                 Ok(ProtoPoolType::Orchard) => pools.orchard = true,
                 Ok(ProtoPoolType::Ironwood) => pools.ironwood = true,
-                // `LightdInfo.pq_compact_support` = false (protocol: such a server answers UNIMPLEMENTED)
-                Ok(ProtoPoolType::PqTransparent) => {
-                    return Err(Status::unimplemented(
-                        "this indexer serves no post-quantum transparent compact data",
-                    ));
-                }
+                Ok(ProtoPoolType::PqTransparent) => pools.pq_transparent = true,
                 Ok(ProtoPoolType::Invalid) | Err(_) => {
                     return Err(Status::invalid_argument(format!(
                         "invalid pool type {pool_type}"
@@ -688,10 +740,16 @@ impl RequestedPools {
             if !self.ironwood {
                 tx.ironwood_actions.clear();
             }
+            if !self.pq_transparent {
+                tx.pq_vin.clear();
+                tx.pq_vout.clear();
+            }
         }
         block.vtx.retain(|tx| {
             !(tx.vin.is_empty()
                 && tx.vout.is_empty()
+                && tx.pq_vin.is_empty()
+                && tx.pq_vout.is_empty()
                 && tx.spends.is_empty()
                 && tx.outputs.is_empty()
                 && tx.actions.is_empty()
@@ -860,10 +918,38 @@ fn spent_outpoints_of(transaction: &Transaction) -> Vec<OutPoint> {
         .collect()
 }
 
-fn logical_actions(transaction: &Transaction) -> usize {
+/// `revision_3` = NU8 active at the mining height (ZIP 317 Revision 3 input weights)
+fn logical_actions(transaction: &Transaction, revision_3: bool) -> usize {
+    // ZIP 317: transparent actions from sizes (legacy input & output at their standard sizes,
+    // post-quantum input & output at their serialized sizes)
     let (transparent_inputs, transparent_outputs) =
         transaction.transparent_bundle().map_or((0, 0), |bundle| {
-            (bundle.input_count(), bundle.output_count())
+            let legacy_input_bytes =
+                bundle.vin().len() * standard_p2pkh_input_size(transaction.version());
+            let mut pq_input_bytes = 0;
+            for input in bundle.pq_inputs() {
+                let InputSize::Pq(bytes) = InputSize::from(input) else {
+                    unreachable!("a post-quantum input converts to `InputSize::Pq`");
+                };
+                pq_input_bytes += bytes;
+            }
+            let input_actions = if revision_3 {
+                (legacy_input_bytes * PQ_INPUT_BYTES_PER_LEGACY_INPUT_BYTE + pq_input_bytes)
+                    .div_ceil(
+                        REVISION_3_INPUT_BYTES_PER_ACTION * PQ_INPUT_BYTES_PER_LEGACY_INPUT_BYTE,
+                    )
+            } else {
+                (legacy_input_bytes + pq_input_bytes).div_ceil(P2PKH_STANDARD_INPUT_SIZE)
+            };
+            let mut output_bytes = bundle.vout().len() * P2PKH_STANDARD_OUTPUT_SIZE;
+            for output in bundle.pq_outputs() {
+                output_bytes += output.serialized_size();
+            }
+
+            (
+                input_actions,
+                output_bytes.div_ceil(P2PKH_STANDARD_OUTPUT_SIZE),
+            )
         });
     let (sapling_spends, sapling_outputs) = transaction.sapling_bundle().map_or((0, 0), |bundle| {
         (
@@ -1152,7 +1238,10 @@ impl MockChain {
             .map_err(|error| Rejection::Unparseable(error.to_string()))?;
 
         if self.rules.branch_id
-            && matches!(transaction.version(), TxVersion::V5 | TxVersion::V6)
+            && matches!(
+                transaction.version(),
+                TxVersion::V5 | TxVersion::V6 | TxVersion::V7
+            )
             && transaction.consensus_branch_id() != expected_branch
         {
             return Err(Rejection::BranchId {
@@ -1192,11 +1281,18 @@ impl MockChain {
             self.check_transparent_inputs(&transaction, next_height, &mempool)?;
 
         if let (true, Some(input_total)) = (self.rules.fees, transparent_input_total) {
-            check_fee(&transaction, input_total, bytes.len())?;
+            let revision_3 = self
+                .activation_heights
+                .is_nu_active(NetworkUpgrade::Nu8, next_height);
+            check_fee(&transaction, input_total, bytes.len(), revision_3)?;
         }
 
         if self.rules.standard_scripts {
             check_standard_scripts(&transaction)?;
+        }
+
+        if self.rules.post_quantum_spends {
+            self.verify_post_quantum_spends(&transaction, next_height, &mempool)?;
         }
 
         let verifies_sapling = self.rules.sapling_bundles && transaction.sapling_bundle().is_some();
@@ -1238,9 +1334,65 @@ impl MockChain {
                 let output = self
                     .previous_output(outpoint, next_height, mempool)?
                     .ok_or_else(|| Rejection::UnknownInput(outpoint.clone()))?;
-                Ok((outpoint.clone(), output))
+                let OnChainTransparentOutput::Legacy(txout) = output else {
+                    return Err(Rejection::WrongInputFormat(outpoint.clone()));
+                };
+                Ok((outpoint.clone(), txout))
             })
             .collect()
+    }
+
+    /// ZIP 273 spend check of each post-quantum input against the output it names.
+    fn verify_post_quantum_spends(
+        &self,
+        transaction: &Transaction,
+        next_height: BlockHeight,
+        mempool: &MempoolState,
+    ) -> Result<(), Rejection> {
+        let Some(bundle) = transaction.transparent_bundle() else {
+            return Ok(());
+        };
+        let Some(first_input) = bundle.pq_inputs().first() else {
+            return Ok(());
+        };
+
+        // outputs the inputs spend, legacy and post-quantum apart (shape the V7 signature hash commits to)
+        let legacy_spent = self.spent_outputs(transaction, next_height, mempool)?;
+        let mut post_quantum_spent = Vec::new();
+        for input in bundle.pq_inputs() {
+            let outpoint = input.prevout();
+            let output = self
+                .previous_output(outpoint, next_height, mempool)?
+                .ok_or_else(|| Rejection::UnknownInput(outpoint.clone()))?;
+            let OnChainTransparentOutput::PostQuantum(output) = output else {
+                return Err(Rejection::WrongInputFormat(outpoint.clone()));
+            };
+            post_quantum_spent.push((outpoint.clone(), output));
+        }
+
+        let sighashes = V7SighashData::from_transaction(
+            transaction,
+            &(),
+            &TransparentSigningContext::new(legacy_spent, post_quantum_spent.clone()),
+        )
+        .map_err(|_| Rejection::InvalidPostQuantumSpend(first_input.prevout().clone()))?;
+
+        for (index, input) in bundle.pq_inputs().iter().enumerate() {
+            let (outpoint, output) = &post_quantum_spent[index];
+            let digest = sighashes
+                .signature_hash(&V7SignatureContext::Pq { index })
+                .map_err(|_| Rejection::InvalidPostQuantumSpend(outpoint.clone()))?;
+            let checker = BonsaiSignatureChecker::new(
+                *digest.as_ref(),
+                transaction.lock_time(),
+                input.sequence(),
+            );
+            output
+                .verify_spend(input.script_sig(), &checker)
+                .map_err(|_| Rejection::InvalidPostQuantumSpend(outpoint.clone()))?;
+        }
+
+        Ok(())
     }
 
     fn mempool_state(&self, next_height: BlockHeight) -> MempoolState {
@@ -1250,14 +1402,16 @@ impl MockChain {
             state.nullifiers.extend(nullifiers_of(&transaction));
             state.spends.extend(spent_outpoints_of(&transaction));
             let txid = transaction.txid();
-            for (n, output) in transaction
-                .transparent_bundle()
-                .into_iter()
-                .flat_map(|bundle| bundle.vout().iter().enumerate())
-            {
+            let Some(bundle) = transaction.transparent_bundle() else {
+                continue;
+            };
+            let output_count =
+                u32::try_from(bundle.output_count()).expect("a transaction holds few outputs");
+            for n in 0..output_count {
+                let output = output_at(bundle, n).expect("an index below the output count");
                 state
                     .outputs
-                    .insert(OutPoint::new(*txid.as_ref(), n as u32), output.clone());
+                    .insert(OutPoint::new(*txid.as_ref(), n), output);
             }
         }
         state
@@ -1277,8 +1431,7 @@ impl MockChain {
         }
         let mut total = Zatoshis::ZERO;
         let mut all_known = true;
-        for txin in bundle.vin() {
-            let outpoint = txin.prevout();
+        for outpoint in bundle.prevouts() {
             let Some(previous_output) = self.previous_output(outpoint, next_height, mempool)?
             else {
                 if self.rules.transparent_inputs {
@@ -1303,7 +1456,7 @@ impl MockChain {
         outpoint: &OutPoint,
         next_height: BlockHeight,
         mempool: &MempoolState,
-    ) -> Result<Option<TxOut>, Rejection> {
+    ) -> Result<Option<OnChainTransparentOutput>, Rejection> {
         let Some(mined) = self.transactions.get(&TxId::from_bytes(*outpoint.hash())) else {
             return Ok(mempool.outputs.get(outpoint).cloned());
         };
@@ -1320,7 +1473,7 @@ impl MockChain {
                 next_height,
             });
         }
-        Ok(previous_bundle.vout().get(outpoint.n() as usize).cloned())
+        Ok(output_at(previous_bundle, outpoint.n()))
     }
 
     /// The validator finishing verification: queued transactions enter
@@ -1692,6 +1845,7 @@ fn check_fee(
     transaction: &Transaction,
     transparent_input_total: Zatoshis,
     size_bytes: usize,
+    revision_3: bool,
 ) -> Result<(), Rejection> {
     let fee = (ZatBalance::from(transparent_input_total)
         - ZatBalance::from(transparent_output_total(transaction))
@@ -1700,7 +1854,7 @@ fn check_fee(
     let fee = Zatoshis::try_from(fee).map_err(|_| {
         Rejection::NegativeFee(Zatoshis::const_from_u64(i64::from(fee).unsigned_abs()))
     })?;
-    check_zip317_mempool_policy(logical_actions(transaction), fee, size_bytes)
+    check_zip317_mempool_policy(logical_actions(transaction, revision_3), fee, size_bytes)
 }
 
 #[derive(Debug)]
@@ -1919,11 +2073,34 @@ fn compact_transaction(index: u64, transaction: &Transaction) -> CompactTx {
         .transparent_bundle()
         .iter()
         .flat_map(|bundle| bundle.vin())
-        .map(|txin| CompactTxIn {
-            prevout_txid: txin.prevout().hash().to_vec(),
-            prevout_index: txin.prevout().n(),
+        .map(|input| CompactTxIn {
+            prevout_txid: input.prevout().hash().to_vec(),
+            prevout_index: input.prevout().n(),
         })
         .collect();
+    let pq_vin = transaction
+        .transparent_bundle()
+        .iter()
+        .flat_map(|bundle| bundle.pq_inputs())
+        .map(|input| CompactTxIn {
+            prevout_txid: input.prevout().hash().to_vec(),
+            prevout_index: input.prevout().n(),
+        })
+        .collect();
+    let mut pq_vout = Vec::new();
+    if let Some(bundle) = transaction.transparent_bundle() {
+        for (position, output) in bundle.pq_outputs().iter().enumerate() {
+            pq_vout.push(CompactPqTxOut {
+                value: u64::from(output.value()),
+                format: u32::from(pq::Format::V0.to_byte()),
+                scheme: u32::from(output.scheme().to_byte()),
+                commitment: output.commitment().as_bytes().to_vec(),
+                index: bundle
+                    .pq_output_index(position)
+                    .expect("a transaction holds fewer than 2^32 outputs"),
+            });
+        }
+    }
     let vout = transaction
         .transparent_bundle()
         .iter()
@@ -1943,8 +2120,8 @@ fn compact_transaction(index: u64, transaction: &Transaction) -> CompactTx {
         ironwood_actions,
         vin,
         vout,
-        pq_vin: vec![],
-        pq_vout: vec![],
+        pq_vin,
+        pq_vout,
     }
 }
 
@@ -2254,10 +2431,10 @@ impl CompactTxStreamer for MockIndexerService {
         let start = BlockHeight::from_u32(range.start.map_or(1, |id| id.height) as u32);
         let end = BlockHeight::from_u32(range.end.map_or(u64::MAX, |id| id.height) as u32);
         let chain = self.chain.read().await;
-        let target_script =
-            taddr_script(&filter.address, &chain.chain_type()).map_err(Status::invalid_argument)?;
-        // A transaction involves the address if an output pays its
-        // script, or an input spends an outpoint that paid its script.
+        let target = transparent_receiver(&filter.address, &chain.chain_type())
+            .map_err(Status::invalid_argument)?;
+        // A transaction involves the receiver if an output pays it, or an
+        // input spends an output that paid it.
         let mut involved: Vec<(BlockHeight, usize, Vec<u8>)> = Vec::new();
         for mined in chain.transactions.values() {
             if mined.height < start || mined.height > end {
@@ -2267,24 +2444,25 @@ impl CompactTxStreamer for MockIndexerService {
             let Some(bundle) = transaction.transparent_bundle() else {
                 continue;
             };
-            let pays = bundle
-                .vout()
-                .iter()
-                .any(|txout| *txout.script_pubkey() == target_script);
-            let spends = bundle.vin().iter().any(|txin| {
-                chain
-                    .transactions
-                    .get(&TxId::from_bytes(*txin.prevout().hash()))
-                    .and_then(|previous| {
-                        let prev = chain.parse_transaction(&previous.bytes, previous.height);
-                        prev.transparent_bundle().and_then(|prev_bundle| {
-                            prev_bundle
-                                .vout()
-                                .get(txin.prevout().n() as usize)
-                                .map(|prev_out| *prev_out.script_pubkey() == target_script)
-                        })
-                    })
-                    .unwrap_or(false)
+            let output_count =
+                u32::try_from(bundle.output_count()).expect("a transaction holds few outputs");
+            let pays = (0..output_count).any(|n| {
+                let output = output_at(bundle, n).expect("an index below the output count");
+                output.receiver() == Some(target)
+            });
+            let spends = bundle.prevouts().any(|prevout| {
+                let Some(previous) = chain.transactions.get(&TxId::from_bytes(*prevout.hash()))
+                else {
+                    return false;
+                };
+                let previous = chain.parse_transaction(&previous.bytes, previous.height);
+                let Some(previous_bundle) = previous.transparent_bundle() else {
+                    return false;
+                };
+                let Some(spent) = output_at(previous_bundle, prevout.n()) else {
+                    return false;
+                };
+                spent.receiver() == Some(target)
             });
             if pays || spends {
                 let block = &chain.blocks[u32::from(mined.height) as usize - 1];
@@ -2385,6 +2563,8 @@ impl CompactTxStreamer for MockIndexerService {
             block_height: u64::from(tip),
             estimated_height: u64::from(tip),
             lightwallet_protocol_version: chain.lightwallet_protocol_version.clone(),
+            pq_transparent_support: true,
+            pq_compact_support: true,
             ..Default::default()
         }))
     }
@@ -2480,6 +2660,23 @@ fn unix_micros() -> i64 {
             .as_micros(),
     )
     .expect("microseconds since the epoch fit in i64")
+}
+
+/// Receiver that `address` names: a transparent address, or the transparent receiver of a unified address.
+fn transparent_receiver(
+    address: &str,
+    chain_type: &ChainType,
+) -> Result<TransparentReceiver, String> {
+    match zcash_keys::address::Address::decode(chain_type, address) {
+        Some(zcash_keys::address::Address::Transparent(legacy)) => {
+            Ok(TransparentReceiver::Legacy(legacy))
+        }
+        Some(zcash_keys::address::Address::Unified(unified)) => unified
+            .transparent()
+            .copied()
+            .ok_or_else(|| format!("{address} holds no transparent receiver")),
+        _ => Err(format!("{address} names no transparent receiver")),
+    }
 }
 
 fn taddr_script(address: &str, chain_type: &ChainType) -> Result<Script, String> {
@@ -2756,6 +2953,54 @@ fn ironwood_era(activation_heights: LocalNetwork, height: BlockHeight) -> bool {
 
 fn faucet_tip(height: BlockHeight) -> u32 {
     u32::from(height).saturating_sub(1).max(FAUCET_MIN_TIP)
+}
+
+/// Version 7 transaction for `height` that pays `value` to post-quantum `receiver`.
+/// - Faucet wallet spends a post-quantum output no chain holds → mine with `mine_block`, never submit
+/// - Panics unless NU8 is active at `height`
+pub fn post_quantum_funding_transaction(
+    activation_heights: LocalNetwork,
+    height: BlockHeight,
+    receiver: &PqP2shReceiver,
+    value: u64,
+) -> Vec<u8> {
+    let mut faucet =
+        SyntheticWalletBuilder::new(crate::testutils::test_vectors::seeds::ABANDON_ART_SEED)
+            .activation_heights(activation_heights)
+            .tip(faucet_tip(height))
+            .build();
+    let (faucet_address_id, faucet_address) = faucet
+        .generate_post_quantum_address(zip32::AccountId::ZERO)
+        .expect("a seeded regtest wallet issues a post-quantum address");
+    let faucet_receiver = faucet_address
+        .pq_p2sh()
+        .expect("the address holds its post-quantum receiver");
+    let held_txid = TxId::from_bytes([0xFA; 32]);
+    let held = post_quantum_output(
+        faucet_receiver,
+        Zatoshis::const_from_u64(value + FAUCET_HEADROOM),
+    );
+    faucet.wallet_transactions.insert(
+        held_txid,
+        TransactionRecord::new_for_test(
+            held_txid,
+            ConfirmationStatus::Confirmed(BlockHeight::from_u32(2)),
+        )
+        .with_transparent_outputs_for_test(vec![TransparentOutput::from_parts(
+            OutputId::new(held_txid, 0),
+            faucet_address_id,
+            OnChainTransparentOutput::PostQuantum(held),
+        )]),
+    );
+
+    faucet
+        .build_post_quantum_send_raw(
+            zip32::AccountId::ZERO,
+            &TransparentReceiver::PqP2sh(*receiver),
+            Zatoshis::const_from_u64(value),
+            height,
+        )
+        .expect("the faucet's post-quantum payment builds")
 }
 
 /// - Runs the Sapling and Halo2 provers for the built bundles.

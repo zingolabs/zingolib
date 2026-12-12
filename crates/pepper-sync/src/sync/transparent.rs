@@ -5,7 +5,7 @@ use std::sync::Arc;
 use tokio::sync::{RwLock, mpsc};
 
 use zcash_keys::address::TransparentReceiver;
-use zcash_protocol::consensus::{self, BlockHeight};
+use zcash_protocol::consensus::{self, BlockHeight, NetworkUpgrade};
 
 use crate::client::{self, FetchRequest};
 use crate::config::TransparentAddressDiscovery;
@@ -32,6 +32,7 @@ pub(crate) async fn address_discovery<W: SyncWallet>(
     last_known_chain_height: BlockHeight,
     chain_height: BlockHeight,
     config: TransparentAddressDiscovery,
+    server_looks_up_pq_addresses: bool,
 ) -> Result<(), SyncError<W::Error>> {
     if !config.scopes.external && !config.scopes.internal && !config.scopes.refund {
         return Ok(());
@@ -66,14 +67,20 @@ pub(crate) async fn address_discovery<W: SyncWallet>(
         book.watched().collect();
     let mut used: BTreeSet<TransparentAddressId> = BTreeSet::new();
     while let Some((address_id, receiver)) = unsearched.pop_front() {
-        // server address index = legacy addresses only
-        let Some(address) = receiver.legacy() else {
+        // post-quantum receiver searched from NU8 on (no post-quantum output exists before it)
+        let post_quantum = receiver.legacy().is_none();
+        let nu8_active = consensus_parameters.is_nu_active(NetworkUpgrade::Nu8, chain_height);
+        if post_quantum && !nu8_active {
             continue;
-        };
+        }
+        // `LightdInfo.pq_transparent_support` = false → UNIMPLEMENTED for a post-quantum lookup address
+        if post_quantum && !server_looks_up_pq_addresses {
+            continue;
+        }
         let transactions = client::get_transparent_address_transactions(
             fetch_request_sender.clone(),
             consensus_parameters,
-            *address,
+            &receiver,
             block_range.clone(),
         )
         .await?;

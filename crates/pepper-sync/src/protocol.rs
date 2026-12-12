@@ -14,7 +14,7 @@ pub(crate) use zl_netutils::lightwallet_protocol::{
 
 #[cfg(test)]
 pub(crate) use zl_netutils::lightwallet_protocol::{
-    ChainMetadata, CompactSaplingSpend, CompactTxIn, TxOut,
+    ChainMetadata, CompactPqTxOut, CompactSaplingSpend, CompactTxIn, TxOut,
 };
 
 pub(crate) use tonic::{Code, Status, Streaming, TimeoutExpired, transport};
@@ -27,8 +27,9 @@ pub(crate) const UNLIMITED_ENTRIES: u32 = 0;
 
 const SHIELDED_POOL_TYPES: [PoolType; 3] =
     [PoolType::Sapling, PoolType::Orchard, PoolType::Ironwood];
-const ALL_POOL_TYPES: [PoolType; 4] = [
+const ALL_POOL_TYPES: [PoolType; 5] = [
     PoolType::Transparent,
+    PoolType::PqTransparent,
     PoolType::Sapling,
     PoolType::Orchard,
     PoolType::Ironwood,
@@ -52,12 +53,19 @@ impl BlockSpan {
     }
 }
 
-pub(crate) fn pool_types(include_transparent: bool) -> &'static [PoolType] {
-    if include_transparent {
-        &ALL_POOL_TYPES
-    } else {
-        &SHIELDED_POOL_TYPES
+/// `server_serves_pq_compact` = `LightdInfo.pq_compact_support` (a server without it refuses `PoolType::PqTransparent`)
+pub(crate) fn pool_types(
+    include_transparent: bool,
+    server_serves_pq_compact: bool,
+) -> Vec<PoolType> {
+    if !include_transparent {
+        return SHIELDED_POOL_TYPES.to_vec();
     }
+
+    ALL_POOL_TYPES
+        .into_iter()
+        .filter(|pool| server_serves_pq_compact || *pool != PoolType::PqTransparent)
+        .collect()
 }
 
 pub(crate) fn block_id_at(height: BlockHeight) -> BlockId {
@@ -125,7 +133,7 @@ mod tests {
 
     #[test]
     fn a_block_range_ends_at_the_block_below_its_exclusive_end() {
-        let range = span(FIRST, END).map(|span| block_range(span, pool_types(false)));
+        let range = span(FIRST, END).map(|span| block_range(span, &pool_types(false, false)));
 
         assert_eq!(
             range,

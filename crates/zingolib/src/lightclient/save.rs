@@ -5,7 +5,11 @@ use log::error;
 
 use std::{borrow::BorrowMut as _, fs::remove_file, sync::atomic};
 
+use pepper_sync::keys::transparent::TransparentAddressId;
+use zcash_keys::address::UnifiedAddress;
+
 use super::LightClient;
+use super::error::PostQuantumAddressError;
 use crate::data::PollReport;
 
 /// The outcome of a save-task shutdown request, distinguishing a stopped task from an absent one.
@@ -150,6 +154,24 @@ impl LightClient {
             write_to_path(&self.wallet_path(), &bytes).await?;
         }
         Ok(())
+    }
+
+    /// Issues the account's next ZIP 333 post-quantum address and writes the wallet before returning it.
+    /// Wrapper for [`crate::wallet::LightWallet::generate_post_quantum_address`].
+    pub async fn generate_post_quantum_address(
+        &mut self,
+        account_id: zip32::AccountId,
+    ) -> Result<(TransparentAddressId, UnifiedAddress), PostQuantumAddressError> {
+        let wallet_path = self.wallet_path();
+        let mut wallet = self.wallet().write().await;
+        let issued = wallet.generate_post_quantum_address(account_id)?;
+        // ZIP 333: record of an issued key index stored before its receiver is shown
+        if let Some(bytes) = wallet.save()? {
+            write_to_path(&wallet_path, &bytes).await?;
+            wallet.save_required = false;
+        }
+
+        Ok(issued)
     }
 
     /// Only relevant in non-mobile, this function removes the save file.

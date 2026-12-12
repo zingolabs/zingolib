@@ -64,7 +64,7 @@
 
 **Note** — A shielded output belonging to the Sapling, Orchard, or Ironwood pool.
 
-**Transparent Output** — An output in the transparent pool (UTXO). *Avoid*: coin.
+**Transparent Output** — An output in the transparent pool (UTXO). `OnChainTransparentOutput` is the output as its transaction carries it, in the legacy or the post-quantum format; `TransparentOutput` is the wallet's record of one it owns. *Avoid*: coin, txout.
 
 **Output** — General term for either a Note or a Transparent Output. Identified by `OutputId` (txid + output index) and tagged with `PoolType`.
 

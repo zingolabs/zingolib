@@ -241,6 +241,8 @@ impl TransparentAddressDiscovery {
             TransparentScope::External => self.scopes.external,
             TransparentScope::Internal => self.scopes.internal,
             TransparentScope::Refund => self.scopes.refund,
+            // ZIP 333 window always watched (no setting leaves it out)
+            TransparentScope::PostQuantum => true,
         }
     }
 }

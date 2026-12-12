@@ -11,6 +11,8 @@ use zcash_protocol::consensus::{self, BlockHeight};
 use zip32::AccountId;
 
 use crate::engine::SyncStateOps;
+use zl_common::address_book::ReceiverIds;
+
 use crate::{
     SyncDomain,
     client::{self, FetchRequest},
@@ -228,7 +230,7 @@ where
         DecryptedNoteData::new(),
         &wallet_blocks,
         &mut outpoint_map,
-        HashMap::new(), // no need to scan transparent bundles as all relevant txs will not be evaded during scanning
+        ReceiverIds::default(), // no need to scan transparent bundles as all relevant txs will not be evaded during scanning
     )
     .await?;
 
@@ -614,7 +616,7 @@ mod tests {
 
     use crate::engine::{TransactionRecordOps, TransactionRecordParts, TransparentOutputOps};
     use crate::keys::transparent::{TransparentAddressId, TransparentScope};
-    use crate::wallet::{OutputId, TransactionRecord, TransparentOutput};
+    use crate::wallet::{OnChainTransparentOutput, OutputId, TransactionRecord, TransparentOutput};
 
     #[test]
     fn pending_spends_reports_the_transparent_inputs_of_pending_records() {
@@ -626,10 +628,10 @@ mod tests {
                 TransparentScope::External,
                 NonHardenedChildIndex::ZERO,
             ),
-            TxOut::new(
+            OnChainTransparentOutput::Legacy(TxOut::new(
                 zcash_protocol::value::Zatoshis::const_from_u64(100_000),
                 Script::default(),
-            ),
+            )),
         );
         let funding =
             TransactionRecord::new_for_test(funding_txid, ConfirmationStatus::Confirmed(10.into()))

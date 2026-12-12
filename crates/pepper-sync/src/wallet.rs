@@ -32,11 +32,12 @@ pub use zl_common::wallet::serialization;
 pub(crate) use zl_common::engine::{ScanTargetOrigin, empty_shard_tree};
 pub use zl_common::sync::{InitialSyncState, SyncState};
 pub use zl_common::wallet::{
-    Ironwood, IronwoodNote, KeyIdInterface, NoteInterface, NullifierMap, Orchard, OrchardNote,
-    OrchardShardStore, OutgoingIronwoodNote, OutgoingNote, OutgoingNoteInterface,
-    OutgoingOrchardNote, OutgoingSaplingNote, OutputId, OutputInterface, PoolActivation, Sapling,
-    SaplingNote, SaplingShardStore, ScanTarget, ShardTrees, TransactionRecord, TransparentOutput,
-    TreeBounds, WalletBlock, WalletNote, pool_upgrade,
+    Ironwood, IronwoodNote, KeyIdInterface, NoteInterface, NullifierMap, OnChainTransparentOutput,
+    Orchard, OrchardNote, OrchardShardStore, OutgoingIronwoodNote, OutgoingNote,
+    OutgoingNoteInterface, OutgoingOrchardNote, OutgoingSaplingNote, OutputId, OutputInterface,
+    PoolActivation, Sapling, SaplingNote, SaplingShardStore, ScanTarget, ShardTrees,
+    TransactionRecord, TransparentOutput, TreeBounds, WalletBlock, WalletNote, pool_upgrade,
+    post_quantum_output, settled_post_quantum_receivers,
 };
 
 /// Sync modes.

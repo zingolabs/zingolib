@@ -45,7 +45,12 @@ use zcash_transparent::address::TransparentAddress;
 use zcash_transparent::bundle::OutPoint;
 
 use super::note_selection::{self, Selection};
-use super::{LightWallet, error::WalletError, migration, output::OutputRef};
+use super::{
+    LightWallet,
+    error::{KeyError, WalletError},
+    migration,
+    output::OutputRef,
+};
 use pepper_sync::{
     error::SyncError,
     keys::{KeyId, transparent::TransparentScope},
@@ -291,7 +296,7 @@ impl WalletRead for LightWallet {
             })
             .map(|(address_id, address)| {
                 let address_metadata = TransparentAddressMetadata::derived(
-                    address_id.scope().into(),
+                    TransparentKeyScope::try_from(address_id.scope()).map_err(KeyError::from)?,
                     address_id.address_index(),
                     Exposure::CannotKnow, // TODO: add exposure to wallet transparent address metadata
                     None,
@@ -315,7 +320,7 @@ impl WalletRead for LightWallet {
             })
             .map(|(address_id, address)| {
                 let address_metadata = TransparentAddressMetadata::derived(
-                    address_id.scope().into(),
+                    TransparentKeyScope::try_from(address_id.scope()).map_err(KeyError::from)?,
                     address_id.address_index(),
                     Exposure::CannotKnow, // TODO: add exposure to wallet transparent address metadata
                     None,
@@ -1055,9 +1060,11 @@ impl InputSource for LightWallet {
             .into_iter()
             .filter(|&output| output.address().as_ref() == address.legacy())
             .filter_map(|output| {
+                // post-quantum output holds no `TxOut` (upstream wallet layer selects legacy outputs only)
+                let txout = output.legacy_txout()?.clone();
                 WalletTransparentOutput::from_parts(
                     output.output_id().into(),
-                    output.txout().clone(),
+                    txout,
                     Some(
                         self.output_transaction(output)
                             .status()
