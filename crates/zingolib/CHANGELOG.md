@@ -141,8 +141,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the Session Indexer. Silence convicts the exit for one Nym epoch. A
   failed price run or fetch no longer convicts its exit without that
   probe. A fetch is arbitrated only when its request failed in transit. A
-  client that has no local address is retired with its exit unconvicted. A birth draws a convicted exit only when no other unissued
-  exit is left.
+  client whose local proxy has died is retired with its exit unconvicted.
+  A birth draws a convicted exit only when no other unissued exit is left.
+- A birth that `enable_mixnet_via_host` starts opens the same health round
+  trip as its first task, with the Sentinel as arbiter. The host's
+  transport is ready when its local listener accepts a dial, and it no
+  longer contacts the Session Indexer before the first task. An indexer
+  outage therefore no longer convicts the exits of a hosted session. A
+  birth whose local listener accepts no dial convicts no exit.
 - Enabling Mixnet Mode proves two Exit Nodes, one for each role. The
   spare client that boot proved and held is removed. The client proven for
   the price fetch stays held until a price fetch takes it. A session whose

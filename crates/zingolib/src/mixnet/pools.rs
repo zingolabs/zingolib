@@ -474,10 +474,13 @@ impl BindFailure {
     /// that never became ready condemns its exits, while a defective exit
     /// report indicts the child, not the exits it failed to name.
     fn condemns_drawn(&self) -> bool {
-        !matches!(
-            self.cause,
-            acquire::TransportError::ExitOutsideClutch { .. }
-        )
+        match &self.cause {
+            acquire::TransportError::ExitOutsideClutch { .. } => false,
+            acquire::TransportError::DiedDuringBootstrap {
+                detail: Some(death),
+            } => death.stage != zl_netutils::diag::NetOpStage::LocalProxyConnect,
+            _ => true,
+        }
     }
 }
 
@@ -545,7 +548,44 @@ mod bind_failure_absorption {
 
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use zl_netutils::diag::{NetOpFailure, NetOpStage};
+
     use super::*;
+
+    fn died_at(stage: NetOpStage) -> acquire::TransportError {
+        acquire::TransportError::DiedDuringBootstrap {
+            detail: Some(NetOpFailure::message(
+                stage,
+                "127.0.0.1:9",
+                "a scripted death",
+            )),
+        }
+    }
+
+    fn condemns(cause: acquire::TransportError) -> bool {
+        BindFailure {
+            cause,
+            drawn: vec![crate::mixnet::ExitNodeId::from("exit-0")],
+        }
+        .condemns_drawn()
+    }
+
+    #[test]
+    fn a_death_at_the_local_listener_condemns_no_exit() {
+        assert!(!condemns(died_at(NetOpStage::LocalProxyConnect)));
+    }
+
+    #[test]
+    fn a_death_past_the_local_listener_condemns_the_drawn_exit() {
+        assert!(condemns(died_at(NetOpStage::SocksHandshake)));
+        assert!(condemns(died_at(NetOpStage::TunnelTransport)));
+        assert!(condemns(acquire::TransportError::DiedDuringBootstrap {
+            detail: None
+        }));
+        assert!(condemns(acquire::TransportError::NotReady {
+            budget: zl_netutils::time::NYM_LIFECYCLE_TIMEOUT,
+        }));
+    }
 
     /// An acquirer whose every acquisition fails at the bind stage, with a
     /// census of exactly one exit per birth, so every drawn exit is
@@ -754,6 +794,55 @@ mod first_task_births {
         let requested = relay.requested();
         assert!(requested.contains(&destination_of(&switched)));
         assert!(!requested.contains(&destination_of(&abandoned)));
+        birth.transport.stop().await;
+        answers.abort();
+    }
+
+    struct RelayHost {
+        socks5_addr: std::net::SocketAddr,
+    }
+
+    impl crate::mixnet::acquire::ProxyHosting for RelayHost {
+        fn discover_exit_nodes(
+            &self,
+        ) -> Result<Vec<ExitNodeId>, crate::mixnet::acquire::HostRefusal> {
+            Ok(census())
+        }
+
+        fn start_transport(
+            &self,
+            exit_node: &ExitNodeId,
+        ) -> Result<crate::mixnet::acquire::HostedTransport, crate::mixnet::acquire::HostRefusal>
+        {
+            Ok(crate::mixnet::acquire::HostedTransport {
+                socks5_addr: self.socks5_addr,
+                exit_node: exit_node.clone(),
+            })
+        }
+
+        fn rotation_verdict(&self) -> RotationVerdict {
+            RotationVerdict::Never
+        }
+    }
+
+    #[tokio::test]
+    async fn a_hosted_birth_with_a_dead_indexer_stands_on_the_sentinel_and_convicts_nothing() {
+        let relay = Socks5Relay::launch().await;
+        let answers = answer_the_sentinel(&relay).await;
+        let pools = pools_with_a_first_task();
+        let acquirer = crate::mixnet::acquire::HostedAcquirer {
+            provider: crate::mixnet::acquire::HostedProvider::owned_by(RelayHost {
+                socks5_addr: relay.addr(),
+            }),
+        };
+
+        let birth = pools
+            .acquire_for(Role::IndexerClient, &acquirer)
+            .await
+            .expect("the Sentinel answered, so the exit carries traffic");
+
+        assert!(relay.requested().contains(&sentinel_destination()));
+        assert_eq!(convictions(&pools), 0);
         birth.transport.stop().await;
         answers.abort();
     }
