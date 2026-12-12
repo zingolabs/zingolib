@@ -91,6 +91,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   three proposing calls now say so.
 
 ### Changed
+- **Breaking:** the four ways to load a wallet (`init_new`, `init_from_seed`,
+  `init_from_ufvk`, `init_from_bytes`) answer the same in the same
+  circumstance. Three new `FailureKind` values take cases that were
+  `Initialization`: `InitServer` for a server address that cannot work and a
+  chain without a default server, `InitKey` for a seed or viewing key that does
+  not parse or belongs to another network, and `InitWalletFile` for wallet
+  bytes that do not decode. `Initialization` keeps every other failure. They
+  come after `WalletChainMismatch`, so the wire index of every existing kind
+  stays the same.
+- **Breaking:** a server that does not answer no longer stops `init_new`,
+  `init_from_seed` or `init_from_ufvk`, as it already did not stop
+  `init_from_bytes`. The wallet loads without an indexer and `run_sync` dials
+  the URI again. A create whose dial or chain tip request fails starts at the
+  Library Birthday. `init_from_bytes` no longer does this for a URI with an
+  unknown scheme or no authority: that is `InitServer`.
+- An offline `init_from_bytes` reads the chain from the wallet header and opens
+  under that chain alone, in place of trying `main`, `test` and `regtest` in
+  turn, so a wallet that does not decode reports the failure under its own
+  chain.
 - **Breaking:** `ZingolibError` exposes its fields to Kotlin and Swift. Every
   variant that held a `String` is now the one variant `Failed`. `Failed` has
   two fields. `failure` is a value of the new enum `FailureKind`, and it names
