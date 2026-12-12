@@ -3,7 +3,6 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
 };
-use zcash_transparent::address::TransparentAddress;
 
 use orchard::tree::MerkleHashOrchard;
 use task::ScanTask;
@@ -21,12 +20,13 @@ use crate::engine::ScanTargetOps;
 use crate::{
     client::FetchRequest,
     error::{ScanError, ServerError},
-    keys::transparent::{TransparentAddressId, book::TransparentAddressBook},
+    keys::transparent::{
+        TransparentAddressId,
+        book::{ReceiverIds, TransparentAddressBook},
+    },
     sync::ScanPriority,
     utils::{block, transaction},
-    wallet::{
-        NullifierMap, OutputId, OutputInterface as _, ScanTarget, TransactionRecord, WalletBlock,
-    },
+    wallet::{NullifierMap, OutputId, OutputInterface, ScanTarget, TransactionRecord, WalletBlock},
     witness::{self, LocatedTreeData, WitnessData},
 };
 
@@ -249,12 +249,7 @@ where
     } = scan_data;
 
     scan_targets.append(&mut decrypted_scan_targets);
-    // TODO: match post-quantum receivers once a stored transparent output can hold one
-    let transparent_watched_addresses: HashMap<TransparentAddress, TransparentAddressId> =
-        transparent_book
-            .watched()
-            .filter_map(|(address_id, receiver)| Some((*receiver.legacy()?, address_id)))
-            .collect();
+    let transparent_watched_receivers: ReceiverIds = transparent_book.watched().collect();
 
     let ScannedTransactions {
         transactions: wallet_transactions,
@@ -267,7 +262,7 @@ where
         decrypted_note_data,
         &wallet_blocks,
         &mut outpoints,
-        transparent_watched_addresses,
+        transparent_watched_receivers,
     )
     .await?;
     // below the transparent scan floor = no compact pass, so uses come from the transactions scanned

@@ -7,7 +7,7 @@ use zcash_protocol::consensus;
 use zl_file_format::{MigrationSection, WalletFile, WalletFileParts, WalletFileRef};
 
 use pepper_sync::keys::transparent::book::BookError;
-use pepper_sync::wallet::OutputInterface as _;
+use pepper_sync::wallet::{OutputInterface, settled_post_quantum_receivers};
 
 use super::{LightWallet, transparent_book_of};
 use crate::config::ChainType;
@@ -98,7 +98,7 @@ impl LightWallet {
             birthday,
             unified_key_store,
             unified_addresses,
-            transparent_addresses,
+            transparent_address_ids,
             wallet_blocks,
             wallet_transactions,
             nullifier_map,
@@ -110,9 +110,11 @@ impl LightWallet {
             migration,
         } = file.into_parts();
         let mut transparent_book = transparent_book_of(
+            chain_type,
+            mnemonic.as_ref(),
             &unified_key_store,
             &wallet_settings,
-            transparent_addresses.into_keys(),
+            transparent_address_ids,
         )?;
         // used counts = not on file, rebuilt from the confirmed payments the wallet holds
         for transaction in wallet_transactions.values() {
@@ -122,6 +124,14 @@ impl LightWallet {
             for transparent_output in transaction.transparent_outputs() {
                 let _searched_by_next_discovery =
                     transparent_book.record_use(transparent_output.key_id())?;
+            }
+        }
+        // ZIP 333 windows = not on file, rebuilt from the settled payments the wallet holds
+        if let Some(chain_height) = sync_state.last_known_chain_height() {
+            let settled_post_quantum =
+                settled_post_quantum_receivers(wallet_transactions.values(), chain_height);
+            for address_id in settled_post_quantum {
+                let _searched_by_address_discovery = transparent_book.record_settled(address_id)?;
             }
         }
 
@@ -158,7 +168,7 @@ impl LightWallet {
             birthday: self.birthday,
             unified_key_store: &self.unified_key_store,
             unified_addresses: &self.unified_addresses,
-            transparent_addresses: self.transparent_addresses(),
+            transparent_address_ids: self.transparent_book.reserved().map(|(id, _)| id).collect(),
             wallet_blocks: &self.wallet_blocks,
             wallet_transactions: &self.wallet_transactions,
             nullifier_map: &self.nullifier_map,

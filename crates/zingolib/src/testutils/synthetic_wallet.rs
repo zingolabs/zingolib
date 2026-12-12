@@ -27,8 +27,8 @@ use zcash_keys::keys::UnifiedSpendingKey;
 
 use pepper_sync::sync::{ScanPriority, ScanRange};
 use pepper_sync::wallet::{
-    IronwoodNote, OrchardNote, OutputId, OutputInterface as _, SaplingNote, SyncState,
-    TransactionRecord, TransparentOutput,
+    IronwoodNote, OnChainTransparentOutput, OrchardNote, OutputId, OutputInterface as _,
+    SaplingNote, SyncState, TransactionRecord, TransparentOutput,
 };
 use zcash_primitives::transaction::TxId;
 #[cfg(test)]
@@ -341,11 +341,11 @@ impl SyntheticWalletBuilder {
             let transparent_output = TransparentOutput::from_parts(
                 OutputId::new(txid, 0),
                 key_id,
-                TxOut::new(
+                OnChainTransparentOutput::Legacy(TxOut::new(
                     Zatoshis::from_u64(*value)
                         .expect("transparent output values are valid zatoshis"),
                     address.script().into(),
-                ),
+                )),
             );
             wallet.wallet_transactions.insert(
                 txid,

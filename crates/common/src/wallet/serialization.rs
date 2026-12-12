@@ -30,7 +30,7 @@ use zcash_protocol::{
     memo::Memo,
     value::Zatoshis,
 };
-use zcash_transparent::bundle::TxOut;
+use zcash_transparent::bundle::{TxOut, pq};
 
 use crate::{
     engine::{KeyIdOps, ScanTargetOps, ScanTargetOrigin},
@@ -45,10 +45,11 @@ use crate::{
 };
 
 use super::{
-    IronwoodNote, KeyIdInterface, NullifierMap, OrchardNote, OutgoingIronwoodNote, OutgoingNote,
-    OutgoingNoteInterface, OutgoingOrchardNote, OutgoingSaplingNote, OutputId, OutputInterface,
-    SHARDTREE_CHECKPOINT_ROLLING_WINDOW_SIZE, SaplingNote, ShardTrees, TransactionRecord,
-    TransparentOutput, TreeBounds, WalletBlock, WalletNote,
+    IronwoodNote, KeyIdInterface, NullifierMap, OnChainTransparentOutput, OrchardNote,
+    OutgoingIronwoodNote, OutgoingNote, OutgoingNoteInterface, OutgoingOrchardNote,
+    OutgoingSaplingNote, OutputId, OutputInterface, SHARDTREE_CHECKPOINT_ROLLING_WINDOW_SIZE,
+    SaplingNote, ShardTrees, TransactionRecord, TransparentOutput, TreeBounds, WalletBlock,
+    WalletNote,
 };
 
 const SAPLING_RSEED: &str = "Sapling random seed";
@@ -433,8 +434,12 @@ impl TransactionRecord {
 impl TransparentOutput {
     // < ADDRESS_FROM_SCRIPT_VERSION: encoded address stored beside script
     const ADDRESS_FROM_SCRIPT_VERSION: u8 = 2;
+    // < OUTPUT_FORMAT_VERSION: legacy output, no format byte
+    const OUTPUT_FORMAT_VERSION: u8 = 3;
+    const LEGACY_FORMAT: u8 = 0;
+    const POST_QUANTUM_FORMAT: u8 = 1;
     fn serialized_version() -> u8 {
-        Self::ADDRESS_FROM_SCRIPT_VERSION
+        Self::OUTPUT_FORMAT_VERSION
     }
 
     /// Deserialize into `reader`
@@ -456,9 +461,37 @@ impl TransparentOutput {
         if version < Self::ADDRESS_FROM_SCRIPT_VERSION {
             read_string(&mut reader)?;
         }
-        let script = read_script(&mut reader)?;
-        let value = Zatoshis::from_u64(reader.read_u64::<LittleEndian>()?)
-            .expect("only valid values written");
+        let format = if version >= Self::OUTPUT_FORMAT_VERSION {
+            reader.read_u8()?
+        } else {
+            Self::LEGACY_FORMAT
+        };
+        let on_chain = match format {
+            Self::LEGACY_FORMAT => {
+                let script = read_script(&mut reader)?;
+                let value = Zatoshis::from_u64(reader.read_u64::<LittleEndian>()?)
+                    .expect("only valid values written");
+                OnChainTransparentOutput::Legacy(TxOut::new(value, script))
+            }
+            Self::POST_QUANTUM_FORMAT => {
+                let scheme = pq::Scheme::from_byte(reader.read_u8()?);
+                let mut commitment = [0u8; 32];
+                reader.read_exact(&mut commitment)?;
+                let value = Zatoshis::from_u64(reader.read_u64::<LittleEndian>()?)
+                    .expect("only valid values written");
+                OnChainTransparentOutput::PostQuantum(pq::Output::new(
+                    value,
+                    scheme,
+                    pq::Commitment::from_bytes(commitment),
+                ))
+            }
+            unknown => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("unknown transparent output format {unknown}"),
+                ));
+            }
+        };
         let spending_transaction = Optional::read(&mut reader, TxId::read)?;
 
         Ok(Self {
@@ -469,7 +502,7 @@ impl TransparentOutput {
                 NonHardenedChildIndex::from_index(address_index)
                     .expect("only non-hardened child indexes should be written"),
             ),
-            txout: TxOut::new(value, script),
+            on_chain,
             spending_transaction,
         })
     }
@@ -485,7 +518,17 @@ impl TransparentOutput {
         writer.write_u8(self.key_id.scope() as u8)?;
         writer.write_u32::<LittleEndian>(self.key_id.address_index().index())?;
 
-        write_script(&mut writer, self.txout.script_pubkey())?;
+        match &self.on_chain {
+            OnChainTransparentOutput::Legacy(txout) => {
+                writer.write_u8(Self::LEGACY_FORMAT)?;
+                write_script(&mut writer, txout.script_pubkey())?;
+            }
+            OnChainTransparentOutput::PostQuantum(output) => {
+                writer.write_u8(Self::POST_QUANTUM_FORMAT)?;
+                writer.write_u8(output.scheme().to_byte())?;
+                writer.write_all(output.commitment().as_bytes())?;
+            }
+        }
         writer.write_u64::<LittleEndian>(self.value())?;
         Optional::write(&mut writer, self.spending_transaction, |w, txid| {
             txid.write(w)
@@ -1987,12 +2030,12 @@ mod tests {
         );
     }
 
-    const PREVIOUS_TRANSPARENT_OUTPUT_VERSION: u8 = 1;
+    const PREVIOUS_TRANSPARENT_OUTPUT_VERSION: u8 = 2;
 
     fn written_transparent_output() -> Vec<u8> {
         use zcash_transparent::address::TransparentAddress;
 
-        use crate::engine::TransparentOutputOps as _;
+        use crate::engine::TransparentOutputOps;
 
         const VALUE: Zatoshis = Zatoshis::const_from_u64(10_000);
         let output = TransparentOutput::from_parts(
@@ -2002,10 +2045,10 @@ mod tests {
                 TransparentScope::External,
                 NonHardenedChildIndex::ZERO,
             ),
-            TxOut::new(
+            OnChainTransparentOutput::Legacy(TxOut::new(
                 VALUE,
                 TransparentAddress::PublicKeyHash([9; 20]).script().into(),
-            ),
+            )),
         );
         let mut bytes = Vec::new();
         output
@@ -2029,12 +2072,14 @@ mod tests {
             + SCOPE_LEN
             + ADDRESS_INDEX_LEN;
         const STRING_LEN_PREFIX_LEN: usize = size_of::<u64>();
+        const OUTPUT_FORMAT_LEN: usize = 1;
         const ENCODED_ADDRESS: &str = "the version 1 reader discards this string";
         let current = written_transparent_output();
-        let mut version_1 = vec![PREVIOUS_TRANSPARENT_OUTPUT_VERSION];
+        // version 1 = encoded address where the current layout has its output format byte
+        let mut version_1 = vec![1];
         version_1.extend_from_slice(&current[VERSION_LEN..ADDRESS_OFFSET]);
         write_string(&mut version_1, ENCODED_ADDRESS).expect("writing to a vec cannot fail");
-        version_1.extend_from_slice(&current[ADDRESS_OFFSET..]);
+        version_1.extend_from_slice(&current[ADDRESS_OFFSET + OUTPUT_FORMAT_LEN..]);
 
         let mut rewritten = Vec::new();
         TransparentOutput::read(version_1.as_slice())
@@ -2045,19 +2090,52 @@ mod tests {
         assert_eq!(rewritten, current);
         assert_eq!(
             rewritten.first(),
-            Some(&TransparentOutput::ADDRESS_FROM_SCRIPT_VERSION)
+            Some(&TransparentOutput::OUTPUT_FORMAT_VERSION)
         );
         assert_eq!(
             version_1.len() - rewritten.len(),
-            STRING_LEN_PREFIX_LEN + ENCODED_ADDRESS.len()
+            STRING_LEN_PREFIX_LEN + ENCODED_ADDRESS.len() - OUTPUT_FORMAT_LEN
         );
+    }
+
+    /// Post-quantum output read back = output written: id, key, scheme, commitment, value, spender.
+    #[test]
+    fn a_post_quantum_transparent_output_survives_a_write_and_a_read() {
+        use crate::engine::TransparentOutputOps;
+
+        let on_chain = OnChainTransparentOutput::PostQuantum(pq::Output::new(
+            Zatoshis::const_from_u64(10_000),
+            pq::Scheme::BONSAI,
+            pq::Commitment::from_bytes([5; 32]),
+        ));
+        let key_id = TransparentAddressId::new(
+            zip32::AccountId::ZERO,
+            TransparentScope::PostQuantum,
+            NonHardenedChildIndex::ZERO,
+        );
+        let mut written = TransparentOutput::from_parts(
+            OutputId::new(TxId::from_bytes([7; 32]), 3),
+            key_id,
+            on_chain.clone(),
+        );
+        written.spending_transaction = Some(TxId::from_bytes([8; 32]));
+        let mut bytes = Vec::new();
+        written.write(&mut bytes).unwrap();
+
+        let read = TransparentOutput::read(bytes.as_slice()).unwrap();
+
+        assert_eq!(read.output_id, OutputId::new(TxId::from_bytes([7; 32]), 3));
+        assert_eq!(read.key_id, key_id);
+        assert_eq!(read.on_chain, on_chain);
+        assert_eq!(read.spending_transaction, Some(TxId::from_bytes([8; 32])));
+        assert_eq!(read.address(), None);
     }
 
     #[test]
     fn the_previous_reader_refuses_a_transparent_output_this_build_writes() {
         let refusal = read_version(
             written_transparent_output().as_slice(),
-            "TransparentCoin",
+            "TransparentOutput",
             PREVIOUS_TRANSPARENT_OUTPUT_VERSION,
         );
 

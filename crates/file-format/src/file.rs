@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     io::{self, Error, ErrorKind, Read, Write},
     num::NonZeroU32,
 };
@@ -24,7 +24,7 @@ use zl_common::{
     chain::ChainType,
     config::{PerformanceLevel, SyncConfig, TransparentAddressDiscovery},
     keys::{
-        KeyError, ReceiverSelection, UnifiedAddressId, UnifiedKeyStore,
+        ReceiverSelection, UnifiedAddressId, UnifiedKeyStore,
         transparent::{TransparentAddressId, TransparentScope},
     },
     serialization::ReadableWriteable,
@@ -329,7 +329,7 @@ impl<M: MigrationSection> WalletFileRef<'_, M> {
         )?;
         Vector::write(
             &mut writer,
-            &self.transparent_addresses.keys().collect::<Vec<_>>(),
+            &self.transparent_address_ids.iter().collect::<Vec<_>>(),
             |w, address_id| {
                 w.write_u32::<LittleEndian>(address_id.account_id().into())?;
                 w.write_u8(address_id.scope() as u8)?;
@@ -615,26 +615,13 @@ impl<M: MigrationSection> WalletFile<M> {
             unified_addresses.insert(unified_address_id, first_unified_address.clone());
         }
 
-        let mut transparent_addresses = BTreeMap::new();
-        let transparent_address_id = TransparentAddressId::new(
-            zip32::AccountId::ZERO,
-            TransparentScope::External,
-            NonHardenedChildIndex::ZERO,
-        );
-        match unified_key.generate_transparent_address(
-            transparent_address_id.address_index(),
-            transparent_address_id.scope(),
-        ) {
-            Ok(first_transparent_address) => {
-                transparent_addresses.insert(transparent_address_id, first_transparent_address);
-            }
-            Err(KeyError::NoViewCapability) => (),
-            Err(e) => {
-                return Err(Error::new(
-                    ErrorKind::InvalidData,
-                    format!("failed to create transparent address. {e}"),
-                ));
-            }
+        let mut transparent_address_ids = BTreeSet::new();
+        if unified_key.holds_transparent_key() {
+            transparent_address_ids.insert(TransparentAddressId::new(
+                zip32::AccountId::ZERO,
+                TransparentScope::External,
+                NonHardenedChildIndex::ZERO,
+            ));
         }
 
         // setup targetted scanning from zingo 1.x transaction data
@@ -666,7 +653,7 @@ impl<M: MigrationSection> WalletFile<M> {
             outpoint_map: BTreeMap::new(),
             shard_trees: ShardTrees::new(),
             sync_state,
-            transparent_addresses,
+            transparent_address_ids,
             unified_addresses,
             chain_type,
             migration: None,
@@ -764,7 +751,7 @@ impl<M: MigrationSection> WalletFile<M> {
         })?
         .into_iter()
         .collect::<BTreeMap<_, _>>();
-        let mut transparent_addresses = Vector::read(&mut reader, |r| {
+        let mut transparent_address_ids = Vector::read(&mut reader, |r| {
             let account_id = read_account_id(r)?;
             let scope = TransparentScope::try_from(r.read_u8()?)?;
             let raw_address_index = r.read_u32::<LittleEndian>()?;
@@ -778,23 +765,20 @@ impl<M: MigrationSection> WalletFile<M> {
                     )
                 })?;
 
-            Ok((
-                TransparentAddressId::new(account_id, scope, address_index),
-                unified_key_store
-                    .get(&account_id)
-                    .ok_or(Error::new(
-                        ErrorKind::InvalidData,
-                        format!(
-                            "unified addresses found for account {} but was account not found",
-                            u32::from(account_id)
-                        ),
-                    ))?
-                    .generate_transparent_address(address_index, scope)
-                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?,
-            ))
+            if !unified_key_store.contains_key(&account_id) {
+                return Err(Error::new(
+                    ErrorKind::InvalidData,
+                    format!(
+                        "transparent address found for account {} but account was not found",
+                        u32::from(account_id)
+                    ),
+                ));
+            }
+
+            Ok(TransparentAddressId::new(account_id, scope, address_index))
         })?
         .into_iter()
-        .collect::<BTreeMap<_, _>>();
+        .collect::<BTreeSet<_>>();
 
         // reset zingo 2.0 test version addresses
         if version < 36 {
@@ -818,26 +802,13 @@ impl<M: MigrationSection> WalletFile<M> {
                 unified_addresses.insert(unified_address_id, first_unified_address.clone());
             }
 
-            transparent_addresses = BTreeMap::new();
-            let transparent_address_id = TransparentAddressId::new(
-                zip32::AccountId::ZERO,
-                TransparentScope::External,
-                NonHardenedChildIndex::ZERO,
-            );
-            match unified_key.generate_transparent_address(
-                transparent_address_id.address_index(),
-                transparent_address_id.scope(),
-            ) {
-                Ok(first_transparent_address) => {
-                    transparent_addresses.insert(transparent_address_id, first_transparent_address);
-                }
-                Err(KeyError::NoViewCapability) => (),
-                Err(e) => {
-                    return Err(Error::new(
-                        ErrorKind::InvalidData,
-                        format!("failed to create transparent address. {e}"),
-                    ));
-                }
+            transparent_address_ids = BTreeSet::new();
+            if unified_key.holds_transparent_key() {
+                transparent_address_ids.insert(TransparentAddressId::new(
+                    zip32::AccountId::ZERO,
+                    TransparentScope::External,
+                    NonHardenedChildIndex::ZERO,
+                ));
             }
         }
 
@@ -934,7 +905,7 @@ impl<M: MigrationSection> WalletFile<M> {
             birthday,
             unified_key_store,
             unified_addresses,
-            transparent_addresses,
+            transparent_address_ids,
             wallet_blocks,
             wallet_transactions,
             nullifier_map,

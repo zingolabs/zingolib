@@ -111,7 +111,7 @@ pub enum OpReturnDataError {
 
 /// The build configuration for a transparent-only transaction. Every
 /// shielded anchor is absent.
-fn transparent_only_build_config() -> BuildConfig {
+pub(super) fn transparent_only_build_config() -> BuildConfig {
     BuildConfig::Standard {
         sapling_anchor: None,
         orchard_anchor: None,
@@ -229,13 +229,12 @@ impl LightWallet {
         target_height: BlockHeight,
     ) -> Result<Vec<u8>, WalletError> {
         let usk = self.unified_spending_key(account_id)?;
+        let source_key_scope =
+            TransparentKeyScope::try_from(source_address_id.scope()).map_err(KeyError::from)?;
         let secret_key = usk
             .transparent()
             .ok_or(KeyError::NoSpendCapability)?
-            .derive_secret_key(
-                TransparentKeyScope::from(source_address_id.scope()),
-                source_address_id.address_index(),
-            )
+            .derive_secret_key(source_key_scope, source_address_id.address_index())
             .map_err(|e| {
                 WalletError::TransparentBuild(format!("transparent key derivation: {e}"))
             })?;

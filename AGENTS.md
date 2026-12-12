@@ -173,6 +173,7 @@ Goal: produce prose and code that reads as if written by a specific, competent h
 - Never use magic numbers, anywhere. Every bare literal gets a name: prefer the most private binding the context allows, and a named constant where privacy can't confine it. Derive new constants from existing named constants rather than repeating a number.
 - Don't add guards for conditions that can't occur. Don't wrap non-throwing code in try/catch. Don't swallow-and-log errors; let them propagate.
 - Match the surrounding codebase's idioms and conventions over textbook-uniform formatting.
+- Chain versus wallet, in every crate: a type named `OnChain*` is data exactly as a transaction or block carries it, and the same name without the prefix is the wallet's record of it, which adds what the wallet knows (its position, the key that owns it, what spent it). `OnChainTransparentOutput` is the output in the transaction; `TransparentOutput` is the wallet's record and holds it in its `on_chain` field. Never name either one a "coin" or a "txout".
 
 ### Documentation in code
 

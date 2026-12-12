@@ -60,15 +60,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `MAX_RECOVERABLE_BIRTHDAY` constants.
 
 ### Changed
-- **Breaking:** the transparent addresses of a wallet file are
-  `zcash_transparent::address::TransparentAddress` values, where they were
-  encoded strings. This change leaves the bytes of the file unchanged.
+- **Breaking:** `WalletFileParts` and `WalletFileRef` hold the transparent
+  addresses of a wallet file as `transparent_address_ids`, a set of
+  `TransparentAddressId`, where `transparent_addresses` mapped each id to an
+  encoded string. The reader derives no address: the consumer derives the
+  receiver of each id. A stored id may have the scope byte 3,
+  `TransparentScope::PostQuantum`, which an earlier release refuses. The
+  Wallet Version stays at 45.
 - **Breaking:** the Zcash stack moves to the librustzcash NU8 pre-release
   cohort `zl-common` pins. Every type these crates export through this
   crate's API is the type of that cohort.
 - The wallet file changes in one embedded record. `zl-common` stores a
-  transparent output as version 2, which leaves out the encoded address. A
-  version 1 record still reads. An earlier release refuses a file that this
+  transparent output as version 3, which leaves out the encoded address and
+  stores the output format: legacy or post-quantum. A version 1 or version 2
+  record still reads. An earlier release refuses a file that this
   release has written. The Wallet Version stays at 45, because the reader of
   an embedded record refuses a newer layout by itself.
 

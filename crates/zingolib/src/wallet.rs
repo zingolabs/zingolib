@@ -16,12 +16,14 @@ use zcash_protocol::consensus::BlockHeight;
 use zl_netutils::lightwallet_protocol::StandardFee;
 
 use pepper_sync::keys::transparent::TransparentScope;
-use pepper_sync::keys::transparent::book::{BookError, TransparentAddressBook};
+use pepper_sync::keys::transparent::book::{BookError, PqKeySource, TransparentAddressBook};
 use pepper_sync::wallet::{KeyIdInterface, PoolActivation, ScanTarget, ShardTrees};
 use pepper_sync::{
     keys::transparent::TransparentAddressId,
     wallet::{NullifierMap, OutputId, SyncState, TransactionRecord, WalletBlock},
 };
+use secrecy::SecretVec;
+use zcash_protocol::consensus::{NetworkType, Parameters};
 use zl_common::price::PriceList;
 
 use crate::config::{ChainType, WalletConfig};
@@ -44,6 +46,8 @@ pub mod locks;
 pub mod migration;
 pub(crate) mod note_selection;
 pub mod output;
+#[cfg(any(test, feature = "testutils"))]
+pub(crate) mod post_quantum_test_spend;
 pub mod propose;
 pub mod sapling_params;
 pub mod send;
@@ -60,11 +64,27 @@ pub use pepper_sync::config::{
 pub use zl_file_format::{RecoveryInfo, WalletSettings};
 
 /// Book of every account that holds a viewing key, with `reserved` handed out and the settings' lookahead windows.
+/// Post-quantum receivers derive from `mnemonic`'s seed (wallet without one = no post-quantum chain).
 pub(crate) fn transparent_book_of(
+    chain_type: ChainType,
+    mnemonic: Option<&Mnemonic>,
     unified_key_store: &BTreeMap<zip32::AccountId, UnifiedKeyStore>,
     wallet_settings: &WalletSettings,
     reserved: impl IntoIterator<Item = TransparentAddressId>,
 ) -> Result<TransparentAddressBook, BookError> {
+    let network = chain_type.network_type();
+    let pq_key_source = match mnemonic {
+        // ZIP 333 "Provisional constants": no Mainnet key while its context string is provisional
+        Some(_) if network == NetworkType::Main => None,
+        Some(mnemonic) => {
+            // same ZIP 32 seed the account spending keys derive from
+            let seed = SecretVec::new(mnemonic.to_seed("").to_vec());
+            let source =
+                PqKeySource::new(network, seed).map_err(BookError::PostQuantumDerivation)?;
+            Some(source)
+        }
+        None => None,
+    };
     let viewing_keys = unified_key_store
         .iter()
         .filter_map(|(account_id, unified_key)| {
@@ -78,7 +98,7 @@ pub(crate) fn transparent_book_of(
         .transparent_address_discovery
         .gap_limits();
 
-    TransparentAddressBook::new(viewing_keys, gap_limits, reserved)
+    TransparentAddressBook::new(viewing_keys, pq_key_source, gap_limits, reserved)
 }
 
 /// Base data required to construct a new [`crate::wallet::LightWallet`].
@@ -201,9 +221,10 @@ impl LightWallet {
             TransparentScope::External,
             NonHardenedChildIndex::ZERO,
         );
-        let holds_transparent_key =
-            UnifiedFullViewingKey::try_from(unified_key).is_ok_and(|ufvk| ufvk.p2pkh().is_some());
+        let holds_transparent_key = unified_key.holds_transparent_key();
         let transparent_book = transparent_book_of(
+            chain_type,
+            mnemonic.as_ref(),
             &unified_key_store,
             &wallet_settings,
             holds_transparent_key.then_some(first_transparent_address_id),

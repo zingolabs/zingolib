@@ -223,6 +223,33 @@ impl LightWallet {
         Ok((reserved.id, external_address))
     }
 
+    /// Issues the account's next ZIP 333 post-quantum receiver, as a unified address that holds it alone.
+    /// Fails with `BookError::PostQuantumWindowFull` until a payment to an issued receiver settles.
+    /// Caller must write the wallet before it shows the address (ZIP 333 "External key indices").
+    pub fn generate_post_quantum_address(
+        &mut self,
+        account_id: zip32::AccountId,
+    ) -> Result<(TransparentAddressId, UnifiedAddress), KeyError> {
+        if !self.unified_key_store.contains_key(&account_id) {
+            return Err(KeyError::NoAccountKeys);
+        }
+        let reserved = self
+            .transparent_book
+            .reserve_next(account_id, TransparentScope::PostQuantum)?;
+        // searched by the next address discovery (from NU8 on), not here
+        let _searched_by_address_discovery = reserved.newly_watched;
+        let TransparentReceiver::PqP2sh(receiver) = reserved.receiver else {
+            return Err(KeyError::TransparentAddressBook(
+                BookError::UnsupportedScope,
+            ));
+        };
+        // no Orchard receiver (ZIP 333 allows one only if the wallet showed it in no other address)
+        let address = UnifiedAddress::from_pq_p2sh_receiver(None, receiver, None, None);
+        self.save_required = true;
+
+        Ok((reserved.id, address))
+    }
+
     fn reserved_legacy_address(
         &self,
         address_id: TransparentAddressId,
@@ -395,7 +422,22 @@ impl LightWallet {
                 account_id,
                 Some(self.sapling_unified_address_index(account_id, diversifier_index)?),
             ),
-            (None, None) => return Ok(None),
+            // no shielded receiver: address of a post-quantum receiver alone (ZIP 273 allows no legacy one here)
+            (None, None) => {
+                let Some(receiver) = unified.transparent() else {
+                    return Ok(None);
+                };
+                let Some(address_id) = self.transparent_wallet_receiver_id(receiver) else {
+                    return Ok(None);
+                };
+
+                return Ok(Some(AddressOwnership::Transparent {
+                    account_id: address_id.account_id(),
+                    scope: address_id.scope(),
+                    address_index: address_id.address_index(),
+                    encoded_address: address.to_string(),
+                }));
+            }
         };
         Ok(Some(AddressOwnership::Unified {
             account_id,
@@ -410,9 +452,11 @@ impl LightWallet {
             has_sapling: sapling.is_some(),
             has_transparent: unified
                 .transparent()
-                .and_then(TransparentReceiver::legacy)
-                .and_then(|transparent| self.is_transparent_wallet_address(transparent))
-                .is_some_and(|address_id| address_id.scope() == TransparentScope::External),
+                .and_then(|receiver| self.transparent_wallet_receiver_id(receiver))
+                .is_some_and(|address_id| {
+                    address_id.scope() == TransparentScope::External
+                        || address_id.scope() == TransparentScope::PostQuantum
+                }),
             encoded_address: address.to_string(),
         }))
     }
@@ -438,9 +482,16 @@ impl LightWallet {
         &self,
         address: &TransparentAddress,
     ) -> Option<TransparentAddressId> {
-        let address_id = self
-            .transparent_book
-            .id_of(&TransparentReceiver::Legacy(*address))?;
+        self.transparent_wallet_receiver_id(&TransparentReceiver::Legacy(*address))
+    }
+
+    /// As [`Self::is_transparent_wallet_address`], for a legacy or post-quantum receiver.
+    #[must_use]
+    pub fn transparent_wallet_receiver_id(
+        &self,
+        receiver: &TransparentReceiver,
+    ) -> Option<TransparentAddressId> {
+        let address_id = self.transparent_book.id_of(receiver)?;
         let reserved_count = self
             .transparent_book
             .reserved_count(address_id.account_id(), address_id.scope())
@@ -882,5 +933,52 @@ tmQuMoTTjU3GFfTjrhPiBYihbTVfYmPk5Gr"
             NonHardenedChildIndex::from_index(1).unwrap(),
             "a reserved index is spent, so the next derivation moves past it"
         );
+    }
+
+    /// Wallet issues post-quantum key index 0 as an address it then recognises as its own.
+    /// No second address until a payment to the first settles (ZIP 333 window of 1).
+    #[test]
+    fn post_quantum_address_is_issued_once_and_recognised_as_the_wallets() {
+        use pepper_sync::keys::transparent::book::BookError;
+
+        use crate::wallet::error::KeyError;
+
+        let mut wallet = regtest_wallet(seeds::HOSPITAL_MUSEUM_SEED);
+
+        let (address_id, address) = wallet
+            .generate_post_quantum_address(zip32::AccountId::ZERO)
+            .unwrap();
+        assert_eq!(
+            address_id,
+            TransparentAddressId::new(
+                zip32::AccountId::ZERO,
+                TransparentScope::PostQuantum,
+                NonHardenedChildIndex::ZERO,
+            )
+        );
+
+        // address a payer is given: text → parsed address → ownership
+        let encoded_address = address.encode(&wallet.chain_type);
+        assert!(
+            encoded_address.starts_with("turegtest1"),
+            "{encoded_address}"
+        );
+        let parsed_address = encoded_address.parse().unwrap();
+        assert_eq!(
+            wallet.address_ownership(&parsed_address).unwrap(),
+            Some(AddressOwnership::Transparent {
+                account_id: zip32::AccountId::ZERO,
+                scope: TransparentScope::PostQuantum,
+                address_index: NonHardenedChildIndex::ZERO,
+                encoded_address,
+            })
+        );
+
+        assert!(matches!(
+            wallet.generate_post_quantum_address(zip32::AccountId::ZERO),
+            Err(KeyError::TransparentAddressBook(
+                BookError::PostQuantumWindowFull
+            ))
+        ));
     }
 }

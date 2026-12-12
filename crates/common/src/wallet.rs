@@ -1,12 +1,19 @@
 use std::{
-    collections::BTreeMap, convert::Infallible, fmt::Debug, marker::PhantomData, ops::Range,
+    collections::{BTreeMap, BTreeSet},
+    convert::Infallible,
+    fmt::Debug,
+    marker::PhantomData,
+    ops::Range,
 };
 
 use incrementalmerkletree::Position;
 use orchard::tree::MerkleHashOrchard;
 use shardtree::{ShardTree, store::memory::MemoryShardStore};
-use zcash_address::unified::ParseError;
-use zcash_keys::{address::UnifiedAddress, encoding::encode_payment_address};
+use zcash_address::unified::{ParseError, PqP2shReceiver, PqScheme};
+use zcash_keys::{
+    address::{TransparentReceiver, UnifiedAddress},
+    encoding::encode_payment_address,
+};
 use zcash_primitives::{block::BlockHash, transaction::TxId};
 use zcash_protocol::{
     PoolType, ShieldedPool,
@@ -15,7 +22,7 @@ use zcash_protocol::{
     value::Zatoshis,
 };
 use zcash_transparent::address::TransparentAddress;
-use zcash_transparent::bundle::{OutPoint, TxOut};
+use zcash_transparent::bundle::{OutPoint, TxOut, pq};
 
 use crate::status::ConfirmationStatus;
 
@@ -25,7 +32,10 @@ use crate::{
         TransactionRecordOps, TransactionRecordParts, TransparentOutputOps, WalletBlockOps,
         WalletBlockParts, WalletNoteOps, empty_shard_tree,
     },
-    keys::{KeyId, transparent::TransparentAddressId},
+    keys::{
+        KeyId,
+        transparent::{TransparentAddressId, TransparentScope, book::PQ_SETTLEMENT_DEPTH},
+    },
     memo::ParsedMemo,
     witness,
 };
@@ -984,10 +994,88 @@ pub trait NoteInterface: OutputInterface {
     fn refetch_nullifier_ranges(&self) -> &[Range<BlockHeight>];
 }
 
+/// Post-quantum receivers paid by a settled transaction (what moves a ZIP 333 window).
+/// confirmations = blocks from the paying block to `chain_height`, both counted
+#[must_use]
+pub fn settled_post_quantum_receivers<'a>(
+    transactions: impl IntoIterator<Item = &'a TransactionRecord>,
+    chain_height: BlockHeight,
+) -> BTreeSet<TransparentAddressId> {
+    let mut settled = BTreeSet::new();
+    for transaction in transactions {
+        let Some(confirmed_height) = transaction.status().get_confirmed_height() else {
+            continue;
+        };
+        if confirmed_height > chain_height {
+            continue;
+        }
+        let confirmations = chain_height - confirmed_height + 1;
+        if confirmations < PQ_SETTLEMENT_DEPTH {
+            continue;
+        }
+        for output in transaction.transparent_outputs() {
+            if output.key_id().scope() == TransparentScope::PostQuantum {
+                settled.insert(output.key_id());
+            }
+        }
+    }
+
+    settled
+}
+
+/// Transparent output as a transaction carries it: value + legacy script or ZIP 273 post-quantum commitment.
+/// Wallet's record of one it owns = [`TransparentOutput`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OnChainTransparentOutput {
+    Legacy(TxOut<Zatoshis>),
+    PostQuantum(pq::Output<Zatoshis>),
+}
+
+impl OnChainTransparentOutput {
+    #[must_use]
+    pub fn value(&self) -> Zatoshis {
+        match self {
+            OnChainTransparentOutput::Legacy(txout) => txout.value(),
+            OnChainTransparentOutput::PostQuantum(output) => output.value(),
+        }
+    }
+
+    /// Receiver the output pays (`None` for a legacy script that pays no address).
+    #[must_use]
+    pub fn receiver(&self) -> Option<TransparentReceiver> {
+        match self {
+            OnChainTransparentOutput::Legacy(txout) => {
+                let address = txout.recipient_address()?;
+
+                Some(TransparentReceiver::Legacy(address))
+            }
+            OnChainTransparentOutput::PostQuantum(output) => {
+                // ZIP 273 receiver data = scheme byte + commitment of the output paying it
+                let scheme = PqScheme::from_u8(output.scheme().to_byte());
+                let commitment = *output.commitment().as_bytes();
+
+                Some(TransparentReceiver::PqP2sh(PqP2shReceiver::from_parts(
+                    scheme, commitment,
+                )))
+            }
+        }
+    }
+}
+
+/// ZIP 273 output paying `value` to `receiver` (inverse of [`OnChainTransparentOutput::receiver`]).
+#[must_use]
+pub fn post_quantum_output(receiver: &PqP2shReceiver, value: Zatoshis) -> pq::Output<Zatoshis> {
+    let scheme = pq::Scheme::from_byte(receiver.scheme().to_u8());
+    let commitment = pq::Commitment::from_bytes(*receiver.commitment());
+
+    pq::Output::new(value, scheme, commitment)
+}
+
+/// Wallet's record of a transparent output it owns: [`OnChainTransparentOutput`] + where it sits, key that owns it, spender.
 #[derive(Debug, Clone)]
 pub struct TransparentOutput {
     pub(crate) output_id: OutputId,
-    pub(crate) txout: TxOut<Zatoshis>,
+    pub(crate) on_chain: OnChainTransparentOutput,
     pub(crate) key_id: TransparentAddressId,
     pub(crate) spending_transaction: Option<TxId>,
 }
@@ -996,11 +1084,11 @@ impl TransparentOutputOps for TransparentOutput {
     fn from_parts(
         output_id: OutputId,
         key_id: TransparentAddressId,
-        txout: TxOut<Zatoshis>,
+        on_chain: OnChainTransparentOutput,
     ) -> Self {
         Self {
             output_id,
-            txout,
+            on_chain,
             key_id,
             spending_transaction: None,
         }
@@ -1009,13 +1097,23 @@ impl TransparentOutputOps for TransparentOutput {
 
 impl TransparentOutput {
     #[must_use]
-    pub fn txout(&self) -> &TxOut<Zatoshis> {
-        &self.txout
+    pub fn on_chain(&self) -> &OnChainTransparentOutput {
+        &self.on_chain
     }
 
+    /// `None` for a post-quantum output.
+    #[must_use]
+    pub fn legacy_txout(&self) -> Option<&TxOut<Zatoshis>> {
+        match &self.on_chain {
+            OnChainTransparentOutput::Legacy(txout) => Some(txout),
+            OnChainTransparentOutput::PostQuantum(_) => None,
+        }
+    }
+
+    /// `None` for a post-quantum output and for a script that pays no address.
     #[must_use]
     pub fn address(&self) -> Option<TransparentAddress> {
-        self.txout.recipient_address()
+        self.legacy_txout()?.recipient_address()
     }
 }
 
@@ -1042,7 +1140,7 @@ impl OutputInterface for TransparentOutput {
     }
 
     fn value(&self) -> u64 {
-        self.txout.value().into_u64()
+        self.on_chain.value().into_u64()
     }
 
     fn spend_link(&self) -> Option<Self::Input> {
@@ -1897,5 +1995,51 @@ mod test {
             transaction.status(),
             ConfirmationStatus::Failed(_)
         ));
+    }
+
+    /// Payment mined at height 1000 has 99 confirmations at chain height 1098 and 100 at 1099.
+    /// Post-quantum receiver it pays is settled from 100 confirmations on (ZIP 333 `SettlementDepth`).
+    #[test]
+    fn post_quantum_payment_settles_at_100_confirmations() {
+        use zcash_keys::keys::transparent::NonHardenedChildIndex;
+        use zcash_protocol::value::Zatoshis;
+        use zcash_transparent::bundle::pq;
+
+        use super::{
+            OnChainTransparentOutput, OutputId, TransparentOutput, settled_post_quantum_receivers,
+        };
+        use crate::engine::TransparentOutputOps;
+        use crate::keys::transparent::{TransparentAddressId, TransparentScope};
+
+        let paid_receiver = TransparentAddressId::new(
+            zip32::AccountId::ZERO,
+            TransparentScope::PostQuantum,
+            NonHardenedChildIndex::ZERO,
+        );
+        let payment = TransparentOutput::from_parts(
+            OutputId::new(TxId::from_bytes([1; 32]), 0),
+            paid_receiver,
+            OnChainTransparentOutput::PostQuantum(pq::Output::new(
+                Zatoshis::const_from_u64(10_000),
+                pq::Scheme::BONSAI,
+                pq::Commitment::from_bytes([4; 32]),
+            )),
+        );
+        let mined_at_1000 = TransactionRecord::new_for_test(
+            TxId::from_bytes([1; 32]),
+            ConfirmationStatus::Confirmed(BlockHeight::from_u32(1000)),
+        )
+        .with_transparent_outputs_for_test(vec![payment]);
+
+        let settled_at_1098 =
+            settled_post_quantum_receivers([&mined_at_1000], BlockHeight::from_u32(1098));
+        assert_eq!(settled_at_1098.into_iter().collect::<Vec<_>>(), []);
+
+        let settled_at_1099 =
+            settled_post_quantum_receivers([&mined_at_1000], BlockHeight::from_u32(1099));
+        assert_eq!(
+            settled_at_1099.into_iter().collect::<Vec<_>>(),
+            [paid_receiver]
+        );
     }
 }
