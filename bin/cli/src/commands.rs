@@ -21,10 +21,13 @@ use zcash_keys::address::Address;
 use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_protocol::TxId;
 use zcash_protocol::consensus::NetworkType;
+use zcash_protocol::value;
 use zcash_protocol::value::Zatoshis;
 
 use zingo_common_components::protocol::ActivationHeights;
 use zingolib::data::{PollReport, proposal};
+use zingolib::lightclient;
+use zingolib::lightclient::error as lightclient_error;
 use zingolib::lightclient::migrate::{
     ImmediateMigrationPhase, ImmediateMigrationStatus, PartSendResult, SplitOutcome, SplitPhase,
     SplitStatus, SplitStep,
@@ -32,6 +35,7 @@ use zingolib::lightclient::migrate::{
 use zingolib::lightclient::{LightClient, SaveShutdown, TransmitProgressHandle};
 use zingolib::perspective::sync_progress;
 use zingolib::utils::conversion::txid_from_hex_encoded_str;
+use zingolib::wallet::error as wallet_error;
 use zingolib::wallet::keys::WalletAddressRef;
 use zingolib::wallet::keys::unified::{ReceiverSelection, UnifiedKeyStore};
 use zingolib::wallet::migration::{self, MigrationPhase};
@@ -114,7 +118,7 @@ impl ProgressPeek {
 
 /// The result-is-a-txid-list rendering, kept in one place so every
 /// transmitting body shares it.
-async fn transmit_txids<T: ToString, E: std::error::Error + Send + Sync + 'static>(
+async fn transmit_txids<T: ToString, E: Into<CommandError>>(
     operation: impl Future<Output = Result<impl IntoIterator<Item = T>, E>>,
 ) -> Result<String, CommandError> {
     match operation.await {
@@ -122,7 +126,7 @@ async fn transmit_txids<T: ToString, E: std::error::Error + Send + Sync + 'stati
             let txids: Vec<T> = txids.into_iter().collect();
             Ok(object! { "txids" => txids_json(&txids) }.pretty(JSON_INDENT))
         }
-        Err(e) => Err(not_yet_typed(e)),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -139,11 +143,46 @@ pub enum CommandError {
     ReplOnly(String),
     #[error("the sync task panicked: {0}")]
     SyncPanicked(String),
-    /// Transitional quarantine for commands whose failure is not yet
-    /// typed, carrying the failure itself so the dispatch renderer still
-    /// walks its whole source chain.
+    #[error("{detail}\nTry 'help {command}' for correct usage and examples.")]
+    Usage { command: String, detail: String },
+    #[error("no mnemonic found. wallet loaded from key.")]
+    NoMnemonic,
+    #[error("shielding transactions should not have multiple proposal steps")]
+    ShieldMultipleSteps,
+    #[error("shield amount outside valid range of zatoshis")]
+    ShieldAmountOutOfRange,
+    #[error("no calculated transactions to transmit")]
+    NoCalculatedTransactions,
+    #[error("save failed. {}\nRestarting save task...", render_error_chain(.0))]
+    SaveFailedRestarting(std::io::Error),
+    #[error("save failed. {}", render_error_chain(.0))]
+    SaveFailed(std::io::Error),
     #[error(transparent)]
-    NotYetTyped(Box<dyn std::error::Error + Send + Sync + 'static>),
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    LightClient(#[from] lightclient_error::LightClientError),
+    #[error(transparent)]
+    ChooseIndexer(#[from] lightclient::ChooseIndexerError),
+    #[error(transparent)]
+    SyncMode(#[from] zingolib::SyncModeError),
+    #[error(transparent)]
+    SyncStatus(#[from] zingolib::SyncStatusError<wallet_error::WalletError>),
+    #[error(transparent)]
+    Sync(#[from] zingolib::SyncError<wallet_error::WalletError>),
+    #[error(transparent)]
+    Wallet(#[from] wallet_error::WalletError),
+    #[error(transparent)]
+    Balance(#[from] wallet_error::BalanceError),
+    #[error(transparent)]
+    Key(#[from] wallet_error::KeyError),
+    #[error(transparent)]
+    Summary(#[from] wallet_error::SummaryError),
+    #[error(transparent)]
+    ProposeSend(#[from] wallet_error::ProposeSendError),
+    #[error(transparent)]
+    ProposeShield(#[from] wallet_error::ProposeShieldError),
+    #[error(transparent)]
+    ZatoshiBalance(#[from] value::BalanceError),
 }
 
 /// Separates one link of a rendered cause chain from the next at the
@@ -166,17 +205,29 @@ pub(crate) fn io_error_with_chain(
 /// A usage failure carrying the standard "Try 'help `<command>`'" pointer,
 /// with the command name drawn from the caller instead of re-typed prose.
 fn usage(command: &str, detail: impl std::fmt::Display) -> CommandError {
-    CommandError::NotYetTyped(
-        format!("{detail}\nTry 'help {command}' for correct usage and examples.").into(),
-    )
+    CommandError::Usage {
+        command: command.to_string(),
+        detail: detail.to_string(),
+    }
 }
 
 /// The indent width of every JSON object the CLI prints.
 const JSON_INDENT: u16 = 2;
 
-/// Wraps a failure in the transitional [`CommandError::NotYetTyped`] variant, source chain and all.
-fn not_yet_typed(e: impl std::error::Error + Send + Sync + 'static) -> CommandError {
-    CommandError::NotYetTyped(Box::new(e))
+fn json_report<T, E>(outcome: Result<T, E>) -> Result<String, CommandError>
+where
+    json::JsonValue: From<T>,
+    E: Into<CommandError>,
+{
+    outcome
+        .map(|value| json::JsonValue::from(value).pretty(JSON_INDENT))
+        .map_err(E::into)
+}
+
+fn text_report<T: ToString, E: Into<CommandError>>(
+    outcome: Result<T, E>,
+) -> Result<String, CommandError> {
+    outcome.map(|value| value.to_string()).map_err(E::into)
 }
 
 async fn addresses(lightclient: &mut LightClient) -> Result<String, CommandError> {
@@ -189,7 +240,7 @@ async fn addresses(lightclient: &mut LightClient) -> Result<String, CommandError
 async fn balance(lightclient: &mut LightClient) -> Result<String, CommandError> {
     match lightclient.account_balance(zip32::AccountId::ZERO).await {
         Ok(bal) => Ok(bal.to_string()),
-        Err(e) => Err(not_yet_typed(e)),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -203,7 +254,7 @@ async fn calculate(lightclient: &mut LightClient) -> Result<String, CommandError
             "txids" => txids.iter().map(std::string::ToString::to_string).collect::<Vec<_>>(),
         }
         .pretty(JSON_INDENT)),
-        Err(e) => Err(not_yet_typed(e)),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -228,7 +279,7 @@ async fn change_server(
 ) -> Result<String, CommandError> {
     match lightclient.choose_indexer(choice).await {
         Ok(()) => Ok("server set".to_string()),
-        Err(e) => Err(not_yet_typed(e)),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -304,7 +355,7 @@ async fn check_address(
         .is_address_derived_by_keys(address)
     {
         Ok(address_ref) => Ok(address_check_json(address_ref).pretty(JSON_INDENT)),
-        Err(e) => Err(not_yet_typed(e)),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -336,7 +387,7 @@ async fn current_price(lightclient: &mut LightClient) -> Result<String, CommandE
                 route
             ))
         }
-        Err(e) => Err(not_yet_typed(e)),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -365,7 +416,7 @@ async fn delete(lightclient: &mut LightClient) -> Result<String, CommandError> {
             "wallet_path" => lightclient.wallet_path().to_str().expect("should be valid UTF-8"),
         }
         .pretty(JSON_INDENT)),
-        Err(e) => Err(not_yet_typed(e)),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -380,7 +431,7 @@ async fn export_ufvk(lightclient: &mut LightClient) -> Result<String, CommandErr
         .try_into()
     {
         Ok(ufvk) => ufvk,
-        Err(e) => return Err(not_yet_typed(e)),
+        Err(e) => return Err(e.into()),
     };
     Ok(object! {
         "ufvk" => zingolib::wallet::keys::unified::encode_ufvk(&ufvk, &lightclient.chain_type()),
@@ -408,13 +459,6 @@ fn help(command: Option<&str>) -> Result<String, CommandError> {
     Ok(format_help(crate::Communications::Online, command))
 }
 
-async fn info(lightclient: &mut LightClient) -> Result<String, CommandError> {
-    match lightclient.info().await {
-        Ok(info) => Ok(json::JsonValue::from(info).pretty(JSON_INDENT)),
-        Err(e) => Err(not_yet_typed(e)),
-    }
-}
-
 /// Borrows the send family's arguments for the `utils::parse_*` grammars,
 /// a JSON-or-positional hybrid clap does not own yet.
 fn as_strs(args: &[String]) -> Vec<&str> {
@@ -432,14 +476,7 @@ async fn max_send_value(
         .await
     {
         Ok(bal) => Ok(object! { "max_send_value" => bal.into_u64() }.pretty(JSON_INDENT)),
-        Err(e) => Err(not_yet_typed(e)),
-    }
-}
-
-async fn memobytes_to_address(lightclient: &mut LightClient) -> Result<String, CommandError> {
-    match lightclient.do_total_memobytes_to_address().await {
-        Ok(total_memo_bytes) => Ok(json::JsonValue::from(total_memo_bytes).pretty(JSON_INDENT)),
-        Err(e) => Err(not_yet_typed(e)),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -449,7 +486,7 @@ async fn messages(
 ) -> Result<String, CommandError> {
     match lightclient.messages_containing(filter).await {
         Ok(value_transfers) => Ok(json::JsonValue::from(value_transfers).pretty(JSON_INDENT)),
-        Err(e) => Err(not_yet_typed(e)),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -523,7 +560,7 @@ async fn new_address(
             "encoded_address" => unified_address.encode(&chain_type),
         }
         .pretty(JSON_INDENT)),
-        Err(e) => Err(not_yet_typed(e)),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -541,7 +578,7 @@ async fn taddress(
             "encoded_address" => transparent::encode_address(&chain_type, transparent_address),
         }
         .pretty(JSON_INDENT)),
-        Err(e) => Err(not_yet_typed(e)),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -596,7 +633,7 @@ async fn quicksend(
             "transmissions" => reports.iter().map(render_transmit_report).collect::<Vec<_>>(),
         }
         .pretty(JSON_INDENT)),
-        Err(e) => Err(not_yet_typed(e)),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -616,9 +653,7 @@ async fn quit(lightclient: &mut LightClient) -> Result<String, CommandError> {
 async fn recovery_info(lightclient: &mut LightClient) -> Result<String, CommandError> {
     match lightclient.wallet().read().await.recovery_info() {
         Some(backup_info) => Ok(backup_info.to_string()),
-        None => Err(CommandError::NotYetTyped(
-            "no mnemonic found. wallet loaded from key.".into(),
-        )),
+        None => Err(CommandError::NoMnemonic),
     }
 }
 
@@ -639,14 +674,14 @@ async fn remove_transaction(
         .remove_failed_transaction(txid)
     {
         Ok(()) => Ok("Successfully removed failed transaction.".to_string()),
-        Err(e) => Err(not_yet_typed(e)),
+        Err(e) => Err(e.into()),
     }
 }
 
 async fn rescan(lightclient: &mut LightClient) -> Result<String, CommandError> {
     match lightclient.rescan().await {
         Ok(()) => Ok("Launching rescan...".to_string()),
-        Err(e) => Err(not_yet_typed(e)),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -670,20 +705,12 @@ async fn save(sub: SaveSubCommand, lightclient: &mut LightClient) -> Result<Stri
         }
         SaveSubCommand::Check => match lightclient.check_save_error().await {
             Ok(()) => Ok(String::new()),
-            Err(e) => Err(CommandError::NotYetTyped(
-                format!(
-                    "save failed. {}\nRestarting save task...",
-                    render_error_chain(&e)
-                )
-                .into(),
-            )),
+            Err(e) => Err(CommandError::SaveFailedRestarting(e)),
         },
         SaveSubCommand::Shutdown => match lightclient.shutdown_save_task().await {
             Ok(SaveShutdown::ShutDown) => Ok("Save task shutdown successfully.".to_string()),
             Ok(SaveShutdown::NotRunning) => Ok("No save task was running.".to_string()),
-            Err(e) => Err(CommandError::NotYetTyped(
-                format!("save failed. {}", render_error_chain(&e)).into(),
-            )),
+            Err(e) => Err(CommandError::SaveFailed(e)),
         },
     }
 }
@@ -702,9 +729,9 @@ async fn send(
     {
         Ok(proposal) => match zingolib::data::proposal::total_fee(&proposal) {
             Ok(fee) => Ok(object! { "fee" => fee.into_u64() }.pretty(JSON_INDENT)),
-            Err(e) => Err(not_yet_typed(e)),
+            Err(e) => Err(e.into()),
         },
-        Err(e) => Err(not_yet_typed(e)),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -719,22 +746,15 @@ async fn send_all(
         .await
     {
         Ok(proposal) => {
-            let amount = proposal::total_payment_amount(&proposal).map_err(not_yet_typed)?;
-            let fee = proposal::total_fee(&proposal).map_err(not_yet_typed)?;
+            let amount = proposal::total_payment_amount(&proposal).map_err(CommandError::from)?;
+            let fee = proposal::total_fee(&proposal).map_err(CommandError::from)?;
             Ok(object! {
                 "amount" => amount.into_u64(),
                 "fee" => fee.into_u64(),
             }
             .pretty(JSON_INDENT))
         }
-        Err(e) => Err(not_yet_typed(e)),
-    }
-}
-
-async fn sends_to_address(lightclient: &mut LightClient) -> Result<String, CommandError> {
-    match lightclient.do_total_spends_to_address().await {
-        Ok(total_spends) => Ok(json::JsonValue::from(total_spends).pretty(JSON_INDENT)),
-        Err(e) => Err(not_yet_typed(e)),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -829,9 +849,7 @@ async fn shield(lightclient: &mut LightClient) -> Result<String, CommandError> {
     match lightclient.propose_shield(zip32::AccountId::ZERO).await {
         Ok(proposal) => {
             if proposal.steps().len() != 1 {
-                return Err(CommandError::NotYetTyped(
-                    "shielding transactions should not have multiple proposal steps".into(),
-                ));
+                return Err(CommandError::ShieldMultipleSteps);
             }
             let step = proposal.steps().first();
             let Some(value_to_shield) = step
@@ -840,9 +858,7 @@ async fn shield(lightclient: &mut LightClient) -> Result<String, CommandError> {
                 .iter()
                 .try_fold(Zatoshis::ZERO, |acc, c| acc + c.value())
             else {
-                return Err(CommandError::NotYetTyped(
-                    "shield amount outside valid range of zatoshis".into(),
-                ));
+                return Err(CommandError::ShieldAmountOutOfRange);
             };
             let fee = step.balance().fee_required();
             Ok(object! {
@@ -851,7 +867,7 @@ async fn shield(lightclient: &mut LightClient) -> Result<String, CommandError> {
             }
             .pretty(JSON_INDENT))
         }
-        Err(e) => Err(not_yet_typed(e)),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -859,7 +875,7 @@ async fn spendable_balance(lightclient: &mut LightClient) -> Result<String, Comm
     let wallet = lightclient.wallet().read().await;
     let spendable_balance = wallet
         .shielded_spendable_balance(zip32::AccountId::ZERO, false)
-        .map_err(not_yet_typed)?;
+        .map_err(CommandError::from)?;
     Ok(object! {
         "spendable_balance" => spendable_balance.into_u64(),
     }
@@ -894,22 +910,25 @@ async fn sync(sub: SyncSubCommand, lightclient: &mut LightClient) -> Result<Stri
                     Err(zingolib::lightclient::error::LightClientError::SyncModeError(
                         zingolib::SyncModeError::SyncAlreadyRunning,
                     )) => Ok("Sync task already running.".to_string()),
-                    Err(e) => Err(not_yet_typed(e)),
+                    Err(e) => Err(e.into()),
                 }
             }
         }
         SyncSubCommand::Pause => match lightclient.pause_sync() {
             Ok(()) => Ok("Pausing sync task...".to_string()),
-            Err(e) => Err(not_yet_typed(e)),
+            Err(e) => Err(e.into()),
         },
         SyncSubCommand::Stop => match lightclient.stop_sync() {
             Ok(()) => Ok("Stopping sync task...".to_string()),
-            Err(e) => Err(not_yet_typed(e)),
+            Err(e) => Err(e.into()),
         },
         SyncSubCommand::Status => {
             let status = match lightclient.latest_sync_status() {
                 Some(status) if lightclient.sync_mode() != SyncMode::NotRunning => status,
-                _ => lightclient.sync_status().await.map_err(not_yet_typed)?,
+                _ => lightclient
+                    .sync_status()
+                    .await
+                    .map_err(CommandError::from)?,
             };
             Ok(
                 json::JsonValue::from(sync_progress::SyncProgress::from(status))
@@ -922,7 +941,7 @@ async fn sync(sub: SyncSubCommand, lightclient: &mut LightClient) -> Result<Stri
             PollReport::Panicked(text) => Err(CommandError::SyncPanicked(text)),
             PollReport::Ready(result) => match result {
                 Ok(sync_result) => Ok(sync_progress::SessionReport::from(sync_result).to_string()),
-                Err(e) => Err(not_yet_typed(e)),
+                Err(e) => Err(e.into()),
             },
         },
     }
@@ -933,13 +952,6 @@ async fn t_addresses(lightclient: &mut LightClient) -> Result<String, CommandErr
         .transparent_addresses_json()
         .await
         .pretty(JSON_INDENT))
-}
-
-async fn transactions(lightclient: &mut LightClient) -> Result<String, CommandError> {
-    match lightclient.transaction_summaries(false).await {
-        Ok(transactions) => Ok(transactions.to_string()),
-        Err(e) => Err(not_yet_typed(e)),
-    }
 }
 
 async fn transmit(
@@ -968,26 +980,10 @@ async fn transmit(
     };
 
     let Some(txids) = nonempty::NonEmpty::from_vec(txids) else {
-        return Err(CommandError::NotYetTyped(
-            "no calculated transactions to transmit".into(),
-        ));
+        return Err(CommandError::NoCalculatedTransactions);
     };
 
     transmit_txids(lightclient.transmit_calculated(txids)).await
-}
-
-async fn value_to_address(lightclient: &mut LightClient) -> Result<String, CommandError> {
-    match lightclient.do_total_value_to_address().await {
-        Ok(total_values) => Ok(json::JsonValue::from(total_values).pretty(JSON_INDENT)),
-        Err(e) => Err(not_yet_typed(e)),
-    }
-}
-
-async fn value_transfers(lightclient: &mut LightClient) -> Result<String, CommandError> {
-    match lightclient.value_transfers(false).await {
-        Ok(value_transfers) => Ok(value_transfers.to_string()),
-        Err(e) => Err(not_yet_typed(e)),
-    }
 }
 
 fn version() -> Result<String, CommandError> {
@@ -3317,9 +3313,11 @@ async fn run_parsed(
         CliCommand::ExportUfvk => export_ufvk(lightclient).await,
         CliCommand::Height => height(lightclient).await,
         CliCommand::Help { command: named } => help(named.as_deref()),
-        CliCommand::Info => info(lightclient).await,
+        CliCommand::Info => json_report(lightclient.info().await),
         CliCommand::MaxSendValue { args } => max_send_value(&name, &args, lightclient).await,
-        CliCommand::MemobytesToAddress => memobytes_to_address(lightclient).await,
+        CliCommand::MemobytesToAddress => {
+            json_report(lightclient.do_total_memobytes_to_address().await)
+        }
         CliCommand::Messages { filter } => messages(filter.as_deref(), lightclient).await,
         CliCommand::Migrate => migrate(lightclient).await,
         CliCommand::Migration { sub } => migration(sub, lightclient).await,
@@ -3340,7 +3338,7 @@ async fn run_parsed(
         CliCommand::Save { sub } => save(sub, lightclient).await,
         CliCommand::Send { args } => send(&name, &args, lightclient).await,
         CliCommand::SendAll { args } => send_all(&name, &args, lightclient).await,
-        CliCommand::SendsToAddress => sends_to_address(lightclient).await,
+        CliCommand::SendsToAddress => json_report(lightclient.do_total_spends_to_address().await),
         CliCommand::Servers => Err(CommandError::ReplOnly(name)),
         CliCommand::Settings { sub } => settings(sub, lightclient).await,
         CliCommand::Shield => shield(lightclient).await,
@@ -3348,10 +3346,10 @@ async fn run_parsed(
         CliCommand::Split { sub } => split(sub, lightclient).await,
         CliCommand::Sync { sub } => sync(sub, lightclient).await,
         CliCommand::TAddresses => t_addresses(lightclient).await,
-        CliCommand::Transactions => transactions(lightclient).await,
+        CliCommand::Transactions => text_report(lightclient.transaction_summaries(false).await),
         CliCommand::Transmit { txids } => transmit(txids, lightclient).await,
-        CliCommand::ValueToAddress => value_to_address(lightclient).await,
-        CliCommand::ValueTransfers => value_transfers(lightclient).await,
+        CliCommand::ValueToAddress => json_report(lightclient.do_total_value_to_address().await),
+        CliCommand::ValueTransfers => text_report(lightclient.value_transfers(false).await),
         CliCommand::Version => version(),
         CliCommand::WalletKind => wallet_kind(lightclient).await,
     }
