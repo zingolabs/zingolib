@@ -43,6 +43,21 @@ pub enum ParsedMemo {
         /// the list of unified addresses
         uas: Vec<UnifiedAddress>,
     },
+    /// the memo as a list of tagged records, one per recipient. A record of
+    /// a kind this release does not know is skipped.
+    Version3 {
+        /// the recipients this release can read
+        recipients: Vec<Recipient>,
+    },
+}
+
+/// A recipient of a send, as a memo records it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Recipient {
+    /// A unified address, with its ZIP 316 revision and metadata items.
+    Unified(Box<UnifiedAddress>),
+    /// A TEX address, as the P2PKH hash it encodes.
+    Tex(TexHash),
 }
 
 impl ParsedMemo {
@@ -53,6 +68,30 @@ impl ParsedMemo {
             ParsedMemo::Version0 { uas }
             | ParsedMemo::Version1 { uas, .. }
             | ParsedMemo::Version2 { uas } => uas,
+            ParsedMemo::Version3 { recipients } => recipients
+                .into_iter()
+                .filter_map(|recipient| match recipient {
+                    Recipient::Unified(ua) => Some(*ua),
+                    Recipient::Tex(_) => None,
+                })
+                .collect(),
+        }
+    }
+
+    /// The TEX addresses the memo records. Only a version 3 memo carries any.
+    #[must_use]
+    pub fn into_tex_recipients(self) -> Vec<TexHash> {
+        match self {
+            ParsedMemo::Version3 { recipients } => recipients
+                .into_iter()
+                .filter_map(|recipient| match recipient {
+                    Recipient::Tex(hash) => Some(hash),
+                    Recipient::Unified(_) => None,
+                })
+                .collect(),
+            ParsedMemo::Version0 { .. }
+            | ParsedMemo::Version1 { .. }
+            | ParsedMemo::Version2 { .. } => Vec::new(),
         }
     }
 }
@@ -60,22 +99,33 @@ impl ParsedMemo {
 /// The length of the memo field.
 pub const MEMO_LEN: usize = 511;
 
+/// The length of the P2PKH hash a TEX address encodes.
+pub const TEX_HASH_LEN: usize = 20;
+
+/// The P2PKH hash a TEX address encodes.
+pub type TexHash = [u8; TEX_HASH_LEN];
+
 /// The memo versions this crate reads; version 0 is no longer written.
 const VERSION_0: usize = 0;
 const VERSION_1: usize = 1;
 const VERSION_2: usize = 2;
+const VERSION_3: usize = 3;
+
+/// The typecodes of the records a version 3 memo holds.
+const RECORD_UNIFIED: u32 = 0;
+const RECORD_TEX: u32 = 1;
 
 /// The length of the refund address list a version 1 memo frames: nothing
 /// writes a refund address index any more.
 const NO_REFUND_ADDRESSES: usize = 0;
 
 /// A memo packed by [`create_wallet_internal_memo`]: the memo field, and how
-/// many of the given addresses it records.
+/// many of the given recipients it records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PackedMemo {
     /// The memo field.
     pub bytes: [u8; MEMO_LEN],
-    /// How many addresses, counted from the first given, the memo records.
+    /// How many recipients, counted from the first given, the memo records.
     /// Fewer than were given means the rest did not fit.
     pub recorded: usize,
 }
@@ -94,7 +144,7 @@ const EXPIRY_TIME_LEN: usize = 8;
 enum AddressFormat {
     /// Receivers alone, the form of versions 0 and 1.
     Raw,
-    /// The ZIP 316 revision and every item, the form of version 2.
+    /// The ZIP 316 revision and every item, the form of versions 2 and 3.
     WithRevision,
 }
 
@@ -106,7 +156,12 @@ fn pack_memo(
     consensus_parameters: &impl Parameters,
     uas: &[UnifiedAddress],
 ) -> io::Result<[u8; MEMO_LEN]> {
-    fit_memo(frame_memo(version, format, consensus_parameters, uas)?)
+    fit_memo(frame_memo(
+        version,
+        format,
+        consensus_parameters,
+        &uas.iter().collect::<Vec<_>>(),
+    )?)
 }
 
 /// Frames one memo without regard to the field's length.
@@ -114,7 +169,7 @@ fn frame_memo(
     version: usize,
     format: AddressFormat,
     consensus_parameters: &impl Parameters,
-    uas: &[UnifiedAddress],
+    uas: &[&UnifiedAddress],
 ) -> io::Result<Vec<u8>> {
     let mut memo_bytes_vec = Vec::new();
     CompactSize::write(&mut memo_bytes_vec, version)?;
@@ -169,9 +224,10 @@ pub fn create_wallet_internal_memo_version_1(
     pack_memo(VERSION_1, AddressFormat::Raw, consensus_parameters, uas)
 }
 
-/// Packs a list of UAs into a memo at the lowest version that records every
-/// address exactly: version 1 when every address is a ZIP 316 Revision 0
-/// address, version 2 otherwise.
+/// Packs the recipients of a send into a memo at the lowest version that
+/// records every one exactly: version 1 when every recipient is a ZIP 316
+/// Revision 0 unified address, version 2 when every recipient is a unified
+/// address, version 3 otherwise.
 ///
 /// Version 1 is preferred where it suffices because every reader understands it,
 /// including the releases that predate version 2. Version 2 records each
@@ -180,17 +236,23 @@ pub fn create_wallet_internal_memo_version_1(
 /// byte for its revision beyond the version 1 cost, plus its metadata items: 6
 /// bytes for an expiry height and 10 for an expiry time.
 ///
-/// The memo field is finite and a send is not. When the addresses outgrow it,
-/// the memo records the longest prefix of them that fits, and
+/// Version 3 writes each recipient as a record: a typecode, a length and the
+/// bytes. A unified address record holds the version 2 encoding of the
+/// address and a TEX record holds the 20-byte hash. A reader skips a record
+/// whose typecode it does not know, so a later release adds a kind of record
+/// without a new version. Releases that predate version 3 cannot read it.
+///
+/// The memo field is finite and a send is not. When the recipients outgrow
+/// it, the memo records the longest prefix of them that fits, and
 /// [`PackedMemo::recorded`] says how many that is; the caller decides what to
 /// say about the rest. An error here means an address could not be encoded at
 /// all, never that it did not fit.
 pub fn create_wallet_internal_memo(
     consensus_parameters: &impl Parameters,
-    uas: &[UnifiedAddress],
+    recipients: &[Recipient],
 ) -> io::Result<PackedMemo> {
-    for recorded in (0..=uas.len()).rev() {
-        let framed = frame_lowest_version(consensus_parameters, &uas[..recorded])?;
+    for recorded in (0..=recipients.len()).rev() {
+        let framed = frame_lowest_version(consensus_parameters, &recipients[..recorded])?;
         if framed.len() <= MEMO_LEN {
             return Ok(PackedMemo {
                 bytes: fit_memo(framed)?,
@@ -201,11 +263,23 @@ pub fn create_wallet_internal_memo(
     unreachable!("a memo of no addresses always fits")
 }
 
-/// Frames `uas` at the lowest version that records every one of them exactly.
+/// Frames `recipients` at the lowest version that records every one of them
+/// exactly.
 fn frame_lowest_version(
     consensus_parameters: &impl Parameters,
-    uas: &[UnifiedAddress],
+    recipients: &[Recipient],
 ) -> io::Result<Vec<u8>> {
+    let Some(uas) = recipients
+        .iter()
+        .map(|recipient| match recipient {
+            Recipient::Unified(ua) => Some(ua.as_ref()),
+            Recipient::Tex(_) => None,
+        })
+        .collect::<Option<Vec<_>>>()
+    else {
+        return frame_records(consensus_parameters, recipients);
+    };
+    let uas = uas.as_slice();
     let needs_revision_2 = uas
         .iter()
         .map(|ua| unified_container(consensus_parameters, ua))
@@ -224,6 +298,45 @@ fn frame_lowest_version(
     }
 }
 
+/// Frames a version 3 memo: one record per recipient.
+fn frame_records(
+    consensus_parameters: &impl Parameters,
+    recipients: &[Recipient],
+) -> io::Result<Vec<u8>> {
+    let mut framed = Vec::new();
+    CompactSize::write(&mut framed, VERSION_3)?;
+    Vector::write(&mut framed, recipients, |w, recipient| match recipient {
+        Recipient::Unified(ua) => {
+            let mut encoded = Vec::new();
+            write_unified_address_with_revision(consensus_parameters, ua, &mut encoded)?;
+            write_item(w, RECORD_UNIFIED, &encoded)
+        }
+        Recipient::Tex(hash) => write_item(w, RECORD_TEX, hash),
+    })?;
+    Ok(framed)
+}
+
+/// Reads one record of a version 3 memo, or `None` for a typecode this
+/// release does not know.
+fn decode_record(typecode: usize, data: Vec<u8>) -> io::Result<Option<Recipient>> {
+    match u32::try_from(typecode) {
+        Ok(RECORD_UNIFIED) => read_unified_address_with_revision(data.as_slice())
+            .map(|ua| Some(Recipient::Unified(Box::new(ua)))),
+        Ok(RECORD_TEX) => TexHash::try_from(data)
+            .map(|hash| Some(Recipient::Tex(hash)))
+            .map_err(|data| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "a TEX record indicates {TEX_HASH_LEN} bytes, found length of {}",
+                        data.len()
+                    ),
+                )
+            }),
+        _ => Ok(None),
+    }
+}
+
 /// Attempts to parse the 511 bytes of a zingo memo
 pub fn parse_zingo_memo(memo: [u8; MEMO_LEN]) -> io::Result<ParsedMemo> {
     let mut reader: &[u8] = &memo;
@@ -237,6 +350,12 @@ pub fn parse_zingo_memo(memo: [u8; MEMO_LEN]) -> io::Result<ParsedMemo> {
         }),
         VERSION_2 => Ok(ParsedMemo::Version2 {
             uas: Vector::read(&mut reader, read_address(AddressFormat::WithRevision))?,
+        }),
+        VERSION_3 => Ok(ParsedMemo::Version3 {
+            recipients: read_items(&mut reader, decode_record)?
+                .into_iter()
+                .flatten()
+                .collect(),
         }),
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -496,6 +615,12 @@ mod tests {
     use test_vectors::TestVector;
     use zcash_protocol::consensus::{BlockHeight, MAIN_NETWORK};
 
+    fn unified(uas: &[UnifiedAddress]) -> Vec<Recipient> {
+        uas.iter()
+            .map(|ua| Recipient::Unified(Box::new(ua.clone())))
+            .collect()
+    }
+
     fn get_serialiazed_ua(test_vector: &TestVector) -> io::Result<(UnifiedAddress, Vec<u8>)> {
         let Some(zcash_keys::address::Address::Unified(ua)) =
             zcash_keys::address::Address::decode(&MAIN_NETWORK, test_vector.unified_addr)
@@ -512,8 +637,9 @@ mod tests {
     fn a_revision_0_address_round_trips_through_version_1() -> io::Result<()> {
         for test_vector in zingomemo_vectors::UA_TEST_VECTORS {
             let (ua, _) = get_serialiazed_ua(test_vector)?;
-            let packed = create_wallet_internal_memo(&MAIN_NETWORK, std::slice::from_ref(&ua))
-                .expect("To create version 1 bytes");
+            let packed =
+                create_wallet_internal_memo(&MAIN_NETWORK, &unified(std::slice::from_ref(&ua)))
+                    .expect("To create version 1 bytes");
             let ParsedMemo::Version1 {
                 uas,
                 rejection_address_indexes,
@@ -561,7 +687,7 @@ mod tests {
                         .expect("a transparent receiver suffices"),
                 );
             }
-            let packed = create_wallet_internal_memo(&MAIN_NETWORK, &uas)
+            let packed = create_wallet_internal_memo(&MAIN_NETWORK, &unified(&uas))
                 .expect("to create version 2 bytes");
             assert_eq!(packed.recorded, uas.len());
             let ParsedMemo::Version2 { uas: parsed } =
@@ -580,7 +706,8 @@ mod tests {
         for test_vector in zingomemo_vectors::UA_TEST_VECTORS {
             let (ua, _) = get_serialiazed_ua(test_vector)?;
             let expiring = with_expiry(&ua);
-            let packed = create_wallet_internal_memo(&MAIN_NETWORK, &[ua.clone(), expiring])?;
+            let packed =
+                create_wallet_internal_memo(&MAIN_NETWORK, &unified(&[ua.clone(), expiring]))?;
             assert!(matches!(
                 parse_zingo_memo(packed.bytes)?,
                 ParsedMemo::Version2 { .. }
@@ -601,16 +728,88 @@ mod tests {
         for test_vector in zingomemo_vectors::UA_TEST_VECTORS {
             let (ua, _) = get_serialiazed_ua(test_vector)?;
             let uas = vec![with_expiry(&ua); too_many];
-            let packed = create_wallet_internal_memo(&MAIN_NETWORK, &uas)?;
+            let packed = create_wallet_internal_memo(&MAIN_NETWORK, &unified(&uas))?;
             assert!(packed.recorded > 0);
             assert!(packed.recorded < too_many);
             assert_eq!(
                 parse_zingo_memo(packed.bytes)?.into_unified_addresses(),
                 uas[..packed.recorded]
             );
-            let one_more = create_wallet_internal_memo(&MAIN_NETWORK, &uas[..packed.recorded + 1])?;
+            let one_more =
+                create_wallet_internal_memo(&MAIN_NETWORK, &unified(&uas[..packed.recorded + 1]))?;
             assert_eq!(one_more.recorded, packed.recorded);
         }
+        Ok(())
+    }
+
+    const TEX_RECIPIENT: TexHash = [7; TEX_HASH_LEN];
+
+    /// A TEX address lifts the memo to version 3, which reads the recipients
+    /// back in the order given.
+    #[test]
+    fn a_tex_recipient_round_trips_through_version_3() -> io::Result<()> {
+        for test_vector in zingomemo_vectors::UA_TEST_VECTORS {
+            let (ua, _) = get_serialiazed_ua(test_vector)?;
+            let recipients = [
+                Recipient::Unified(Box::new(ua.clone())),
+                Recipient::Tex(TEX_RECIPIENT),
+                Recipient::Unified(Box::new(with_expiry(&ua))),
+            ];
+            let packed = create_wallet_internal_memo(&MAIN_NETWORK, &recipients)?;
+            assert_eq!(packed.recorded, recipients.len());
+            let ParsedMemo::Version3 { recipients: parsed } = parse_zingo_memo(packed.bytes)?
+            else {
+                panic!("a memo with a TEX address parses as version 3")
+            };
+            assert_eq!(parsed, recipients);
+            assert_eq!(
+                parse_zingo_memo(packed.bytes)?.into_unified_addresses(),
+                [ua.clone(), with_expiry(&ua)]
+            );
+            assert_eq!(
+                parse_zingo_memo(packed.bytes)?.into_tex_recipients(),
+                [TEX_RECIPIENT]
+            );
+        }
+        Ok(())
+    }
+
+    /// A record of a typecode this release does not know is skipped, and the
+    /// records around it are read.
+    #[test]
+    fn version_3_skips_a_record_of_an_unknown_typecode() -> io::Result<()> {
+        const UNKNOWN_TYPECODE: u32 = 0xFFFF;
+        const OTHER_TEX_RECIPIENT: TexHash = [9; TEX_HASH_LEN];
+        let records: [(u32, &[u8]); 3] = [
+            (RECORD_TEX, &TEX_RECIPIENT),
+            (UNKNOWN_TYPECODE, b"data of a later release"),
+            (RECORD_TEX, &OTHER_TEX_RECIPIENT),
+        ];
+        let mut framed = Vec::new();
+        CompactSize::write(&mut framed, VERSION_3)?;
+        Vector::write(&mut framed, &records, |w, (typecode, data)| {
+            write_item(w, *typecode, data)
+        })?;
+        assert_eq!(
+            parse_zingo_memo(fit_memo(framed)?)?.into_tex_recipients(),
+            [TEX_RECIPIENT, OTHER_TEX_RECIPIENT]
+        );
+        Ok(())
+    }
+
+    /// TEX addresses that outgrow the memo field are cut to the prefix that
+    /// fits, as unified addresses are.
+    #[test]
+    fn overflowing_tex_recipients_record_the_prefix_that_fits() -> io::Result<()> {
+        let too_many = MEMO_LEN / TEX_HASH_LEN + 1;
+        let recipients = vec![Recipient::Tex(TEX_RECIPIENT); too_many];
+        let packed = create_wallet_internal_memo(&MAIN_NETWORK, &recipients)?;
+        assert!(packed.recorded > 0);
+        assert!(packed.recorded < too_many);
+        assert_eq!(
+            parse_zingo_memo(packed.bytes)?.into_tex_recipients(),
+            vec![TEX_RECIPIENT; packed.recorded]
+        );
         Ok(())
     }
 

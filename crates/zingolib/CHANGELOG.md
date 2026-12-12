@@ -225,6 +225,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   names it through `zingolib` or `zl-common`.
 
 ### Fixed
+- The spendable balance no longer drops to zero, and a proposal no longer
+  fails for lack of funds, each time a block is mined while the wallet is
+  syncing. A newly mined block made every note and coin unspendable until it
+  was scanned. A block mined after the wallet scanned the chain tip now
+  counts against an output only once it is scanned and holds a spend of it.
+  This covers at most 10 unscanned blocks above the height the wallet caught
+  up to, and never a block mined while the wallet was not syncing.
 - A memo-to-self value transfer has the value of the external-scope coins
   and notes the wallet received. Its value added the shielded change, so a
   0 ZEC memo-to-self read as nearly the whole spent note.
@@ -261,6 +268,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   viewing key for a stored note's pool.
 - **Breaking:** `CalculateTransactionError::SaplingParams` carries a
   `wallet::sapling_params::SaplingParamsError` in place of a `String`.
+- A send to a TEX address shows the `tex1…` address the user paid as the
+  recipient in the transaction summaries and the value transfers. 8.0.0
+  showed the `t1…` address of the same key. The change memo of the
+  transaction that funds the refund address records the TEX address in a
+  version 3 memo, so the recipient is read back after a rescan or a restore
+  from seed. An OP_RETURN send to a TEX address is recorded the same way.
+  Every other send keeps writing the memo versions 8.0.0 reads. 8.0.0 cannot
+  read a version 3 memo, so it shows the bare receiver of a unified address
+  paid in the same send as a TEX address. A TEX send made with 8.0.0 keeps
+  showing the `t1…` address.
 
 ### Deprecated
 

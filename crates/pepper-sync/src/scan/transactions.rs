@@ -32,6 +32,7 @@ use zcash_transparent::bundle::{
 use zip32::AccountId;
 use zl_common::memo::ParsedMemo;
 use zl_common::status::ConfirmationStatus;
+use zl_common::wallet::parse_encoded_memos;
 
 use crate::engine::{
     KeyIdOps, OutgoingNoteOps, ScanTargetOps, TransactionRecordOps, TransactionRecordParts,
@@ -42,7 +43,7 @@ use crate::{
     error::{ScanError, ServerError, status_is_network_weather},
     keys::{self, KeyId, transparent::TransparentAddressId},
     wallet::{
-        IronwoodNote, NoteInterface, NullifierMap, OrchardNote, OutgoingIronwoodNote, OutgoingNote,
+        IronwoodNote, NullifierMap, OrchardNote, OutgoingIronwoodNote, OutgoingNote,
         OutgoingNoteInterface, OutgoingOrchardNote, OutgoingSaplingNote, OutputId, SaplingNote,
         ScanTarget, ScanTargetOrigin, TransactionRecord, TransparentCoin, WalletBlock, WalletNote,
     },
@@ -632,28 +633,6 @@ fn try_output_recovery_with_ovks<D: Domain, Output: ShieldedOutput<D>>(
         }
     }
     None
-}
-
-fn parse_encoded_memos<N, Nf: Copy, P>(wallet_notes: &[WalletNote<N, Nf, P>]) -> Vec<ParsedMemo>
-where
-    WalletNote<N, Nf, P>: NoteInterface,
-{
-    wallet_notes
-        .iter()
-        .filter_map(|note| {
-            if let Memo::Arbitrary(encoded_memo_bytes) = note.memo() {
-                match zl_common::memo::parse_zingo_memo(*encoded_memo_bytes.as_ref()) {
-                    Ok(encoded_memo) => Some(encoded_memo),
-                    Err(e) => {
-                        tracing::error!("Failed to decode memo data. {e}");
-                        None
-                    }
-                }
-            } else {
-                None
-            }
-        })
-        .collect()
 }
 
 fn add_recipient_unified_address<P, Nz, Pool>(
