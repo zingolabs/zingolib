@@ -2825,26 +2825,13 @@ fn max_nullifier_map_size(performance_level: PerformanceLevel) -> Option<usize> 
 
 #[cfg(test)]
 mod test {
-    use zcash_protocol::consensus::BlockHeight;
+    use zcash_protocol::consensus::NetworkUpgrade;
     use zcash_protocol::local_consensus::LocalNetwork;
+    use zl_common::chain::local_network;
 
     /// A local network with every upgrade active from `height`.
     const fn activated_at(height: u32) -> LocalNetwork {
-        let activation = Some(BlockHeight::from_u32(height));
-        LocalNetwork {
-            overwinter: activation,
-            sapling: activation,
-            blossom: activation,
-            heartwood: activation,
-            canopy: activation,
-            nu5: activation,
-            nu6: activation,
-            nu6_1: activation,
-            nu6_2: activation,
-            nu6_3: activation,
-            nu7: activation,
-            nu8: activation,
-        }
+        local_network(&[(NetworkUpgrade::Nu7, height)])
     }
 
     /// A local network with every upgrade active from block 1.
@@ -3915,7 +3902,7 @@ mod test {
         pub(super) fn funding_transaction(spending_transaction: Option<TxId>) -> TransactionRecord {
             let (_, recipient) = spending_key()
                 .sapling()
-                .expect("a key derived from a seed holds every component")
+                .expect("a seed derives every key")
                 .default_address();
             let crypto_note = sapling_crypto::Note::from_parts(
                 recipient,
@@ -4328,10 +4315,10 @@ mod test {
         use zcash_protocol::consensus::BlockHeight;
         use zcash_protocol::local_consensus::LocalNetwork;
         /// Sapling activates above the first block, so a birthday can fall below it.
-        const LOCAL_NETWORK: LocalNetwork = LocalNetwork {
-            overwinter: Some(BlockHeight::from_u32(1)),
-            ..super::activated_at(3)
-        };
+        const LOCAL_NETWORK: LocalNetwork = super::local_network(&[
+            (super::NetworkUpgrade::Overwinter, 1),
+            (super::NetworkUpgrade::Nu7, 3),
+        ]);
         use crate::{error::SyncError, mocks::MockWalletError, sync::checked_wallet_height};
         // It's possible an error from an implementor's get_sync_state could bubble up to checked_wallet_height
         // this test shows that such an error is raies wrapped in a WalletError and return as the Err variant
@@ -6059,10 +6046,10 @@ mod test {
         };
 
         /// NU6.3 activates at block 100, so a rescan can straddle the Ironwood boundary.
-        const NETWORK: LocalNetwork = LocalNetwork {
-            nu6_3: Some(BlockHeight::from_u32(100)),
-            ..super::NETWORK
-        };
+        const NETWORK: LocalNetwork = super::local_network(&[
+            (super::NetworkUpgrade::Nu6_2, 1),
+            (super::NetworkUpgrade::Nu7, 100),
+        ]);
 
         fn block(height: u32) -> WalletBlock {
             WalletBlock::from_parts(WalletBlockParts {

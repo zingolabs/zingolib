@@ -930,9 +930,9 @@ impl ProveOnce {
         use zcash_protocol::memo::MemoBytes;
         use zcash_protocol::value::Zatoshis;
 
-        let orchard_sk = usk
-            .orchard()
-            .ok_or(crate::wallet::error::KeyError::NoSpendCapability)?;
+        let no_spend_capability = || crate::wallet::error::KeyError::NoSpendCapability;
+        let orchard_sk = usk.orchard().ok_or_else(no_spend_capability)?;
+        let sapling_extsk = usk.sapling().ok_or_else(no_spend_capability)?;
         let orchard_fvk = orchard::keys::FullViewingKey::from(orchard_sk);
         let recipient = orchard_fvk.address_at(0u32, zip32::Scope::Internal);
         let internal_ovk = orchard_fvk.to_ovk(zip32::Scope::Internal);
@@ -966,7 +966,7 @@ impl ProveOnce {
             .build(
                 &zcash_transparent::builder::TransparentSigningSet::new(),
                 &zcash_transparent::builder::NoPqKeys,
-                usk.sapling().cloned().as_slice(),
+                std::slice::from_ref(sapling_extsk),
                 &[orchard_sk.into()],
                 crate::utils::system_rng(),
                 &sapling_prover,
@@ -1281,10 +1281,11 @@ mod tests {
     /// shape whose ambient post-sync refresh must not block synchronization
     /// (branch `fix/refresh_part_witnesses`).
     fn no_nu6_3_wallet() -> crate::wallet::LightWallet {
-        let heights = crate::LocalNetwork {
-            nu6_3: None,
-            ..crate::config::ChainType::DEFAULT_REGTEST_NETWORK
-        };
+        let heights = crate::LocalNetwork::new(&[(
+            zcash_protocol::consensus::NetworkUpgrade::Nu6_2,
+            zcash_protocol::consensus::BlockHeight::from_u32(1),
+        )])
+        .expect("one activation step is in order");
         crate::testutils::synthetic_wallet::SyntheticWalletBuilder::new(
             crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
         )
