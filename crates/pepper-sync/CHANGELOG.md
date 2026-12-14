@@ -18,8 +18,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `WalletBlock::clear_pool_tree_bounds_for_test`,
   `TransactionRecord::clear_pool_notes_for_test` and
   `SyncState::set_shard_ranges_for_test`.
+- A sync session records `SyncState::caught_up_height` each time it has
+  scanned the block at the chain height and goes on to check for new blocks.
+  It unsets the height when the session starts and when the wallet is
+  truncated below it.
 
 ### Changed
+- A scan requests a wallet transaction from the server together with every
+  other transaction of its block. At 0.7.0 a scan requested the wallet's
+  transactions alone, which showed the server which transactions belong to
+  the wallet. The server still learns which block holds a wallet transaction.
+- Transaction requests are sent to the server without waiting for the reply
+  to the one before, with at most 16 awaiting a reply at a time. At 0.7.0
+  each request waited for the reply to the one before.
 - **Breaking:** `wallet::WalletTransaction` is renamed to
   `wallet::TransactionRecord`. The type holds the wallet's record of a
   transaction, whose status can be calculated, transmitted, in the mempool,

@@ -502,6 +502,7 @@ async fn self_send_to_t_displays_as_one_transaction() {
 /// protects.
 #[tokio::test]
 async fn send_to_transparent_and_sapling_maintain_balance() {
+    use pepper_sync::keys::KeyId;
     use zcash_protocol::consensus::BlockHeight;
     use zingo_test_vectors::TEST_TXID;
     use zl_common::status::ConfirmationStatus;
@@ -551,6 +552,10 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
             SpendStatus::Spent(placeholder_txid),
             0,
             None,
+            KeyId {
+                account_id: zip32::AccountId::ZERO,
+                scope: zip32::Scope::External,
+            },
         )],
         orchard_notes: vec![],
         sapling_notes: vec![],
@@ -587,6 +592,10 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
             SpendStatus::TransmittedSpent(placeholder_txid),
             0,
             None,
+            KeyId {
+                account_id: zip32::AccountId::ZERO,
+                scope: zip32::Scope::Internal,
+            },
         )],
         orchard_notes: vec![],
         sapling_notes: vec![],
@@ -624,6 +633,10 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
             SpendStatus::Unspent,
             0,
             None,
+            KeyId {
+                account_id: zip32::AccountId::ZERO,
+                scope: zip32::Scope::Internal,
+            },
         )],
         orchard_notes: vec![],
         sapling_notes: vec![],
@@ -712,6 +725,10 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
             SpendStatus::Spent(placeholder_txid),
             0,
             Some("Second wave incoming".to_string()),
+            KeyId {
+                account_id: zip32::AccountId::ZERO,
+                scope: zip32::Scope::External,
+            },
         )],
         orchard_notes: vec![],
         sapling_notes: vec![],
@@ -756,6 +773,10 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
             SpendStatus::Spent(placeholder_txid),
             0,
             None,
+            KeyId {
+                account_id: zip32::AccountId::ZERO,
+                scope: zip32::Scope::Internal,
+            },
         )],
         orchard_notes: vec![],
         sapling_notes: vec![],
@@ -781,6 +802,10 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
             SpendStatus::Unspent,
             0,
             None,
+            KeyId {
+                account_id: zip32::AccountId::ZERO,
+                scope: zip32::Scope::Internal,
+            },
         )],
         orchard_notes: vec![],
         sapling_notes: vec![],
@@ -825,6 +850,10 @@ async fn send_to_transparent_and_sapling_maintain_balance() {
             SpendStatus::Unspent,
             0,
             None,
+            KeyId {
+                account_id: zip32::AccountId::ZERO,
+                scope: zip32::Scope::Internal,
+            },
         )],
         orchard_notes: vec![],
         sapling_notes: vec![],
@@ -3894,6 +3923,97 @@ mod strict_chain {
         let wallet = sender.wallet().read().await;
         assert_eq!(refund_address_ids(&wallet, zip32::AccountId::ZERO).len(), 1);
         assert_eq!(net.chain.read().await.mempool_len(), 0);
+    }
+
+    async fn outgoing_coin_recipients(sender: &LightClient, txid: &TxId) -> Vec<String> {
+        sender
+            .transaction_summaries(false)
+            .await
+            .unwrap()
+            .iter()
+            .find(|summary| summary.txid == *txid)
+            .unwrap()
+            .outgoing_transparent_coins
+            .iter()
+            .map(|coin| coin.recipient.clone())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn tex_send_shows_the_tex_recipient_across_a_rescan() {
+        let mut net = MockNet::launch().await;
+        let mut sender = funded_sender(&mut net).await;
+        let steps = confirmed_tex_send(&net, &mut sender).await;
+        let tex_recipient = vec![synthetic_wallet::external_tex_address()];
+        assert_eq!(
+            outgoing_coin_recipients(&sender, steps.last()).await,
+            tex_recipient
+        );
+
+        sender.rescan_and_await().await.unwrap();
+        assert_eq!(
+            outgoing_coin_recipients(&sender, steps.last()).await,
+            tex_recipient
+        );
+    }
+
+    #[cfg(feature = "perspective")]
+    #[tokio::test]
+    async fn tex_send_to_own_key_beside_a_stranger_is_one_send() {
+        use crate::perspective::value_transfer;
+
+        let mut net = MockNet::launch().await;
+        let mut sender = funded_sender(&mut net).await;
+        let (_, own_address) = sender
+            .generate_transparent_address(zip32::AccountId::ZERO, false)
+            .await
+            .expect("a seed wallet holds the transparent keys of account zero");
+        let zcash_transparent::address::TransparentAddress::PublicKeyHash(own_hash) = own_address
+        else {
+            panic!("a wallet derives only P2PKH transparent addresses")
+        };
+        let own_tex_address = crate::testutils::interpret_taddr_as_tex_addr(
+            own_hash,
+            &sender.wallet().read().await.chain_type(),
+        );
+        let stranger_tex_address = synthetic_wallet::external_tex_address();
+        let payments = [&own_tex_address, &stranger_tex_address]
+            .map(|tex_address| {
+                Payment::without_memo(
+                    zcash_address::ZcashAddress::try_from_encoded(tex_address)
+                        .expect("a TEX address this test just encoded parses"),
+                    Zatoshis::const_from_u64(PAYMENT),
+                )
+            })
+            .to_vec();
+        let request = TransactionRequest::new(payments)
+            .expect("two payments to distinct addresses form a request");
+
+        let steps = sender
+            .quick_send(request, zip32::AccountId::ZERO, true)
+            .await
+            .expect("the funded sender covers two TEX payments and both fees");
+        net.chain.write().await.mine_mempool();
+        sender
+            .sync_and_await()
+            .await
+            .expect("the mock indexer serves the mined block");
+
+        let send_recipients = sender
+            .value_transfers(false)
+            .await
+            .expect("every recipient of a confirmed transaction decodes")
+            .iter()
+            .filter(|transfer| {
+                transfer.txid == *steps.last()
+                    && transfer.kind
+                        == value_transfer::ValueTransferKind::Sent(
+                            value_transfer::SentValueTransfer::Send,
+                        )
+            })
+            .map(|transfer| transfer.recipient_address.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(send_recipients, [Some(stranger_tex_address)]);
     }
 
     #[tokio::test]

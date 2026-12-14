@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `BasicNoteSummary::key_id` and `BasicCoinSummary::key_id` identify the key
+  each wallet-received output of a `TransactionSummary` belongs to: account
+  and scope for a note, and account, scope and address index for a coin.
+  Their JSON carries `account_id` and `scope`, and a coin's carries
+  `address_index`.
 - `testnet` feature, off by default. It turns on `nym` and builds the
   testnet cells of `tests/testnet.rs`, which moved here from the
   `libtonode-tests` crate. The cells dial the public testnet, spend from
@@ -88,8 +93,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Rejected` holds the second.
 - `mixnet::ROLE_EXIT_COUNT`, the number of Exit Nodes a boot proves, one
   for each role.
+- The `runtime-sapling-params` feature reads the Sapling proving parameters
+  from a directory the consumer names with `wallet::sapling_params::set_directory`
+  and checks each file's length and BLAKE2b digest. A mobile build ships
+  without the 51 MB of parameters and its build makes no network fetch. The
+  consumer fetches the files: `SaplingParamFile::ALL` lists them, `file_name`
+  names each and `verify` checks downloaded bytes before they are written.
+  `proves_sapling` tells the consumer whether a proposal needs the parameters,
+  to fetch them before it signs. A send that spends, pays or changes to
+  Sapling loads them first and reports a missing or altered file as
+  `CalculateTransactionError::SaplingParams`, which carries a
+  `SaplingParamsError`.
 
 ### Changed
+- **Breaking:** `SelfSendValueTransfer::Refund` is renamed
+  `SelfSendValueTransfer::TexDeshield` and displays as `tex-deshield` in place
+  of `refund`. The old name read as receiving a refund, where the transfer
+  sends the wallet's own funds to one of its refund addresses.
+- **Breaking:** `BasicNoteSummary::from_parts` and
+  `BasicCoinSummary::from_parts` take the output's `key_id` as a last
+  argument.
+- A Sync Session requests a wallet transaction from the Indexer together
+  with every other transaction of its block. The Indexer learns which block
+  holds a wallet transaction and no longer learns which transaction it is. A
+  sync makes more transaction requests than at 8.0.0.
 - **Breaking:** `mixnet::Indicator::PreviouslyProvenThisEpoch` is removed,
   with its wire token `previously_proven_this_epoch`. `Indicator::ALL`
   holds five states. A client whose transport is ready reads
@@ -198,6 +225,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   names it through `zingolib` or `zl-common`.
 
 ### Fixed
+- The spendable balance no longer drops to zero, and a proposal no longer
+  fails for lack of funds, each time a block is mined while the wallet is
+  syncing. A newly mined block made every note and coin unspendable until it
+  was scanned. A block mined after the wallet scanned the chain tip now
+  counts against an output only once it is scanned and holds a spend of it.
+  This covers at most 10 unscanned blocks above the height the wallet caught
+  up to, and never a block mined while the wallet was not syncing.
+- A memo-to-self value transfer of a send-to-self transaction has the value
+  of the notes that carry a memo. Its value added the shielded change, so a
+  0 ZEC memo-to-self read as nearly the whole spent note.
+- A send-to-self value transfer without a memo has the value of the
+  transparent coins and the external-scope notes the wallet received. Its
+  value added the internal-scope notes, which are change, so a 1 ZEC payment
+  to the wallet's own address from a 10 ZEC note read as nearly 10 ZEC.
+  Change that another wallet or an earlier version of this one sent to an
+  external address is still counted.
+- Step one of a send to a TEX address or of an OP_RETURN send, which pays
+  one of the wallet's own refund (ephemeral) addresses, is a
+  `SelfSendValueTransfer::TexDeshield` value transfer whose value is the
+  amount paid to that address. It was a
+  `SelfSendValueTransfer::Basic` whose value added the shielded change, so a
+  1 ZEC send from a 10 ZEC note read as nearly 10 ZEC.
 - A transaction the wallet believes failed, whose block later reaches the
   wallet, lands as a spent note with no phantom unspent copy beside it: the
   failure releases the input by status alone and the scan that sees the block
@@ -210,6 +259,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   orchard nullifier, sapling rseed, sapling diversifier, address string or
   witness-cache height, when a note is truncated, and when the wallet holds no
   viewing key for a stored note's pool.
+- **Breaking:** `CalculateTransactionError::SaplingParams` carries a
+  `wallet::sapling_params::SaplingParamsError` in place of a `String`.
+- A send to a TEX address shows the `tex1…` address the user paid as the
+  recipient in the transaction summaries and the value transfers. 8.0.0
+  showed the `t1…` address of the same key. The change memo of the
+  transaction that funds the refund address records the TEX address in a
+  version 3 memo, so the recipient is read back after a rescan or a restore
+  from seed. An OP_RETURN send to a TEX address is recorded the same way.
+  Every other send keeps writing the memo versions 8.0.0 reads. 8.0.0 cannot
+  read a version 3 memo, so it shows the bare receiver of a unified address
+  paid in the same send as a TEX address. A TEX send made with 8.0.0 keeps
+  showing the `t1…` address.
 
 ### Deprecated
 

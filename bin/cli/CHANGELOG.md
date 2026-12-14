@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `transactions` prints the account id and scope of each wallet-received
+  note, and the account id, scope and address index of each wallet-received
+  transparent coin.
 
 ### Changed
 - **Breaking.** The package and its binary are `zingolib-cli`, renamed from
@@ -24,6 +27,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   session whose mixnet client is ready reads `Mixnet Mode: ready`.
 
 ### Fixed
+- `value_transfers` lists a memo-to-self with the value of the notes that
+  carry a memo. Its value added the shielded change.
+- `value_transfers` lists a send-to-self without a memo with a value that
+  leaves out internal-scope notes, which are change.
+- `value_transfers` lists step one of a send to a TEX address or of an
+  OP_RETURN send with kind
+  `tex-deshield` and the amount paid to the wallet's ephemeral address as its
+  value. It listed `send-to-self` with a value that added the shielded
+  change.
 - `network on` binds the Session Indexer before it bootstraps the mixnet,
   where 0.5.0 consented without binding one, so the session stayed
   Indexerless. It rebinds the indexer the session was given, by `--server`

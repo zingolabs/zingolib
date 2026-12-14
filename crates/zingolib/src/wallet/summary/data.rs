@@ -5,7 +5,9 @@ use json::JsonValue;
 
 use zcash_protocol::{PoolType, TxId, consensus::BlockHeight};
 
-use pepper_sync::keys::transparent::TransparentScope;
+use pepper_sync::keys::KeyId;
+use pepper_sync::keys::transparent::{TransparentAddressId, TransparentScope};
+use pepper_sync::wallet::KeyIdInterface as _;
 use zl_common::status::ConfirmationStatus;
 
 use crate::wallet::output::SpendStatus;
@@ -479,7 +481,9 @@ pub struct BasicNoteSummary {
     pub spend_status: SpendStatus,
     pub output_index: u32,
     pub memo: Option<String>,
-    // TODO: add key id with address index, not implemented into sync engine yet
+    /// Identifier of the key the note was decrypted with.
+    // TODO: add address index, not implemented into sync engine yet
+    pub key_id: KeyId,
 }
 
 impl BasicNoteSummary {
@@ -490,12 +494,14 @@ impl BasicNoteSummary {
         spend_status: SpendStatus,
         output_index: u32,
         memo: Option<String>,
+        key_id: KeyId,
     ) -> Self {
         BasicNoteSummary {
             value,
             spend_status,
             output_index,
             memo,
+            key_id,
         }
     }
 }
@@ -510,8 +516,15 @@ impl std::fmt::Display for BasicNoteSummary {
             spend status: {}
             output index: {}
             memo: {}
+            account id: {}
+            scope: {}
         }}",
-            self.value, self.spend_status, self.output_index, memo,
+            self.value,
+            self.spend_status,
+            self.output_index,
+            memo,
+            u32::from(self.key_id.account_id),
+            Scope::from(self.key_id.scope),
         )
     }
 }
@@ -523,6 +536,8 @@ impl From<BasicNoteSummary> for JsonValue {
             "spend_status" => note.spend_status.to_string(),
             "output_index" => note.output_index,
             "memo" => note.memo,
+            "account_id" => u32::from(note.key_id.account_id),
+            "scope" => Scope::from(note.key_id.scope).to_string(),
         }
     }
 }
@@ -609,22 +624,29 @@ impl From<CoinSummary> for json::JsonValue {
 }
 
 /// Transparent coin summary.
-// TODO: add scope to distinguish "refund" scope value transfers
 #[derive(Clone, PartialEq, Debug)]
 pub struct BasicCoinSummary {
     pub value: u64,
     pub spend_summary: SpendStatus,
     pub output_index: u32,
+    /// Identifier of the key the coin's address was derived from.
+    pub key_id: TransparentAddressId,
 }
 
 impl BasicCoinSummary {
     /// Creates a `BasicCoinSummary` from parts
     #[must_use]
-    pub fn from_parts(value: u64, spend_status: SpendStatus, output_index: u32) -> Self {
+    pub fn from_parts(
+        value: u64,
+        spend_status: SpendStatus,
+        output_index: u32,
+        key_id: TransparentAddressId,
+    ) -> Self {
         BasicCoinSummary {
             value,
             spend_summary: spend_status,
             output_index,
+            key_id,
         }
     }
 }
@@ -637,8 +659,16 @@ impl std::fmt::Display for BasicCoinSummary {
             value: {}
             spend status: {}
             output index: {}
+            account id: {}
+            scope: {}
+            address index: {}
         }}",
-            self.value, self.spend_summary, self.output_index,
+            self.value,
+            self.spend_summary,
+            self.output_index,
+            u32::from(self.key_id.account_id()),
+            self.key_id.scope(),
+            self.key_id.address_index().index(),
         )
     }
 }
@@ -648,6 +678,9 @@ impl From<BasicCoinSummary> for JsonValue {
             "value" => note.value,
             "spend_status" => note.spend_summary.to_string(),
             "output_index" => note.output_index,
+            "account_id" => u32::from(note.key_id.account_id()),
+            "scope" => note.key_id.scope().to_string(),
+            "address_index" => note.key_id.address_index().index(),
         }
     }
 }
@@ -784,7 +817,16 @@ mod tests {
     use zl_common::status::ConfirmationStatus;
 
     fn note(value: u64) -> BasicNoteSummary {
-        BasicNoteSummary::from_parts(value, SpendStatus::Unspent, 0, None)
+        BasicNoteSummary::from_parts(
+            value,
+            SpendStatus::Unspent,
+            0,
+            None,
+            pepper_sync::keys::KeyId {
+                account_id: zip32::AccountId::ZERO,
+                scope: zip32::Scope::External,
+            },
+        )
     }
 
     /// A minimal send-to-self summary with the given funding pools and received

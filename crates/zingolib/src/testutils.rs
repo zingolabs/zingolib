@@ -181,7 +181,8 @@ fn check_note_summary_equality(first: &[BasicNoteSummary], second: &[BasicNoteSu
     for i in 0..first.len() {
         if !(first[i].value == second[i].value
             && check_spend_status_equality(first[i].spend_status, second[i].spend_status)
-            && first[i].memo == second[i].memo)
+            && first[i].memo == second[i].memo
+            && first[i].key_id == second[i].key_id)
         {
             return false;
         }
@@ -220,7 +221,8 @@ fn check_transparent_coin_summary_equality(
     }
     for i in 0..first.len() {
         if !(first[i].value == second[i].value
-            && check_spend_status_equality(first[i].spend_summary, second[i].spend_summary))
+            && check_spend_status_equality(first[i].spend_summary, second[i].spend_summary)
+            && first[i].key_id == second[i].key_id)
         {
             return false;
         }

@@ -1515,6 +1515,240 @@ mod built_transaction_shape {
         assert_eq!(u64::from(tex_payment.value()), payment_value);
     }
 
+    /// Step one of a ZIP-320 pair moves only the payment plus step two's fee
+    /// to the wallet's ephemeral address; the rest of the spent note returns
+    /// as shielded change. Its value transfer must report the value moved to
+    /// the ephemeral address, not the change.
+    #[tokio::test]
+    async fn tex_step_one_value_transfer_excludes_change() {
+        use crate::perspective::value_transfer::{
+            SelfSendValueTransfer, SentValueTransfer, ValueTransferKind,
+        };
+        use zcash_client_backend::zip321::{Payment, TransactionRequest};
+        use zcash_protocol::value::Zatoshis;
+
+        let note_value = 1_000_000_000;
+        let payment_value = 100_000_000;
+        // One transparent input, one transparent output: the ZIP-317 fee
+        // is the two-action grace minimum, 10_000 zats.
+        let step_two_fee = 10_000;
+        // The builder's own notes carry fabricated nullifiers, which no built
+        // transaction reveals. Inject a note with its real nullifier so step
+        // one is recognised as spending it.
+        let tip = 20;
+        let mut wallet =
+            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
+                .tip(tip)
+                .build();
+        synthetic_wallet::inject_confirmed_orchard_notes(&mut wallet, 1, note_value, tip);
+        let mut client = LightClient::new_for_test(wallet).await;
+
+        let request =
+            TransactionRequest::new(vec![Payment::without_memo(
+                zcash_address::ZcashAddress::try_from_encoded(
+                    &synthetic_wallet::external_tex_address(),
+                )
+                .unwrap(),
+                Zatoshis::from_u64(payment_value).unwrap(),
+            )])
+            .unwrap();
+        let proposal = client
+            .propose_send(request, zip32::AccountId::ZERO)
+            .await
+            .unwrap();
+        let txids = client
+            .wallet()
+            .write()
+            .await
+            .calculate_transactions(proposal, zip32::AccountId::ZERO)
+            .await
+            .unwrap();
+        assert_eq!(txids.len(), 2, "the ZIP-320 pair builds as two steps");
+
+        let wallet = client.wallet();
+        let wallet = wallet.read().await;
+        let value_transfers = wallet.value_transfers(false).await.unwrap();
+        let step_one_transfers = value_transfers
+            .iter()
+            .filter(|value_transfer| value_transfer.txid == txids[0])
+            .collect::<Vec<_>>();
+        assert_eq!(
+            step_one_transfers.len(),
+            1,
+            "step one creates a single value transfer: {step_one_transfers:?}"
+        );
+        assert_eq!(
+            step_one_transfers[0].kind,
+            ValueTransferKind::Sent(SentValueTransfer::SendToSelf(
+                SelfSendValueTransfer::TexDeshield
+            )),
+        );
+        assert_eq!(
+            step_one_transfers[0].value,
+            payment_value + step_two_fee,
+            "step one's value transfer reports the value moved to the ephemeral address, \
+             not the shielded change: {:?}",
+            step_one_transfers[0]
+        );
+    }
+
+    /// A memo-to-self spends a note and nearly all of it returns as shielded
+    /// change. Its value transfer must report the value of the notes that
+    /// carry the memo, not the change: a 0 ZEC memo-to-self reports 0.
+    #[tokio::test]
+    async fn memo_to_self_value_transfer_excludes_change() {
+        use std::str::FromStr as _;
+        use zcash_client_backend::zip321::{Payment, TransactionRequest};
+
+        use zcash_protocol::memo::{Memo, MemoBytes};
+        use zcash_protocol::value::Zatoshis;
+
+        use crate::perspective::value_transfer::{
+            SelfSendValueTransfer, SentValueTransfer, ValueTransferKind,
+        };
+        use crate::wallet::keys::unified::ReceiverSelection;
+
+        // The builder's own notes carry fabricated nullifiers, which no built
+        // transaction reveals. Inject a note with its real nullifier so the
+        // transaction is recognised as spending it.
+        let tip = 20;
+        let mut wallet =
+            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
+                .tip(tip)
+                .build();
+        synthetic_wallet::inject_confirmed_orchard_notes(&mut wallet, 1, 1_000_000_000, tip);
+        // The wallet's own sapling address: an orchard receiver would route
+        // the payment into Ironwood, which reads as a migration.
+        let (_, own_address) = wallet
+            .generate_unified_address(ReceiverSelection::sapling_only(), zip32::AccountId::ZERO)
+            .unwrap();
+        let own_address = own_address.encode(&wallet.chain_type());
+        let mut client = LightClient::new_for_test(wallet).await;
+
+        let memo = Memo::from_str("note to self").unwrap();
+        let request = TransactionRequest::new(vec![
+            Payment::new(
+                zcash_address::ZcashAddress::try_from_encoded(&own_address).unwrap(),
+                Some(Zatoshis::ZERO),
+                Some(MemoBytes::from(memo)),
+                None,
+                None,
+                vec![],
+            )
+            .unwrap(),
+        ])
+        .unwrap();
+        let proposal = client
+            .propose_send(request, zip32::AccountId::ZERO)
+            .await
+            .unwrap();
+        let txids = client
+            .wallet()
+            .write()
+            .await
+            .calculate_transactions(proposal, zip32::AccountId::ZERO)
+            .await
+            .unwrap();
+        assert_eq!(txids.len(), 1);
+
+        let wallet = client.wallet();
+        let wallet = wallet.read().await;
+        let value_transfers = wallet.value_transfers(false).await.unwrap();
+        let memo_transfers = value_transfers
+            .iter()
+            .filter(|value_transfer| value_transfer.txid == txids[0])
+            .collect::<Vec<_>>();
+        assert_eq!(
+            memo_transfers.len(),
+            1,
+            "a memo-to-self creates a single value transfer: {memo_transfers:?}"
+        );
+        assert_eq!(
+            memo_transfers[0].kind,
+            ValueTransferKind::Sent(SentValueTransfer::SendToSelf(
+                SelfSendValueTransfer::MemoToSelf
+            )),
+        );
+        assert_eq!(memo_transfers[0].memos, vec!["note to self".to_string()]);
+        assert_eq!(
+            memo_transfers[0].value, 0,
+            "a 0 ZEC memo-to-self reports 0, not the shielded change: {:?}",
+            memo_transfers[0]
+        );
+    }
+
+    /// A send to the wallet's own address without a memo spends a note and
+    /// the rest of it returns as shielded change of internal scope. Its value
+    /// transfer must report the payment, not the change.
+    #[tokio::test]
+    async fn basic_send_to_self_value_transfer_excludes_internal_change() {
+        use zcash_client_backend::zip321::{Payment, TransactionRequest};
+        use zcash_protocol::value::Zatoshis;
+
+        use crate::perspective::value_transfer::{
+            SelfSendValueTransfer, SentValueTransfer, ValueTransferKind,
+        };
+        use crate::wallet::keys::unified::ReceiverSelection;
+
+        let payment_value = 100_000_000;
+        // The builder's own notes carry fabricated nullifiers, which no built
+        // transaction reveals. Inject a note with its real nullifier so the
+        // transaction is recognised as spending it.
+        let tip = 20;
+        let mut wallet =
+            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
+                .tip(tip)
+                .build();
+        synthetic_wallet::inject_confirmed_orchard_notes(&mut wallet, 1, 1_000_000_000, tip);
+        // The wallet's own sapling address: an orchard receiver would route
+        // the payment into Ironwood, which reads as a migration.
+        let (_, own_address) = wallet
+            .generate_unified_address(ReceiverSelection::sapling_only(), zip32::AccountId::ZERO)
+            .unwrap();
+        let own_address = own_address.encode(&wallet.chain_type());
+        let mut client = LightClient::new_for_test(wallet).await;
+
+        let request = TransactionRequest::new(vec![Payment::without_memo(
+            zcash_address::ZcashAddress::try_from_encoded(&own_address).unwrap(),
+            Zatoshis::from_u64(payment_value).unwrap(),
+        )])
+        .unwrap();
+        let proposal = client
+            .propose_send(request, zip32::AccountId::ZERO)
+            .await
+            .unwrap();
+        let txids = client
+            .wallet()
+            .write()
+            .await
+            .calculate_transactions(proposal, zip32::AccountId::ZERO)
+            .await
+            .unwrap();
+        assert_eq!(txids.len(), 1);
+
+        let wallet = client.wallet();
+        let wallet = wallet.read().await;
+        let value_transfers = wallet.value_transfers(false).await.unwrap();
+        let self_send_transfers = value_transfers
+            .iter()
+            .filter(|value_transfer| value_transfer.txid == txids[0])
+            .collect::<Vec<_>>();
+        assert_eq!(
+            self_send_transfers.len(),
+            1,
+            "a send-to-self creates a single value transfer: {self_send_transfers:?}"
+        );
+        assert_eq!(
+            self_send_transfers[0].kind,
+            ValueTransferKind::Sent(SentValueTransfer::SendToSelf(SelfSendValueTransfer::Basic)),
+        );
+        assert_eq!(
+            self_send_transfers[0].value, payment_value,
+            "a send-to-self reports the payment, not the shielded change: {:?}",
+            self_send_transfers[0]
+        );
+    }
+
     /// The boundary cell the tip_spend_rejection attribution isolated:
     /// a wallet synced to activation − 1 builds a transaction targeting
     /// the activation height, so it must commit to the POST-activation
