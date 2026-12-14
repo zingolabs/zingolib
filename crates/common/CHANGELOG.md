@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   names the field. The tree of each pool is a `Tree`, which is `Omitted`,
   `Served` with its bytes, or `Malformed` with the hex error. The crate
   depends on `hex` for these types.
+- `chain::local_network`, behind the `test-features` feature: a `const`
+  constructor of a `zcash_protocol::local_consensus::LocalNetwork` from
+  `(NetworkUpgrade, height)` activation steps. The feature turns on
+  `zcash_protocol/local-consensus`.
 - `keys` module: `UnifiedKeyStore`, `UnifiedAddressId`, `ReceiverSelection`,
   `KeyError`, `encode_ufvk` and the `KEY_TYPE_EMPTY`, `KEY_TYPE_VIEW` and
   `KEY_TYPE_SPEND` constants. `UnifiedKeyStore::determine_nth_valid_sapling_diversifier`

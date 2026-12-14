@@ -89,6 +89,31 @@ pub(crate) mod consealed {
     }
 }
 
+#[cfg(any(test, feature = "test-features"))]
+#[must_use]
+pub const fn local_network(
+    steps: &[(zcash_protocol::consensus::NetworkUpgrade, u32)],
+) -> zcash_protocol::local_consensus::LocalNetwork {
+    use zcash_protocol::consensus::BlockHeight;
+    use zcash_protocol::local_consensus::{ActivationOrderError, LocalNetwork};
+
+    const fn in_order(network: Result<LocalNetwork, ActivationOrderError>) -> LocalNetwork {
+        match network {
+            Ok(network) => network,
+            Err(_) => panic!("the steps activate the upgrades in order"),
+        }
+    }
+
+    let mut network = in_order(LocalNetwork::new(&[]));
+    let mut i = 0;
+    while i < steps.len() {
+        let (upgrade, height) = steps[i];
+        network = in_order(network.activating_through(upgrade, BlockHeight::from_u32(height)));
+        i += 1;
+    }
+    network
+}
+
 /// Invalid chain type.
 #[derive(thiserror::Error, Debug)]
 #[error("Invalid chain type '{0}'. Expected one of: 'mainnet', 'testnet' or 'regtest'.")]

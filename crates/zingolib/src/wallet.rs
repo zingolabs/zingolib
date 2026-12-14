@@ -73,12 +73,12 @@ pub(crate) fn transparent_book_of(
                 UnifiedFullViewingKey::try_from(unified_key).ok()?,
             ))
         });
-    let gap_limits = wallet_settings
+    let discovery = wallet_settings
         .sync_config
         .transparent_address_discovery
-        .gap_limits();
+        .clone();
 
-    TransparentAddressBook::new(viewing_keys, gap_limits, reserved)
+    TransparentAddressBook::new(viewing_keys, discovery, reserved)
 }
 
 /// Base data required to construct a new [`crate::wallet::LightWallet`].

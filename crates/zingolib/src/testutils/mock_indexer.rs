@@ -77,6 +77,8 @@ use crate::testutils::fee_tables;
 use crate::testutils::lightclient::{from_inputs, get_base_address};
 use crate::testutils::synthetic_wallet::SyntheticWalletBuilder;
 use crate::wallet::WalletSettings;
+#[cfg(test)]
+use crate::wallet::fees::REVISION_1_MARGINAL_FEE;
 use crate::wallet::fees::StandardFeeReport;
 use crate::wallet::transparent::{MAX_OP_RETURN_BYTES, null_data_payload};
 
@@ -2921,17 +2923,23 @@ mod tests {
 
     #[test]
     fn zip317_check_rejects_unpaid_actions_above_block_limit() {
-        const MARGINAL_FEE: Zatoshis =
-            Zatoshis::const_from_u64(crate::wallet::fees::REVISION_1_MARGINAL_FEE);
         assert_eq!(
-            check_zip317_mempool_policy(BLOCK_UNPAID_ACTION_LIMIT + 2, MARGINAL_FEE, 100),
+            check_zip317_mempool_policy(
+                BLOCK_UNPAID_ACTION_LIMIT + 2,
+                REVISION_1_MARGINAL_FEE,
+                100
+            ),
             Err(Rejection::UnpaidActions {
                 unpaid: BLOCK_UNPAID_ACTION_LIMIT + 1,
                 limit: BLOCK_UNPAID_ACTION_LIMIT
             })
         );
         assert_eq!(
-            check_zip317_mempool_policy(BLOCK_UNPAID_ACTION_LIMIT + 1, MARGINAL_FEE, 100),
+            check_zip317_mempool_policy(
+                BLOCK_UNPAID_ACTION_LIMIT + 1,
+                REVISION_1_MARGINAL_FEE,
+                100
+            ),
             Ok(())
         );
     }

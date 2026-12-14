@@ -16,8 +16,8 @@ use std::sync::{
     atomic::{self, AtomicUsize},
 };
 use tokio::sync::mpsc;
-use zcash_keys::keys::transparent::gap_limits::GapLimits;
 use zcash_protocol::{ShieldedPool, TxId, consensus::BlockHeight};
+use zl_common::config::TransparentAddressDiscovery;
 
 use zl_common::address_book::TransparentAddressBook;
 use zl_netutils::request;
@@ -228,7 +228,7 @@ pub(super) enum MockWalletError {
 }
 
 pub(crate) fn book_of_no_account() -> TransparentAddressBook {
-    TransparentAddressBook::new([], GapLimits::default(), [])
+    TransparentAddressBook::new([], TransparentAddressDiscovery::default(), [])
         .expect("a book of no account derives nothing")
 }
 

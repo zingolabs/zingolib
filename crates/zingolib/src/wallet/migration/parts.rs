@@ -930,9 +930,9 @@ impl ProveOnce {
         use zcash_protocol::memo::MemoBytes;
         use zcash_protocol::value::Zatoshis;
 
-        let orchard_sk = usk
-            .orchard()
-            .ok_or(crate::wallet::error::KeyError::NoSpendCapability)?;
+        let no_spend_capability = || crate::wallet::error::KeyError::NoSpendCapability;
+        let orchard_sk = usk.orchard().ok_or_else(no_spend_capability)?;
+        let sapling_extsk = usk.sapling().ok_or_else(no_spend_capability)?;
         let orchard_fvk = orchard::keys::FullViewingKey::from(orchard_sk);
         let recipient = orchard_fvk.address_at(0u32, zip32::Scope::Internal);
         let internal_ovk = orchard_fvk.to_ovk(zip32::Scope::Internal);
@@ -966,7 +966,7 @@ impl ProveOnce {
             .build(
                 &zcash_transparent::builder::TransparentSigningSet::new(),
                 &zcash_transparent::builder::NoPqKeys,
-                usk.sapling().cloned().as_slice(),
+                std::slice::from_ref(sapling_extsk),
                 &[orchard_sk.into()],
                 crate::utils::system_rng(),
                 &sapling_prover,
