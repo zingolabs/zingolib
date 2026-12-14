@@ -3,15 +3,16 @@
 //! - Every transparent receiver the wallet watches, per (account, scope) chain: reserved prefix + lookahead window
 //! - Derivation + window placement = upstream `gap_limits` (chain cursors = only arithmetic here)
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
+use std::num::NonZeroU32;
 
 use zcash_keys::address::{Address, TransparentReceiver};
 use zcash_keys::keys::transparent::gap_limits::{
     AddressStore, GapAddressesError, GapLimits, ReconcileOutcome, generate_address_list,
     generate_gap_addresses,
 };
-use zcash_keys::keys::transparent::{NonHardenedChildIndex, TransparentKeyScope};
+use zcash_keys::keys::transparent::{NonHardenedChildIndex, TransparentKeyScope, window};
 use zcash_keys::keys::{AddressGenerationError, UnifiedAddressRequest, UnifiedFullViewingKey};
 use zcash_transparent::address::TransparentAddress;
 use zip32::AccountId;
@@ -333,7 +334,7 @@ impl TransparentAddressBook {
                 Some(ufvk),
                 TransparentKeyScope::from(scope),
                 UnifiedAddressRequest::TRANSPARENT_ONLY,
-                child_index(derived)?..child_index(reserved)?,
+                child_index(derived)?..=child_index(reserved - 1)?,
                 true,
             )
             .map_err(BookError::Derivation)?;
@@ -429,21 +430,24 @@ impl AddressStore for Window<'_> {
     type Error = BookError;
     type AccountRef = AccountId;
 
-    // dense chain: first gap = first index past the reserved prefix, whatever the limit
-    fn find_gap_start(
+    // dense chain: window starts at the first index past the reserved prefix
+    fn watch_window(
         &self,
         account_ref: AccountId,
         key_scope: TransparentKeyScope,
-        _gap_limit: u32,
-    ) -> Result<Option<NonHardenedChildIndex>, BookError> {
+        size: NonZeroU32,
+    ) -> Result<Option<window::Window<NonHardenedChildIndex>>, BookError> {
         let scope = TransparentScope::try_from(key_scope)?;
         let chain = self
             .book
             .chains
             .get(&(account_ref, scope))
             .ok_or(BookError::UnknownAccount)?;
+        let reserved: BTreeSet<NonHardenedChildIndex> = (0..chain.reserved)
+            .filter_map(NonHardenedChildIndex::from_index)
+            .collect();
 
-        Ok(NonHardenedChildIndex::from_index(chain.reserved))
+        Ok(window::Window::compute(&reserved, size))
     }
 
     fn store_address_range(
