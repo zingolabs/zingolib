@@ -2837,15 +2837,12 @@ fn max_nullifier_map_size(performance_level: PerformanceLevel) -> Option<usize> 
 
 #[cfg(test)]
 mod test {
-    use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
+    use zcash_protocol::consensus::NetworkUpgrade;
     use zcash_protocol::local_consensus::LocalNetwork;
+    use zl_common::chain::local_network;
 
     /// A local network with every upgrade active from block 1.
-    const NETWORK: LocalNetwork =
-        match LocalNetwork::new(&[(NetworkUpgrade::Nu8, BlockHeight::from_u32(1))]) {
-            Ok(network) => network,
-            Err(_) => panic!("one activation step is in order"),
-        };
+    const NETWORK: LocalNetwork = local_network(&[(NetworkUpgrade::Nu8, 1)]);
 
     /// The completion contract of [`crate::sync::SyncStatus::is_complete`]:
     /// completion is the sync task's own terminal condition (sync has

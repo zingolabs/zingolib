@@ -54,17 +54,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `BTreeMap<TransparentAddressId, TransparentAddress>`.
 - The stored form of a transparent output is version 2, which leaves out the
   encoded address. A version 1 record still reads.
-- **Breaking:** the Zcash stack moves to the librustzcash NU8 pre-release
-  cohort: `zcash_keys` 0.18.0-pre.1, `zcash_primitives` 0.32.0-pre.1,
-  `zcash_proofs` 0.32.0, `zcash_protocol` 0.12.0, `zcash_address`
-  0.15.0-pre.1, `zcash_transparent` 0.13.0-pre.1, `zcash_encoding`
-  0.6.0, `orchard` 0.17.0-pre.0, `sapling-crypto` 0.10.0, and
-  the unreleased `zcash_client_backend` built beside them. Every type these
-  crates export through this crate's API is the type of that cohort.
-  `LocalNetwork` hides its fields and is built with `LocalNetwork::new` from
-  activation steps in order, and the transparent key types
-  (`AccountPubKey`, `NonHardenedChildIndex`, `TransparentKeyScope`) come from
-  `zcash_keys::keys::transparent`.
 - A scan of a full transaction reads its incoming transparent outputs from its
   legacy outputs and its post-quantum outputs (ZIP 273), and matches both
   against the receivers of the wallet's transparent address book. It stores a
@@ -83,6 +72,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A server without that flag is never asked for the pool.
 - After each scan result, a sync moves the ZIP 333 window of a post-quantum
   receiver whose payment has 100 confirmations at the chain height.
+- BREAKING: the Zcash stack moves to librustzcash `main` of 2026-12-14, nine
+  commits past the `zcash_protocol-0.12.0` tag, pinned by git revision: `zcash_client_backend` 0.25.0, `zcash_keys` 0.18.0-pre.1, `zcash_primitives` 0.32.0-pre.1, `zcash_proofs` 0.32.0, `zcash_protocol` 0.12.0, `zcash_address` 0.15.0-pre.1, `zcash_transparent` 0.13.0-pre.1, `zcash_encoding` 0.6.0, `orchard` 0.17.0-pre.0 and `sapling-crypto` 0.10.0.
+  `zcash_protocol` 0.12.0 sets the NU8 mainnet activation height, 3,685,000.
+  The transparent key types are now those of `zcash_keys::keys::transparent`,
+  where 0.7.0 used `zcash_transparent::keys`. `LocalNetwork` hides its fields
+  and is built with `LocalNetwork::new` from activation steps in order.
 - A scan requests a wallet transaction from the server together with every
   other transaction of its block. At 0.7.0 a scan requested the wallet's
   transactions alone, which showed the server which transactions belong to

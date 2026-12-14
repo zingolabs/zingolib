@@ -160,20 +160,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `LightClient::propose_send_with_op_return` and
   `quick_send_with_op_return` take the recipient as a
   `zcash_address::ZcashAddress`, where they took a string.
-- **Breaking:** the Zcash stack moves to the librustzcash NU8 pre-release
-  cohort, pinned exactly: `zcash_keys` 0.18.0-pre.1, `zcash_primitives`
-  0.32.0-pre.1, `zcash_proofs` 0.32.0, `zcash_protocol` 0.12.0,
-  `zcash_address` 0.15.0-pre.1, `zcash_transparent` 0.13.0-pre.1,
-  `zcash_encoding` 0.6.0, `orchard` 0.17.0-pre.0, and `sapling-crypto`
-  0.10.0. `zcash_client_backend`, `zcash_pool_migration`, and `zip321`
-  have no release in the cohort, so the workspace builds the whole
-  librustzcash stack from one upstream commit, upstream main of 2026-12-14.
-  Every type these crates export through this crate's API is the type
-  of that cohort. The wallet builds no version 7 transaction: NU8 has no
-  activation height on mainnet or testnet. A wallet that holds its seed
-  derives the ZIP 333 post-quantum receiver at key index 0 of each account on
-  testnet and regtest, and keeps it in its transparent address book. It
-  derives none on mainnet, where ZIP 333 allows no key yet.
+- A wallet that holds its seed derives the ZIP 333 post-quantum receiver at
+  key index 0 of each account on testnet and regtest, and keeps it in its
+  transparent address book. It derives none on mainnet, where ZIP 333 allows
+  no key yet.
 - **Breaking:** `ProposeSendError::Proposal`, `ProposeShieldError::Component`
   and `CalculateTransactionError::Calculation` hold the
   `zcash_client_backend` error in a `Box`. The alignment of that error rose
@@ -187,6 +177,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The dust line and the fee tables read the ZIP 317 Revision 1 marginal fee
   from `wallet::fees`, in place of `zip317::MARGINAL_FEE`, which the cohort
   deprecates. The value, 5,000 zatoshi, is unchanged.
+- **Breaking:** the Zcash stack moves to librustzcash `main` of 2026-12-14,
+  nine commits past the `zcash_protocol-0.12.0` tag, pinned by git revision: `zcash_client_backend` 0.25.0, `zcash_keys` 0.18.0-pre.1, `zcash_primitives` 0.32.0-pre.1, `zcash_proofs` 0.32.0, `zcash_protocol` 0.12.0, `zcash_address` 0.15.0-pre.1, `zcash_transparent` 0.13.0-pre.1, `zcash_encoding` 0.6.0, `zcash_pool_migration` 0.2.0, `orchard` 0.17.0-pre.0 and `sapling-crypto` 0.10.0.
+  `zcash_protocol` 0.12.0 sets the NU8 mainnet activation height, 3,685,000,
+  so a mainnet session crosses NU8 on the network's schedule and commits to
+  the NU8 branch id `0x42E13092` above it. Every type these crates export
+  through zingolib's public API moves with them, so a consumer pins the same
+  revision. The transparent key types (`AccountPrivKey`, `AccountPubKey`,
+  `NonHardenedChildIndex`, `TransparentKeyScope`) are now those of
+  `zcash_keys::keys::transparent`, where 8.0.0 used `zcash_transparent::keys`.
+  A regtest chain has no NU8 activation height unless its `LocalNetwork` names
+  one.
 - **Breaking:** `SelfSendValueTransfer::Refund` is renamed
   `SelfSendValueTransfer::TexDeshield` and displays as `tex-deshield` in place
   of `refund`. The old name read as receiving a refund, where the transfer
