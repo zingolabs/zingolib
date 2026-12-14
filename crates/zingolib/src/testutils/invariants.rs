@@ -46,7 +46,7 @@ pub fn wallet_reconciliation_violations(
             let counted = note.spending_transaction().is_none()
                 && !pending_spends.contains_key(&note.output_id())
                 && note.key_id().account_id() == account
-                && note.value() > REVISION_1_MARGINAL_FEE
+                && note.value() > REVISION_1_MARGINAL_FEE.into_u64()
                 && note
                     .nullifier()
                     .is_some_and(|nullifier| sapling.contains(&nullifier.to_vec()));
@@ -61,7 +61,7 @@ pub fn wallet_reconciliation_violations(
             let counted = note.spending_transaction().is_none()
                 && !pending_spends.contains_key(&note.output_id())
                 && note.key_id().account_id() == account
-                && note.value() > REVISION_1_MARGINAL_FEE
+                && note.value() > REVISION_1_MARGINAL_FEE.into_u64()
                 && note
                     .nullifier()
                     .is_some_and(|nullifier| orchard.contains(nullifier.to_bytes().as_ref()));
@@ -76,7 +76,7 @@ pub fn wallet_reconciliation_violations(
             let counted = note.spending_transaction().is_none()
                 && !pending_spends.contains_key(&note.output_id())
                 && note.key_id().account_id() == account
-                && note.value() > REVISION_1_MARGINAL_FEE
+                && note.value() > REVISION_1_MARGINAL_FEE.into_u64()
                 && note
                     .nullifier()
                     .is_some_and(|nullifier| ironwood.contains(nullifier.to_bytes().as_ref()));

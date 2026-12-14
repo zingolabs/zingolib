@@ -11,7 +11,6 @@ use zcash_protocol::value::Zatoshis;
 use crate::check_client_balances;
 use crate::lightclient::LightClient;
 use crate::testutils::lightclient::{from_inputs, get_base_address};
-use crate::testutils::mock_activation_heights_with;
 #[cfg(feature = "nym")]
 use crate::testutils::mock_indexer::faucet_funding_transaction_on;
 use crate::testutils::mock_indexer::{Fault, MockChain, MockNet, Rpc};
@@ -2228,11 +2227,7 @@ async fn a_backend_fee_above_standard_raises_the_effective_rule() {
     );
     let rule = client.wallet().read().await.effective_fee_rule();
     assert_eq!(
-        rule.marginal_fee(
-            &client.chain_type(),
-            BlockHeight::from_u32(SYNCED_TIP_HEIGHT)
-        )
-        .into_u64(),
+        crate::wallet::fees::marginal_fee_of(&rule).into_u64(),
         7_000
     );
     assert_eq!(
@@ -2263,11 +2258,7 @@ async fn a_backend_fee_in_the_revision_2_band_is_honored() {
 
         let rule = client.wallet().read().await.effective_fee_rule();
         assert_eq!(
-            rule.marginal_fee(
-                &client.chain_type(),
-                BlockHeight::from_u32(SYNCED_TIP_HEIGHT)
-            )
-            .into_u64(),
+            crate::wallet::fees::marginal_fee_of(&rule).into_u64(),
             fee_zat
         );
     }
@@ -2286,11 +2277,7 @@ async fn a_backend_fee_in_the_revision_2_band_is_honored() {
 
     let rule = client.wallet().read().await.effective_fee_rule();
     assert_eq!(
-        rule.marginal_fee(
-            &client.chain_type(),
-            BlockHeight::from_u32(SYNCED_TIP_HEIGHT)
-        )
-        .into_u64(),
+        crate::wallet::fees::marginal_fee_of(&rule).into_u64(),
         1_000,
         "the wallet never pays under the revision in force"
     );
@@ -2318,11 +2305,7 @@ async fn an_unimplemented_standard_fee_keeps_the_standard_rule() {
     assert_eq!(client.standard_fee().await, None);
     let rule = client.wallet().read().await.effective_fee_rule();
     assert_eq!(
-        rule.marginal_fee(
-            &client.chain_type(),
-            BlockHeight::from_u32(SYNCED_TIP_HEIGHT)
-        )
-        .into_u64(),
+        crate::wallet::fees::marginal_fee_of(&rule).into_u64(),
         1_000,
         "the mock chain is past the reduction, so its standard marginal is 1,000"
     );
@@ -2355,11 +2338,7 @@ async fn an_unknown_estimator_version_is_never_priced() {
     );
     let rule = client.wallet().read().await.effective_fee_rule();
     assert_eq!(
-        rule.marginal_fee(
-            &client.chain_type(),
-            BlockHeight::from_u32(SYNCED_TIP_HEIGHT)
-        )
-        .into_u64(),
+        crate::wallet::fees::marginal_fee_of(&rule).into_u64(),
         1_000
     );
 }
@@ -2370,7 +2349,7 @@ async fn an_unknown_estimator_version_is_never_priced() {
 #[tokio::test]
 async fn a_1_000_report_never_underpays_before_the_reduction() {
     let mut net = MockNet::launch_with(MockChain::with_activation_heights(
-        mock_activation_heights_with(|era| crate::LocalNetwork { nu7: None, ..era }),
+        crate::config::ChainType::DEFAULT_REGTEST_NETWORK,
     ))
     .await;
     net.chain.write().await.standard_fee = StandardFeeReport {
@@ -2381,11 +2360,7 @@ async fn a_1_000_report_never_underpays_before_the_reduction() {
 
     let rule = client.wallet().read().await.effective_fee_rule();
     assert_eq!(
-        rule.marginal_fee(
-            &client.chain_type(),
-            BlockHeight::from_u32(SYNCED_TIP_HEIGHT)
-        )
-        .into_u64(),
+        crate::wallet::fees::marginal_fee_of(&rule).into_u64(),
         5_000
     );
 }

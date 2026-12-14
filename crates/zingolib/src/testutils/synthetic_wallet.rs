@@ -75,9 +75,7 @@ impl SyntheticWalletBuilder {
         Self {
             mnemonic: mnemonic.to_string(),
             tip: 20,
-            activation_heights: crate::testutils::mock_activation_heights_with(|era| {
-                LocalNetwork { nu7: None, ..era }
-            }),
+            activation_heights: ChainType::DEFAULT_REGTEST_NETWORK,
             ironwood_note_values: Vec::new(),
             orchard_note_values: Vec::new(),
             sapling_note_values: Vec::new(),

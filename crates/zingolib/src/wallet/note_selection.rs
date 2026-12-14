@@ -168,7 +168,7 @@ fn pick<N: OutputInterface>(
             budget,
         };
     }
-    let fee = REVISION_1_MARGINAL_FEE;
+    let fee = REVISION_1_MARGINAL_FEE.into_u64();
     let (admitted, mut left): (Vec<_>, Vec<_>) = candidates
         .into_iter()
         .partition(|candidate| stage.admits(candidate) && candidate.note.value() > fee);
@@ -205,7 +205,7 @@ impl<N: OutputInterface> Admitted<N> {
             Budget::Covered => return None,
             Budget::Unbounded => *self.0.keys().next()?,
             Budget::Remaining(still) => {
-                let covering = still + REVISION_1_MARGINAL_FEE + 1;
+                let covering = still + REVISION_1_MARGINAL_FEE.into_u64() + 1;
                 match self.0.range(covering..).next() {
                     Some((&value, _)) => value,
                     None => *self.0.keys().next_back()?,
@@ -547,7 +547,7 @@ mod tests {
 
     #[test]
     fn no_selected_note_sits_at_or_below_the_dust_line() {
-        let dust = REVISION_1_MARGINAL_FEE;
+        let dust = REVISION_1_MARGINAL_FEE.into_u64();
         let Selection::Insufficient { notes } = select(
             at_least(1_000_000),
             &ALL_POOLS,

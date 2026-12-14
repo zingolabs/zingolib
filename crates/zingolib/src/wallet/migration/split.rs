@@ -14,7 +14,11 @@ use super::params::MigrationParams;
 use super::quantize::decompose;
 use crate::wallet::utils;
 
-pub(crate) use crate::wallet::fees::REVISION_1_MARGINAL_FEE as MARGINAL_FEE;
+/// ZIP-317 marginal fee per logical action, in zatoshis.
+/// [`zcash_primitives::transaction::fees::zip317::MARGINAL_FEE`] as a `u64`,
+/// mirrored because `Zatoshis` cannot be unwrapped in `const` context. Pinned
+/// to the crate constant by test.
+pub(crate) const MARGINAL_FEE: u64 = 5_000;
 
 /// One side's per-transaction note budget, derived from the total budget
 /// ([`MigrationParams::max_actions_per_split_tx`], ZIP 318's 16-action
@@ -740,9 +744,9 @@ impl crate::wallet::LightWallet {
             .get(&account)
             .ok_or(crate::wallet::error::KeyError::NoAccountKeys)?
             .try_into()?;
-        let orchard_sk = usk
-            .orchard()
-            .ok_or(crate::wallet::error::KeyError::NoSpendCapability)?;
+        let no_spend_capability = || crate::wallet::error::KeyError::NoSpendCapability;
+        let orchard_sk = usk.orchard().ok_or_else(no_spend_capability)?;
+        let sapling_extsk = usk.sapling().ok_or_else(no_spend_capability)?;
         let orchard_fvk = orchard::keys::FullViewingKey::from(orchard_sk);
         let recipient = orchard_fvk.address_at(0u32, zip32::Scope::Internal);
         let internal_ovk = orchard_fvk.to_ovk(zip32::Scope::Internal);
@@ -824,7 +828,7 @@ impl crate::wallet::LightWallet {
             .build(
                 &zcash_transparent::builder::TransparentSigningSet::new(),
                 &zcash_transparent::builder::NoPqKeys,
-                usk.sapling().cloned().as_slice(),
+                std::slice::from_ref(sapling_extsk),
                 &[orchard_sk.into()],
                 crate::utils::system_rng(),
                 &sapling_prover,
@@ -897,11 +901,23 @@ mod tests {
         MigrationParams::provisional(ChainType::Mainnet)
     }
 
-    /// `MIN_BUNDLE_ACTIONS` = only number restated here (orchard `MIN_ACTIONS` private)
+    /// `MARGINAL_FEE` and `MIN_BUNDLE_ACTIONS` are the only numbers this module
+    /// still restates, and each has a reason: `Zatoshis` cannot be unwrapped in
+    /// `const` context, and orchard's `MIN_ACTIONS` is private. Pin both to
+    /// their sources.
     #[test]
     fn mirrored_constants_match_the_crates() {
         use orchard::bundle::BundleVersion;
+        use zcash_primitives::transaction::fees::zip317;
 
+        assert_eq!(
+            MARGINAL_FEE,
+            zip317::marginal_fee(
+                &ChainType::Mainnet,
+                zcash_protocol::consensus::BlockHeight::from_u32(1)
+            )
+            .into_u64()
+        );
         // Every non-empty bundle is padded to the minimum, whatever it holds.
         assert_eq!(
             bundle_actions(BundleVersion::orchard_v3(), 1, 0) as u64,

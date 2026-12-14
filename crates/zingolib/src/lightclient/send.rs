@@ -1124,7 +1124,7 @@ mod transmit_error_seam {
 #[cfg(test)]
 mod built_transaction_shape {
     use zcash_protocol::PoolType;
-    use zcash_protocol::consensus::{BlockHeight, BranchId};
+    use zcash_protocol::consensus::{BlockHeight, BranchId, NetworkUpgrade};
     use zcash_protocol::local_consensus::LocalNetwork;
     use zl_common::status::ConfirmationStatus;
 
@@ -1786,12 +1786,11 @@ mod built_transaction_shape {
     #[tokio::test]
     async fn boundary_adjacent_build_uses_post_activation_branch_id() {
         let boundary = 10;
-        let heights = crate::testutils::mock_activation_heights_with(|era| LocalNetwork {
-            nu6_2: Some(BlockHeight::from_u32(boundary)),
-            nu6_3: None,
-            nu7: None,
-            ..era
-        });
+        let heights = LocalNetwork::new(&[
+            (NetworkUpgrade::Nu6_1, BlockHeight::from_u32(1)),
+            (NetworkUpgrade::Nu6_2, BlockHeight::from_u32(boundary)),
+        ])
+        .expect("activation steps ascend");
         assert_boundary_adjacent_build_uses_post_activation_branch_id(
             heights,
             boundary,
@@ -1808,10 +1807,11 @@ mod built_transaction_shape {
     #[tokio::test]
     async fn nu7_boundary_adjacent_build_uses_post_activation_branch_id() {
         let boundary = 10;
-        let heights = crate::testutils::mock_activation_heights_with(|era| LocalNetwork {
-            nu7: Some(BlockHeight::from_u32(boundary)),
-            ..era
-        });
+        let heights = LocalNetwork::new(&[
+            (NetworkUpgrade::Nu6_3, BlockHeight::from_u32(1)),
+            (NetworkUpgrade::Nu7, BlockHeight::from_u32(boundary)),
+        ])
+        .expect("activation steps ascend");
         assert_boundary_adjacent_build_uses_post_activation_branch_id(
             heights,
             boundary,

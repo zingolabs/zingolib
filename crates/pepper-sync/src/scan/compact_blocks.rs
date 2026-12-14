@@ -615,8 +615,8 @@ fn set_checkpoint_retentions<L>(
 mod tests {
     use orchard::note_encryption as orchard_encryption;
     use sapling_crypto::note_encryption as sapling_encryption;
-    use zcash_keys::keys::transparent::gap_limits::GapLimits;
     use zcash_primitives::transaction::TxId;
+    use zl_common::config::{TransparentAddressDiscovery, TransparentAddressDiscoveryScopes};
 
     use crate::keys::transparent::{TransparentAddressId, TransparentScope};
 
@@ -978,7 +978,7 @@ mod tests {
         assert!(check_tree_size(&compact_block, &wallet_block).is_ok());
     }
 
-    const GAP_LIMIT: u32 = 3;
+    const GAP_LIMIT: u8 = 3;
 
     fn transparent_test_ufvk() -> UnifiedFullViewingKey {
         zcash_keys::keys::UnifiedSpendingKey::from_seed(
@@ -1040,7 +1040,14 @@ mod tests {
     fn book_reserving_external_zero(ufvk: &UnifiedFullViewingKey) -> TransparentAddressBook {
         TransparentAddressBook::new(
             [(AccountId::ZERO, ufvk.clone())],
-            GapLimits::new(GAP_LIMIT, 0, 0),
+            TransparentAddressDiscovery {
+                gap_limit: GAP_LIMIT,
+                scopes: TransparentAddressDiscoveryScopes {
+                    external: true,
+                    internal: false,
+                    refund: false,
+                },
+            },
             [external_id(0)],
         )
         .unwrap()
