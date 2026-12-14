@@ -124,9 +124,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which `set_discovery` replaces.
 - **Breaking:** `TransparentScope` gains `PostQuantum`, the hd_keychain of an
   account's ZIP 333 post-quantum receivers, whose address index is the ZIP 333
-  key index. It has no BIP 44 key scope: `TransparentKeyScope` converts from a
-  `TransparentScope` with `TryFrom`, which fails with `NoBip44KeyScope`, and
-  `derive_address` returns a `DeriveAddressError`.
+  key index, and `PostQuantumInternal`, the internal scope of the ZIP 333 key
+  tree, which holds no receiver while ZIP 333 lets no internal key be derived.
+  `TransparentScope::scheme` gives the `DerivationScheme` of a scope: `Bip44`
+  with its `zcash_keys` `TransparentKeyScope`, or `Zip333` with its
+  `zip32::Scope`. `TransparentScope::purpose` gives its `Purpose`: `External`,
+  `Internal` or `Refund`. `derive_address` returns a `DeriveAddressError`.
 - **Breaking:** `TransparentAddressBook::new` takes an optional `PqKeySource`,
   which derives the ZIP 333 keys of each account from the wallet seed. The
   book holds the post-quantum receivers in the `PostQuantum` hd_keychain, in the

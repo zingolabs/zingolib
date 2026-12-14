@@ -15,7 +15,6 @@
 use thiserror::Error;
 
 use zcash_keys::keys::UnifiedSpendingKey;
-use zcash_keys::keys::transparent::TransparentKeyScope;
 use zcash_primitives::transaction::builder::{BuildConfig, Builder, BundlePadding};
 use zcash_primitives::transaction::{Transaction, TxId};
 use zcash_protocol::consensus::{BlockHeight, BranchId};
@@ -24,7 +23,7 @@ use zcash_transparent::address::TransparentAddress;
 use zcash_transparent::builder::TransparentSigningSet;
 use zcash_transparent::bundle::{OutPoint, TxOut};
 
-use pepper_sync::keys::transparent::TransparentAddressId;
+use pepper_sync::keys::transparent::{DerivationScheme, TransparentAddressId};
 
 use super::LightWallet;
 use super::error::{KeyError, WalletError};
@@ -229,8 +228,9 @@ impl LightWallet {
         target_height: BlockHeight,
     ) -> Result<Vec<u8>, WalletError> {
         let usk = self.unified_spending_key(account_id)?;
-        let source_key_scope =
-            TransparentKeyScope::try_from(source_address_id.scope()).map_err(KeyError::from)?;
+        let DerivationScheme::Bip44(source_key_scope) = source_address_id.scope().scheme() else {
+            return Err(KeyError::PostQuantumReceiverUnsupported.into());
+        };
         let secret_key = usk
             .transparent()
             .ok_or(KeyError::NoSpendCapability)?

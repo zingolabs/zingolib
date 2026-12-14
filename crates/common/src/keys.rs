@@ -520,12 +520,6 @@ pub enum KeyError {
     PostQuantumReceiverUnsupported,
 }
 
-impl From<transparent::NoBip44KeyScope> for KeyError {
-    fn from(_: transparent::NoBip44KeyScope) -> Self {
-        Self::PostQuantumReceiverUnsupported
-    }
-}
-
 impl From<transparent::DeriveAddressError> for KeyError {
     fn from(value: transparent::DeriveAddressError) -> Self {
         match value {

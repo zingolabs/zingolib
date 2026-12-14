@@ -34,7 +34,7 @@ use crate::{
     },
     keys::{
         KeyId,
-        transparent::{TransparentAddressId, TransparentScope},
+        transparent::{DerivationScheme, TransparentAddressId},
     },
     memo::ParsedMemo,
     witness,
@@ -1014,7 +1014,10 @@ pub fn settled_post_quantum_receivers<'a>(
             continue;
         }
         for output in transaction.transparent_outputs() {
-            if output.key_id().scope() == TransparentScope::PostQuantum {
+            if matches!(
+                output.key_id().scope().scheme(),
+                DerivationScheme::Zip333(_)
+            ) {
                 settled.insert(output.key_id());
             }
         }

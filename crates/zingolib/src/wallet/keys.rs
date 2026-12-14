@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use pepper_sync::{
-    keys::transparent::{TransparentAddressId, TransparentScope},
+    keys::transparent::{self, TransparentAddressId, TransparentScope},
     wallet::{KeyIdInterface, TransparentOutput},
 };
 use unified::{ReceiverSelection, UnifiedAddressId, UnifiedKeyStore};
@@ -460,8 +460,7 @@ impl LightWallet {
                 .transparent()
                 .and_then(|receiver| self.transparent_wallet_receiver_id(receiver))
                 .is_some_and(|address_id| {
-                    address_id.scope() == TransparentScope::External
-                        || address_id.scope() == TransparentScope::PostQuantum
+                    address_id.scope().purpose() == transparent::Purpose::External
                 }),
             encoded_address: address.to_string(),
         }))

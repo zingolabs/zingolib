@@ -53,7 +53,10 @@ use super::{
 };
 use pepper_sync::{
     error::SyncError,
-    keys::{KeyId, transparent::TransparentScope},
+    keys::{
+        KeyId,
+        transparent::{DerivationScheme, TransparentAddressId, TransparentScope},
+    },
     wallet::{
         IronwoodNote, KeyIdInterface, NoteInterface, OrchardNote, OrchardShardStore,
         OutputInterface, SaplingNote, SaplingShardStore, TransparentOutput, traits::SyncWallet,
@@ -89,6 +92,21 @@ impl Account for ZingoAccount {
     fn uivk(&self) -> zcash_keys::keys::UnifiedIncomingViewingKey {
         unimplemented!()
     }
+}
+
+fn derived_metadata(
+    address_id: TransparentAddressId,
+) -> Result<TransparentAddressMetadata, KeyError> {
+    let DerivationScheme::Bip44(key_scope) = address_id.scope().scheme() else {
+        return Err(KeyError::PostQuantumReceiverUnsupported);
+    };
+
+    Ok(TransparentAddressMetadata::derived(
+        key_scope,
+        address_id.address_index(),
+        Exposure::CannotKnow, // TODO: add exposure to wallet transparent address metadata
+        None,
+    ))
 }
 
 impl WalletRead for LightWallet {
@@ -295,14 +313,10 @@ impl WalletRead for LightWallet {
                 address_id.account_id() == account && address_id.scope() != TransparentScope::Refund
             })
             .map(|(address_id, address)| {
-                let address_metadata = TransparentAddressMetadata::derived(
-                    TransparentKeyScope::try_from(address_id.scope()).map_err(KeyError::from)?,
-                    address_id.address_index(),
-                    Exposure::CannotKnow, // TODO: add exposure to wallet transparent address metadata
-                    None,
-                );
-
-                Ok((TransparentReceiver::Legacy(*address), address_metadata))
+                Ok((
+                    TransparentReceiver::Legacy(*address),
+                    derived_metadata(*address_id)?,
+                ))
             })
             .collect()
     }
@@ -318,16 +332,7 @@ impl WalletRead for LightWallet {
             .filter(|(address_id, _)| {
                 address_id.account_id() == account && address_id.scope() == TransparentScope::Refund
             })
-            .map(|(address_id, address)| {
-                let address_metadata = TransparentAddressMetadata::derived(
-                    TransparentKeyScope::try_from(address_id.scope()).map_err(KeyError::from)?,
-                    address_id.address_index(),
-                    Exposure::CannotKnow, // TODO: add exposure to wallet transparent address metadata
-                    None,
-                );
-
-                Ok((*address, address_metadata))
-            })
+            .map(|(address_id, address)| Ok((*address, derived_metadata(*address_id)?)))
             .collect()
     }
 
