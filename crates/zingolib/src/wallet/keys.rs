@@ -11,8 +11,8 @@ use pepper_sync::{
 };
 use unified::{ReceiverSelection, UnifiedAddressId, UnifiedKeyStore};
 use zcash_keys::address::{Address, UnifiedAddress};
+use zcash_keys::keys::transparent::NonHardenedChildIndex;
 use zcash_transparent::address::TransparentAddress;
-use zcash_transparent::keys::NonHardenedChildIndex;
 use zip32::DiversifierIndex;
 
 use super::{LightWallet, error::KeyError};
@@ -648,7 +648,7 @@ mod test {
 mod tests {
     use bip0039::Mnemonic;
     use pepper_sync::keys::transparent::{self, TransparentAddressId, TransparentScope};
-    use zcash_transparent::keys::NonHardenedChildIndex;
+    use zcash_keys::keys::transparent::NonHardenedChildIndex;
     use zingo_common_components::protocol::ActivationHeights;
     use zingo_test_vectors::seeds;
 

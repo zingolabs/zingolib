@@ -89,10 +89,10 @@ zaino-proto = { version = "0.2.0", default-features = false, features = [
     "grpc_proxy_server",
 ], optional = true }
 tokio-stream = { workspace = true, optional = true }
-# Registry-sourced, not git: cargo keys a package by source, so a git
-# zcash_pool_migration drags git copies of zcash_primitives, zcash_protocol and
-# zcash_transparent that no version bump can unify with the registry stack.
-zcash_pool_migration = { version = "=0.2.0", default-features = false }
+# Same source as the workspace's librustzcash entries: cargo keys a package by
+# source, so a zcash_pool_migration from another source drags second copies of
+# zcash_primitives, zcash_protocol and zcash_transparent that never unify.
+zcash_pool_migration = { git = "https://github.com/zcash/librustzcash", rev = "12940db28d0b19e073d45f3e6cd3c1ea97b9ad55", default-features = false }
 
 [build-dependencies]
 zcash_proofs = { workspace = true, features = ["download-params"] }

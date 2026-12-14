@@ -4785,9 +4785,9 @@ mod test {
         use std::collections::{BTreeMap, BTreeSet, HashMap};
 
         use tokio::sync::mpsc;
+        use zcash_keys::keys::transparent::NonHardenedChildIndex;
         use zcash_primitives::block::BlockHash;
         use zcash_protocol::consensus::BlockHeight;
-        use zcash_transparent::keys::NonHardenedChildIndex;
 
         use crate::{
             config::PerformanceLevel,

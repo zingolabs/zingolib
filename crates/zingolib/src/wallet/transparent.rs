@@ -15,6 +15,7 @@
 use thiserror::Error;
 
 use zcash_keys::keys::UnifiedSpendingKey;
+use zcash_keys::keys::transparent::TransparentKeyScope;
 use zcash_primitives::transaction::builder::{BuildConfig, Builder, BundlePadding};
 use zcash_primitives::transaction::{Transaction, TxId};
 use zcash_protocol::consensus::{BlockHeight, BranchId};
@@ -22,7 +23,6 @@ use zcash_protocol::value::Zatoshis;
 use zcash_transparent::address::TransparentAddress;
 use zcash_transparent::builder::TransparentSigningSet;
 use zcash_transparent::bundle::{OutPoint, TxOut};
-use zcash_transparent::keys::TransparentKeyScope;
 
 use pepper_sync::keys::transparent::TransparentAddressId;
 

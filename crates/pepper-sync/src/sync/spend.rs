@@ -604,11 +604,11 @@ mod tests {
 
     use super::pending_spends;
     use super::*;
+    use zcash_keys::keys::transparent::NonHardenedChildIndex;
     use zcash_primitives::transaction::{TransactionData, TxVersion};
     use zcash_protocol::consensus::BranchId;
     use zcash_transparent::address::Script;
     use zcash_transparent::bundle::{Authorized, OutPoint, TxIn};
-    use zcash_transparent::keys::NonHardenedChildIndex;
     use zip32::AccountId;
     use zl_common::status::ConfirmationStatus;
 

@@ -98,6 +98,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and is not written to the wallet file.
 
 ### Changed
+- **Breaking:** The librustzcash crates come from git revision `12940db` of
+  `zcash/librustzcash`, the commit of its `zcash_protocol-0.12.0` tag, in
+  place of the 0.31 cohort on crates.io, with `orchard` 0.17.0-pre.0 and
+  `sapling-crypto` 0.10.0. Every librustzcash type in the public API is the
+  type of that revision.
 
 ### Deprecated
 

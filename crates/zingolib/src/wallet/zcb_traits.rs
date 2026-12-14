@@ -24,6 +24,7 @@ use zcash_client_backend::{
         WalletTransparentOutput,
     },
 };
+use zcash_keys::keys::transparent::TransparentKeyScope;
 use zcash_keys::{address::UnifiedAddress, keys::UnifiedFullViewingKey};
 use zcash_primitives::{
     block::BlockHash,
@@ -36,7 +37,6 @@ use zcash_protocol::{
 };
 use zcash_transparent::address::TransparentAddress;
 use zcash_transparent::bundle::{OutPoint, TxOut};
-use zcash_transparent::keys::TransparentKeyScope;
 
 use super::note_selection::{self, Selection};
 use super::{LightWallet, error::WalletError, migration, output::OutputRef};

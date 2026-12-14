@@ -27,7 +27,7 @@ use zcash_protocol::{
 };
 use zcash_transparent::address::Script;
 
-use zcash_transparent::keys::NonHardenedChildIndex;
+use zcash_keys::keys::transparent::NonHardenedChildIndex;
 
 use crate::{
     engine::{KeyIdOps, ScanTargetOps, ScanTargetOrigin},
