@@ -1,9 +1,14 @@
+use pepper_sync::config::TransparentAddressDiscovery;
 use zcash_keys::address::TransparentReceiver;
+use zcash_keys::keys::transparent::window;
 use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
 use zcash_protocol::local_consensus::LocalNetwork;
 use zcash_protocol::value::Zatoshis;
 use zcash_transparent::address::TransparentAddress;
 
+use crate::lightclient::LightClient;
+use crate::lightclient::error::PostQuantumAddressError;
+use crate::testutils::default_test_wallet_settings;
 use crate::testutils::mock_indexer::{
     MockChain, MockNet, Rejection, post_quantum_funding_transaction,
 };
@@ -106,4 +111,115 @@ async fn sync_finds_a_post_quantum_payment_and_its_spend_once_the_chain_admits_a
         balance_after_spending,
         Some(Zatoshis::const_from_u64(845_000))
     );
+}
+
+const PAYMENT: u64 = 1_000_000;
+// blocks mined on top of a payment's block to give it `SETTLEMENT_DEPTH` confirmations
+const BLOCKS_TO_SETTLE: u32 = window::SETTLEMENT_DEPTH - 1;
+
+fn nu8_from_block_1() -> LocalNetwork {
+    LocalNetwork::new(&[(NetworkUpgrade::Nu8, BlockHeight::from_u32(1))])
+        .expect("one activation step is in order")
+}
+
+async fn nu8_net() -> MockNet {
+    let net = MockNet::launch_with(MockChain::with_activation_heights(nu8_from_block_1())).await;
+    net.chain.write().await.mine_empty_blocks(10);
+    net
+}
+
+async fn issue_and_pay(net: &MockNet, client: &mut LightClient, blocks_on_top: u32) {
+    let (_address_id, address) = client
+        .generate_post_quantum_address(zip32::AccountId::ZERO)
+        .await
+        .expect("a seeded wallet on an NU8 chain issues a post-quantum address inside its window");
+    let receiver = *address
+        .pq_p2sh()
+        .expect("a post-quantum address holds a post-quantum receiver");
+    let mut chain = net.chain.write().await;
+    let funding = post_quantum_funding_transaction(
+        nu8_from_block_1(),
+        chain.next_height(),
+        &receiver,
+        PAYMENT,
+    );
+    chain.mine_block(vec![funding]);
+    chain.mine_empty_blocks(blocks_on_top);
+}
+
+async fn synced_transparent_balance(client: &mut LightClient) -> Option<Zatoshis> {
+    client
+        .sync_and_await()
+        .await
+        .expect("the mock indexer serves every request of a sync");
+    client
+        .account_balance(zip32::AccountId::ZERO)
+        .await
+        .expect("account zero exists in the wallet")
+        .confirmed_transparent_balance
+}
+
+#[tokio::test]
+async fn a_wallet_restored_from_its_seed_finds_the_payments_to_two_post_quantum_receivers() {
+    let mut net = nu8_net().await;
+    let mut issuer = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+    // key index 1 is issued only after the payment to key index 0 settles
+    issue_and_pay(&net, &mut issuer, BLOCKS_TO_SETTLE).await;
+    assert_eq!(
+        synced_transparent_balance(&mut issuer).await,
+        Some(Zatoshis::const_from_u64(PAYMENT))
+    );
+    issue_and_pay(&net, &mut issuer, BLOCKS_TO_SETTLE).await;
+    assert_eq!(
+        synced_transparent_balance(&mut issuer).await,
+        Some(Zatoshis::const_from_u64(2 * PAYMENT))
+    );
+
+    let mut restored = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+    let _after_first_session = synced_transparent_balance(&mut restored).await;
+
+    assert_eq!(
+        synced_transparent_balance(&mut restored).await,
+        Some(Zatoshis::const_from_u64(2 * PAYMENT))
+    );
+}
+
+#[tokio::test]
+async fn sync_finds_a_post_quantum_payment_with_every_bip_44_discovery_scope_disabled() {
+    let mut net = nu8_net().await;
+    let mut settings = default_test_wallet_settings();
+    settings.sync_config.transparent_address_discovery = TransparentAddressDiscovery::disabled();
+    let mut client = net.client(HOSPITAL_MUSEUM_SEED, Some(settings)).await;
+
+    issue_and_pay(&net, &mut client, 1).await;
+
+    assert_eq!(
+        synced_transparent_balance(&mut client).await,
+        Some(Zatoshis::const_from_u64(PAYMENT))
+    );
+}
+
+#[tokio::test]
+async fn a_post_quantum_address_is_issued_after_a_failed_wallet_write() {
+    let mut net = nu8_net().await;
+    let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+    let wallet_path = client.wallet_path();
+    let wallet_dir = wallet_path
+        .parent()
+        .expect("the mock net puts the wallet file inside a directory");
+
+    std::fs::remove_dir_all(wallet_dir).expect("the test owns the wallet directory");
+    let refused = client
+        .generate_post_quantum_address(zip32::AccountId::ZERO)
+        .await;
+    assert!(
+        matches!(refused, Err(PostQuantumAddressError::Save(_))),
+        "{refused:?}"
+    );
+
+    std::fs::create_dir_all(wallet_dir).expect("the parent of the wallet directory still exists");
+    let retried = client
+        .generate_post_quantum_address(zip32::AccountId::ZERO)
+        .await;
+    assert!(retried.is_ok(), "{retried:?}");
 }
