@@ -2,7 +2,7 @@ use std::fmt;
 use std::io;
 
 use zcash_encoding::Vector;
-use zcash_keys::keys::transparent as keys;
+use zcash_keys::keys::transparent;
 
 use zl_common::serialization::ReadableWriteable;
 
@@ -72,7 +72,7 @@ impl AccountKey for ExtendedPrivKey {
     }
 
     fn parses(bytes: &Vec<u8>) -> bool {
-        keys::AccountPrivKey::from_bytes(bytes).is_some()
+        transparent::AccountPrivKey::from_bytes(bytes).is_some()
     }
 }
 
@@ -90,7 +90,7 @@ impl AccountKey for ExtendedPubKey {
     }
 
     fn parses(bytes: &[u8; ACCOUNT_PUB_KEY_LEN]) -> bool {
-        keys::AccountPubKey::deserialize(bytes).is_ok()
+        transparent::AccountPubKey::deserialize(bytes).is_ok()
     }
 }
 
@@ -240,10 +240,8 @@ mod tests {
         let sapling_key = sapling_crypto::zip32::ExtendedSpendingKey::master(&seed)
             .expect("a 32-byte seed derives a valid sapling master key");
         let usk = legacy::legacy_sks_to_usk(&orchard_key, &sapling_key, &read_back)?;
-        assert_eq!(
-            usk.transparent().map(|key| key.to_bytes()),
-            Some(stored.account_key_bytes())
-        );
+        let transparent_key = usk.transparent().expect("the legacy keys hold one");
+        assert_eq!(transparent_key.to_bytes(), stored.account_key_bytes());
         Ok(())
     }
 
