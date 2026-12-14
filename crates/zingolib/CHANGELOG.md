@@ -16,7 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ones, so a second call fails with `BookError::PostQuantumWindowFull` until
   a payment to the first address has 100 confirmations.
   `LightClient::generate_post_quantum_address` writes the wallet file before
-  it returns the address, and fails with `PostQuantumAddressError`.
+  it returns the address, and fails with `PostQuantumAddressError`. A call
+  whose wallet write fails issues no key index, so the next call can succeed.
   `LightWallet::address_ownership` reports such an address as
   `AddressOwnership::Transparent` with the scope
   `TransparentScope::PostQuantum`, and
