@@ -762,6 +762,8 @@ mod tests {
                     .collect(),
                 vin: vec![],
                 vout: vec![],
+                pq_vin: vec![],
+                pq_vout: vec![],
             }],
             chain_metadata: Some(protocol::ChainMetadata {
                 sapling_commitment_tree_size: 10,
