@@ -64,7 +64,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   post-quantum receiver the wallet watches, once NU8 is active at the chain
   height, when the server sets `LightdInfo.pqTransparentSupport`. The request
   carries the post-quantum lookup address of the lightwallet protocol: the
-  unified address that holds the receiver alone.
+  unified address that holds the receiver alone. A discovery config with
+  every BIP 44 scope off still searches the post-quantum receivers.
 - A scan of compact blocks requests `PoolType::PQ_TRANSPARENT` beside the
   transparent pool when the server sets `LightdInfo.pqCompactSupport`. It
   matches each `CompactTx.pqVout` of ZIP 273 format 0 against the wallet's
