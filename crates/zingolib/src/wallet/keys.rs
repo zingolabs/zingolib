@@ -618,7 +618,7 @@ impl LightWallet {
             }
             self.transparent_book
                 .release_from(id)
-                .expect("an id listed by the book belongs to one of its chains");
+                .expect("an id listed by the book belongs to one of its hd_keychains");
             let still_reserved = self.is_transparent_wallet_address(&address).is_some();
             // confirmed use pins the receiver: nothing further to release
             if still_reserved {
@@ -649,7 +649,7 @@ impl LightWallet {
             );
             match self.transparent_book.release_from(first_released) {
                 Ok(()) => {}
-                // account without a viewing key: no chain in the book
+                // account without a viewing key: no hd_keychain in the book
                 Err(BookError::UnknownAccount) => {}
                 Err(error) => {
                     unreachable!("`release_from` fails for an unknown account only: {error}")

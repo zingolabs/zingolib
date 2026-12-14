@@ -80,7 +80,7 @@ impl KeyIdInterface for TransparentAddressId {
     }
 }
 
-/// Chain of one account's transparent receivers.
+/// hd_keychain of one account's transparent receivers.
 ///
 /// - `External`, `Internal`, `Refund` = `change` path level of the BIP 44 hierarchy
 /// - `PostQuantum` = external scope of the ZIP 333 key tree (address index = ZIP 333 key index)

@@ -118,14 +118,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the gap limit is zero. `searches` says whether a scope is searched. A
   `TransparentAddressBook` is built from a `TransparentAddressDiscovery`,
   which `discovery` returns and `set_discovery` replaces.
-- **Breaking:** `TransparentScope` gains `PostQuantum`, the chain of an
+- **Breaking:** `TransparentScope` gains `PostQuantum`, the hd_keychain of an
   account's ZIP 333 post-quantum receivers, whose address index is the ZIP 333
   key index. It has no BIP 44 key scope: `TransparentKeyScope` converts from a
   `TransparentScope` with `TryFrom`, which fails with `NoBip44KeyScope`, and
   `derive_address` returns a `DeriveAddressError`.
 - **Breaking:** `TransparentAddressBook::new` takes an optional `PqKeySource`,
   which derives the ZIP 333 keys of each account from the wallet seed. The
-  book holds the post-quantum receivers in the `PostQuantum` chain, in the
+  book holds the post-quantum receivers in the `PostQuantum` hd_keychain, in the
   external scope, with the Bonsai scheme and the regular mode. It follows the
   ZIP 333 window of size 1: it watches one key index past the settled ones,
   `reserve_next` fails with `BookError::PostQuantumWindowFull` at the window
@@ -151,7 +151,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   post-quantum receivers paid with the `zcash_keys` `SETTLEMENT_DEPTH`
   confirmations.
 - `TransparentAddressBook::add_account` adds an account's viewing key, and
-  `reserved_count` gives how many receivers of a chain are handed out or
+  `reserved_count` gives how many receivers of an hd_keychain are handed out or
   found in use. `BookError` gains `AccountExists`.
 - **Breaking:** the Zcash stack moves to the librustzcash NU8 pre-release
   cohort: `zcash_keys` 0.18.0-pre.1, `zcash_primitives` 0.32.0-pre.1,
