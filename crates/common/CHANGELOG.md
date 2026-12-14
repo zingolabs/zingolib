@@ -121,7 +121,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   window of the searched scopes as `zcash_keys` `GapLimits`, or `None` when
   the gap limit is zero. `searches` says whether a scope is searched. A
   `TransparentAddressBook` is built from a `TransparentAddressDiscovery`,
-  which `discovery` returns and `set_discovery` replaces.
+  which `set_discovery` replaces.
 - **Breaking:** `TransparentScope` gains `PostQuantum`, the hd_keychain of an
   account's ZIP 333 post-quantum receivers, whose address index is the ZIP 333
   key index. It has no BIP 44 key scope: `TransparentKeyScope` converts from a
