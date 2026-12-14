@@ -129,7 +129,7 @@ pub(crate) async fn scan_transactions(
     decrypted_note_data: DecryptedNoteData,
     wallet_blocks: &BTreeMap<BlockHeight, WalletBlock>,
     outpoint_map: &mut BTreeMap<OutputId, ScanTarget>,
-    receiver_id: impl Fn(&address::TransparentReceiver) -> Option<transparent::TransparentAddressId>,
+    receiver_id_of: impl Fn(&address::TransparentReceiver) -> Option<transparent::TransparentAddressId>,
 ) -> Result<ScannedTransactions, ScanError> {
     let mut transactions = HashMap::with_capacity(scan_targets.len());
     let mut dropped_targets = BTreeSet::new();
@@ -234,7 +234,7 @@ pub(crate) async fn scan_transactions(
             Some(&decrypted_note_data),
             &mut NullifierMap::new(),
             outpoint_map,
-            &receiver_id,
+            &receiver_id_of,
             datetime,
         )?;
         transactions.insert(txid, wallet_transaction);
@@ -266,7 +266,7 @@ pub(crate) fn scan_transaction(
     decrypted_note_data: Option<&DecryptedNoteData>,
     nullifier_map: &mut NullifierMap,
     outpoint_map: &mut BTreeMap<OutputId, ScanTarget>,
-    receiver_id: &impl Fn(&address::TransparentReceiver) -> Option<transparent::TransparentAddressId>,
+    receiver_id_of: &impl Fn(&address::TransparentReceiver) -> Option<transparent::TransparentAddressId>,
     datetime: u32,
 ) -> Result<TransactionRecord, ScanError> {
     let block_height = status.get_height();
@@ -345,7 +345,7 @@ pub(crate) fn scan_transaction(
     }
 
     if let Some(bundle) = transaction.transparent_bundle() {
-        scan_incoming_transparent_outputs(&mut transparent_outputs, txid, receiver_id, bundle);
+        scan_incoming_transparent_outputs(&mut transparent_outputs, txid, receiver_id_of, bundle);
 
         collect_outpoints(outpoint_map, txid, block_height, bundle);
     }
@@ -494,12 +494,12 @@ fn add_unified_ovk(
     orchard_ovks.push((key_id, ovk.into()));
 }
 
-/// Stores every output of `bundle` that pays a receiver `receiver_id` finds.
+/// Stores every output of `bundle` that pays a receiver `receiver_id_of` finds.
 /// Output index = ZIP 248 shared outpoint space (legacy outputs, then post-quantum outputs).
 fn scan_incoming_transparent_outputs<A: TransparentAuthorization>(
     transparent_outputs: &mut Vec<TransparentOutput>,
     txid: TxId,
-    receiver_id: &impl Fn(&address::TransparentReceiver) -> Option<transparent::TransparentAddressId>,
+    receiver_id_of: &impl Fn(&address::TransparentReceiver) -> Option<transparent::TransparentAddressId>,
     bundle: &TransparentBundle<A, Zatoshis>,
 ) {
     let mut on_chain_outputs = Vec::new();
@@ -525,7 +525,7 @@ fn scan_incoming_transparent_outputs<A: TransparentAuthorization>(
         let Some(receiver) = on_chain.receiver() else {
             continue;
         };
-        let Some(key_id) = receiver_id(&receiver) else {
+        let Some(key_id) = receiver_id_of(&receiver) else {
             continue;
         };
         transparent_outputs.push(TransparentOutput::from_parts(
