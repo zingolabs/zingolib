@@ -12,7 +12,7 @@ use zcash_keys::address::{Address, TransparentReceiver, UnifiedAddress};
 use zcash_keys::keys::transparent::NonHardenedChildIndex;
 use zcash_transparent::address::TransparentAddress;
 use zip32::DiversifierIndex;
-use zl_common::address_book::BookError;
+use zl_common::address_book::{BookError, TransparentAddressBook};
 
 use super::{LightWallet, error::KeyError};
 
@@ -249,6 +249,11 @@ impl LightWallet {
         self.save_required = true;
 
         Ok((reserved.id, address))
+    }
+
+    /// Undoes a `generate_post_quantum_address` whose wallet write failed.
+    pub(crate) fn restore_transparent_address_book(&mut self, book: TransparentAddressBook) {
+        self.transparent_book = book;
     }
 
     fn reserved_legacy_address(

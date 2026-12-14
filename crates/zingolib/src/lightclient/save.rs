@@ -164,12 +164,20 @@ impl LightClient {
     ) -> Result<(TransparentAddressId, UnifiedAddress), PostQuantumAddressError> {
         let wallet_path = self.wallet_path();
         let mut wallet = self.wallet().write().await;
+        let book_before_issue = wallet.transparent_address_book().clone();
         let issued = wallet.generate_post_quantum_address(account_id)?;
         // ZIP 333: record of an issued key index stored before its receiver is shown
-        if let Some(bytes) = wallet.save()? {
-            write_to_path(&wallet_path, &bytes).await?;
-            wallet.save_required = false;
+        let stored = match wallet.save() {
+            Ok(Some(bytes)) => write_to_path(&wallet_path, &bytes).await,
+            Ok(None) => Ok(()),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = stored {
+            // receiver never shown → its key index is not issued (window stays open for the retry)
+            wallet.restore_transparent_address_book(book_before_issue);
+            return Err(PostQuantumAddressError::Save(error));
         }
+        wallet.save_required = false;
 
         Ok(issued)
     }
