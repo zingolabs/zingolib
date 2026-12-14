@@ -11,7 +11,6 @@ use zcash_protocol::consensus::{self, BlockHeight};
 use zip32::AccountId;
 
 use crate::engine::SyncStateOps;
-use zl_common::address_book::ReceiverIds;
 
 use crate::{
     SyncDomain,
@@ -230,7 +229,7 @@ where
         DecryptedNoteData::new(),
         &wallet_blocks,
         &mut outpoint_map,
-        ReceiverIds::default(), // no need to scan transparent bundles as all relevant txs will not be evaded during scanning
+        |_| None, // no need to scan transparent bundles as all relevant txs will not be evaded during scanning
     )
     .await?;
 

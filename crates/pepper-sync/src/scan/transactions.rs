@@ -15,7 +15,7 @@ use sapling_crypto::{
     note_encryption::SaplingDomain,
 };
 use zcash_keys::{
-    address::UnifiedAddress,
+    address::{self, UnifiedAddress},
     keys::{OutgoingViewingKey, UnifiedFullViewingKey},
 };
 use zcash_note_encryption::{BatchDomain, Domain, ShieldedOutput};
@@ -39,12 +39,11 @@ use crate::engine::{
     KeyIdOps, OutgoingNoteOps, ScanTargetOps, TransactionRecordOps, TransactionRecordParts,
     TransparentOutputOps, WalletNoteOps,
 };
-use zl_common::address_book::ReceiverIds;
 
 use crate::{
     client::{self, FetchRequest},
     error::{ScanError, ServerError, status_is_network_weather},
-    keys::{self, KeyId},
+    keys::{self, KeyId, transparent},
     wallet::{
         IronwoodNote, NullifierMap, OnChainTransparentOutput, OrchardNote, OutgoingIronwoodNote,
         OutgoingNote, OutgoingNoteInterface, OutgoingOrchardNote, OutgoingSaplingNote, OutputId,
@@ -130,7 +129,7 @@ pub(crate) async fn scan_transactions(
     decrypted_note_data: DecryptedNoteData,
     wallet_blocks: &BTreeMap<BlockHeight, WalletBlock>,
     outpoint_map: &mut BTreeMap<OutputId, ScanTarget>,
-    transparent_receiver_ids: ReceiverIds,
+    receiver_id: impl Fn(&address::TransparentReceiver) -> Option<transparent::TransparentAddressId>,
 ) -> Result<ScannedTransactions, ScanError> {
     let mut transactions = HashMap::with_capacity(scan_targets.len());
     let mut dropped_targets = BTreeSet::new();
@@ -235,7 +234,7 @@ pub(crate) async fn scan_transactions(
             Some(&decrypted_note_data),
             &mut NullifierMap::new(),
             outpoint_map,
-            &transparent_receiver_ids,
+            &receiver_id,
             datetime,
         )?;
         transactions.insert(txid, wallet_transaction);
@@ -267,7 +266,7 @@ pub(crate) fn scan_transaction(
     decrypted_note_data: Option<&DecryptedNoteData>,
     nullifier_map: &mut NullifierMap,
     outpoint_map: &mut BTreeMap<OutputId, ScanTarget>,
-    transparent_receiver_ids: &ReceiverIds,
+    receiver_id: &impl Fn(&address::TransparentReceiver) -> Option<transparent::TransparentAddressId>,
     datetime: u32,
 ) -> Result<TransactionRecord, ScanError> {
     let block_height = status.get_height();
@@ -346,12 +345,7 @@ pub(crate) fn scan_transaction(
     }
 
     if let Some(bundle) = transaction.transparent_bundle() {
-        scan_incoming_transparent_outputs(
-            &mut transparent_outputs,
-            txid,
-            transparent_receiver_ids,
-            bundle,
-        );
+        scan_incoming_transparent_outputs(&mut transparent_outputs, txid, receiver_id, bundle);
 
         collect_outpoints(outpoint_map, txid, block_height, bundle);
     }
@@ -500,12 +494,12 @@ fn add_unified_ovk(
     orchard_ovks.push((key_id, ovk.into()));
 }
 
-/// Stores every output of `bundle` that pays a receiver in `transparent_receiver_ids`.
+/// Stores every output of `bundle` that pays a receiver `receiver_id` finds.
 /// Output index = ZIP 248 shared outpoint space (legacy outputs, then post-quantum outputs).
 fn scan_incoming_transparent_outputs<A: TransparentAuthorization>(
     transparent_outputs: &mut Vec<TransparentOutput>,
     txid: TxId,
-    transparent_receiver_ids: &ReceiverIds,
+    receiver_id: &impl Fn(&address::TransparentReceiver) -> Option<transparent::TransparentAddressId>,
     bundle: &TransparentBundle<A, Zatoshis>,
 ) {
     let mut on_chain_outputs = Vec::new();
@@ -531,7 +525,7 @@ fn scan_incoming_transparent_outputs<A: TransparentAuthorization>(
         let Some(receiver) = on_chain.receiver() else {
             continue;
         };
-        let Some(key_id) = transparent_receiver_ids.get(&receiver) else {
+        let Some(key_id) = receiver_id(&receiver) else {
             continue;
         };
         transparent_outputs.push(TransparentOutput::from_parts(
@@ -800,7 +794,7 @@ mod tests {
             DecryptedNoteData::new(),
             wallet_blocks,
             &mut BTreeMap::new(),
-            ReceiverIds::default(),
+            |_| None,
         )
         .await
     }
@@ -1007,7 +1001,7 @@ mod tests {
             TransparentScope::PostQuantum,
             NonHardenedChildIndex::ZERO,
         );
-        let wallet_receivers: ReceiverIds = [
+        let wallet_receivers = [
             (
                 wallet_address_id,
                 TransparentReceiver::Legacy(wallet_address),
@@ -1016,9 +1010,7 @@ mod tests {
                 wallet_post_quantum_id,
                 TransparentReceiver::PqP2sh(PqP2shReceiver::from_parts(PqScheme::BONSAI, [4; 32])),
             ),
-        ]
-        .into_iter()
-        .collect();
+        ];
 
         // outpoint indexes: 0 + 1 = legacy, 2 + 3 = post-quantum
         let strangers_legacy_output = TxOut::new(
@@ -1048,7 +1040,17 @@ mod tests {
         );
 
         let mut stored = Vec::new();
-        scan_incoming_transparent_outputs(&mut stored, txid, &wallet_receivers, &bundle);
+        scan_incoming_transparent_outputs(
+            &mut stored,
+            txid,
+            &|receiver| {
+                wallet_receivers
+                    .iter()
+                    .find(|(_, watched)| watched == receiver)
+                    .map(|(id, _)| *id)
+            },
+            &bundle,
+        );
 
         assert_eq!(stored.len(), 2);
         assert_eq!(stored[0].output_id(), OutputId::new(txid, 1));

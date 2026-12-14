@@ -146,10 +146,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   receiver. The record is written as version 3, which stores the output
   format. Versions 1 and 2 still read, and an earlier release refuses a
   version 3 record.
-- `address_book::ReceiverIds` looks up the id of a receiver in a
-  set of book entries, and `wallet::settled_post_quantum_receivers` lists the
-  post-quantum receivers paid with the `zcash_keys` `SETTLEMENT_DEPTH`
-  confirmations.
+- `TransparentAddressBook::reserved_id_of` looks up the id of a receiver that
+  the wallet handed out or found in use, and
+  `wallet::settled_post_quantum_receivers` lists the post-quantum receivers
+  paid with the `zcash_keys` `SETTLEMENT_DEPTH` confirmations.
 - `TransparentAddressBook::add_account` adds an account's viewing key, and
   `reserved_count` gives how many receivers of an hd_keychain are handed out or
   found in use. `BookError` gains `AccountExists`.

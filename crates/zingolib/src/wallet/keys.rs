@@ -492,13 +492,7 @@ impl LightWallet {
         &self,
         receiver: &TransparentReceiver,
     ) -> Option<TransparentAddressId> {
-        let address_id = self.transparent_book.id_of(receiver)?;
-        let reserved_count = self
-            .transparent_book
-            .reserved_count(address_id.account_id(), address_id.scope())
-            .ok()?;
-
-        (address_id.address_index().index() < reserved_count).then_some(address_id)
+        self.transparent_book.reserved_id_of(receiver)
     }
 
     /// Returns the account id and diversifier index if the given `address` is derived from the wallet's sapling FVKs. External scope only.

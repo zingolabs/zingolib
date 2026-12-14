@@ -14,7 +14,7 @@ use zcash_primitives::transaction::TxId;
 use zcash_protocol::consensus::{self, BlockHeight};
 use zip32::AccountId;
 
-use zl_common::address_book::{ReceiverIds, TransparentAddressBook};
+use zl_common::address_book::TransparentAddressBook;
 
 use crate::protocol;
 
@@ -248,7 +248,6 @@ where
     } = scan_data;
 
     scan_targets.append(&mut decrypted_scan_targets);
-    let transparent_watched_receivers: ReceiverIds = transparent_book.watched().collect();
 
     let ScannedTransactions {
         transactions: wallet_transactions,
@@ -261,7 +260,7 @@ where
         decrypted_note_data,
         &wallet_blocks,
         &mut outpoints,
-        transparent_watched_receivers,
+        |receiver| transparent_book.id_of(receiver),
     )
     .await?;
     // below the transparent scan floor = no compact pass, so uses come from the transactions scanned

@@ -49,7 +49,6 @@ use crate::wallet::{
     ScanTarget, SyncMode, TransactionRecord, WalletBlock,
 };
 use crate::witness::{ANCHOR_RETENTION_INTERVALS, LocatedTreeData};
-use zl_common::address_book::ReceiverIds;
 
 use crate::witness;
 
@@ -1075,12 +1074,9 @@ where
         panic!("this fn is for unconfirmed transactions only");
     }
 
-    // reserved receivers only (unconfirmed payment = no use, so no window receiver gets an output)
-    let transparent_receiver_ids: ReceiverIds = wallet
+    let transparent_book = wallet
         .get_transparent_address_book()
-        .map_err(SyncError::WalletError)?
-        .reserved()
-        .collect();
+        .map_err(SyncError::WalletError)?;
     let mut pending_transaction_nullifiers = NullifierMap::new();
     let mut pending_transaction_outpoints = BTreeMap::new();
     let pending_transaction = scan_transaction(
@@ -1092,7 +1088,8 @@ where
         None,
         &mut pending_transaction_nullifiers,
         &mut pending_transaction_outpoints,
-        &transparent_receiver_ids,
+        // reserved receivers only (unconfirmed payment = no use, so no window receiver gets an output)
+        &|receiver| transparent_book.reserved_id_of(receiver),
         datetime,
     )?;
 

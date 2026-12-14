@@ -179,29 +179,16 @@ impl Hash for ReceiverKey {
     }
 }
 
-/// Receiver → id lookup over a set of the book's entries (what a scan matches outputs against).
 #[derive(Debug, Clone, Default)]
-pub struct ReceiverIds(HashMap<ReceiverKey, TransparentAddressId>);
+struct ReceiverIds(HashMap<ReceiverKey, TransparentAddressId>);
 
 impl ReceiverIds {
-    #[must_use]
-    pub fn get(&self, receiver: &TransparentReceiver) -> Option<TransparentAddressId> {
+    fn get(&self, receiver: &TransparentReceiver) -> Option<TransparentAddressId> {
         self.0.get(&ReceiverKey(*receiver)).copied()
     }
 
     fn insert(&mut self, receiver: TransparentReceiver, id: TransparentAddressId) {
         self.0.insert(ReceiverKey(receiver), id);
-    }
-}
-
-impl FromIterator<Entry> for ReceiverIds {
-    fn from_iter<I: IntoIterator<Item = Entry>>(entries: I) -> Self {
-        let mut ids = ReceiverIds::default();
-        for (id, receiver) in entries {
-            ids.insert(receiver, id);
-        }
-
-        ids
     }
 }
 
@@ -301,6 +288,14 @@ impl TransparentAddressBook {
     #[must_use]
     pub fn id_of(&self, receiver: &TransparentReceiver) -> Option<TransparentAddressId> {
         self.ids.get(receiver)
+    }
+
+    #[must_use]
+    pub fn reserved_id_of(&self, receiver: &TransparentReceiver) -> Option<TransparentAddressId> {
+        let id = self.id_of(receiver)?;
+        let hd_keychain = self.hd_keychains.get(&(id.account_id(), id.scope()))?;
+
+        (id.address_index().index() < hd_keychain.reserved).then_some(id)
     }
 
     /// ZIP 333 origin and public key behind a post-quantum receiver (what a signer registers to spend from it).
@@ -1032,5 +1027,28 @@ mod tests {
                 PqDerivationError::ProvisionalMainnet
             ))
         ));
+    }
+
+    #[test]
+    fn reserved_id_of_finds_a_handed_out_receiver_and_no_lookahead_receiver() {
+        let ufvk = UnifiedSpendingKey::from_seed(&MAIN_NETWORK, &[7; 32], ACCOUNT)
+            .expect("a 32-byte seed derives the spending key of account zero")
+            .to_unified_full_viewing_key();
+        let mut book = TransparentAddressBook::new([(ACCOUNT, ufvk)], None, external_only(3), [])
+            .expect("the viewing key of account zero holds a transparent key");
+        let handed_out = book
+            .reserve_next(ACCOUNT, TransparentScope::External)
+            .expect("account zero is in the book and its external index 0 is free");
+        let (lookahead_id, lookahead_receiver) = book
+            .watched()
+            .find(|(id, _)| id.address_index().index() == 1)
+            .expect("a gap limit of 3 keeps external index 1 in the lookahead window");
+
+        assert_eq!(
+            book.reserved_id_of(&handed_out.receiver),
+            Some(handed_out.id)
+        );
+        assert_eq!(book.id_of(&lookahead_receiver), Some(lookahead_id));
+        assert_eq!(book.reserved_id_of(&lookahead_receiver), None);
     }
 }
