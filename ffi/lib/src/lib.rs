@@ -25,7 +25,7 @@ use once_cell::sync::Lazy;
 use zcash_address::unified::{Container, Encoding, Ufvk};
 use zcash_keys::address::Address;
 use zcash_keys::keys::UnifiedFullViewingKey;
-use zcash_protocol::consensus::{NetworkType, NetworkUpgrade, Parameters};
+use zcash_protocol::consensus::{NetworkType, NetworkUpgrade, Parameters, UPGRADES_IN_ORDER};
 use zip32::AccountId;
 
 use tokio::runtime::Runtime;
@@ -688,11 +688,32 @@ mod private_migration_drivers;
 /// of `REGTEST_FIXTURE_HEIGHTS_CLI_STRING`): comma-separated `key=height`
 /// entries applied left to right over the bare-"regtest" default schedule,
 /// where `height` is a block height or `off`, and `all` sets every upgrade
-/// through NU6.3 at once. Unknown keys and malformed heights are errors,
-/// never silently dropped — a wrong schedule fails loudly here instead of
-/// as a consensus-branch-id rejection at broadcast.
+/// through NU6.3 at once. Unknown keys, malformed heights and a schedule out
+/// of activation order (an upgrade below an earlier one, or above one that is
+/// `off`) are errors, never silently dropped — a wrong schedule fails loudly
+/// here instead of as a consensus-branch-id rejection at broadcast.
 fn parse_regtest_activation_heights(spec: &str) -> Result<LocalNetwork, String> {
-    let mut network = ChainType::DEFAULT_REGTEST_NETWORK;
+    const THROUGH_NU6_3: [NetworkUpgrade; 10] = [
+        NetworkUpgrade::Overwinter,
+        NetworkUpgrade::Sapling,
+        NetworkUpgrade::Blossom,
+        NetworkUpgrade::Heartwood,
+        NetworkUpgrade::Canopy,
+        NetworkUpgrade::Nu5,
+        NetworkUpgrade::Nu6,
+        NetworkUpgrade::Nu6_1,
+        NetworkUpgrade::Nu6_2,
+        NetworkUpgrade::Nu6_3,
+    ];
+    let mut schedule: Vec<(NetworkUpgrade, Option<BlockHeight>)> = UPGRADES_IN_ORDER
+        .iter()
+        .map(|&upgrade| {
+            (
+                upgrade,
+                ChainType::DEFAULT_REGTEST_NETWORK.activation_height(upgrade),
+            )
+        })
+        .collect();
 
     for entry in spec.split(',') {
         let entry = entry.trim();
@@ -708,36 +729,47 @@ fn parse_regtest_activation_heights(spec: &str) -> Result<LocalNetwork, String> 
                 format!("invalid height \"{v}\" for \"{}\"", key.trim())
             })?)),
         };
-        match key.trim() {
-            "all" => {
-                network.overwinter = height;
-                network.sapling = height;
-                network.blossom = height;
-                network.heartwood = height;
-                network.canopy = height;
-                network.nu5 = height;
-                network.nu6 = height;
-                network.nu6_1 = height;
-                network.nu6_2 = height;
-                network.nu6_3 = height;
-            }
-            "overwinter" => network.overwinter = height,
-            "sapling" => network.sapling = height,
-            "blossom" => network.blossom = height,
-            "heartwood" => network.heartwood = height,
-            "canopy" => network.canopy = height,
-            "nu5" => network.nu5 = height,
-            "nu6" => network.nu6 = height,
-            "nu6_1" => network.nu6_1 = height,
-            "nu6_2" => network.nu6_2 = height,
-            "nu6_3" => network.nu6_3 = height,
-            "nu7" => network.nu7 = height,
-            "nu8" => network.nu8 = height,
+        let named: &[NetworkUpgrade] = match key.trim() {
+            "all" => &THROUGH_NU6_3,
+            "overwinter" => &[NetworkUpgrade::Overwinter],
+            "sapling" => &[NetworkUpgrade::Sapling],
+            "blossom" => &[NetworkUpgrade::Blossom],
+            "heartwood" => &[NetworkUpgrade::Heartwood],
+            "canopy" => &[NetworkUpgrade::Canopy],
+            "nu5" => &[NetworkUpgrade::Nu5],
+            "nu6" => &[NetworkUpgrade::Nu6],
+            "nu6_1" => &[NetworkUpgrade::Nu6_1],
+            "nu6_2" => &[NetworkUpgrade::Nu6_2],
+            "nu6_3" => &[NetworkUpgrade::Nu6_3],
+            "nu7" => &[NetworkUpgrade::Nu7],
+            "nu8" => &[NetworkUpgrade::Nu8],
             other => return Err(format!("unknown network upgrade \"{other}\"")),
+        };
+        for (upgrade, scheduled) in &mut schedule {
+            if named.contains(upgrade) {
+                *scheduled = height;
+            }
         }
     }
 
-    Ok(network)
+    // one step per scheduled upgrade (a step also activates every earlier upgrade still off,
+    // so an upgrade scheduled above an `off` one is refused here)
+    let mut steps = Vec::new();
+    let mut first_off: Option<NetworkUpgrade> = None;
+    for (upgrade, scheduled) in schedule {
+        let Some(height) = scheduled else {
+            first_off = first_off.or(Some(upgrade));
+            continue;
+        };
+        if let Some(off) = first_off {
+            return Err(format!(
+                "{upgrade} is scheduled, but the earlier upgrade {off} is off"
+            ));
+        }
+        steps.push((upgrade, height));
+    }
+
+    LocalNetwork::new(&steps).map_err(|error| error.to_string())
 }
 
 #[derive(Clone, uniffi::Record)]
@@ -1452,30 +1484,57 @@ mod regtest_activation_heights_tests {
         let parsed =
             parse_regtest_activation_heights("all=1,nu5=2,nu6=2,nu6_1=5,nu6_2=5,nu6_3=5,nu7=off")
                 .expect("the fixture schedule is valid");
-        assert_eq!(parsed.canopy, Some(BlockHeight::from_u32(1)));
-        assert_eq!(parsed.nu5, Some(BlockHeight::from_u32(2)));
-        assert_eq!(parsed.nu6, Some(BlockHeight::from_u32(2)));
-        assert_eq!(parsed.nu6_1, Some(BlockHeight::from_u32(5)));
-        assert_eq!(parsed.nu6_2, Some(BlockHeight::from_u32(5)));
-        assert_eq!(parsed.nu6_3, Some(BlockHeight::from_u32(5)));
-        assert_eq!(parsed.nu7, None);
-        assert_eq!(parsed.nu8, None);
+        assert_eq!(
+            parsed,
+            LocalNetwork::new(&[
+                (NetworkUpgrade::Canopy, BlockHeight::from_u32(1)),
+                (NetworkUpgrade::Nu6, BlockHeight::from_u32(2)),
+                (NetworkUpgrade::Nu6_3, BlockHeight::from_u32(5)),
+            ])
+            .expect("activation steps ascend")
+        );
     }
 
     #[test]
     fn entries_apply_left_to_right_over_all() {
         let parsed = parse_regtest_activation_heights("all=3,nu6_3=7").expect("override is valid");
-        assert_eq!(parsed.nu6, Some(BlockHeight::from_u32(3)));
-        assert_eq!(parsed.nu6_3, Some(BlockHeight::from_u32(7)));
+        assert_eq!(
+            parsed,
+            LocalNetwork::new(&[
+                (NetworkUpgrade::Nu6_2, BlockHeight::from_u32(3)),
+                (NetworkUpgrade::Nu6_3, BlockHeight::from_u32(7)),
+            ])
+            .expect("activation steps ascend")
+        );
     }
 
     /// `all` stops at NU6.3: NU7 and NU8 are scheduled by their own keys.
     #[test]
     fn nu7_and_nu8_are_scheduled_by_their_own_keys() {
-        let parsed = parse_regtest_activation_heights("all=1,nu7=4,nu8=9").unwrap();
-        assert_eq!(parsed.nu6_3, Some(BlockHeight::from_u32(1)));
-        assert_eq!(parsed.nu7, Some(BlockHeight::from_u32(4)));
-        assert_eq!(parsed.nu8, Some(BlockHeight::from_u32(9)));
+        let parsed =
+            parse_regtest_activation_heights("all=1,nu7=4,nu8=9").expect("the schedule ascends");
+        assert_eq!(
+            parsed,
+            LocalNetwork::new(&[
+                (NetworkUpgrade::Nu6_3, BlockHeight::from_u32(1)),
+                (NetworkUpgrade::Nu7, BlockHeight::from_u32(4)),
+                (NetworkUpgrade::Nu8, BlockHeight::from_u32(9)),
+            ])
+            .expect("activation steps ascend")
+        );
+    }
+
+    #[test]
+    fn a_schedule_out_of_activation_order_is_an_error() {
+        // NU5 above NU6, which the default leaves at height 1
+        let below_earlier = parse_regtest_activation_heights("nu5=9")
+            .expect_err("an upgrade below an earlier one must be rejected");
+        assert!(below_earlier.contains("below"), "{below_earlier}");
+
+        // NU7 scheduled above NU6.3 switched off
+        let above_off = parse_regtest_activation_heights("nu6_3=off,nu7=4")
+            .expect_err("an upgrade above one that is off must be rejected");
+        assert!(above_off.contains("is off"), "{above_off}");
     }
 
     #[test]

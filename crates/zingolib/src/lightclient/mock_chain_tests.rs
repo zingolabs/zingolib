@@ -11,7 +11,6 @@ use zcash_protocol::value::Zatoshis;
 use crate::check_client_balances;
 use crate::lightclient::LightClient;
 use crate::testutils::lightclient::{from_inputs, get_base_address};
-use crate::testutils::mock_activation_heights_with;
 #[cfg(feature = "nym")]
 use crate::testutils::mock_indexer::faucet_funding_transaction_on;
 use crate::testutils::mock_indexer::{Fault, MockChain, MockNet, Rpc};
@@ -2370,7 +2369,7 @@ async fn an_unknown_estimator_version_is_never_priced() {
 #[tokio::test]
 async fn a_1_000_report_never_underpays_before_the_reduction() {
     let mut net = MockNet::launch_with(MockChain::with_activation_heights(
-        mock_activation_heights_with(|era| crate::LocalNetwork { nu7: None, ..era }),
+        crate::config::ChainType::DEFAULT_REGTEST_NETWORK,
     ))
     .await;
     net.chain.write().await.standard_fee = StandardFeeReport {

@@ -1281,10 +1281,11 @@ mod tests {
     /// shape whose ambient post-sync refresh must not block synchronization
     /// (branch `fix/refresh_part_witnesses`).
     fn no_nu6_3_wallet() -> crate::wallet::LightWallet {
-        let heights = crate::LocalNetwork {
-            nu6_3: None,
-            ..crate::config::ChainType::DEFAULT_REGTEST_NETWORK
-        };
+        let heights = crate::LocalNetwork::new(&[(
+            zcash_protocol::consensus::NetworkUpgrade::Nu6_2,
+            zcash_protocol::consensus::BlockHeight::from_u32(1),
+        )])
+        .expect("one activation step is in order");
         crate::testutils::synthetic_wallet::SyntheticWalletBuilder::new(
             crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
         )

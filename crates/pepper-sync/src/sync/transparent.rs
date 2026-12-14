@@ -37,7 +37,6 @@ pub(crate) async fn address_discovery<W: SyncWallet>(
         return Ok(());
     }
 
-    let gap_limits = config.gap_limits();
     let wallet_guard = wallet.read().await;
     // copy (wallet lock not held across server calls)
     let mut book = wallet_guard
@@ -59,9 +58,9 @@ pub(crate) async fn address_discovery<W: SyncWallet>(
         end: chain_height + 1,
     };
 
-    // receivers added by `set_limits` = part of `watched()` below
+    // receivers added by `set_discovery` = part of `watched()` below
     let _searched_with_the_watch_set = book
-        .set_limits(gap_limits)
+        .set_discovery(config.clone())
         .map_err(SyncError::TransparentAddressBookError)?;
     let mut unsearched: VecDeque<(TransparentAddressId, TransparentReceiver)> =
         book.watched().collect();
@@ -115,7 +114,7 @@ pub(crate) async fn address_discovery<W: SyncWallet>(
         .map_err(SyncError::WalletError)?;
     // `NewlyWatched` of the wallet's book = receivers already searched on the copy
     let _searched_on_the_copy = wallet_book
-        .set_limits(gap_limits)
+        .set_discovery(config)
         .map_err(SyncError::TransparentAddressBookError)?;
     for address_id in used {
         let _searched_on_the_copy = wallet_book

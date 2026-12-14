@@ -92,6 +92,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - The schedule of a `regtest:<schedule>` chain hint accepts the key `nu8`.
+  A schedule out of activation order now fails when it is parsed: an upgrade
+  below an earlier one, or an upgrade scheduled above one that is `off`.
   The key `all` still stops at NU6.3.
 - **Breaking:** the JSON of a transaction summary names its transparent
   outputs `transparent_outputs` and `outgoing_transparent_outputs`, where it

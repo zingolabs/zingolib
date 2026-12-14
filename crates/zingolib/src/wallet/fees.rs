@@ -159,7 +159,7 @@ mod tests {
         );
         assert_eq!(rule.grace_actions(), zip317::GRACE_ACTIONS);
         assert_eq!(
-            rule.p2pkh_standard_input_size(),
+            rule.legacy_input_bytes_per_action(&ChainType::Mainnet, BlockHeight::from_u32(1)),
             zip317::P2PKH_STANDARD_INPUT_SIZE
         );
         assert_eq!(
@@ -384,9 +384,7 @@ mod tests {
             Zatoshis::const_from_u64(1_000)
         );
 
-        let unreduced = ChainType::Regtest(crate::testutils::mock_activation_heights_with(|era| {
-            crate::LocalNetwork { nu7: None, ..era }
-        }));
+        let unreduced = ChainType::DEFAULT_REGTEST;
         let rule = effective_fee_rule(
             report(1_000, STATIC_ZIP317_ESTIMATOR),
             &unreduced,

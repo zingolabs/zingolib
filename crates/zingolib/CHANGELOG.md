@@ -122,6 +122,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ActivationHeights`. The crate no longer depends on
   `zingo_common_components`. `ChainType::DEFAULT_REGTEST` replaces
   `ChainType::Regtest(ActivationHeights::default())`.
+- **Breaking:** `testutils::mock_activation_heights_with` is removed. A test
+  builds its regtest heights with `LocalNetwork::new` from activation steps
+  in order, which refuses heights out of activation order.
 - **Breaking:** the wallet keeps its transparent receivers in a
   `TransparentAddressBook`, which `LightWallet::transparent_address_book`
   returns. `LightWallet::transparent_addresses` returns an owned map of the
@@ -143,13 +146,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `zcash_address::ZcashAddress`, where they took a string.
 - **Breaking:** the Zcash stack moves to the librustzcash NU8 pre-release
   cohort, pinned exactly: `zcash_keys` 0.18.0-pre.1, `zcash_primitives`
-  0.32.0-pre.1, `zcash_proofs` 0.32.0-pre.0, `zcash_protocol` 0.12.0-pre.1,
+  0.32.0-pre.1, `zcash_proofs` 0.32.0, `zcash_protocol` 0.12.0,
   `zcash_address` 0.15.0-pre.1, `zcash_transparent` 0.13.0-pre.1,
-  `zcash_encoding` 0.6.0-pre.0, `orchard` 0.17.0-pre.0, and `sapling-crypto`
-  0.10.0-pre.0. `zcash_client_backend`, `zcash_pool_migration`, and `zip321`
+  `zcash_encoding` 0.6.0, `orchard` 0.17.0-pre.0, and `sapling-crypto`
+  0.10.0. `zcash_client_backend`, `zcash_pool_migration`, and `zip321`
   have no release in the cohort, so the workspace builds the whole
-  librustzcash stack from one upstream commit, upstream main after the
-  `zcash_keys-0.18.0-pre.1` tag. Every type these crates export through this crate's API is the type
+  librustzcash stack from one upstream commit, upstream main of 2026-12-14.
+  Every type these crates export through this crate's API is the type
   of that cohort. The wallet builds no version 7 transaction and derives no
   post-quantum key: NU8 has no activation height on mainnet or testnet.
 - **Breaking:** `ProposeSendError::Proposal`, `ProposeShieldError::Component`

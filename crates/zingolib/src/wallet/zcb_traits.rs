@@ -7,13 +7,14 @@ use std::{
 
 use secrecy::SecretVec;
 use shardtree::{ShardTree, error::ShardTreeError, store::ShardStore};
+use zcash_address::unified::PqP2shReceiver;
 use zcash_client_backend::{
     data_api::{
-        Account, AccountBirthday, AccountPurpose, Balance, BlockMetadata, CoinbaseFilter,
-        InputSource, NullifierQuery, ORCHARD_SHARD_HEIGHT, OutputLockStore, ReceivedNotes,
+        Account, AccountBirthday, AccountPurpose, BlockMetadata, CoinbaseFilter, InputSource,
+        NullifierQuery, ORCHARD_SHARD_HEIGHT, OutputLockStore, PqReceiverRequest, ReceivedNotes,
         ReceivedTransactionOutput, SAPLING_SHARD_HEIGHT, TargetValue, TransactionDataRequest,
-        TransparentKeyOrigin, WalletCommitmentTrees, WalletRead, WalletSummary, WalletWrite,
-        Zip32Derivation,
+        TransactionExpiry, TransparentBalances, WalletCommitmentTrees, WalletRead, WalletSummary,
+        WalletWrite, Zip32Derivation,
         chain::{ChainState, CommitmentTreeRoot},
         error::FindAccountForAddressError,
         locking::{LockError, LockFilter, LockOwner},
@@ -25,8 +26,11 @@ use zcash_client_backend::{
     },
 };
 use zcash_keys::{
-    address::UnifiedAddress,
-    keys::{UnifiedFullViewingKey, transparent::TransparentKeyScope},
+    address::{TransparentReceiver, UnifiedAddress},
+    keys::{
+        UnifiedFullViewingKey,
+        transparent::{TransparentKeyScope, pq::PqKeyIndex},
+    },
 };
 use zcash_primitives::{
     block::BlockHash,
@@ -279,7 +283,7 @@ impl WalletRead for LightWallet {
         // TODO: only get internal receivers if true
         _include_change: bool,
         _include_standalone_receivers: bool,
-    ) -> Result<HashMap<TransparentAddress, TransparentAddressMetadata>, Self::Error> {
+    ) -> Result<HashMap<TransparentReceiver, TransparentAddressMetadata>, Self::Error> {
         self.transparent_addresses()
             .iter()
             .filter(|(address_id, _)| {
@@ -293,7 +297,7 @@ impl WalletRead for LightWallet {
                     None,
                 );
 
-                Ok((*address, address_metadata))
+                Ok((TransparentReceiver::Legacy(*address), address_metadata))
             })
             .collect()
     }
@@ -331,7 +335,7 @@ impl WalletRead for LightWallet {
     fn get_transparent_receiver_accounts(
         &self,
     ) -> Result<
-        HashMap<TransparentAddress, (Self::AccountId, Option<TransparentKeyScope>)>,
+        HashMap<TransparentReceiver, (Self::AccountId, Option<TransparentKeyScope>)>,
         Self::Error,
     > {
         unimplemented!()
@@ -342,27 +346,37 @@ impl WalletRead for LightWallet {
         _account: Self::AccountId,
         _max_height: TargetHeight,
         _confirmations_policy: ConfirmationsPolicy,
-    ) -> Result<HashMap<TransparentAddress, (TransparentKeyOrigin, Balance)>, Self::Error> {
+    ) -> Result<TransparentBalances, Self::Error> {
         unimplemented!()
     }
 
     fn get_transparent_address_metadata(
         &self,
         account: Self::AccountId,
-        address: &TransparentAddress,
+        address: &TransparentReceiver,
     ) -> Result<Option<TransparentAddressMetadata>, Self::Error> {
-        Ok(
-            if let Some(result) = self
-                .get_transparent_receivers(account, true, true)?
-                .get(address)
-            {
-                Some(result.clone())
-            } else {
-                self.get_ephemeral_transparent_receivers(account, u32::MAX, false)?
-                    .get(address)
-                    .cloned()
-            },
-        )
+        if let Some(metadata) = self
+            .get_transparent_receivers(account, true, true)?
+            .get(address)
+        {
+            return Ok(Some(metadata.clone()));
+        }
+        let Some(legacy_address) = address.legacy() else {
+            return Ok(None);
+        };
+
+        Ok(self
+            .get_ephemeral_transparent_receivers(account, u32::MAX, false)?
+            .get(legacy_address)
+            .cloned())
+    }
+
+    // no post-quantum receiver held or derived by this wallet yet
+    fn pq_p2sh_receiver_request(
+        &self,
+        _account_id: Self::AccountId,
+    ) -> Result<Option<PqReceiverRequest<Self::AccountId>>, Self::Error> {
+        Ok(None)
     }
 
     fn utxo_query_height(
@@ -696,10 +710,21 @@ impl WalletWrite for LightWallet {
         unimplemented!()
     }
 
+    fn store_pq_p2sh_receivers(
+        &mut self,
+        _account_id: <Self as WalletRead>::AccountId,
+        _start: PqKeyIndex,
+        _receivers: &[PqP2shReceiver],
+    ) -> Result<(), <Self as WalletRead>::Error> {
+        unimplemented!()
+    }
+
     fn reserve_next_n_ephemeral_addresses(
         &mut self,
         account_id: <Self as WalletRead>::AccountId,
         n: usize,
+        // TODO: release a reservation whose transaction expired unmined
+        _expiry: TransactionExpiry,
     ) -> Result<Vec<(TransparentAddress, TransparentAddressMetadata)>, <Self as WalletRead>::Error>
     {
         Ok(self
@@ -1014,7 +1039,7 @@ impl InputSource for LightWallet {
 
     fn get_spendable_transparent_outputs(
         &self,
-        address: &TransparentAddress,
+        address: &TransparentReceiver,
         target_height: TargetHeight,
         confirmations_policy: ConfirmationsPolicy,
         _output_filter: CoinbaseFilter,
@@ -1028,7 +1053,7 @@ impl InputSource for LightWallet {
                 false,
             )
             .into_iter()
-            .filter(|&output| output.address() == Some(*address))
+            .filter(|&output| output.address().as_ref() == address.legacy())
             .filter_map(|output| {
                 WalletTransparentOutput::from_parts(
                     output.output_id().into(),

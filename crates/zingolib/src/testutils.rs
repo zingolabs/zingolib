@@ -8,7 +8,7 @@ use pepper_sync::config::{PerformanceLevel, SyncConfig, TransparentAddressDiscov
 use zcash_address::unified::Fvk;
 use zcash_keys::address::UnifiedAddress;
 use zcash_keys::encoding::AddressCodec;
-use zcash_protocol::consensus::BlockHeight;
+use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
 use zcash_protocol::local_consensus::LocalNetwork;
 use zcash_protocol::{PoolType, ShieldedPool, consensus};
 
@@ -26,39 +26,19 @@ use crate::wallet::summary::data::{
 /// carries from the NU7 activation.
 #[must_use]
 pub fn mock_activation_heights() -> LocalNetwork {
-    mock_activation_heights_with(|era| era)
+    LocalNetwork::new(&[(NetworkUpgrade::Nu7, BlockHeight::from_u32(1))])
+        .expect("one activation step is in order")
 }
 
-/// The in-process era with `adjust` applied to it, for a test that
-/// moves one activation to make a boundary or switches one off.
-pub fn mock_activation_heights_with(
-    adjust: impl FnOnce(LocalNetwork) -> LocalNetwork,
-) -> LocalNetwork {
-    const GENESIS_SUCCESSOR: Option<BlockHeight> = Some(BlockHeight::from_u32(1));
-    adjust(LocalNetwork {
-        overwinter: GENESIS_SUCCESSOR,
-        sapling: GENESIS_SUCCESSOR,
-        blossom: GENESIS_SUCCESSOR,
-        heartwood: GENESIS_SUCCESSOR,
-        canopy: GENESIS_SUCCESSOR,
-        nu5: GENESIS_SUCCESSOR,
-        nu6: GENESIS_SUCCESSOR,
-        nu6_1: GENESIS_SUCCESSOR,
-        nu6_2: GENESIS_SUCCESSOR,
-        nu6_3: GENESIS_SUCCESSOR,
-        nu7: GENESIS_SUCCESSOR,
-        nu8: None,
-    })
-}
-
-/// The in-process era with NU6.3 activating at `activation` and NU7 switched off.
+/// Every network upgrade through NU6.2 active at height 1, NU6.3 activating
+/// at `activation`, and no later one.
 #[must_use]
 pub fn mock_activation_heights_deferring_nu6_3(activation: u32) -> LocalNetwork {
-    mock_activation_heights_with(|era| LocalNetwork {
-        nu6_3: Some(BlockHeight::from_u32(activation)),
-        nu7: None,
-        ..era
-    })
+    LocalNetwork::new(&[
+        (NetworkUpgrade::Nu6_2, BlockHeight::from_u32(1)),
+        (NetworkUpgrade::Nu6_3, BlockHeight::from_u32(activation)),
+    ])
+    .expect("NU6.3 activates at or above height 1")
 }
 
 pub mod assertions;

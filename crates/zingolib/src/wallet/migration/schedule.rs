@@ -739,9 +739,7 @@ mod tests {
     /// height, one block per reference block, and the target spacing is 75
     /// seconds throughout.
     fn uniform_chain() -> ChainType {
-        ChainType::Regtest(crate::testutils::mock_activation_heights_with(|era| {
-            crate::LocalNetwork { nu7: None, ..era }
-        }))
+        ChainType::DEFAULT_REGTEST
     }
 
     /// The uniform grid at the provisional bucket modulus, for tests whose
@@ -1312,12 +1310,17 @@ mod tests {
         use super::*;
 
         fn chain_activating_nu7_at(height: Option<u32>) -> ChainType {
-            ChainType::Regtest(crate::testutils::mock_activation_heights_with(|era| {
-                crate::LocalNetwork {
-                    nu7: height.map(BlockHeight::from_u32),
-                    ..era
-                }
-            }))
+            let Some(height) = height else {
+                return ChainType::DEFAULT_REGTEST;
+            };
+
+            ChainType::Regtest(
+                crate::LocalNetwork::new(&[
+                    (NetworkUpgrade::Nu6_3, BlockHeight::from_u32(1)),
+                    (NetworkUpgrade::Nu7, BlockHeight::from_u32(height)),
+                ])
+                .expect("NU7 activates at or above height 1"),
+            )
         }
 
         /// Walking the canonical grid boundary by boundary visits exactly the

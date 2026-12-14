@@ -968,6 +968,7 @@ pub(crate) fn shard_ranges_are_contiguous(shard_ranges: &[Range<BlockHeight>]) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zcash_protocol::consensus::NetworkUpgrade;
     use zcash_protocol::local_consensus::LocalNetwork;
 
     fn range(start: u32, end: u32) -> Range<BlockHeight> {
@@ -1384,35 +1385,19 @@ mod tests {
         }
     }
 
-    const BASE_NETWORK: LocalNetwork = LocalNetwork {
-        overwinter: Some(BlockHeight::from_u32(1)),
-        sapling: Some(BlockHeight::from_u32(1)),
-        blossom: Some(BlockHeight::from_u32(1)),
-        heartwood: Some(BlockHeight::from_u32(1)),
-        canopy: Some(BlockHeight::from_u32(1)),
-        nu5: Some(BlockHeight::from_u32(1)),
-        nu6: Some(BlockHeight::from_u32(1)),
-        nu6_1: Some(BlockHeight::from_u32(1)),
-        nu6_2: Some(BlockHeight::from_u32(1)),
-        nu6_3: Some(BlockHeight::from_u32(100)),
-        nu7: Some(BlockHeight::from_u32(100)),
-        nu8: None,
+    const BASE_NETWORK: LocalNetwork = match LocalNetwork::new(&[
+        (NetworkUpgrade::Nu6_2, BlockHeight::from_u32(1)),
+        (NetworkUpgrade::Nu7, BlockHeight::from_u32(100)),
+    ]) {
+        Ok(network) => network,
+        Err(_) => panic!("activation steps ascend"),
     };
 
-    const NO_NU6_3_NETWORK: LocalNetwork = LocalNetwork {
-        overwinter: Some(BlockHeight::from_u32(1)),
-        sapling: Some(BlockHeight::from_u32(1)),
-        blossom: Some(BlockHeight::from_u32(1)),
-        heartwood: Some(BlockHeight::from_u32(1)),
-        canopy: Some(BlockHeight::from_u32(1)),
-        nu5: Some(BlockHeight::from_u32(1)),
-        nu6: Some(BlockHeight::from_u32(1)),
-        nu6_1: Some(BlockHeight::from_u32(1)),
-        nu6_2: Some(BlockHeight::from_u32(1)),
-        nu6_3: None,
-        nu7: None,
-        nu8: None,
-    };
+    const NO_NU6_3_NETWORK: LocalNetwork =
+        match LocalNetwork::new(&[(NetworkUpgrade::Nu6_2, BlockHeight::from_u32(1))]) {
+            Ok(network) => network,
+            Err(_) => panic!("one activation step is in order"),
+        };
 
     fn sync_state_with_ranges(birthday: u32, tip: u32) -> SyncState {
         let mut s = SyncState::new();
@@ -1463,19 +1448,12 @@ mod tests {
     }
 
     /// Mainnet-shaped network: NU6.3 activates recently, near the chain tip.
-    const TIP_ACTIVATION_NETWORK: LocalNetwork = LocalNetwork {
-        overwinter: Some(BlockHeight::from_u32(1)),
-        sapling: Some(BlockHeight::from_u32(1)),
-        blossom: Some(BlockHeight::from_u32(1)),
-        heartwood: Some(BlockHeight::from_u32(1)),
-        canopy: Some(BlockHeight::from_u32(1)),
-        nu5: Some(BlockHeight::from_u32(1)),
-        nu6: Some(BlockHeight::from_u32(1)),
-        nu6_1: Some(BlockHeight::from_u32(1)),
-        nu6_2: Some(BlockHeight::from_u32(1)),
-        nu6_3: Some(BlockHeight::from_u32(19_000)),
-        nu7: Some(BlockHeight::from_u32(19_000)),
-        nu8: None,
+    const TIP_ACTIVATION_NETWORK: LocalNetwork = match LocalNetwork::new(&[
+        (NetworkUpgrade::Nu6_2, BlockHeight::from_u32(1)),
+        (NetworkUpgrade::Nu7, BlockHeight::from_u32(19_000)),
+    ]) {
+        Ok(network) => network,
+        Err(_) => panic!("activation steps ascend"),
     };
 
     #[test]

@@ -3,19 +3,22 @@
 //! - Every transparent receiver the wallet watches, per (account, scope) chain: reserved prefix + lookahead window
 //! - Derivation + window placement = upstream `gap_limits` (chain cursors = only arithmetic here)
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
+use std::num::NonZeroU32;
 
 use zcash_keys::address::{Address, TransparentReceiver};
 use zcash_keys::keys::transparent::gap_limits::{
-    AddressStore, GapAddressesError, GapLimits, ReconcileOutcome, generate_address_list,
+    AddressStore, GapAddressesError, ReconcileOutcome, generate_address_list,
     generate_gap_addresses,
 };
+use zcash_keys::keys::transparent::window::Window;
 use zcash_keys::keys::transparent::{NonHardenedChildIndex, TransparentKeyScope};
 use zcash_keys::keys::{AddressGenerationError, UnifiedAddressRequest, UnifiedFullViewingKey};
 use zcash_transparent::address::TransparentAddress;
 use zip32::AccountId;
 
+use crate::config::TransparentAddressDiscovery;
 use crate::keys::transparent::{
     TransparentAddressId, TransparentScope, UnsupportedTransparentKeyScope,
 };
@@ -127,7 +130,7 @@ impl Hash for ReceiverKey {
 #[derive(Debug, Clone)]
 pub struct TransparentAddressBook {
     keys: BTreeMap<AccountId, UnifiedFullViewingKey>,
-    limits: GapLimits,
+    discovery: TransparentAddressDiscovery,
     chains: BTreeMap<(AccountId, TransparentScope), Chain>,
     ids: HashMap<ReceiverKey, TransparentAddressId>,
 }
@@ -147,12 +150,12 @@ impl TransparentAddressBook {
     /// Derives every chain's `reserved` prefix and lookahead window.
     pub fn new(
         keys: impl IntoIterator<Item = (AccountId, UnifiedFullViewingKey)>,
-        limits: GapLimits,
+        discovery: TransparentAddressDiscovery,
         reserved: impl IntoIterator<Item = TransparentAddressId>,
     ) -> Result<Self, BookError> {
         let mut book = Self {
             keys: keys.into_iter().collect(),
-            limits,
+            discovery,
             chains: BTreeMap::new(),
             ids: HashMap::new(),
         };
@@ -190,8 +193,8 @@ impl TransparentAddressBook {
     }
 
     #[must_use]
-    pub fn limits(&self) -> GapLimits {
-        self.limits
+    pub fn discovery(&self) -> &TransparentAddressDiscovery {
+        &self.discovery
     }
 
     /// Receivers of the chain handed out or found in use (= child index the next reservation takes).
@@ -295,9 +298,13 @@ impl TransparentAddressBook {
         self.fill_window(id.account_id(), id.scope())
     }
 
-    /// Replaces the gap limits and widens every chain's lookahead window to them (a narrower limit drops nothing).
-    pub fn set_limits(&mut self, limits: GapLimits) -> Result<NewlyWatched, BookError> {
-        self.limits = limits;
+    /// Replaces the discovery config and widens every searched chain's lookahead window to it
+    /// (a narrower limit or an unsearched scope drops nothing).
+    pub fn set_discovery(
+        &mut self,
+        discovery: TransparentAddressDiscovery,
+    ) -> Result<NewlyWatched, BookError> {
+        self.discovery = discovery;
 
         self.fill_windows()
     }
@@ -335,7 +342,8 @@ impl TransparentAddressBook {
                 Some(ufvk),
                 TransparentKeyScope::from(scope),
                 UnifiedAddressRequest::TRANSPARENT_ONLY,
-                child_index(derived)?..child_index(reserved)?,
+                // derived < reserved → reserved >= 1
+                child_index(derived)?..=child_index(reserved - 1)?,
                 true,
             )
             .map_err(BookError::Derivation)?;
@@ -370,8 +378,13 @@ impl TransparentAddressBook {
             .get(&account)
             .ok_or(BookError::UnknownAccount)?
             .clone();
-        let limits = self.limits;
-        let mut window = Window {
+        if !self.discovery.searches(scope) {
+            return Ok(NewlyWatched::default());
+        }
+        let Some(limits) = self.discovery.gap_limits() else {
+            return Ok(NewlyWatched::default());
+        };
+        let mut window = WindowStore {
             book: self,
             newly_watched: Vec::new(),
         };
@@ -422,30 +435,33 @@ impl TransparentAddressBook {
 }
 
 // upstream `AddressStore` kept off the public type (its storage methods bypass the chain cursors)
-struct Window<'a> {
+struct WindowStore<'a> {
     book: &'a mut TransparentAddressBook,
     newly_watched: Vec<Entry>,
 }
 
-impl AddressStore for Window<'_> {
+impl AddressStore for WindowStore<'_> {
     type Error = BookError;
     type AccountRef = AccountId;
 
-    // dense chain: first gap = first index past the reserved prefix, whatever the limit
-    fn find_gap_start(
+    // every reserved index counts as used (dense prefix → window starts right past it)
+    fn watch_window(
         &self,
         account_ref: AccountId,
         key_scope: TransparentKeyScope,
-        _gap_limit: u32,
-    ) -> Result<Option<NonHardenedChildIndex>, BookError> {
+        size: NonZeroU32,
+    ) -> Result<Option<Window<NonHardenedChildIndex>>, BookError> {
         let scope = TransparentScope::try_from(key_scope)?;
         let chain = self
             .book
             .chains
             .get(&(account_ref, scope))
             .ok_or(BookError::UnknownAccount)?;
+        let reserved: BTreeSet<NonHardenedChildIndex> = (0..chain.reserved)
+            .filter_map(NonHardenedChildIndex::from_index)
+            .collect();
 
-        Ok(NonHardenedChildIndex::from_index(chain.reserved))
+        Ok(Window::compute(&reserved, size))
     }
 
     fn store_address_range(
@@ -478,12 +494,23 @@ mod tests {
     use zcash_protocol::consensus::MAIN_NETWORK;
 
     use super::*;
+    use crate::config::TransparentAddressDiscoveryScopes;
     use crate::keys::transparent::derive_address;
 
     const ACCOUNT: AccountId = AccountId::ZERO;
 
-    // every test but the first watches the external chain only (internal + refund limit = 0),
-    // so a list of child indexes names its receivers
+    // every test but the first watches the external chain only, so a list of child indexes names its receivers
+    fn external_only(gap_limit: u8) -> TransparentAddressDiscovery {
+        TransparentAddressDiscovery {
+            gap_limit,
+            scopes: TransparentAddressDiscoveryScopes {
+                external: true,
+                internal: false,
+                refund: false,
+            },
+        }
+    }
+
     fn child_indexes(entries: impl IntoIterator<Item = Entry>) -> Vec<u32> {
         entries
             .into_iter()
@@ -497,8 +524,12 @@ mod tests {
         let ufvk = UnifiedSpendingKey::from_seed(&MAIN_NETWORK, &[7; 32], ACCOUNT)
             .unwrap()
             .to_unified_full_viewing_key();
+        let every_scope_two_ahead = TransparentAddressDiscovery {
+            gap_limit: 2,
+            scopes: TransparentAddressDiscoveryScopes::recovery(),
+        };
         let book =
-            TransparentAddressBook::new([(ACCOUNT, ufvk.clone())], GapLimits::new(2, 2, 2), [])
+            TransparentAddressBook::new([(ACCOUNT, ufvk.clone())], every_scope_two_ahead, [])
                 .unwrap();
 
         let watched_ids: Vec<(TransparentScope, u32)> = book
@@ -538,7 +569,7 @@ mod tests {
             .unwrap()
             .to_unified_full_viewing_key();
         let mut book =
-            TransparentAddressBook::new([(ACCOUNT, ufvk)], GapLimits::new(3, 0, 0), []).unwrap();
+            TransparentAddressBook::new([(ACCOUNT, ufvk)], external_only(3), []).unwrap();
         assert_eq!(child_indexes(book.reserved()), [] as [u32; 0]);
         assert_eq!(child_indexes(book.watched()), [0, 1, 2]);
 
@@ -563,13 +594,13 @@ mod tests {
         assert_eq!(child_indexes(book.watched()), [0, 1, 2, 3, 4, 5]);
 
         // gap limit 3 → 5
-        let newly_watched = book.set_limits(GapLimits::new(5, 0, 0)).unwrap();
+        let newly_watched = book.set_discovery(external_only(5)).unwrap();
         assert_eq!(child_indexes(newly_watched), [6, 7]);
         assert_eq!(child_indexes(book.reserved()), [0, 1, 2]);
         assert_eq!(child_indexes(book.watched()), [0, 1, 2, 3, 4, 5, 6, 7]);
 
         // gap limit 5 → 1 (receiver once watched is never dropped)
-        let newly_watched = book.set_limits(GapLimits::new(1, 0, 0)).unwrap();
+        let newly_watched = book.set_discovery(external_only(1)).unwrap();
         assert_eq!(child_indexes(newly_watched), [] as [u32; 0]);
         assert_eq!(child_indexes(book.watched()), [0, 1, 2, 3, 4, 5, 6, 7]);
     }
@@ -582,7 +613,7 @@ mod tests {
             .unwrap()
             .to_unified_full_viewing_key();
         let mut book =
-            TransparentAddressBook::new([(ACCOUNT, ufvk)], GapLimits::new(3, 0, 0), []).unwrap();
+            TransparentAddressBook::new([(ACCOUNT, ufvk)], external_only(3), []).unwrap();
         for expected_index in 0..4 {
             let handed_out = book
                 .reserve_next(ACCOUNT, TransparentScope::External)
@@ -628,7 +659,7 @@ mod tests {
         let ufvk = UnifiedSpendingKey::from_seed(&MAIN_NETWORK, &[7; 32], ACCOUNT)
             .unwrap()
             .to_unified_full_viewing_key();
-        let mut book = TransparentAddressBook::new([], GapLimits::new(3, 0, 0), []).unwrap();
+        let mut book = TransparentAddressBook::new([], external_only(3), []).unwrap();
         let external_zero = TransparentAddressId::new(
             ACCOUNT,
             TransparentScope::External,

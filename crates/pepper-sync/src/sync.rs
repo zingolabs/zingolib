@@ -2825,30 +2825,15 @@ fn max_nullifier_map_size(performance_level: PerformanceLevel) -> Option<usize> 
 
 #[cfg(test)]
 mod test {
-    use zcash_protocol::consensus::BlockHeight;
+    use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
     use zcash_protocol::local_consensus::LocalNetwork;
 
-    /// A local network with every upgrade active from `height`.
-    const fn activated_at(height: u32) -> LocalNetwork {
-        let activation = Some(BlockHeight::from_u32(height));
-        LocalNetwork {
-            overwinter: activation,
-            sapling: activation,
-            blossom: activation,
-            heartwood: activation,
-            canopy: activation,
-            nu5: activation,
-            nu6: activation,
-            nu6_1: activation,
-            nu6_2: activation,
-            nu6_3: activation,
-            nu7: activation,
-            nu8: activation,
-        }
-    }
-
     /// A local network with every upgrade active from block 1.
-    const NETWORK: LocalNetwork = activated_at(1);
+    const NETWORK: LocalNetwork =
+        match LocalNetwork::new(&[(NetworkUpgrade::Nu8, BlockHeight::from_u32(1))]) {
+            Ok(network) => network,
+            Err(_) => panic!("one activation step is in order"),
+        };
 
     /// The completion contract of [`crate::sync::SyncStatus::is_complete`]:
     /// completion is the sync task's own terminal condition (sync has
@@ -4325,12 +4310,15 @@ mod test {
     }
 
     mod checked_height_validation {
-        use zcash_protocol::consensus::BlockHeight;
+        use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
         use zcash_protocol::local_consensus::LocalNetwork;
         /// Sapling activates above the first block, so a birthday can fall below it.
-        const LOCAL_NETWORK: LocalNetwork = LocalNetwork {
-            overwinter: Some(BlockHeight::from_u32(1)),
-            ..super::activated_at(3)
+        const LOCAL_NETWORK: LocalNetwork = match LocalNetwork::new(&[
+            (NetworkUpgrade::Overwinter, BlockHeight::from_u32(1)),
+            (NetworkUpgrade::Nu8, BlockHeight::from_u32(3)),
+        ]) {
+            Ok(network) => network,
+            Err(_) => panic!("activation steps ascend"),
         };
         use crate::{error::SyncError, mocks::MockWalletError, sync::checked_wallet_height};
         // It's possible an error from an implementor's get_sync_state could bubble up to checked_wallet_height
@@ -6043,7 +6031,7 @@ mod test {
         use tokio::sync::mpsc;
         use zcash_primitives::block::BlockHash;
         use zcash_primitives::transaction::TxId;
-        use zcash_protocol::consensus::{self, BlockHeight, Parameters as _};
+        use zcash_protocol::consensus::{self, BlockHeight, NetworkUpgrade, Parameters as _};
         use zcash_protocol::local_consensus::LocalNetwork;
         use zcash_protocol::{PoolType, ShieldedPool};
         use zl_common::status::ConfirmationStatus;
@@ -6059,9 +6047,12 @@ mod test {
         };
 
         /// NU6.3 activates at block 100, so a rescan can straddle the Ironwood boundary.
-        const NETWORK: LocalNetwork = LocalNetwork {
-            nu6_3: Some(BlockHeight::from_u32(100)),
-            ..super::NETWORK
+        const NETWORK: LocalNetwork = match LocalNetwork::new(&[
+            (NetworkUpgrade::Nu6_2, BlockHeight::from_u32(1)),
+            (NetworkUpgrade::Nu8, BlockHeight::from_u32(100)),
+        ]) {
+            Ok(network) => network,
+            Err(_) => panic!("activation steps ascend"),
         };
 
         fn block(height: u32) -> WalletBlock {

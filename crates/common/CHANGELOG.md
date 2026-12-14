@@ -106,25 +106,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `chain::ChainType::Regtest` holds a `zcash_protocol`
   `local_consensus::LocalNetwork`, where it held the `ActivationHeights` of
   `zingo_common_components`. The crate no longer depends on
-  `zingo_common_components`. A regtest chain can activate NU8 through the
-  `nu8` field. `ChainType::DEFAULT_REGTEST` and
+  `zingo_common_components`. A regtest chain can activate NU8: its heights
+  are built with `LocalNetwork::new` from activation steps in order.
+  `ChainType::DEFAULT_REGTEST` and
   `ChainType::DEFAULT_REGTEST_NETWORK` give the chain that the name
   `regtest` parses to: every network upgrade through NU6.3 at block 1.
 - **Breaking:** `keys::KeyError` gains `TransparentAddressBook`, which holds a
   `BookError`, and `PostQuantumReceiverUnsupported`.
 - `config::TransparentAddressDiscovery::gap_limits` gives the lookahead
-  window of each scope as `zcash_keys` `GapLimits`: the gap limit for a
-  searched scope and zero for one left out.
+  window of the searched scopes as `zcash_keys` `GapLimits`, or `None` when
+  the gap limit is zero. `searches` says whether a scope is searched. A
+  `TransparentAddressBook` is built from a `TransparentAddressDiscovery`,
+  which `discovery` returns and `set_discovery` replaces.
 - `TransparentAddressBook::add_account` adds an account's viewing key, and
   `reserved_count` gives how many receivers of a chain are handed out or
   found in use. `BookError` gains `AccountExists`.
 - **Breaking:** the Zcash stack moves to the librustzcash NU8 pre-release
   cohort: `zcash_keys` 0.18.0-pre.1, `zcash_primitives` 0.32.0-pre.1,
-  `zcash_protocol` 0.12.0-pre.1, `zcash_address` 0.15.0-pre.1,
-  `zcash_transparent` 0.13.0-pre.1, `zcash_encoding` 0.6.0-pre.0, `orchard`
-  0.17.0-pre.0, `sapling-crypto` 0.10.0-pre.0, and the unreleased
-  `zcash_client_backend` built beside them. Every type these crates export
-  through this crate's API is the type of that cohort.
+  `zcash_protocol` 0.12.0, `zcash_address` 0.15.0-pre.1,
+  `zcash_transparent` 0.13.0-pre.1, `zcash_encoding` 0.6.0, `orchard`
+  0.17.0-pre.0, `sapling-crypto` 0.10.0, and the unreleased
+  `zcash_client_backend` built beside them, all from upstream main of
+  2026-12-14. Every type these crates export through this crate's API is the
+  type of that cohort.
 - `ChainType` answers `None` for the activation height of
   `NetworkUpgrade::Nu8` on every chain. Mainnet and testnet name no NU8
   height, and a regtest chain cannot set one, because

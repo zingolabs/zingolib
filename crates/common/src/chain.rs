@@ -1,4 +1,4 @@
-use zcash_protocol::consensus::BlockHeight;
+use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
 use zcash_protocol::local_consensus::LocalNetwork;
 
 mod tree_state;
@@ -21,20 +21,11 @@ impl ChainType {
     pub const DEFAULT_REGTEST: ChainType = ChainType::Regtest(Self::DEFAULT_REGTEST_NETWORK);
 
     /// Every network upgrade through NU6.3 active from block 1 and no later one.
-    pub const DEFAULT_REGTEST_NETWORK: LocalNetwork = LocalNetwork {
-        overwinter: Some(BlockHeight::from_u32(1)),
-        sapling: Some(BlockHeight::from_u32(1)),
-        blossom: Some(BlockHeight::from_u32(1)),
-        heartwood: Some(BlockHeight::from_u32(1)),
-        canopy: Some(BlockHeight::from_u32(1)),
-        nu5: Some(BlockHeight::from_u32(1)),
-        nu6: Some(BlockHeight::from_u32(1)),
-        nu6_1: Some(BlockHeight::from_u32(1)),
-        nu6_2: Some(BlockHeight::from_u32(1)),
-        nu6_3: Some(BlockHeight::from_u32(1)),
-        nu7: None,
-        nu8: None,
-    };
+    pub const DEFAULT_REGTEST_NETWORK: LocalNetwork =
+        match LocalNetwork::new(&[(NetworkUpgrade::Nu6_3, BlockHeight::from_u32(1))]) {
+            Ok(network) => network,
+            Err(_) => panic!("one activation step is in order"),
+        };
 }
 
 impl std::fmt::Display for ChainType {
