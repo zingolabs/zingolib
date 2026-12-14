@@ -18,6 +18,11 @@ Part of:
 
 <!-- Required above 450 added lines. AGENTS.md, "Pull request scope", defines the count. -->
 
-A pull request into `dev` merges by merge commit alone, which the ruleset on
-`dev` enforces: a release line's tagged candidate has to stay reachable from
-`dev` (`docs/sop/SOP001-release.md`, step 6).
+## Merge method
+
+<!-- A note for the person who merges. Leave it as it is. -->
+
+Merge this pull request with a merge commit. A ruleset on `dev` disables
+squash and rebase. Each of those gives the commits new hashes, and then `dev`
+does not contain the commit that a release tag names
+(`docs/sop/SOP001-release.md`, step 6).
