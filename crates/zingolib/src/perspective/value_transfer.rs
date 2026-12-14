@@ -6,6 +6,7 @@ use json::JsonValue;
 
 use zcash_protocol::{PoolType, TxId, consensus::BlockHeight};
 
+use super::selection;
 use crate::wallet::summary::data::{TransactionSummary, display_pools, pools_to_json};
 use zl_common::status::ConfirmationStatus;
 
@@ -99,16 +100,11 @@ pub struct ValueTransfer {
 }
 
 impl ValueTransfer {
-    /// Builds a value transfer, carrying over the transaction-level fields
-    /// (txid, datetime, status, blockheight, fee, price, pools sent from)
-    /// from `transaction`.
     pub(crate) fn from_summary(
         transaction: &TransactionSummary,
         kind: ValueTransferKind,
-        value: u64,
         recipient_address: Option<String>,
-        pools_received: Vec<PoolType>,
-        memos: Vec<String>,
+        selected: &selection::Selection,
     ) -> Self {
         Self {
             txid: transaction.txid,
@@ -118,11 +114,11 @@ impl ValueTransfer {
             transaction_fee: transaction.fee,
             zec_price: transaction.zec_price,
             kind,
-            value,
+            value: selected.value(),
             recipient_address,
             pools_sent_from: transaction.pools_sent_from.clone(),
-            pools_received,
-            memos,
+            pools_received: selected.pools().to_vec(),
+            memos: selected.memos().to_vec(),
             op_return_data: transaction.op_return_data.clone(),
         }
     }

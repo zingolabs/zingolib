@@ -43,9 +43,7 @@
       "value": 0,
       "recipient_address": null,
       "pools_sent_from": [],
-      "pools_received": [
-        "Ironwood"
-      ],
+      "pools_received": [],
       "memos": [],
       "op_return_data": []
     },
