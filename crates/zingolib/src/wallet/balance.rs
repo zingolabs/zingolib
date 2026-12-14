@@ -1,11 +1,12 @@
 //! Balance methods and types for `crate::wallet::LightWallet`.
 
+use crate::wallet::fees::REVISION_1_MARGINAL_FEE;
 use pepper_sync::wallet::{
     IronwoodNote, KeyIdInterface, NoteInterface, OrchardNote, OutputInterface, SaplingNote,
     TransactionRecord, TransparentCoin,
 };
 use zcash_client_backend::data_api::WalletRead;
-use zcash_primitives::transaction::fees::zip317::MARGINAL_FEE;
+use zcash_primitives::transaction::coinbase::is_coinbase;
 use zcash_protocol::consensus::COINBASE_MATURITY_BLOCKS;
 use zcash_protocol::{PoolType, value::Zatoshis};
 
@@ -174,10 +175,7 @@ impl LightWallet {
         }
 
         // Check if this is a coinbase transaction
-        let is_coinbase = transaction
-            .transaction()
-            .transparent_bundle()
-            .is_some_and(|bundle| bundle.is_coinbase());
+        let is_coinbase = is_coinbase(transaction.transaction());
 
         if is_coinbase {
             let current_height = self
@@ -394,7 +392,7 @@ impl LightWallet {
     {
         self.get_filtered_balance::<Op, _>(
             |output, transaction: &TransactionRecord| {
-                Op::value(output) > MARGINAL_FEE.into_u64()
+                Op::value(output) > REVISION_1_MARGINAL_FEE.into_u64()
                     && transaction.status().is_confirmed()
                     && self.is_transparent_output_mature::<Op>(transaction)
             },
@@ -442,7 +440,8 @@ impl LightWallet {
     {
         self.get_filtered_balance::<Op, _>(
             |note, transaction: &TransactionRecord| {
-                Op::value(note) > MARGINAL_FEE.into_u64() && transaction.status().is_pending()
+                Op::value(note) > REVISION_1_MARGINAL_FEE.into_u64()
+                    && transaction.status().is_pending()
             },
             account_id,
         )
@@ -486,7 +485,7 @@ impl LightWallet {
 
         let spendable_balance = self.get_filtered_balance::<N, _>(
             |note, transaction: &TransactionRecord| {
-                N::value(note) > MARGINAL_FEE.into_u64()
+                N::value(note) > REVISION_1_MARGINAL_FEE.into_u64()
                     && transaction.status().is_confirmed()
                     && transaction.status().get_height() <= anchor_height
                     && note.position().is_some()

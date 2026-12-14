@@ -238,7 +238,7 @@ impl std::fmt::Display for OutputId {
 
 impl From<&OutPoint> for OutputId {
     fn from(value: &OutPoint) -> Self {
-        OutputId::new(*value.txid(), value.n())
+        OutputId::new(TxId::from_bytes(*value.hash()), value.n())
     }
 }
 
@@ -566,7 +566,7 @@ impl TransactionRecord {
             .transparent_bundle()
             .map_or_else(Vec::new, |bundle| {
                 bundle
-                    .vin
+                    .vin()
                     .iter()
                     .map(zcash_transparent::bundle::TxIn::prevout)
                     .collect::<Vec<_>>()
@@ -659,6 +659,7 @@ impl TransactionRecord {
             None,
             None,
         )
+        .expect("a v6 transaction takes these parts")
         .freeze()
         .expect("empty v5 transaction should always be valid");
 
@@ -836,7 +837,7 @@ impl TransactionRecord {
             .transparent_bundle()
             .map_or(0, |bundle| {
                 bundle
-                    .vout
+                    .vout()
                     .iter()
                     .map(|output| output.value().into_u64())
                     .sum()

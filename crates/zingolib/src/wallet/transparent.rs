@@ -15,6 +15,7 @@
 use thiserror::Error;
 
 use zcash_keys::keys::UnifiedSpendingKey;
+use zcash_keys::keys::transparent::TransparentKeyScope;
 use zcash_primitives::transaction::builder::{BuildConfig, Builder, BundlePadding};
 use zcash_primitives::transaction::{Transaction, TxId};
 use zcash_protocol::consensus::{BlockHeight, BranchId};
@@ -22,7 +23,6 @@ use zcash_protocol::value::Zatoshis;
 use zcash_transparent::address::TransparentAddress;
 use zcash_transparent::builder::TransparentSigningSet;
 use zcash_transparent::bundle::{OutPoint, TxOut};
-use zcash_transparent::keys::TransparentKeyScope;
 
 use pepper_sync::keys::transparent::TransparentAddressId;
 
@@ -95,7 +95,7 @@ pub(crate) fn op_return_texts(transaction: &Transaction) -> Vec<String> {
     transaction
         .transparent_bundle()
         .into_iter()
-        .flat_map(|bundle| bundle.vout.iter())
+        .flat_map(|bundle| bundle.vout().iter())
         .filter_map(|out| null_data_payload(out.script_pubkey().0.0.as_slice()))
         .filter_map(|payload| String::from_utf8(payload).ok())
         .collect()
@@ -148,14 +148,19 @@ impl LightWallet {
     ) -> Result<Zatoshis, WalletError> {
         use zcash_primitives::transaction::fees::FeeRule as _;
         use zcash_primitives::transaction::fees::transparent::{InputSize, OutputView as _};
-        use zcash_transparent::builder::TransparentBuilder;
 
-        let mut outputs = TransparentBuilder::empty();
-        outputs.add_output(recipient, Zatoshis::ZERO).map_err(|e| {
-            WalletError::TransparentBuild(format!("fee estimate recipient output: {e:?}"))
-        })?;
+        let mut outputs = Builder::new(
+            self.chain_type,
+            target_height,
+            transparent_only_build_config(),
+        );
         outputs
-            .add_null_data_output(data.as_bytes())
+            .add_transparent_output(recipient, Zatoshis::ZERO)
+            .map_err(|e| {
+                WalletError::TransparentBuild(format!("fee estimate recipient output: {e:?}"))
+            })?;
+        outputs
+            .add_transparent_null_data_output::<std::convert::Infallible>(data.as_bytes())
             .map_err(|e| WalletError::TransparentBuild(format!("fee estimate op_return: {e:?}")))?;
 
         self.effective_fee_rule()
@@ -163,7 +168,10 @@ impl LightWallet {
                 &self.chain_type,
                 target_height,
                 [InputSize::STANDARD_P2PKH],
-                outputs.outputs().iter().map(|out| out.serialized_size()),
+                outputs
+                    .transparent_outputs()
+                    .iter()
+                    .map(|out| out.serialized_size()),
                 0,
                 0,
                 0,
@@ -186,7 +194,7 @@ impl LightWallet {
         account_id: zip32::AccountId,
         source_address_id: TransparentAddressId,
         source_outpoint: OutPoint,
-        source_txout: TxOut,
+        source_txout: TxOut<Zatoshis>,
         recipient: &TransparentAddress,
         amount: Zatoshis,
         data: &OpReturnData,
@@ -214,7 +222,7 @@ impl LightWallet {
         account_id: zip32::AccountId,
         source_address_id: TransparentAddressId,
         source_outpoint: OutPoint,
-        source_txout: TxOut,
+        source_txout: TxOut<Zatoshis>,
         recipient: &TransparentAddress,
         amount: Zatoshis,
         data: &OpReturnData,
@@ -223,6 +231,7 @@ impl LightWallet {
         let usk = self.unified_spending_key(account_id)?;
         let secret_key = usk
             .transparent()
+            .ok_or(crate::wallet::error::KeyError::NoSpendCapability)?
             .derive_secret_key(
                 TransparentKeyScope::from(source_address_id.scope()),
                 source_address_id.address_index(),
@@ -256,6 +265,7 @@ impl LightWallet {
         let build_result = builder
             .build(
                 &signing_set,
+                &zcash_transparent::builder::NoPqKeys,
                 &[],
                 &[],
                 crate::utils::system_rng(),
@@ -279,7 +289,7 @@ impl LightWallet {
         &self,
         txid: TxId,
         address: &TransparentAddress,
-    ) -> Result<(OutPoint, TxOut), WalletError> {
+    ) -> Result<(OutPoint, TxOut<Zatoshis>), WalletError> {
         let wallet_transaction = self
             .wallet_transactions
             .get(&txid)
@@ -290,7 +300,7 @@ impl LightWallet {
             .ok_or(WalletError::DeshieldOutputNotFound)?;
         let script: zcash_transparent::address::Script = address.script().into();
         let (index, txout) = bundle
-            .vout
+            .vout()
             .iter()
             .enumerate()
             .find(|(_, out)| *out.script_pubkey() == script)
@@ -524,12 +534,12 @@ mod tests {
             .expect("a transparent transaction");
 
         crate::testutils::assertions::assert_null_data_send(bundle, PAYLOAD);
-        assert_eq!(bundle.vin[0].prevout().n(), 0);
-        assert_eq!(bundle.vin[0].prevout().hash(), &[7u8; 32]);
+        assert_eq!(bundle.vin()[0].prevout().n(), 0);
+        assert_eq!(bundle.vin()[0].prevout().hash(), &[7u8; 32]);
 
         let recipient_script: zcash_transparent::address::Script = recipient.script().into();
         let recipient_out = bundle
-            .vout
+            .vout()
             .iter()
             .find(|out| *out.script_pubkey() == recipient_script)
             .expect("a recipient output");
@@ -585,7 +595,7 @@ mod tests {
                 .unwrap_or_else(|e| panic!("payload {payload_len} to {recipient:?}: {e}"));
             let transaction = read_tx(&wallet, &raw, target_height);
             assert_eq!(
-                transaction.transparent_bundle().unwrap().vout.len(),
+                transaction.transparent_bundle().unwrap().vout().len(),
                 2,
                 "payload {payload_len}: recipient + OP_RETURN, no change"
             );
@@ -696,7 +706,7 @@ mod tests {
             transaction
                 .transparent_bundle()
                 .expect("transparent")
-                .vout
+                .vout()
                 .len(),
             2,
             "recipient + empty OP_RETURN"

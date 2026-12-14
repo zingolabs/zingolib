@@ -17,7 +17,9 @@
 //! age zero: the newest tree state, whose cohort is empty. See ADR 0018.
 
 use pepper_sync::wallet::PoolActivation;
-use zcash_protocol::consensus::{BlockHeight, NU7_POW_TARGET_SPACING_RATIO};
+use zcash_protocol::consensus::{
+    BlockHeight, NU7_POW_TARGET_SPACING_RATIO, NetworkUpgrade, Parameters as _,
+};
 use zcash_protocol::zip318::{AnchorGrid, BlockSpacing};
 
 use crate::config::ChainType;
@@ -84,6 +86,7 @@ pub struct BucketGrid {
     chain: ChainType,
     modulus: u32,
     spacing: BlockSpacing,
+    nu7_activation: Option<BlockHeight>,
 }
 
 impl BucketGrid {
@@ -99,6 +102,7 @@ impl BucketGrid {
             chain,
             modulus: bucket_modulus,
             spacing: BlockSpacing::for_network(&chain),
+            nu7_activation: chain.activation_height(NetworkUpgrade::Nu7),
         }
     }
 
@@ -142,7 +146,7 @@ impl BucketGrid {
     /// boundary at or above it (a multiple of `3·M`). `None` on a chain
     /// that never activates NU7.
     fn activation_split(&self) -> Option<(u64, u64)> {
-        let activation = u64::from(u32::from(self.spacing.nu7_activation()?));
+        let activation = u64::from(u32::from(self.nu7_activation?));
         let modulus = u64::from(self.modulus);
         let post_modulus = self.post_activation_modulus();
         Some((
@@ -258,7 +262,7 @@ impl BucketGrid {
 #[must_use]
 pub fn transmission_target(window: u64, now_height: BlockHeight, grid: &BucketGrid) -> BlockHeight {
     let target = grid.boundary_of(window) + 1;
-    match grid.spacing().nu7_activation() {
+    match grid.nu7_activation {
         Some(activation) if now_height >= activation && target < activation => activation,
         _ => target,
     }

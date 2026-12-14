@@ -286,7 +286,7 @@ impl LightWallet {
             .transparent_bundle()
             .map_or(Vec::new(), |bundle| {
                 bundle
-                    .vout
+                    .vout()
                     .iter()
                     .enumerate()
                     .filter_map(|(output_index, transparent_output)| {
@@ -469,9 +469,9 @@ mod tests {
     fn tex_recipients_are_read_only_for_a_spend_of_refund_coins_alone() {
         use pepper_sync::keys::transparent::{TransparentAddressId, TransparentScope};
         use pepper_sync::wallet::TransparentCoin;
+        use zcash_keys::keys::transparent::NonHardenedChildIndex;
         use zcash_protocol::value::Zatoshis;
         use zcash_transparent::address::Script;
-        use zcash_transparent::keys::NonHardenedChildIndex;
         use zl_common::memo;
 
         use crate::wallet::transaction::SpendsByPool;

@@ -106,6 +106,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `SaplingParamsError`.
 
 ### Changed
+- **Breaking:** the Zcash stack moves to the librustzcash commit tagged
+  `zcash_protocol-0.12.0`, pinned by git revision: `zcash_client_backend` 0.25.0, `zcash_keys` 0.18.0-pre.1, `zcash_primitives` 0.32.0-pre.1, `zcash_proofs` 0.32.0, `zcash_protocol` 0.12.0, `zcash_address` 0.15.0-pre.1, `zcash_transparent` 0.13.0-pre.1, `zcash_encoding` 0.6.0, `zcash_pool_migration` 0.2.0, `orchard` 0.17.0-pre.0 and `sapling-crypto` 0.10.0.
+  `zcash_protocol` 0.12.0 sets the NU8 mainnet activation height, 3,685,000,
+  so a mainnet session crosses NU8 on the network's schedule and commits to
+  the NU8 branch id `0x42E13092` above it. Every type these crates export
+  through zingolib's public API moves with them, so a consumer pins the same
+  revision. The transparent key types (`AccountPrivKey`, `AccountPubKey`,
+  `NonHardenedChildIndex`, `TransparentKeyScope`) are now those of
+  `zcash_keys::keys::transparent`, where 8.0.0 used `zcash_transparent::keys`.
+  A regtest chain has no NU8 activation height.
 - **Breaking:** `SelfSendValueTransfer::Refund` is renamed
   `SelfSendValueTransfer::TexDeshield` and displays as `tex-deshield` in place
   of `refund`. The old name read as receiving a refund, where the transfer
