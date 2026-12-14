@@ -159,7 +159,7 @@ fn check_balances<Op>(
     for transaction in wallet.wallet_transactions.values() {
         for output in Op::transaction_outputs(transaction) {
             if output.key_id().account_id() != account
-                || output.value() <= REVISION_1_MARGINAL_FEE
+                || output.value() <= REVISION_1_MARGINAL_FEE.into_u64()
                 || output.spending_transaction().is_some()
                 || pending_spends.contains_key(&output.output_id())
             {

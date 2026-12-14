@@ -5,7 +5,7 @@ use pepper_sync::wallet::{
     TransactionRecord, TransparentOutput,
 };
 use zcash_client_backend::data_api::WalletRead;
-use zcash_primitives::transaction::coinbase;
+use zcash_primitives::transaction::coinbase::is_coinbase;
 use zcash_protocol::consensus::COINBASE_MATURITY_BLOCKS;
 use zcash_protocol::{PoolType, value::Zatoshis};
 
@@ -175,7 +175,7 @@ impl LightWallet {
         }
 
         // Check if this is a coinbase transaction
-        let is_coinbase = coinbase::is_coinbase(transaction.transaction());
+        let is_coinbase = is_coinbase(transaction.transaction());
 
         if is_coinbase {
             let current_height = self
@@ -392,7 +392,7 @@ impl LightWallet {
     {
         self.get_filtered_balance::<Op, _>(
             |output, transaction: &TransactionRecord| {
-                Op::value(output) > REVISION_1_MARGINAL_FEE
+                Op::value(output) > REVISION_1_MARGINAL_FEE.into_u64()
                     && transaction.status().is_confirmed()
                     && self.is_transparent_output_mature::<Op>(transaction)
             },
@@ -440,7 +440,8 @@ impl LightWallet {
     {
         self.get_filtered_balance::<Op, _>(
             |note, transaction: &TransactionRecord| {
-                Op::value(note) > REVISION_1_MARGINAL_FEE && transaction.status().is_pending()
+                Op::value(note) > REVISION_1_MARGINAL_FEE.into_u64()
+                    && transaction.status().is_pending()
             },
             account_id,
         )
@@ -484,7 +485,7 @@ impl LightWallet {
 
         let spendable_balance = self.get_filtered_balance::<N, _>(
             |note, transaction: &TransactionRecord| {
-                N::value(note) > REVISION_1_MARGINAL_FEE
+                N::value(note) > REVISION_1_MARGINAL_FEE.into_u64()
                     && transaction.status().is_confirmed()
                     && transaction.status().get_height() <= anchor_height
                     && note.position().is_some()

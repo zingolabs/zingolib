@@ -98,9 +98,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** the JSON of a transaction summary names its transparent
   outputs `transparent_outputs` and `outgoing_transparent_outputs`, where it
   named them `transparent_coins` and `outgoing_transparent_coins`.
-- **Breaking:** moves to the librustzcash NU8 pre-release cohort zingolib
-  pins. No binding changes its behavior: NU8 has no activation height on
-  mainnet or testnet.
 - **Breaking:** `ZingolibError` exposes its fields to Kotlin and Swift. Every
   variant that held a `String` is now the one variant `Failed`. `Failed` has
   two fields. `failure` is a value of the new enum `FailureKind`, and it names
@@ -179,10 +176,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whose boundaries sit three times as many blocks apart from NU7 activation,
   and the window times count 25 seconds a block from there (zingo-adrs
   zingolib/0056, amended). Below the activation nothing changes.
-- BREAKING: moves to the librustzcash NU7 release cohort zingolib pins
-  (`zcash_client_backend` 0.25.0, `zcash_keys` 0.17.0, `zcash_primitives`
-  0.31.0, `zcash_protocol` 0.11.0 and their siblings), which sets the NU7
-  mainnet activation height, 3,543,405. The viewing key parser lists a P2SH
+- BREAKING: moves to the librustzcash revision zingolib pins, the commit
+  tagged `zcash_protocol-0.12.0` (`zcash_client_backend` 0.25.0, `zcash_keys`
+  0.18.0-pre.1, `zcash_primitives` 0.32.0-pre.1, `zcash_protocol` 0.12.0 and
+  their siblings), which sets the NU7 mainnet activation height, 3,543,405,
+  and the NU8 mainnet activation height, 3,685,000. The viewing key parser lists a P2SH
   viewing key item as `transparent` beside a P2PKH one, and a shielded
   unified address with a transparent receiver is rendered with that
   receiver.

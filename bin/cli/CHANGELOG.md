@@ -17,9 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   key `transparent_coins` is `transparent_outputs`. `transactions` prints
   `transparent_outputs` and `outgoing_transparent_outputs`, where it printed
   `transparent_coins` and `outgoing_transparent_coins`.
-- **Breaking.** Moves to the librustzcash NU8 pre-release cohort zingolib
-  pins. No command changes its behavior: NU8 has no activation height on
-  mainnet or testnet.
+- BREAKING: moves to the librustzcash revision zingolib pins, which sets the
+  NU8 mainnet activation height, 3,685,000.
+- **Breaking.** `CommandError::Migration` and `CommandError::Network` hold
+  their error in a `Box`. `From<MigrationCommandError>` and
+  `From<NetworkCommandError>` still convert into `CommandError`.
 - **Breaking.** The package and its binary are `zingolib-cli`, renamed from
   `zingo-cli`, and the library is `zingolib_cli`, renamed from `zingo_cli`.
 - `--online --chain testnet`, and `network on` in a testnet session, bind
