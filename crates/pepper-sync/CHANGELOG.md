@@ -80,6 +80,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   enables it through `zl-common/serialization`.
 
 ### Fixed
+- A paused engine writes nothing to the wallet. The engine read the sync
+  mode in the scan loop alone, so a pause that arrived while it checked for
+  new blocks did not stop the check. The engine then created the scan range
+  of the new blocks, expired transactions and repinned anchor checkpoints
+  under a stored proposal. Each wallet write between the chain height
+  request and the scan loop now waits for as long as the mode is `Paused`.
 - A fetch of a block range that holds no block sends no request. The fetcher
   computed the last block as the end height minus one and did not compare it
   with the start, so an empty range such as `5..5` asked the indexer for

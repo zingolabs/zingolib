@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use shardtree::ShardTree;
 use shardtree::store::memory::MemoryShardStore;
-use tokio::sync::{RwLock, mpsc, watch};
+use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard, mpsc, watch};
 
 use incrementalmerkletree::{Marking, Retention};
 use orchard::tree::MerkleHashOrchard;
@@ -225,6 +225,49 @@ where
     }
 }
 
+const PAUSE_POLL_INTERVAL: Duration = Duration::from_secs(1);
+
+const fn holds_wallet_writes(sync_mode: SyncMode) -> bool {
+    match sync_mode {
+        SyncMode::Paused => true,
+        SyncMode::NotRunning | SyncMode::Running | SyncMode::Shutdown => false,
+    }
+}
+
+/// - Takes the write lock of `wallet`.
+/// - Releases the lock and sleeps for as long as `sync_mode` is `Paused`.
+async fn write_when_not_paused<'wallet, W>(
+    wallet: &'wallet RwLock<W>,
+    sync_mode: &AtomicU8,
+) -> Result<RwLockWriteGuard<'wallet, W>, SyncModeError> {
+    loop {
+        let wallet_guard = wallet.write().await;
+        if !holds_wallet_writes(SyncMode::from_atomic_u8(sync_mode)?) {
+            return Ok(wallet_guard);
+        }
+        drop(wallet_guard);
+        tokio::time::sleep(PAUSE_POLL_INTERVAL).await;
+    }
+}
+
+pub(crate) struct PausableWallet<'engine, W> {
+    pub(crate) wallet: &'engine RwLock<W>,
+    pub(crate) sync_mode: &'engine AtomicU8,
+}
+
+impl<'engine, W> PausableWallet<'engine, W> {
+    /// - Takes the read lock of the wallet.
+    pub(crate) async fn read(&self) -> RwLockReadGuard<'engine, W> {
+        self.wallet.read().await
+    }
+
+    /// - Takes the write lock of the wallet.
+    /// - Releases the lock and sleeps for as long as the sync mode is `Paused`.
+    pub(crate) async fn write(&self) -> Result<RwLockWriteGuard<'engine, W>, SyncModeError> {
+        write_when_not_paused(self.wallet, self.sync_mode).await
+    }
+}
+
 /// Syncs a wallet to the latest state of the blockchain.
 ///
 /// `sync_mode` is intended to be stored in a struct that owns the wallet(s) (i.e. lightclient) and has a non-atomic
@@ -361,7 +404,7 @@ where
             return Err(SyncError::ServerError(ServerError::GenesisBlockOnly));
         }
 
-        let mut wallet_guard = wallet.write().await;
+        let mut wallet_guard = write_when_not_paused(&wallet, &sync_mode).await?;
         let last_known_chain_height =
             checked_wallet_height(&mut *wallet_guard, chain_height, consensus_parameters)?;
         let new_blocks_mined = chain_height > last_known_chain_height;
@@ -397,7 +440,7 @@ where
                 break 'continuous_sync;
             };
             let tree_bounds = tree_bounds?;
-            let mut wallet_guard = wallet.write().await;
+            let mut wallet_guard = write_when_not_paused(&wallet, &sync_mode).await?;
             if first_verification_complete {
                 state::update_wallet_tree_bounds(&mut *wallet_guard, tree_bounds)?;
             } else {
@@ -425,9 +468,8 @@ where
         if let Some(initial_reorg_detection_start_height) = initial_reorg_detection_start_height_opt
         {
             if initial_reorg_detection_start_height <= chain_height {
-                wallet
-                    .write()
-                    .await
+                write_when_not_paused(&wallet, &sync_mode)
+                    .await?
                     .get_sync_state_mut()
                     .map_err(SyncError::WalletError)?
                     .set_verify_scan_range(
@@ -455,7 +497,7 @@ where
                 {
                     tracing::info!("Re-org detected.");
                     reorg_occured = true;
-                    let mut wallet_guard = wallet.write().await;
+                    let mut wallet_guard = write_when_not_paused(&wallet, &sync_mode).await?;
                     let scan_range_to_verify = wallet_guard
                         .get_sync_state_mut()
                         .map_err(SyncError::WalletError)?
@@ -487,7 +529,7 @@ where
                         break 'continuous_sync;
                     };
                     state::set_initial_state(
-                        &mut *wallet.write().await,
+                        &mut *write_when_not_paused(&wallet, &sync_mode).await?,
                         chain_height,
                         tree_bounds?,
                     )?;
@@ -515,7 +557,10 @@ where
             scanner.transparent_gap_addresses.extend(
                 transparent::address_discovery(
                     consensus_parameters,
-                    wallet.clone(),
+                    &PausableWallet {
+                        wallet: &wallet,
+                        sync_mode: &sync_mode,
+                    },
                     fetch_request_sender.clone(),
                     &ufvks,
                     last_known_chain_height,
@@ -527,7 +572,7 @@ where
 
             // transparent address discovery has located all relevant transactions up to the chain height. only the
             // compact block transparent data of blocks mined after this is scanned.
-            let mut wallet_guard = wallet.write().await;
+            let mut wallet_guard = write_when_not_paused(&wallet, &sync_mode).await?;
             wallet_guard
                 .get_sync_state_mut()
                 .map_err(SyncError::WalletError)?
@@ -558,7 +603,7 @@ where
             let subtree_roots = subtree_roots?;
             add_fetched_subtree_roots(
                 consensus_parameters,
-                &mut *wallet.write().await,
+                &mut *write_when_not_paused(&wallet, &sync_mode).await?,
                 subtree_roots,
             )?;
 
@@ -582,7 +627,11 @@ where
                         break 'continuous_sync;
                     };
                     let frontiers = frontiers?;
-                    insert_initial_frontier(&mut *wallet.write().await, birthday, &frontiers)?;
+                    insert_initial_frontier(
+                        &mut *write_when_not_paused(&wallet, &sync_mode).await?,
+                        birthday,
+                        &frontiers,
+                    )?;
                 }
             }
 
@@ -591,15 +640,18 @@ where
             state::prioritize_scan_ranges(
                 consensus_parameters,
                 chain_height,
-                &mut *wallet.write().await,
+                &mut *write_when_not_paused(&wallet, &sync_mode).await?,
             )
             .map_err(SyncError::WalletError)?;
         }
 
         if new_blocks_mined || reorg_occured {
-            expire_transactions(&mut *wallet.write().await)?;
+            expire_transactions(&mut *write_when_not_paused(&wallet, &sync_mode).await?)?;
 
-            repin_anchor_checkpoints(consensus_parameters, &mut *wallet.write().await)?;
+            repin_anchor_checkpoints(
+                consensus_parameters,
+                &mut *write_when_not_paused(&wallet, &sync_mode).await?,
+            )?;
         }
 
         // publish sync status prior to scanning
@@ -690,7 +742,7 @@ where
                     sync_mode_enum = SyncMode::from_atomic_u8(&sync_mode)?;
                     match sync_mode_enum {
                         SyncMode::Paused => {
-                            let mut pause_interval = tokio::time::interval(Duration::from_secs(1));
+                            let mut pause_interval = tokio::time::interval(PAUSE_POLL_INTERVAL);
                             pause_interval.tick().await;
                             while sync_mode_enum == SyncMode::Paused {
                                 pause_interval.tick().await;
@@ -6429,6 +6481,76 @@ mod test {
             let outcome = unless_shutdown(&sync_mode, request).await.unwrap();
 
             assert_eq!(outcome, Some("served"));
+        }
+    }
+
+    mod write_when_not_paused {
+        use std::sync::atomic::{AtomicU8, Ordering};
+        use std::time::Duration;
+
+        use tokio::sync::RwLock;
+
+        use crate::sync::{PAUSE_POLL_INTERVAL, holds_wallet_writes, write_when_not_paused};
+        use crate::wallet::SyncMode;
+
+        const WALLET_BEFORE: u32 = 1;
+        const WALLET_AFTER: u32 = 2;
+        const WRITE_WAIT: Duration = Duration::from_secs(5);
+        const PAUSE_POLLS_OBSERVED: u32 = 3;
+
+        #[test]
+        fn only_a_pause_holds_wallet_writes() {
+            assert!(holds_wallet_writes(SyncMode::Paused));
+            assert!(!holds_wallet_writes(SyncMode::NotRunning));
+            assert!(!holds_wallet_writes(SyncMode::Running));
+            assert!(!holds_wallet_writes(SyncMode::Shutdown));
+        }
+
+        #[tokio::test]
+        async fn a_running_engine_writes_at_once() {
+            let wallet = RwLock::new(WALLET_BEFORE);
+            let sync_mode = AtomicU8::new(SyncMode::Running as u8);
+
+            *write_when_not_paused(&wallet, &sync_mode)
+                .await
+                .expect("the sync mode holds a variant of the enum") = WALLET_AFTER;
+
+            assert_eq!(*wallet.read().await, WALLET_AFTER);
+        }
+
+        #[tokio::test]
+        async fn a_paused_engine_writes_nothing_and_leaves_the_lock_free() {
+            let wallet = RwLock::new(WALLET_BEFORE);
+            let sync_mode = AtomicU8::new(SyncMode::Paused as u8);
+
+            let write = tokio::time::timeout(
+                PAUSE_POLL_INTERVAL * PAUSE_POLLS_OBSERVED,
+                write_when_not_paused(&wallet, &sync_mode),
+            )
+            .await;
+
+            assert!(write.is_err());
+            assert_eq!(*wallet.read().await, WALLET_BEFORE);
+        }
+
+        #[tokio::test]
+        async fn a_resumed_engine_writes() {
+            let wallet = RwLock::new(WALLET_BEFORE);
+            let sync_mode = AtomicU8::new(SyncMode::Paused as u8);
+            let resume = async {
+                tokio::time::sleep(PAUSE_POLL_INTERVAL / 2).await;
+                sync_mode.store(SyncMode::Running as u8, Ordering::Release);
+            };
+
+            let (write, ()) = tokio::time::timeout(
+                WRITE_WAIT,
+                futures::future::join(write_when_not_paused(&wallet, &sync_mode), resume),
+            )
+            .await
+            .expect("the write is granted one poll interval after the resume");
+            *write.expect("the sync mode holds a variant of the enum") = WALLET_AFTER;
+
+            assert_eq!(*wallet.read().await, WALLET_AFTER);
         }
     }
 }

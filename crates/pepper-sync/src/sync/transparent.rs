@@ -1,8 +1,6 @@
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
-use std::sync::Arc;
-
-use tokio::sync::{RwLock, mpsc};
+use tokio::sync::mpsc;
 
 use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_protocol::consensus::{self, BlockHeight};
@@ -28,7 +26,7 @@ use super::MAX_REORG_ALLOWANCE;
 // TODO: improve this to not make all the calls at once
 pub(crate) async fn address_discovery<W: SyncWallet>(
     consensus_parameters: &impl consensus::Parameters,
-    wallet: Arc<RwLock<W>>,
+    wallet: &super::PausableWallet<'_, W>,
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
     ufvks: &HashMap<AccountId, UnifiedFullViewingKey>,
     last_known_chain_height: BlockHeight,
@@ -162,7 +160,7 @@ pub(crate) async fn address_discovery<W: SyncWallet>(
                     .collect();
                 gap_addresses.extend(scope_gap_addresses);
 
-                let mut wallet_guard = wallet.write().await;
+                let mut wallet_guard = wallet.write().await?;
                 let wallet_addresses_mut = wallet_guard
                     .get_transparent_addresses_mut()
                     .map_err(SyncError::WalletError)?;
@@ -173,7 +171,7 @@ pub(crate) async fn address_discovery<W: SyncWallet>(
         }
     }
 
-    let mut wallet_guard = wallet.write().await;
+    let mut wallet_guard = wallet.write().await?;
     let sync_state = wallet_guard
         .get_sync_state_mut()
         .map_err(SyncError::WalletError)?;

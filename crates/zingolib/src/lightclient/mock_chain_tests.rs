@@ -2295,6 +2295,72 @@ async fn stored_shield_proposal_pauses_continuous_sync_until_declined() {
         .expect("a stopped session over the mock chain completes without error");
 }
 
+#[tokio::test]
+async fn a_pause_during_the_new_block_check_creates_no_scan_range() {
+    const CHAIN_HEIGHT_HOLD: std::time::Duration =
+        std::time::Duration::from_secs(crate::netutils::time::UNARY_RPC_TIMEOUT.as_secs() / 2);
+    const CHAIN_HEIGHT_REQUEST_WAIT: std::time::Duration =
+        std::time::Duration::from_secs(2 * pepper_sync::sync::CHECK_NEW_BLOCKS_INTERVAL);
+    const CHAIN_HEIGHT_REQUEST_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+    const REPLY_SETTLE: std::time::Duration = std::time::Duration::from_secs(5);
+    const MINED_WHILE_PAUSED: u32 = 3;
+
+    let mut net = MockNet::launch().await;
+    net.chain.write().await.mine_empty_blocks(SYNCED_TIP_HEIGHT);
+    let mut client = net
+        .client(HOSPITAL_MUSEUM, Some(continuous_sync_wallet_settings()))
+        .await;
+    client
+        .sync()
+        .await
+        .expect("the client has an indexer and no session, so continuous sync launches");
+    let funded_tip = fund_transparent_under_continuous_sync(&net, &client).await;
+
+    net.chain
+        .write()
+        .await
+        .faults
+        .inject(Rpc::LatestBlock, Fault::Delay(CHAIN_HEIGHT_HOLD));
+    tokio::time::timeout(CHAIN_HEIGHT_REQUEST_WAIT, async {
+        while net.chain.read().await.faults.pending(Rpc::LatestBlock) != 0 {
+            tokio::time::sleep(CHAIN_HEIGHT_REQUEST_POLL).await;
+        }
+    })
+    .await
+    .expect("a running engine asks for the chain height once in each check interval");
+
+    client
+        .propose_shield(zip32::AccountId::ZERO)
+        .await
+        .expect("the transparent funds are confirmed, so a shield can be proposed");
+    assert_eq!(client.sync_mode(), pepper_sync::wallet::SyncMode::Paused);
+    net.chain
+        .write()
+        .await
+        .mine_empty_blocks(MINED_WHILE_PAUSED);
+    tokio::time::sleep(CHAIN_HEIGHT_HOLD + REPLY_SETTLE).await;
+
+    assert_eq!(client.sync_mode(), pepper_sync::wallet::SyncMode::Paused);
+    let highest_ranged_height = client
+        .wallet()
+        .read()
+        .await
+        .sync_state
+        .scan_ranges()
+        .last()
+        .map(|range| u32::from(range.block_range().end) - 1);
+    assert_eq!(highest_ranged_height, Some(funded_tip));
+
+    client.clear_proposal().await;
+    client
+        .stop_sync()
+        .expect("the session is paused, not ended, so it can be stopped");
+    client
+        .await_sync()
+        .await
+        .expect("a stopped session over the mock chain completes without error");
+}
+
 /// The previews are what a consumer calls to show a fee without proposing
 /// (issue #3104): `preview_shield` and `preview_send` store no proposal and
 /// leave a continuous sync session running, so the new blocks mined after
