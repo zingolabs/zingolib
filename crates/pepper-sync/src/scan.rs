@@ -15,13 +15,15 @@ use zcash_primitives::transaction::TxId;
 use zcash_protocol::consensus::{self, BlockHeight};
 use zip32::AccountId;
 
+use zl_common::address_book::TransparentAddressBook;
+
 use crate::protocol;
 
 use crate::engine::ScanTargetOps;
 use crate::{
     client::FetchRequest,
     error::{ScanError, ServerError},
-    keys::transparent::{TransparentAddressId, book::TransparentAddressBook},
+    keys::transparent::TransparentAddressId,
     sync::ScanPriority,
     utils::{block, transaction},
     wallet::{

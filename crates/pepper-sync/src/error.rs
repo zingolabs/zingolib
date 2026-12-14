@@ -7,8 +7,8 @@ use zcash_primitives::{block::BlockHash, transaction::TxId};
 use zcash_protocol::consensus::BlockHeight;
 use zcash_protocol::{PoolType, ShieldedPool};
 
-use crate::keys::transparent::book::BookError;
 use crate::{protocol, wallet::OutputId};
+use zl_common::address_book::BookError;
 
 /// The separator between two layers of a rendered cause chain.
 pub(crate) const CAUSE_CHAIN_SEPARATOR: &str = ": ";

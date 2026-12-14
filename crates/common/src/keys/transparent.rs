@@ -8,8 +8,6 @@ use zip32::AccountId;
 
 use crate::wallet::KeyIdInterface;
 
-pub mod book;
-
 pub fn derive_address(
     account_pubkey: &AccountPubKey,
     scope: TransparentScope,

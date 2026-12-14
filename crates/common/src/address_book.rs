@@ -16,7 +16,9 @@ use zcash_keys::keys::{AddressGenerationError, UnifiedAddressRequest, UnifiedFul
 use zcash_transparent::address::TransparentAddress;
 use zip32::AccountId;
 
-use super::{TransparentAddressId, TransparentScope, UnsupportedTransparentKeyScope};
+use crate::keys::transparent::{
+    TransparentAddressId, TransparentScope, UnsupportedTransparentKeyScope,
+};
 use crate::wallet::KeyIdInterface as _;
 
 type Entry = (TransparentAddressId, TransparentReceiver);
@@ -475,8 +477,8 @@ mod tests {
     use zcash_keys::keys::UnifiedSpendingKey;
     use zcash_protocol::consensus::MAIN_NETWORK;
 
-    use super::super::derive_address;
     use super::*;
+    use crate::keys::transparent::derive_address;
 
     const ACCOUNT: AccountId = AccountId::ZERO;
 

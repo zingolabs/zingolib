@@ -18,7 +18,6 @@ use zcash_protocol::{PoolType, ShieldedPool};
 use zip32::AccountId;
 
 use crate::error::{ServerError, SyncError};
-use crate::keys::transparent::book::TransparentAddressBook;
 use crate::reset_spends;
 use crate::shardtree_ext::{RollbackOutcome, ShardTreeExt};
 use crate::sync::truncate::{PoolTruncation, plan_pool_truncation, tree_facts};
@@ -29,6 +28,7 @@ use crate::wallet::{
 };
 use crate::witness::LocatedTreeData;
 use crate::{SyncDomain, client, sync::set_transactions_failed_unchecked};
+use zl_common::address_book::TransparentAddressBook;
 
 use super::{FetchRequest, ScanTarget};
 use crate::witness;

@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use pepper_sync::{
-    keys::transparent::{TransparentAddressId, TransparentScope, book::BookError},
+    keys::transparent::{TransparentAddressId, TransparentScope},
     wallet::{KeyIdInterface, TransparentOutput},
 };
 use unified::{ReceiverSelection, UnifiedAddressId, UnifiedKeyStore};
@@ -12,6 +12,7 @@ use zcash_keys::address::{Address, TransparentReceiver, UnifiedAddress};
 use zcash_keys::keys::transparent::NonHardenedChildIndex;
 use zcash_transparent::address::TransparentAddress;
 use zip32::DiversifierIndex;
+use zl_common::address_book::BookError;
 
 use super::{LightWallet, error::KeyError};
 

@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **Breaking:** the sync engine reads and moves the wallet's
-  `keys::transparent::book::TransparentAddressBook` where it kept its own
+  `zl_common::address_book::TransparentAddressBook` where it kept its own
   maps of transparent addresses. `SyncWallet::get_transparent_address_book`
   and `get_transparent_address_book_mut` replace
   `get_transparent_addresses` and `get_transparent_addresses_mut`. Address

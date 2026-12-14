@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod address_book;
 pub mod chain;
 pub mod config;
 #[doc(hidden)]

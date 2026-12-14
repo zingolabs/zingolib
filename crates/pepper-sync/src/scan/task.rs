@@ -16,13 +16,13 @@ use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_protocol::ShieldedPool;
 use zcash_protocol::consensus::{self, BlockHeight};
 use zip32::AccountId;
+use zl_common::address_book::TransparentAddressBook;
 
 use crate::engine::{SyncStateOps, TransactionRecordOps};
 use crate::{
     client::{self, FetchRequest},
     config::PerformanceLevel,
     error::{ScanError, ServerError, SyncError, stream_error_is_retryable},
-    keys::transparent::book::TransparentAddressBook,
     protocol,
     sync::{self, ScanPriority, ScanRange},
     utils::block,

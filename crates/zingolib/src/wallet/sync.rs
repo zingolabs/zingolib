@@ -2,13 +2,12 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use pepper_sync::{
-    keys::transparent::book::TransparentAddressBook,
-    wallet::{
-        NullifierMap, OutputId, ScanTarget, ShardTrees, SyncState, WalletBlock,
-        traits::{
-            SyncBlocks, SyncNullifiers, SyncOutPoints, SyncShardTrees, SyncTransactions, SyncWallet,
-        },
+use zl_common::address_book::TransparentAddressBook;
+
+use pepper_sync::wallet::{
+    NullifierMap, OutputId, ScanTarget, ShardTrees, SyncState, WalletBlock,
+    traits::{
+        SyncBlocks, SyncNullifiers, SyncOutPoints, SyncShardTrees, SyncTransactions, SyncWallet,
     },
 };
 use zcash_keys::{address::UnifiedAddress, keys::UnifiedFullViewingKey};

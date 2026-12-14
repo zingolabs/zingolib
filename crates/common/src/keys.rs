@@ -507,7 +507,7 @@ pub enum KeyError {
     #[error("Invalid mnemonic phrase: {0}")]
     InvalidMnemonicPhrase(#[from] bip0039::Error),
     #[error("Transparent address book error. {0}")]
-    TransparentAddressBook(#[from] transparent::book::BookError),
+    TransparentAddressBook(#[from] crate::address_book::BookError),
     #[error("Transparent receiver is post-quantum and has no legacy address")]
     PostQuantumReceiverUnsupported,
 }

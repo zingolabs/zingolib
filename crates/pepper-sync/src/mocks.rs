@@ -19,7 +19,7 @@ use tokio::sync::mpsc;
 use zcash_keys::keys::transparent::gap_limits::GapLimits;
 use zcash_protocol::{ShieldedPool, TxId, consensus::BlockHeight};
 
-use crate::keys::transparent::book::TransparentAddressBook;
+use zl_common::address_book::TransparentAddressBook;
 use zl_netutils::request;
 use zl_netutils::wire::Vocabulary as _;
 

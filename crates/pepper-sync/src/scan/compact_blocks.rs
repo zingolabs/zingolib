@@ -18,13 +18,15 @@ use zcash_protocol::{
 use zcash_transparent::address::Script;
 use zip32::AccountId;
 
+use zl_common::address_book::TransparentAddressBook;
+
 use crate::protocol;
 
 use crate::engine::{ScanTargetOps, WalletBlockOps, WalletBlockParts};
 use crate::{
     client::{self, FetchRequest},
     error::{ContinuityError, ScanError, ServerError},
-    keys::{KeyId, ScanningKeyOps, ScanningKeys, transparent::book::TransparentAddressBook},
+    keys::{KeyId, ScanningKeyOps, ScanningKeys},
     scan::collect_outpoints_compact,
     utils::{block, get_compact_action, get_compact_output_description, transaction},
     wallet::{NullifierMap, OutputId, ScanTarget, TreeBounds, WalletBlock},

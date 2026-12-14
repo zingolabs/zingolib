@@ -6,8 +6,8 @@ use zcash_protocol::consensus;
 
 use zl_file_format::{MigrationSection, WalletFile, WalletFileParts, WalletFileRef};
 
-use pepper_sync::keys::transparent::book::BookError;
 use pepper_sync::wallet::OutputInterface as _;
+use zl_common::address_book::BookError;
 
 use super::{LightWallet, transparent_book_of};
 use crate::config::ChainType;

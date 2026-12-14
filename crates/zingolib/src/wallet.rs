@@ -16,12 +16,12 @@ use zcash_protocol::consensus::BlockHeight;
 use zl_netutils::lightwallet_protocol::StandardFee;
 
 use pepper_sync::keys::transparent::TransparentScope;
-use pepper_sync::keys::transparent::book::{BookError, TransparentAddressBook};
 use pepper_sync::wallet::{KeyIdInterface, PoolActivation, ScanTarget, ShardTrees};
 use pepper_sync::{
     keys::transparent::TransparentAddressId,
     wallet::{NullifierMap, OutputId, SyncState, TransactionRecord, WalletBlock},
 };
+use zl_common::address_book::{BookError, TransparentAddressBook};
 use zl_common::price::PriceList;
 
 use crate::config::{ChainType, WalletConfig};
