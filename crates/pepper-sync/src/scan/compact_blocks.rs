@@ -219,7 +219,7 @@ where
         }
     }
 
-    // use of a watched receiver → `record_use` moves its chain's lookahead window
+    // use of a watched receiver → `record_use` moves its hd_keychain's lookahead window
     // window moved → another pass (receivers that entered it unchecked in the blocks already passed)
     let mut transparent_used = BTreeSet::new();
     loop {
@@ -1046,7 +1046,7 @@ mod tests {
         )
     }
 
-    // external chain = only chain watched in these tests, so child indexes name its receivers
+    // external hd_keychain = only hd_keychain watched in these tests, so child indexes name its receivers
     fn used(scan_data: &ScanData) -> Vec<u32> {
         let used_ids = scan_data.transparent_used.iter();
         used_ids.map(|id| id.address_index().index()).collect()

@@ -1,7 +1,7 @@
 //! Transparent address book
 //!
-//! - Every transparent receiver the wallet watches, per (account, scope) chain: reserved prefix + lookahead window
-//! - BIP 44 scopes: derivation + window placement = upstream `gap_limits` (chain cursors = only arithmetic here)
+//! - Every transparent receiver the wallet watches, per (account, scope) hd_keychain: reserved prefix + lookahead window
+//! - BIP 44 scopes: derivation + window placement = upstream `gap_limits` (hd_keychain cursors = only arithmetic here)
 //! - `TransparentScope::PostQuantum`: ZIP 333 key per index from the seed, ZIP 333 window in place of a gap limit
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -50,9 +50,9 @@ pub enum BookError {
     UnsupportedScope,
     #[error("transparent address derivation failed. {0}")]
     Derivation(AddressGenerationError),
-    #[error("no transparent address index left in the chain")]
+    #[error("no transparent address index left in the hd_keychain")]
     IndexSpaceExhausted,
-    #[error("derived transparent address does not extend its chain")]
+    #[error("derived transparent address does not extend its hd_keychain")]
     NonContiguous,
     #[error("no seed held to derive post-quantum keys from")]
     NoPostQuantumKeySource,
@@ -154,7 +154,7 @@ pub struct Reserved {
 
 // used <= reserved <= receivers.len() (counts of leading child indexes)
 #[derive(Debug, Clone, Default)]
-struct Chain {
+struct HDKeyChain {
     receivers: Vec<TransparentReceiver>,
     reserved: u32,
     used: u32,
@@ -211,7 +211,7 @@ pub struct TransparentAddressBook {
     keys: BTreeMap<AccountId, UnifiedFullViewingKey>,
     pq_key_source: Option<PqKeySource>,
     discovery: TransparentAddressDiscovery,
-    chains: BTreeMap<(AccountId, TransparentScope), Chain>,
+    hd_keychains: BTreeMap<(AccountId, TransparentScope), HDKeyChain>,
     ids: ReceiverIds,
     pq_public_keys: BTreeMap<TransparentAddressId, PublicKey>,
 }
@@ -228,8 +228,8 @@ fn count_through(index: NonHardenedChildIndex) -> Result<u32, BookError> {
 }
 
 impl TransparentAddressBook {
-    /// Derives every chain's `reserved` prefix and lookahead window.
-    /// `pq_key_source` = `None` for a wallet without its seed or on Mainnet: post-quantum chains stay empty.
+    /// Derives every hd_keychain's `reserved` prefix and lookahead window.
+    /// `pq_key_source` = `None` for a wallet without its seed or on Mainnet: post-quantum hd_keychains stay empty.
     pub fn new(
         keys: impl IntoIterator<Item = (AccountId, UnifiedFullViewingKey)>,
         pq_key_source: Option<PqKeySource>,
@@ -240,14 +240,15 @@ impl TransparentAddressBook {
             keys: keys.into_iter().collect(),
             pq_key_source,
             discovery,
-            chains: BTreeMap::new(),
+            hd_keychains: BTreeMap::new(),
             ids: ReceiverIds::default(),
             pq_public_keys: BTreeMap::new(),
         };
         let accounts: Vec<AccountId> = book.keys.keys().copied().collect();
         for account in accounts {
             for scope in TransparentScope::ALL {
-                book.chains.insert((account, scope), Chain::default());
+                book.hd_keychains
+                    .insert((account, scope), HDKeyChain::default());
             }
         }
         for id in reserved {
@@ -258,7 +259,7 @@ impl TransparentAddressBook {
         Ok(book)
     }
 
-    /// Starts every chain of `account` with nothing reserved and derives its lookahead windows.
+    /// Starts every hd_keychain of `account` with nothing reserved and derives its lookahead windows.
     pub fn add_account(
         &mut self,
         account: AccountId,
@@ -270,7 +271,8 @@ impl TransparentAddressBook {
         self.keys.insert(account, key);
         let mut newly_watched = NewlyWatched::default();
         for scope in TransparentScope::ALL {
-            self.chains.insert((account, scope), Chain::default());
+            self.hd_keychains
+                .insert((account, scope), HDKeyChain::default());
             newly_watched.append(self.fill_window(account, scope)?);
         }
 
@@ -282,18 +284,18 @@ impl TransparentAddressBook {
         &self.discovery
     }
 
-    /// Receivers of the chain handed out or found in use (= child index the next reservation takes).
+    /// Receivers of the hd_keychain handed out or found in use (= child index the next reservation takes).
     pub fn reserved_count(
         &self,
         account: AccountId,
         scope: TransparentScope,
     ) -> Result<u32, BookError> {
-        let chain = self
-            .chains
+        let hd_keychain = self
+            .hd_keychains
             .get(&(account, scope))
             .ok_or(BookError::UnknownAccount)?;
 
-        Ok(chain.reserved)
+        Ok(hd_keychain.reserved)
     }
 
     #[must_use]
@@ -315,53 +317,53 @@ impl TransparentAddressBook {
 
     #[must_use]
     pub fn receiver(&self, id: TransparentAddressId) -> Option<TransparentReceiver> {
-        let chain = self.chains.get(&(id.account_id(), id.scope()))?;
+        let hd_keychain = self.hd_keychains.get(&(id.account_id(), id.scope()))?;
         let position = usize::try_from(id.address_index().index()).ok()?;
 
-        chain.receivers.get(position).copied()
+        hd_keychain.receivers.get(position).copied()
     }
 
-    /// Reserved prefix + lookahead window of every chain, in (account, scope, index) order.
+    /// Reserved prefix + lookahead window of every hd_keychain, in (account, scope, index) order.
     pub fn watched(&self) -> impl Iterator<Item = Entry> + '_ {
-        self.entries(|chain| chain.receivers.len())
+        self.entries(|hd_keychain| hd_keychain.receivers.len())
     }
 
     /// Receivers handed out or found in use, in (account, scope, index) order.
     pub fn reserved(&self) -> impl Iterator<Item = Entry> + '_ {
-        self.entries(|chain| usize::try_from(chain.reserved).unwrap_or(usize::MAX))
+        self.entries(|hd_keychain| usize::try_from(hd_keychain.reserved).unwrap_or(usize::MAX))
     }
 
-    /// Reserved receivers of the chain above its highest used one.
+    /// Reserved receivers of the hd_keychain above its highest used one.
     pub fn unused_reserved(
         &self,
         account: AccountId,
         scope: TransparentScope,
     ) -> Result<u32, BookError> {
-        let chain = self
-            .chains
+        let hd_keychain = self
+            .hd_keychains
             .get(&(account, scope))
             .ok_or(BookError::UnknownAccount)?;
 
-        Ok(chain.reserved - chain.used)
+        Ok(hd_keychain.reserved - hd_keychain.used)
     }
 
-    /// Reserves the chain's next receiver and moves its lookahead window.
-    /// Post-quantum chain: refused at the ZIP 333 window end (`PostQuantumWindowFull`).
+    /// Reserves the hd_keychain's next receiver and moves its lookahead window.
+    /// Post-quantum hd_keychain: refused at the ZIP 333 window end (`PostQuantumWindowFull`).
     pub fn reserve_next(
         &mut self,
         account: AccountId,
         scope: TransparentScope,
     ) -> Result<Reserved, BookError> {
-        let chain = self
-            .chains
+        let hd_keychain = self
+            .hd_keychains
             .get(&(account, scope))
             .ok_or(BookError::UnknownAccount)?;
-        let next = chain.reserved;
+        let next = hd_keychain.reserved;
         if scope == TransparentScope::PostQuantum {
             if self.pq_key_source.is_none() {
                 return Err(BookError::NoPostQuantumKeySource);
             }
-            let window_end = chain
+            let window_end = hd_keychain
                 .used
                 .checked_add(pq_window())
                 .ok_or(BookError::IndexSpaceExhausted)?;
@@ -381,59 +383,59 @@ impl TransparentAddressBook {
         })
     }
 
-    /// Returns `id` and every receiver above it in its chain to the lookahead window (used receivers stay reserved).
+    /// Returns `id` and every receiver above it in its hd_keychain to the lookahead window (used receivers stay reserved).
     pub fn release_from(&mut self, id: TransparentAddressId) -> Result<(), BookError> {
         // ZIP 333: record of an issued key index survives
         if id.scope() == TransparentScope::PostQuantum {
             return Err(BookError::PostQuantumIssued);
         }
-        let chain = self
-            .chains
+        let hd_keychain = self
+            .hd_keychains
             .get_mut(&(id.account_id(), id.scope()))
             .ok_or(BookError::UnknownAccount)?;
-        chain.reserved = chain
+        hd_keychain.reserved = hd_keychain
             .reserved
             .min(id.address_index().index())
-            .max(chain.used);
+            .max(hd_keychain.used);
 
         Ok(())
     }
 
-    /// Marks `id` and every receiver below it in its chain used, and moves the chain's lookahead window.
-    /// Post-quantum chain: marks `id` issued only (its window moves at `record_settled`).
+    /// Marks `id` and every receiver below it in its hd_keychain used, and moves the hd_keychain's lookahead window.
+    /// Post-quantum hd_keychain: marks `id` issued only (its window moves at `record_settled`).
     pub fn record_use(&mut self, id: TransparentAddressId) -> Result<NewlyWatched, BookError> {
         let used = count_through(id.address_index())?;
         self.reserve_through(id)?;
         if id.scope() == TransparentScope::PostQuantum {
             return Ok(NewlyWatched::default());
         }
-        let chain = self
-            .chains
+        let hd_keychain = self
+            .hd_keychains
             .get_mut(&(id.account_id(), id.scope()))
             .ok_or(BookError::UnknownAccount)?;
-        chain.used = chain.used.max(used);
+        hd_keychain.used = hd_keychain.used.max(used);
 
         self.fill_window(id.account_id(), id.scope())
     }
 
-    /// Moves a post-quantum chain's ZIP 333 window past `id`, paid with `SETTLEMENT_DEPTH` confirmations.
-    /// BIP 44 chains: nothing to do (their window moved at `record_use`).
+    /// Moves a post-quantum hd_keychain's ZIP 333 window past `id`, paid with `SETTLEMENT_DEPTH` confirmations.
+    /// BIP 44 hd_keychains: nothing to do (their window moved at `record_use`).
     pub fn record_settled(&mut self, id: TransparentAddressId) -> Result<NewlyWatched, BookError> {
         if id.scope() != TransparentScope::PostQuantum {
             return Ok(NewlyWatched::default());
         }
         let settled = count_through(id.address_index())?;
         self.reserve_through(id)?;
-        let chain = self
-            .chains
+        let hd_keychain = self
+            .hd_keychains
             .get_mut(&(id.account_id(), id.scope()))
             .ok_or(BookError::UnknownAccount)?;
-        chain.used = chain.used.max(settled);
+        hd_keychain.used = hd_keychain.used.max(settled);
 
         self.fill_window(id.account_id(), id.scope())
     }
 
-    /// Replaces the discovery config and widens every searched chain's lookahead window to it
+    /// Replaces the discovery config and widens every searched hd_keychain's lookahead window to it
     /// (a narrower limit or an unsearched scope drops nothing).
     pub fn set_discovery(
         &mut self,
@@ -446,13 +448,13 @@ impl TransparentAddressBook {
 
     fn entries(
         &self,
-        count: impl Fn(&Chain) -> usize + 'static,
+        count: impl Fn(&HDKeyChain) -> usize + 'static,
     ) -> impl Iterator<Item = Entry> + '_ {
-        self.chains
+        self.hd_keychains
             .iter()
-            .flat_map(move |(&(account, scope), chain)| {
+            .flat_map(move |(&(account, scope), hd_keychain)| {
                 (0u32..)
-                    .zip(chain.receivers.iter().take(count(chain)))
+                    .zip(hd_keychain.receivers.iter().take(count(hd_keychain)))
                     .filter_map(move |(index, receiver)| {
                         let index = NonHardenedChildIndex::from_index(index)?;
                         Some((TransparentAddressId::new(account, scope, index), *receiver))
@@ -464,7 +466,7 @@ impl TransparentAddressBook {
         let (account, scope) = (id.account_id(), id.scope());
         let reserved = count_through(id.address_index())?;
         let derived = self
-            .chains
+            .hd_keychains
             .get(&(account, scope))
             .ok_or(BookError::UnknownAccount)?
             .receivers
@@ -486,26 +488,27 @@ impl TransparentAddressBook {
             .map_err(BookError::Derivation)?;
             let _reserved_not_lookahead = self.store(account, scope, list)?;
         }
-        let chain = self
-            .chains
+        let hd_keychain = self
+            .hd_keychains
             .get_mut(&(account, scope))
             .ok_or(BookError::UnknownAccount)?;
-        chain.reserved = chain.reserved.max(reserved);
+        hd_keychain.reserved = hd_keychain.reserved.max(reserved);
 
         Ok(())
     }
 
     fn fill_windows(&mut self) -> Result<NewlyWatched, BookError> {
-        let chains: Vec<(AccountId, TransparentScope)> = self.chains.keys().copied().collect();
+        let hd_keychains: Vec<(AccountId, TransparentScope)> =
+            self.hd_keychains.keys().copied().collect();
         let mut newly_watched = NewlyWatched::default();
-        for (account, scope) in chains {
+        for (account, scope) in hd_keychains {
             newly_watched.append(self.fill_window(account, scope)?);
         }
 
         Ok(newly_watched)
     }
 
-    /// Appends the post-quantum receivers of `account` at `indexes` (= ZIP 333 key indexes) to its chain.
+    /// Appends the post-quantum receivers of `account` at `indexes` (= ZIP 333 key indexes) to its hd_keychain.
     fn derive_pq_receivers(
         &mut self,
         account: AccountId,
@@ -527,11 +530,11 @@ impl TransparentAddressBook {
                 .map_err(BookError::PostQuantumDerivation)?;
             let id = TransparentAddressId::new(account, TransparentScope::PostQuantum, index);
             let receiver = TransparentReceiver::PqP2sh(pq_receiver(&public_key));
-            let chain = self
-                .chains
+            let hd_keychain = self
+                .hd_keychains
                 .get_mut(&(account, TransparentScope::PostQuantum))
                 .ok_or(BookError::UnknownAccount)?;
-            chain.receivers.push(receiver);
+            hd_keychain.receivers.push(receiver);
             self.ids.insert(receiver, id);
             self.pq_public_keys.insert(id, public_key);
             derived.push((id, receiver));
@@ -540,19 +543,19 @@ impl TransparentAddressBook {
         Ok(derived)
     }
 
-    /// Derives the post-quantum chain of `account` up to its ZIP 333 window end.
+    /// Derives the post-quantum hd_keychain of `account` up to its ZIP 333 window end.
     /// start = one past the highest settled index (wallet finds no payment at or past its window end)
     fn fill_pq_window(&mut self, account: AccountId) -> Result<NewlyWatched, BookError> {
         if self.pq_key_source.is_none() {
             return Ok(NewlyWatched::default());
         }
-        let chain = self
-            .chains
+        let hd_keychain = self
+            .hd_keychains
             .get(&(account, TransparentScope::PostQuantum))
             .ok_or(BookError::UnknownAccount)?;
-        let derived =
-            u32::try_from(chain.receivers.len()).map_err(|_| BookError::IndexSpaceExhausted)?;
-        let window_end = chain
+        let derived = u32::try_from(hd_keychain.receivers.len())
+            .map_err(|_| BookError::IndexSpaceExhausted)?;
+        let window_end = hd_keychain
             .used
             .checked_add(pq_window())
             .ok_or(BookError::IndexSpaceExhausted)?;
@@ -584,7 +587,7 @@ impl TransparentAddressBook {
             book: self,
             newly_watched: Vec::new(),
         };
-        // require_key = false: account without transparent key = empty chain
+        // require_key = false: account without transparent key = empty hd_keychain
         generate_gap_addresses(
             &mut window,
             &limits,
@@ -605,23 +608,23 @@ impl TransparentAddressBook {
         scope: TransparentScope,
         list: Vec<(Address, TransparentAddress, NonHardenedChildIndex)>,
     ) -> Result<Vec<Entry>, BookError> {
-        let chain = self
-            .chains
+        let hd_keychain = self
+            .hd_keychains
             .get_mut(&(account, scope))
             .ok_or(BookError::UnknownAccount)?;
         let mut stored = Vec::new();
         for (_unified, address, index) in list {
             let position =
                 usize::try_from(index.index()).map_err(|_| BookError::IndexSpaceExhausted)?;
-            if position < chain.receivers.len() {
+            if position < hd_keychain.receivers.len() {
                 continue;
             }
-            if position > chain.receivers.len() {
+            if position > hd_keychain.receivers.len() {
                 return Err(BookError::NonContiguous);
             }
             let id = TransparentAddressId::new(account, scope, index);
             let receiver = TransparentReceiver::Legacy(address);
-            chain.receivers.push(receiver);
+            hd_keychain.receivers.push(receiver);
             self.ids.insert(receiver, id);
             stored.push((id, receiver));
         }
@@ -630,7 +633,7 @@ impl TransparentAddressBook {
     }
 }
 
-// upstream `AddressStore` kept off the public type (its storage methods bypass the chain cursors)
+// upstream `AddressStore` kept off the public type (its storage methods bypass the hd_keychain cursors)
 struct WindowStore<'a> {
     book: &'a mut TransparentAddressBook,
     newly_watched: Vec<Entry>,
@@ -648,12 +651,12 @@ impl AddressStore for WindowStore<'_> {
         size: NonZeroU32,
     ) -> Result<Option<Window<NonHardenedChildIndex>>, BookError> {
         let scope = TransparentScope::try_from(key_scope)?;
-        let chain = self
+        let hd_keychain = self
             .book
-            .chains
+            .hd_keychains
             .get(&(account_ref, scope))
             .ok_or(BookError::UnknownAccount)?;
-        let reserved: BTreeSet<NonHardenedChildIndex> = (0..chain.reserved)
+        let reserved: BTreeSet<NonHardenedChildIndex> = (0..hd_keychain.reserved)
             .filter_map(NonHardenedChildIndex::from_index)
             .collect();
 
@@ -696,7 +699,7 @@ mod tests {
 
     const ACCOUNT: AccountId = AccountId::ZERO;
 
-    // every test but the first watches the external chain only, so a list of child indexes names its receivers
+    // every test but the first watches the external hd_keychain only, so a list of child indexes names its receivers
     fn external_only(gap_limit: u8) -> TransparentAddressDiscovery {
         TransparentAddressDiscovery {
             gap_limit,

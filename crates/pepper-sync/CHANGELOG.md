@@ -31,7 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `get_transparent_addresses` and `get_transparent_addresses_mut`. Address
   discovery searches every receiver the book watches. A payment in a
   confirmed transaction marks its receiver used, which moves the lookahead
-  window of its chain. A payment in a pending transaction is matched against
+  window of its hd_keychain. A payment in a pending transaction is matched against
   the receivers the wallet handed out and marks none used.
 - **Breaking:** `SyncError::TransparentAddressBookError` replaces
   `TransparentAddressDerivationError`, and

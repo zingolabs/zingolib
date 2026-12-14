@@ -64,7 +64,7 @@ pub use pepper_sync::config::{
 pub use zl_file_format::{RecoveryInfo, WalletSettings};
 
 /// Book of every account that holds a viewing key, with `reserved` handed out and the settings' lookahead windows.
-/// Post-quantum receivers derive from `mnemonic`'s seed (wallet without one = no post-quantum chain).
+/// Post-quantum receivers derive from `mnemonic`'s seed (wallet without one = no post-quantum hd_keychain).
 pub(crate) fn transparent_book_of(
     chain_type: ChainType,
     mnemonic: Option<&Mnemonic>,
