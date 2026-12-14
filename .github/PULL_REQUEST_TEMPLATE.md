@@ -14,10 +14,6 @@ Part of:
 
 <!-- One `old -> new` line for each mechanical rename. -->
 
-## Why this cannot be split
-
-<!-- Required above 450 added lines. AGENTS.md, "Pull request scope", defines the count. -->
-
 ## Merge method
 
 <!-- A note for the person who merges. Leave it as it is. -->
