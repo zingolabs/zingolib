@@ -6,9 +6,9 @@ use bip0039::Mnemonic;
 
 use pepper_sync::sync::MAX_REORG_ALLOWANCE;
 use zcash_keys::address::UnifiedAddress;
+use zcash_keys::keys::transparent::NonHardenedChildIndex;
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::consensus::BlockHeight;
-use zcash_transparent::keys::NonHardenedChildIndex;
 
 use zl_netutils::lightwallet_protocol::StandardFee;
 

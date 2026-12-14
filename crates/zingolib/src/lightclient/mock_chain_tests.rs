@@ -2082,7 +2082,10 @@ async fn a_backend_fee_above_standard_raises_the_effective_rule() {
         })
     );
     let rule = client.wallet().read().await.effective_fee_rule();
-    assert_eq!(rule.marginal_fee().into_u64(), 7_000);
+    assert_eq!(
+        crate::wallet::fees::marginal_fee_of(&rule).into_u64(),
+        7_000
+    );
     assert_eq!(
         rule.grace_actions(),
         zcash_primitives::transaction::fees::zip317::GRACE_ACTIONS
@@ -2110,7 +2113,10 @@ async fn a_backend_fee_in_the_revision_2_band_is_honored() {
         wait_until_scanned_to(&client, SYNCED_TIP_HEIGHT).await;
 
         let rule = client.wallet().read().await.effective_fee_rule();
-        assert_eq!(rule.marginal_fee().into_u64(), fee_zat);
+        assert_eq!(
+            crate::wallet::fees::marginal_fee_of(&rule).into_u64(),
+            fee_zat
+        );
     }
 
     let mut net = MockNet::launch().await;
@@ -2127,7 +2133,7 @@ async fn a_backend_fee_in_the_revision_2_band_is_honored() {
 
     let rule = client.wallet().read().await.effective_fee_rule();
     assert_eq!(
-        rule.marginal_fee().into_u64(),
+        crate::wallet::fees::marginal_fee_of(&rule).into_u64(),
         1_000,
         "the wallet never pays under the revision in force"
     );
@@ -2155,7 +2161,7 @@ async fn an_unimplemented_standard_fee_keeps_the_standard_rule() {
     assert_eq!(client.standard_fee().await, None);
     let rule = client.wallet().read().await.effective_fee_rule();
     assert_eq!(
-        rule.marginal_fee().into_u64(),
+        crate::wallet::fees::marginal_fee_of(&rule).into_u64(),
         1_000,
         "the mock chain is past the reduction, so its standard marginal is 1,000"
     );
@@ -2187,7 +2193,10 @@ async fn an_unknown_estimator_version_is_never_priced() {
         })
     );
     let rule = client.wallet().read().await.effective_fee_rule();
-    assert_eq!(rule.marginal_fee().into_u64(), 1_000);
+    assert_eq!(
+        crate::wallet::fees::marginal_fee_of(&rule).into_u64(),
+        1_000
+    );
 }
 
 /// A chain that has not reached the reduction keeps the revision 1
@@ -2206,7 +2215,10 @@ async fn a_1_000_report_never_underpays_before_the_reduction() {
     let client = net.client(HOSPITAL_MUSEUM, None).await;
 
     let rule = client.wallet().read().await.effective_fee_rule();
-    assert_eq!(rule.marginal_fee().into_u64(), 5_000);
+    assert_eq!(
+        crate::wallet::fees::marginal_fee_of(&rule).into_u64(),
+        5_000
+    );
 }
 
 /// Funds the client's transparent address during a continuous sync session

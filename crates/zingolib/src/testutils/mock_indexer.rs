@@ -51,8 +51,8 @@ use orchard::circuit::{OrchardCircuitVersion, VerifyingKey as OrchardVerifyingKe
 use orchard::tree::MerkleHashOrchard;
 use sapling_crypto::circuit::{OutputVerifyingKey, SpendVerifyingKey};
 use zcash_primitives::merkle_tree::{HashSer, read_commitment_tree, write_commitment_tree};
-#[cfg(test)]
-use zcash_primitives::transaction::fees::zip317::MARGINAL_FEE;
+use zcash_primitives::transaction::coinbase::is_coinbase;
+use zcash_primitives::transaction::components::transparent::read_script;
 use zcash_primitives::transaction::sighash::{PrecomputedSighashData, SignableInput};
 use zcash_primitives::transaction::{Authorized, Transaction, TransactionData, TxId, TxVersion};
 use zcash_protocol::consensus::{
@@ -67,6 +67,7 @@ use zcash_transparent::bundle::{
 };
 use zcash_transparent::sighash::TransparentAuthorizingContext;
 use zingo_common_components::protocol::ActivationHeights;
+use zl_common::wallet::OutputId;
 
 use crate::config::{ChainType, ClientConfig, ClientConfigBuilder, WalletConfig};
 use crate::lightclient::LightClient;
@@ -76,6 +77,8 @@ use crate::testutils::fee_tables;
 use crate::testutils::lightclient::{from_inputs, get_base_address};
 use crate::testutils::synthetic_wallet::SyntheticWalletBuilder;
 use crate::wallet::WalletSettings;
+#[cfg(test)]
+use crate::wallet::fees::REVISION_1_MARGINAL_FEE;
 use crate::wallet::fees::StandardFeeReport;
 use crate::wallet::transparent::{MAX_OP_RETURN_BYTES, null_data_payload};
 
@@ -316,13 +319,13 @@ impl fmt::Display for Rejection {
             Self::UnknownInput(outpoint) => write!(
                 f,
                 "transparent input {}:{} does not exist",
-                outpoint.txid(),
+                OutputId::from(outpoint).txid(),
                 outpoint.n()
             ),
             Self::SpentInput(outpoint) => write!(
                 f,
                 "transparent input {}:{} was already spent",
-                outpoint.txid(),
+                OutputId::from(outpoint).txid(),
                 outpoint.n()
             ),
             Self::ImmatureCoinbase {
@@ -519,7 +522,7 @@ type MempoolSubscriber = mpsc::UnboundedSender<Result<RawTransaction, Status>>;
 struct MempoolState {
     nullifiers: BTreeSet<PoolNullifier>,
     spends: HashSet<OutPoint>,
-    outputs: HashMap<OutPoint, TxOut>,
+    outputs: HashMap<OutPoint, TxOut<Zatoshis>>,
 }
 
 #[derive(Debug, Default)]
@@ -845,9 +848,9 @@ fn anchors_of(transaction: &Transaction) -> Vec<PoolAnchor> {
 fn spent_outpoints_of(transaction: &Transaction) -> Vec<OutPoint> {
     transaction
         .transparent_bundle()
-        .filter(|bundle| !bundle.is_coinbase())
+        .filter(|_| !is_coinbase(transaction))
         .into_iter()
-        .flat_map(|bundle| bundle.vin.iter())
+        .flat_map(|bundle| bundle.vin().iter())
         .map(|txin| txin.prevout().clone())
         .collect()
 }
@@ -855,7 +858,7 @@ fn spent_outpoints_of(transaction: &Transaction) -> Vec<OutPoint> {
 fn logical_actions(transaction: &Transaction) -> usize {
     let (transparent_inputs, transparent_outputs) = transaction
         .transparent_bundle()
-        .map_or((0, 0), |bundle| (bundle.vin.len(), bundle.vout.len()));
+        .map_or((0, 0), |bundle| (bundle.vin().len(), bundle.vout().len()));
     let (sapling_spends, sapling_outputs) = transaction.sapling_bundle().map_or((0, 0), |bundle| {
         (
             bundle.shielded_spends().len(),
@@ -889,7 +892,7 @@ fn transparent_output_total(transaction: &Transaction) -> Zatoshis {
     transaction
         .transparent_bundle()
         .into_iter()
-        .flat_map(|bundle| bundle.vout.iter())
+        .flat_map(|bundle| bundle.vout().iter())
         .try_fold(Zatoshis::ZERO, |total, txout| total + txout.value())
         .expect("chain values stay within the money range")
 }
@@ -915,7 +918,7 @@ fn coinbase_script_sig(height: BlockHeight) -> Script {
     };
     let mut encoded = vec![push.len() as u8];
     encoded.extend(push);
-    Script::read(encoded.as_slice()).expect("a height push is a valid script")
+    read_script(encoded.as_slice()).expect("a height push is a valid script")
 }
 
 /// Serializes an unsigned transparent-only transaction for the branch at `height`.
@@ -923,7 +926,7 @@ pub fn transparent_only_transaction(
     chain_type: &ChainType,
     height: BlockHeight,
     inputs: Vec<TxIn<TransparentAuthorized>>,
-    outputs: Vec<TxOut>,
+    outputs: Vec<TxOut<Zatoshis>>,
 ) -> Vec<u8> {
     transparent_only_transaction_expiring(chain_type, height, NO_EXPIRY, inputs, outputs)
 }
@@ -935,13 +938,9 @@ pub fn transparent_only_transaction_expiring(
     height: BlockHeight,
     expiry: BlockHeight,
     inputs: Vec<TxIn<TransparentAuthorized>>,
-    outputs: Vec<TxOut>,
+    outputs: Vec<TxOut<Zatoshis>>,
 ) -> Vec<u8> {
-    let bundle = TransparentBundle {
-        vin: inputs,
-        vout: outputs,
-        authorization: TransparentAuthorized,
-    };
+    let bundle = TransparentBundle::from_legacy_parts(inputs, outputs, TransparentAuthorized);
     transaction_bytes_for_branch(
         BranchId::for_height(chain_type, height),
         expiry,
@@ -959,7 +958,7 @@ type OrchardBundle = orchard::Bundle<orchard::bundle::Authorized, ZatBalance>;
 fn transaction_bytes_for_branch(
     branch_id: BranchId,
     expiry: BlockHeight,
-    transparent: TransparentBundle<TransparentAuthorized>,
+    transparent: TransparentBundle<TransparentAuthorized, Zatoshis>,
     sapling: Option<SaplingBundle>,
     orchard: Option<OrchardBundle>,
     ironwood: Option<OrchardBundle>,
@@ -989,6 +988,7 @@ fn transaction_bytes_for_branch(
                 sapling,
                 orchard,
             )
+            .expect("a pre-V7 version takes these parts")
         }
     };
     let mut bytes = vec![];
@@ -1220,12 +1220,12 @@ impl MockChain {
         transaction: &Transaction,
         next_height: BlockHeight,
         mempool: &MempoolState,
-    ) -> Result<Vec<TxOut>, Rejection> {
+    ) -> Result<Vec<TxOut<Zatoshis>>, Rejection> {
         let Some(bundle) = transaction.transparent_bundle() else {
             return Ok(Vec::new());
         };
         bundle
-            .vin
+            .vin()
             .iter()
             .map(|txin| {
                 let outpoint = txin.prevout();
@@ -1245,7 +1245,7 @@ impl MockChain {
             for (n, output) in transaction
                 .transparent_bundle()
                 .into_iter()
-                .flat_map(|bundle| bundle.vout.iter().enumerate())
+                .flat_map(|bundle| bundle.vout().iter().enumerate())
             {
                 state
                     .outputs
@@ -1264,12 +1264,12 @@ impl MockChain {
         let Some(bundle) = transaction.transparent_bundle() else {
             return Ok(Some(Zatoshis::ZERO));
         };
-        if bundle.is_coinbase() {
+        if is_coinbase(transaction) {
             return Ok(Some(Zatoshis::ZERO));
         }
         let mut total = Zatoshis::ZERO;
         let mut all_known = true;
-        for txin in &bundle.vin {
+        for txin in bundle.vin() {
             let outpoint = txin.prevout();
             let Some(previous_output) = self.previous_output(outpoint, next_height, mempool)?
             else {
@@ -1295,8 +1295,8 @@ impl MockChain {
         outpoint: &OutPoint,
         next_height: BlockHeight,
         mempool: &MempoolState,
-    ) -> Result<Option<TxOut>, Rejection> {
-        let Some(mined) = self.transactions.get(outpoint.txid()) else {
+    ) -> Result<Option<TxOut<Zatoshis>>, Rejection> {
+        let Some(mined) = self.transactions.get(&OutputId::from(outpoint).txid()) else {
             return Ok(mempool.outputs.get(outpoint).cloned());
         };
         let previous = self.parse_transaction(&mined.bytes, mined.height);
@@ -1304,7 +1304,7 @@ impl MockChain {
             return Ok(None);
         };
         if self.rules.coinbase_maturity
-            && previous_bundle.is_coinbase()
+            && is_coinbase(&previous)
             && next_height - mined.height < COINBASE_MATURITY_BLOCKS
         {
             return Err(Rejection::ImmatureCoinbase {
@@ -1312,7 +1312,7 @@ impl MockChain {
                 next_height,
             });
         }
-        Ok(previous_bundle.vout.get(outpoint.n() as usize).cloned())
+        Ok(previous_bundle.vout().get(outpoint.n() as usize).cloned())
     }
 
     /// The validator finishing verification: queued transactions enter
@@ -1605,7 +1605,7 @@ impl MockChain {
             let Some(bundle) = transaction.transparent_bundle() else {
                 continue;
             };
-            for (index, txout) in bundle.vout.iter().enumerate() {
+            for (index, txout) in bundle.vout().iter().enumerate() {
                 let outpoint = OutPoint::new(*txid.as_ref(), index as u32);
                 if *txout.script_pubkey() != target_script
                     || self.spent_outpoints.contains(&outpoint)
@@ -1696,23 +1696,21 @@ fn check_fee(
 
 #[derive(Debug)]
 struct SighashInputs {
-    inputs: Vec<TxOut>,
+    inputs: Vec<(OutPoint, TxOut<Zatoshis>)>,
 }
 
 impl TransparentAuthorization for SighashInputs {
     type ScriptSig = ();
 }
 
-impl TransparentAuthorizingContext for SighashInputs {
-    fn input_amounts(&self) -> Vec<Zatoshis> {
-        self.inputs.iter().map(TxOut::value).collect()
-    }
-
-    fn input_scriptpubkeys(&self) -> Vec<Script> {
-        self.inputs
-            .iter()
-            .map(|input| input.script_pubkey().clone())
-            .collect()
+impl TransparentAuthorizingContext<Zatoshis> for SighashInputs {
+    fn spent_outputs<'a>(
+        &'a self,
+    ) -> impl ExactSizeIterator<Item = (&'a OutPoint, &'a TxOut<Zatoshis>)>
+    where
+        Zatoshis: 'a,
+    {
+        self.inputs.iter().map(|(outpoint, coin)| (outpoint, coin))
     }
 }
 
@@ -1725,7 +1723,7 @@ impl zcash_primitives::transaction::Authorization for SighashAuthorization {
     type OrchardAuth = orchard::bundle::Authorized;
 }
 
-struct ToSighashInputs(Vec<TxOut>);
+struct ToSighashInputs(Vec<(OutPoint, TxOut<Zatoshis>)>);
 
 impl TransparentMapAuth<TransparentAuthorized, SighashInputs> for ToSighashInputs {
     fn map_script_sig(&self, _: Script) {}
@@ -1737,13 +1735,21 @@ impl TransparentMapAuth<TransparentAuthorized, SighashInputs> for ToSighashInput
     }
 }
 
-fn shielded_sighash(transaction: Transaction, inputs: Vec<TxOut>) -> [u8; 32] {
+fn shielded_sighash(transaction: Transaction, inputs: Vec<TxOut<Zatoshis>>) -> [u8; 32] {
+    let spent = transaction
+        .transparent_bundle()
+        .into_iter()
+        .flat_map(|bundle| bundle.prevouts().cloned())
+        .zip(inputs)
+        .collect();
     let data: TransactionData<SighashAuthorization> =
         transaction
             .into_data()
-            .map_authorization(ToSighashInputs(inputs), (), ());
-    *PrecomputedSighashData::new(data)
+            .map_authorization(ToSighashInputs(spent), (), ());
+    *PrecomputedSighashData::new(data, &())
+        .expect("a pre-V7 transaction has sighash digests")
         .signature_hash(&SignableInput::Shielded)
+        .expect("each transparent input has its spent output")
         .as_ref()
 }
 
@@ -1833,7 +1839,7 @@ fn check_standard_scripts(transaction: &Transaction) -> Result<(), Rejection> {
         return Ok(());
     };
     let mut null_data_outputs = 0;
-    for (index, output) in bundle.vout.iter().enumerate() {
+    for (index, output) in bundle.vout().iter().enumerate() {
         let script = output.script_pubkey().0.0.as_slice();
         if is_p2pkh(script) || is_p2sh(script) {
             continue;
@@ -1908,16 +1914,16 @@ fn compact_transaction(index: u64, transaction: &Transaction) -> CompactTx {
     let vin = transaction
         .transparent_bundle()
         .iter()
-        .flat_map(|bundle| bundle.vin.iter())
+        .flat_map(|bundle| bundle.vin().iter())
         .map(|txin| CompactTxIn {
-            prevout_txid: txin.prevout().txid().as_ref().to_vec(),
+            prevout_txid: txin.prevout().hash().to_vec(),
             prevout_index: txin.prevout().n(),
         })
         .collect();
     let vout = transaction
         .transparent_bundle()
         .iter()
-        .flat_map(|bundle| bundle.vout.iter())
+        .flat_map(|bundle| bundle.vout().iter())
         .map(|txout| CompactTxOut {
             value: u64::from(txout.value()),
             script_pub_key: txout.script_pubkey().0.0.clone(),
@@ -2256,18 +2262,18 @@ impl CompactTxStreamer for MockIndexerService {
                 continue;
             };
             let pays = bundle
-                .vout
+                .vout()
                 .iter()
                 .any(|txout| *txout.script_pubkey() == target_script);
-            let spends = bundle.vin.iter().any(|txin| {
+            let spends = bundle.vin().iter().any(|txin| {
                 chain
                     .transactions
-                    .get(txin.prevout().txid())
+                    .get(&OutputId::from(txin.prevout()).txid())
                     .and_then(|previous| {
                         let prev = chain.parse_transaction(&previous.bytes, previous.height);
                         prev.transparent_bundle().and_then(|prev_bundle| {
                             prev_bundle
-                                .vout
+                                .vout()
                                 .get(txin.prevout().n() as usize)
                                 .map(|prev_out| *prev_out.script_pubkey() == target_script)
                         })
@@ -2830,11 +2836,8 @@ pub async fn shielded_coinbase_transaction(
     let built = Transaction::read(built_bytes.as_slice(), branch_id)
         .expect("the faucet's own transaction parses on the branch it was aimed at");
     let input = TxIn::from_parts(OutPoint::NULL, coinbase_script_sig(height), u32::MAX);
-    let transparent = TransparentBundle {
-        vin: vec![input],
-        vout: vec![],
-        authorization: TransparentAuthorized,
-    };
+    let transparent =
+        TransparentBundle::from_legacy_parts(vec![input], vec![], TransparentAuthorized);
     transaction_bytes_for_branch(
         branch_id,
         height,
@@ -2885,7 +2888,7 @@ mod tests {
         value: Zatoshis,
         recipient: &str,
     ) -> Vec<u8> {
-        let empty_script = Script::read([0u8].as_slice()).unwrap();
+        let empty_script = read_script([0u8].as_slice()).unwrap();
         let input = TxIn::from_parts(outpoint, empty_script, u32::MAX);
         let output = TxOut::new(value, taddr_script(recipient, &chain.chain_type()).unwrap());
         transparent_only_transaction(
@@ -2923,14 +2926,22 @@ mod tests {
     #[test]
     fn zip317_check_rejects_unpaid_actions_above_block_limit() {
         assert_eq!(
-            check_zip317_mempool_policy(BLOCK_UNPAID_ACTION_LIMIT + 2, MARGINAL_FEE, 100),
+            check_zip317_mempool_policy(
+                BLOCK_UNPAID_ACTION_LIMIT + 2,
+                REVISION_1_MARGINAL_FEE,
+                100
+            ),
             Err(Rejection::UnpaidActions {
                 unpaid: BLOCK_UNPAID_ACTION_LIMIT + 1,
                 limit: BLOCK_UNPAID_ACTION_LIMIT
             })
         );
         assert_eq!(
-            check_zip317_mempool_policy(BLOCK_UNPAID_ACTION_LIMIT + 1, MARGINAL_FEE, 100),
+            check_zip317_mempool_policy(
+                BLOCK_UNPAID_ACTION_LIMIT + 1,
+                REVISION_1_MARGINAL_FEE,
+                100
+            ),
             Ok(())
         );
     }
@@ -3031,13 +3042,7 @@ mod tests {
         let miner = synthetic_wallet::external_address(PoolType::Transparent);
         let coinbase = chain.mine_block_rewarding(&miner, REWARD, vec![]);
         let coinbase_outpoint = first_output(txid_of(&chain, &coinbase));
-        assert!(
-            chain
-                .parse_transaction(&coinbase, HEIGHT_ONE)
-                .transparent_bundle()
-                .unwrap()
-                .is_coinbase()
-        );
+        assert!(is_coinbase(&chain.parse_transaction(&coinbase, HEIGHT_ONE)));
 
         let spend = transparent_spend(&chain, coinbase_outpoint.clone(), SPEND_VALUE, &miner);
         assert_eq!(
@@ -3438,14 +3443,9 @@ mod tests {
         let data = chain
             .parse_transaction(bytes, chain.next_height())
             .into_data();
-        let transparent = data
-            .transparent_bundle()
-            .cloned()
-            .unwrap_or(TransparentBundle {
-                vin: vec![],
-                vout: vec![],
-                authorization: TransparentAuthorized,
-            });
+        let transparent = data.transparent_bundle().cloned().unwrap_or_else(|| {
+            TransparentBundle::from_legacy_parts(vec![], vec![], TransparentAuthorized)
+        });
         transaction_bytes_for_branch(
             data.consensus_branch_id(),
             expiry,
@@ -3476,14 +3476,14 @@ mod tests {
                 serialized.extend(&script);
                 TxOut::new(
                     Zatoshis::ZERO,
-                    Script::read(serialized.as_slice())
+                    read_script(serialized.as_slice())
                         .expect("a length-prefixed byte vector reads as a script"),
                 )
             })
             .collect();
         let input = TxIn::from_parts(
             OutPoint::new([0; 32], 0),
-            Script::read([0u8].as_slice()).expect("an empty script reads"),
+            read_script([0u8].as_slice()).expect("an empty script reads"),
             u32::MAX,
         );
         transparent_only_transaction(
@@ -3632,7 +3632,7 @@ mod tests {
         );
         let input = TxIn::from_parts(
             OutPoint::new([0; 32], 0),
-            Script::read([0u8].as_slice()).expect("an empty script reads"),
+            read_script([0u8].as_slice()).expect("an empty script reads"),
             u32::MAX,
         );
         let bytes = transparent_only_transaction(

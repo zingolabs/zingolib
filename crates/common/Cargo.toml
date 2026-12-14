@@ -15,7 +15,7 @@ maintenance = { status = "actively-developed" }
 default = ["serialization"]
 serialization = ["dep:jubjub", "dep:zcash_client_backend"]
 # exposes test constructors for wallet types
-test-features = []
+test-features = ["zcash_protocol/local-consensus"]
 
 [dependencies]
 # Zingo

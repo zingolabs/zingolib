@@ -427,7 +427,7 @@ pub(super) fn collect_transaction_spends(
         }
     }
     if let Some(bundle) = transaction.transparent_bundle() {
-        for input in &bundle.vin {
+        for input in bundle.vin() {
             outpoints.insert(OutputId::from(input.prevout()));
         }
     }
@@ -604,11 +604,11 @@ mod tests {
 
     use super::pending_spends;
     use super::*;
+    use zcash_keys::keys::transparent::NonHardenedChildIndex;
     use zcash_primitives::transaction::{TransactionData, TxVersion};
     use zcash_protocol::consensus::BranchId;
     use zcash_transparent::address::Script;
     use zcash_transparent::bundle::{Authorized, OutPoint, TxIn};
-    use zcash_transparent::keys::NonHardenedChildIndex;
     use zip32::AccountId;
     use zl_common::status::ConfirmationStatus;
 
@@ -639,11 +639,8 @@ mod tests {
             Script::default(),
             u32::MAX,
         )];
-        let bundle = zcash_transparent::bundle::Bundle {
-            vin,
-            vout: Vec::new(),
-            authorization: Authorized,
-        };
+        let bundle =
+            zcash_transparent::bundle::Bundle::from_legacy_parts(vin, Vec::new(), Authorized);
         let pending_tx = TransactionData::from_parts(
             TxVersion::V4,
             BranchId::Sapling,
@@ -654,6 +651,7 @@ mod tests {
             None,
             None,
         )
+        .unwrap()
         .freeze()
         .unwrap();
         let pending_txid = pending_tx.txid();

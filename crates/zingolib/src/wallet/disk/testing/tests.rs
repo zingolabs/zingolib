@@ -266,11 +266,17 @@ async fn reload_wallet_from_file() {
         usk.to_bytes(Era::Orchard).expose_secret(),
         expected_usk.to_bytes(Era::Orchard).expose_secret()
     );
-    assert_eq!(usk.orchard().to_bytes(), expected_usk.orchard().to_bytes());
-    assert_eq!(usk.sapling().to_bytes(), expected_usk.sapling().to_bytes());
     assert_eq!(
-        usk.transparent().to_bytes(),
-        expected_usk.transparent().to_bytes()
+        usk.orchard().map(|key| key.to_bytes()),
+        expected_usk.orchard().map(|key| key.to_bytes())
+    );
+    assert_eq!(
+        usk.sapling().map(|key| key.to_bytes()),
+        expected_usk.sapling().map(|key| key.to_bytes())
+    );
+    assert_eq!(
+        usk.transparent().map(|key| key.to_bytes()),
+        expected_usk.transparent().map(|key| key.to_bytes())
     );
 
     // TODO: there were 3 UAs associated with this wallet, we reset to 1 to ensure index is upheld correctly and

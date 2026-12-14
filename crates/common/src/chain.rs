@@ -81,10 +81,36 @@ pub(crate) mod consealed {
                     NetworkUpgrade::Nu6_2 => activation_heights.nu6_2().map(BlockHeight::from_u32),
                     NetworkUpgrade::Nu6_3 => activation_heights.nu6_3().map(BlockHeight::from_u32),
                     NetworkUpgrade::Nu7 => activation_heights.nu7().map(BlockHeight::from_u32),
+                    NetworkUpgrade::Nu8 => None,
                 },
             }
         }
     }
+}
+
+#[cfg(any(test, feature = "test-features"))]
+#[must_use]
+pub const fn local_network(
+    steps: &[(zcash_protocol::consensus::NetworkUpgrade, u32)],
+) -> zcash_protocol::local_consensus::LocalNetwork {
+    use zcash_protocol::consensus::BlockHeight;
+    use zcash_protocol::local_consensus::{ActivationOrderError, LocalNetwork};
+
+    const fn in_order(network: Result<LocalNetwork, ActivationOrderError>) -> LocalNetwork {
+        match network {
+            Ok(network) => network,
+            Err(_) => panic!("the steps activate the upgrades in order"),
+        }
+    }
+
+    let mut network = in_order(LocalNetwork::new(&[]));
+    let mut i = 0;
+    while i < steps.len() {
+        let (upgrade, height) = steps[i];
+        network = in_order(network.activating_through(upgrade, BlockHeight::from_u32(height)));
+        i += 1;
+    }
+    network
 }
 
 /// Invalid chain type.

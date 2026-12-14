@@ -968,7 +968,10 @@ pub(crate) fn shard_ranges_are_contiguous(shard_ranges: &[Range<BlockHeight>]) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zcash_protocol::consensus::NetworkUpgrade;
     use zcash_protocol::local_consensus::LocalNetwork;
+
+    use crate::chain::local_network;
 
     fn range(start: u32, end: u32) -> Range<BlockHeight> {
         BlockHeight::from_u32(start)..BlockHeight::from_u32(end)
@@ -1384,33 +1387,10 @@ mod tests {
         }
     }
 
-    const BASE_NETWORK: LocalNetwork = LocalNetwork {
-        overwinter: Some(BlockHeight::from_u32(1)),
-        sapling: Some(BlockHeight::from_u32(1)),
-        blossom: Some(BlockHeight::from_u32(1)),
-        heartwood: Some(BlockHeight::from_u32(1)),
-        canopy: Some(BlockHeight::from_u32(1)),
-        nu5: Some(BlockHeight::from_u32(1)),
-        nu6: Some(BlockHeight::from_u32(1)),
-        nu6_1: Some(BlockHeight::from_u32(1)),
-        nu6_2: Some(BlockHeight::from_u32(1)),
-        nu6_3: Some(BlockHeight::from_u32(100)),
-        nu7: Some(BlockHeight::from_u32(100)),
-    };
+    const BASE_NETWORK: LocalNetwork =
+        local_network(&[(NetworkUpgrade::Nu6_2, 1), (NetworkUpgrade::Nu7, 100)]);
 
-    const NO_NU6_3_NETWORK: LocalNetwork = LocalNetwork {
-        overwinter: Some(BlockHeight::from_u32(1)),
-        sapling: Some(BlockHeight::from_u32(1)),
-        blossom: Some(BlockHeight::from_u32(1)),
-        heartwood: Some(BlockHeight::from_u32(1)),
-        canopy: Some(BlockHeight::from_u32(1)),
-        nu5: Some(BlockHeight::from_u32(1)),
-        nu6: Some(BlockHeight::from_u32(1)),
-        nu6_1: Some(BlockHeight::from_u32(1)),
-        nu6_2: Some(BlockHeight::from_u32(1)),
-        nu6_3: None,
-        nu7: None,
-    };
+    const NO_NU6_3_NETWORK: LocalNetwork = local_network(&[(NetworkUpgrade::Nu6_2, 1)]);
 
     fn sync_state_with_ranges(birthday: u32, tip: u32) -> SyncState {
         let mut s = SyncState::new();
@@ -1461,19 +1441,8 @@ mod tests {
     }
 
     /// Mainnet-shaped network: NU6.3 activates recently, near the chain tip.
-    const TIP_ACTIVATION_NETWORK: LocalNetwork = LocalNetwork {
-        overwinter: Some(BlockHeight::from_u32(1)),
-        sapling: Some(BlockHeight::from_u32(1)),
-        blossom: Some(BlockHeight::from_u32(1)),
-        heartwood: Some(BlockHeight::from_u32(1)),
-        canopy: Some(BlockHeight::from_u32(1)),
-        nu5: Some(BlockHeight::from_u32(1)),
-        nu6: Some(BlockHeight::from_u32(1)),
-        nu6_1: Some(BlockHeight::from_u32(1)),
-        nu6_2: Some(BlockHeight::from_u32(1)),
-        nu6_3: Some(BlockHeight::from_u32(19_000)),
-        nu7: Some(BlockHeight::from_u32(19_000)),
-    };
+    const TIP_ACTIVATION_NETWORK: LocalNetwork =
+        local_network(&[(NetworkUpgrade::Nu6_2, 1), (NetworkUpgrade::Nu7, 19_000)]);
 
     #[test]
     fn chain_tip_priority_confined_to_tip_when_ironwood_shards_are_empty() {

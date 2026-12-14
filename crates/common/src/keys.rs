@@ -10,11 +10,11 @@ use zcash_address::ZcashAddress;
 use zcash_address::unified::{Encoding as _, Ufvk};
 use zcash_encoding::CompactSize;
 use zcash_keys::address::UnifiedAddress;
+use zcash_keys::keys::transparent::{IncomingViewingKey, NonHardenedChildIndex};
 use zcash_keys::keys::{DerivationError, UnifiedFullViewingKey};
 use zcash_keys::keys::{Era, UnifiedSpendingKey};
 use zcash_protocol::consensus::{self, Parameters};
 use zcash_transparent::address::TransparentAddress;
-use zcash_transparent::keys::{IncomingViewingKey, NonHardenedChildIndex};
 use zip32::{AccountId, DiversifierIndex, Scope};
 
 use crate::chain::ChainType;
@@ -343,25 +343,30 @@ impl TryFrom<&UnifiedKeyStore> for UnifiedSpendingKey {
         }
     }
 }
+fn spending_key_part<K: Clone>(
+    unified_key_store: &UnifiedKeyStore,
+    part: impl FnOnce(&UnifiedSpendingKey) -> Option<&K>,
+) -> Result<K, KeyError> {
+    let usk = UnifiedSpendingKey::try_from(unified_key_store)?;
+    part(&usk).cloned().ok_or(KeyError::NoSpendCapability)
+}
+
 impl TryFrom<&UnifiedKeyStore> for orchard::keys::SpendingKey {
     type Error = KeyError;
     fn try_from(unified_key_store: &UnifiedKeyStore) -> Result<Self, Self::Error> {
-        let usk = UnifiedSpendingKey::try_from(unified_key_store)?;
-        Ok(usk.orchard().clone())
+        spending_key_part(unified_key_store, UnifiedSpendingKey::orchard)
     }
 }
 impl TryFrom<&UnifiedKeyStore> for sapling_crypto::zip32::ExtendedSpendingKey {
     type Error = KeyError;
     fn try_from(unified_key_store: &UnifiedKeyStore) -> Result<Self, Self::Error> {
-        let usk = UnifiedSpendingKey::try_from(unified_key_store)?;
-        Ok(usk.sapling().clone())
+        spending_key_part(unified_key_store, UnifiedSpendingKey::sapling)
     }
 }
-impl TryFrom<&UnifiedKeyStore> for zcash_transparent::keys::AccountPrivKey {
+impl TryFrom<&UnifiedKeyStore> for zcash_keys::keys::transparent::AccountPrivKey {
     type Error = KeyError;
     fn try_from(unified_key_store: &UnifiedKeyStore) -> Result<Self, Self::Error> {
-        let usk = UnifiedSpendingKey::try_from(unified_key_store)?;
-        Ok(usk.transparent().clone())
+        spending_key_part(unified_key_store, UnifiedSpendingKey::transparent)
     }
 }
 
@@ -389,7 +394,7 @@ impl TryFrom<&UnifiedKeyStore> for sapling_crypto::zip32::DiversifiableFullViewi
         ufvk.sapling().ok_or(KeyError::NoViewCapability).cloned()
     }
 }
-impl TryFrom<&UnifiedKeyStore> for zcash_transparent::keys::AccountPubKey {
+impl TryFrom<&UnifiedKeyStore> for zcash_keys::keys::transparent::AccountPubKey {
     type Error = KeyError;
     fn try_from(unified_key_store: &UnifiedKeyStore) -> Result<Self, Self::Error> {
         let ufvk = UnifiedFullViewingKey::try_from(unified_key_store)?;
