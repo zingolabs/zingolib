@@ -24,6 +24,7 @@ use zcash_protocol::{
     ShieldedPool,
     consensus::{self, BlockHeight, NetworkConstants},
     memo::Memo,
+    value::Zatoshis,
 };
 
 use zcash_transparent::bundle::{
@@ -342,7 +343,7 @@ pub(crate) fn scan_transaction(
     }
 
     if let Some(bundle) = transaction.transparent_bundle() {
-        let transparent_outputs = &bundle.vout;
+        let transparent_outputs = bundle.vout();
         scan_incoming_coins(
             consensus_parameters,
             &mut transparent_coins,
@@ -503,7 +504,7 @@ fn scan_incoming_coins<P: consensus::Parameters>(
     transparent_coins: &mut Vec<TransparentCoin>,
     txid: TxId,
     transparent_inuse_addresses: &HashMap<String, TransparentAddressId>,
-    transparent_outputs: &[zcash_transparent::bundle::TxOut],
+    transparent_outputs: &[zcash_transparent::bundle::TxOut<Zatoshis>],
 ) {
     for (output_index, output) in transparent_outputs.iter().enumerate() {
         if let Some(address) = output.recipient_address() {
@@ -728,10 +729,10 @@ fn collect_outpoints<A: TransparentAuthorization>(
     outpoint_map: &mut BTreeMap<OutputId, ScanTarget>,
     txid: TxId,
     block_height: BlockHeight,
-    transparent_bundle: &TransparentBundle<A>,
+    transparent_bundle: &TransparentBundle<A, Zatoshis>,
 ) {
     transparent_bundle
-        .vin
+        .vin()
         .iter()
         .map(TxIn::prevout)
         .for_each(|outpoint| {

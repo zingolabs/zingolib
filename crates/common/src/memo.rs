@@ -6,6 +6,7 @@
 //! but instead write down UAs on-chain for recovery after rescan.
 
 #![warn(missing_docs)]
+use std::borrow::Cow;
 use std::io::{self, Read, Write};
 
 use zcash_address::unified::{
@@ -439,18 +440,19 @@ pub fn write_unified_address_to_raw_encoding<W: Write>(
     let receivers = container.items();
     Vector::write(writer, &receivers, |w, receiver| {
         let (typecode, data) = receiver_bytes(receiver);
-        write_item(w, typecode, data)
+        write_item(w, typecode, &data)
     })
 }
 
 /// A receiver's typecode and raw bytes.
-fn receiver_bytes(receiver: &Receiver) -> (u32, &[u8]) {
+fn receiver_bytes(receiver: &Receiver) -> (u32, Cow<'_, [u8]>) {
     match receiver {
-        Receiver::Orchard(data) => (3, data),
-        Receiver::Sapling(data) => (2, data),
-        Receiver::P2sh(data) => (1, data),
-        Receiver::P2pkh(data) => (0, data),
-        Receiver::Unknown { typecode, data } => (*typecode, data.as_slice()),
+        Receiver::PqP2sh(receiver) => (4, Cow::Owned(receiver.to_bytes().to_vec())),
+        Receiver::Orchard(data) => (3, Cow::Borrowed(data)),
+        Receiver::Sapling(data) => (2, Cow::Borrowed(data)),
+        Receiver::P2sh(data) => (1, Cow::Borrowed(data)),
+        Receiver::P2pkh(data) => (0, Cow::Borrowed(data)),
+        Receiver::Unknown { typecode, data } => (*typecode, Cow::Borrowed(data)),
     }
 }
 
@@ -482,7 +484,7 @@ pub fn write_unified_address_with_revision<W: Write>(
     Vector::write(writer, container.items_as_parsed(), |w, item| match item {
         Uitem::Data(receiver) => {
             let (typecode, data) = receiver_bytes(receiver);
-            write_item(w, typecode, data)
+            write_item(w, typecode, &data)
         }
         Uitem::Metadata(metadata) => write_item(
             w,
@@ -613,7 +615,9 @@ mod tests {
     use super::test_vectors as zingomemo_vectors;
     use super::*;
     use test_vectors::TestVector;
+    use zcash_keys::address::TransparentReceiver;
     use zcash_protocol::consensus::{BlockHeight, MAIN_NETWORK};
+    use zcash_transparent::address::TransparentAddress;
 
     fn unified(uas: &[UnifiedAddress]) -> Vec<Recipient> {
         uas.iter()
@@ -661,13 +665,19 @@ mod tests {
         Ok(())
     }
 
+    fn legacy_transparent(ua: &UnifiedAddress) -> Option<TransparentAddress> {
+        ua.transparent()
+            .and_then(TransparentReceiver::legacy)
+            .copied()
+    }
+
     /// The same receivers as `ua`, with expiry metadata that only ZIP 316
     /// Revision 2 can carry.
     fn with_expiry(ua: &UnifiedAddress) -> UnifiedAddress {
         UnifiedAddress::from_receivers(
             ua.orchard().copied(),
             ua.sapling().cloned(),
-            ua.transparent().copied(),
+            legacy_transparent(ua),
             Some(BlockHeight::from_u32(3_000_000)),
             Some(1_900_000_000),
         )
@@ -681,7 +691,7 @@ mod tests {
         for test_vector in zingomemo_vectors::UA_TEST_VECTORS {
             let (ua, _) = get_serialiazed_ua(test_vector)?;
             let mut uas = vec![with_expiry(&ua)];
-            if let Some(transparent) = ua.transparent().copied() {
+            if let Some(transparent) = legacy_transparent(&ua) {
                 uas.push(
                     UnifiedAddress::from_receivers(None, None, Some(transparent), None, None)
                         .expect("a transparent receiver suffices"),

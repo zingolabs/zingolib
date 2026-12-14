@@ -2,10 +2,11 @@
 
 use std::cmp::max;
 
-use zcash_primitives::transaction::fees::zip317::{GRACE_ACTIONS, MARGINAL_FEE};
+use zcash_primitives::transaction::fees::zip317::GRACE_ACTIONS;
 use zcash_protocol::value::Zatoshis;
 use zcash_protocol::{PoolType, ShieldedPool};
 
+use crate::wallet::fees::REVISION_1_MARGINAL_FEE;
 use crate::wallet::migration::split;
 
 const PADDED_BUNDLE_ACTIONS: usize = split::MIN_BUNDLE_ACTIONS as usize;
@@ -90,7 +91,7 @@ pub fn conventional_actions(logical_actions: usize) -> usize {
 
 #[must_use]
 pub fn conventional_fee(logical_actions: usize) -> u64 {
-    (MARGINAL_FEE * conventional_actions(logical_actions))
+    (REVISION_1_MARGINAL_FEE * conventional_actions(logical_actions))
         .expect("a transaction's action count keeps its fee within the money range")
         .into_u64()
 }
@@ -117,17 +118,22 @@ pub fn deshield(transparent_outputs: usize) -> u64 {
 
 #[must_use]
 pub fn paid_actions(fee: Zatoshis) -> usize {
-    usize::try_from(fee.into_u64() / MARGINAL_FEE.into_u64())
+    usize::try_from(fee.into_u64() / REVISION_1_MARGINAL_FEE.into_u64())
         .expect("a fee within the money range pays fewer actions than usize holds")
 }
 
 #[cfg(test)]
 mod tests {
     use zcash_primitives::transaction::fees::zip317;
+    use zcash_protocol::consensus::{BlockHeight, MAIN_NETWORK};
     use zcash_protocol::value::Zatoshis;
     use zcash_protocol::{PoolType, ShieldedPool};
 
     use crate::testutils::fee_tables;
+
+    fn revision_1_minimum_fee() -> u64 {
+        zip317::minimum_fee(&MAIN_NETWORK, BlockHeight::from_u32(1)).into_u64()
+    }
 
     #[test]
     fn the_conventional_action_count_floors_at_the_grace_actions() {
@@ -148,7 +154,7 @@ mod tests {
         for logical_actions in 0..=zip317::GRACE_ACTIONS {
             assert_eq!(
                 fee_tables::conventional_fee(logical_actions),
-                zip317::MINIMUM_FEE.into_u64()
+                revision_1_minimum_fee()
             );
         }
     }
@@ -159,7 +165,7 @@ mod tests {
             assert_eq!(
                 fee_tables::conventional_fee(logical_actions)
                     - fee_tables::conventional_fee(logical_actions - 1),
-                zip317::MARGINAL_FEE.into_u64()
+                zip317::marginal_fee(&MAIN_NETWORK, BlockHeight::from_u32(1)).into_u64()
             );
         }
     }
@@ -230,7 +236,7 @@ mod tests {
     fn an_ironwood_note_spent_to_an_orchard_receiver_with_change_pays_the_minimum_fee() {
         assert_eq!(
             fee_tables::one_to_one(Some(ShieldedPool::Ironwood), PoolType::ORCHARD, true),
-            zip317::MINIMUM_FEE.into_u64()
+            revision_1_minimum_fee()
         );
     }
 

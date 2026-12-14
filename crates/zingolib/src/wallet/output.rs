@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use pepper_sync::sync::ScanRange;
 use pepper_sync::wallet::KeyIdInterface;
 use zcash_primitives::transaction::TxId;
+use zcash_primitives::transaction::coinbase::is_coinbase;
 use zcash_protocol::PoolType;
 use zcash_protocol::ShieldedPool;
 use zcash_protocol::consensus::BlockHeight;
@@ -392,16 +393,11 @@ impl LightWallet {
         self.wallet_transactions
             .values()
             .flat_map(|transaction| {
-                let additional_confirmations = transaction
-                    .transaction()
-                    .transparent_bundle()
-                    .map_or(0, |bundle| {
-                        if bundle.is_coinbase() {
-                            zcash_protocol::consensus::COINBASE_MATURITY_BLOCKS
-                        } else {
-                            0
-                        }
-                    });
+                let additional_confirmations = if is_coinbase(transaction.transaction()) {
+                    zcash_protocol::consensus::COINBASE_MATURITY_BLOCKS
+                } else {
+                    0
+                };
 
                 if transaction
                     .status()
@@ -554,6 +550,7 @@ pub mod mocks {
     //! Mock version of the struct for testing
     use zcash_client_backend::{wallet::NoteId, ShieldedPool};
     use zcash_primitives::transaction::TxId;
+use zcash_primitives::transaction::coinbase::is_coinbase;
 
     use crate::{mocks::default_txid, testutils::build_method};
 

@@ -131,10 +131,10 @@ async fn transmit_txids<T: ToString, E: std::error::Error + Send + Sync + 'stati
 #[derive(Debug, thiserror::Error)]
 pub enum CommandError {
     #[error(transparent)]
-    Migration(#[from] MigrationCommandError),
+    Migration(#[from] Box<MigrationCommandError>),
     #[cfg(feature = "nym")]
     #[error(transparent)]
-    Network(#[from] NetworkCommandError),
+    Network(#[from] Box<NetworkCommandError>),
     #[error("the `{0}` command runs only at the interactive prompt")]
     ReplOnly(String),
     #[error("the sync task panicked: {0}")]
@@ -144,6 +144,19 @@ pub enum CommandError {
     /// walks its whole source chain.
     #[error(transparent)]
     NotYetTyped(Box<dyn std::error::Error + Send + Sync + 'static>),
+}
+
+impl From<MigrationCommandError> for CommandError {
+    fn from(error: MigrationCommandError) -> Self {
+        Box::new(error).into()
+    }
+}
+
+#[cfg(feature = "nym")]
+impl From<NetworkCommandError> for CommandError {
+    fn from(error: NetworkCommandError) -> Self {
+        Box::new(error).into()
+    }
 }
 
 /// Separates one link of a rendered cause chain from the next at the

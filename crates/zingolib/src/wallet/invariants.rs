@@ -2,12 +2,12 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use crate::wallet::fees::REVISION_1_MARGINAL_FEE;
 use pepper_sync::wallet::{
     IronwoodNote, KeyIdInterface, NoteInterface, OrchardNote, OutputId, OutputInterface,
     SaplingNote, TransparentCoin,
 };
 use zcash_primitives::transaction::TxId;
-use zcash_primitives::transaction::fees::zip317::MARGINAL_FEE;
 use zcash_protocol::value::Zatoshis;
 use zl_common::status::ConfirmationStatus;
 
@@ -159,7 +159,7 @@ fn check_balances<Op>(
     for transaction in wallet.wallet_transactions.values() {
         for output in Op::transaction_outputs(transaction) {
             if output.key_id().account_id() != account
-                || output.value() <= MARGINAL_FEE.into_u64()
+                || output.value() <= REVISION_1_MARGINAL_FEE.into_u64()
                 || output.spending_transaction().is_some()
                 || pending_spends.contains_key(&output.output_id())
             {

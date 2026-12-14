@@ -24,6 +24,7 @@ use zcash_client_backend::{
         WalletTransparentOutput,
     },
 };
+use zcash_keys::keys::transparent::TransparentKeyScope;
 use zcash_keys::{address::UnifiedAddress, keys::UnifiedFullViewingKey};
 use zcash_primitives::{
     block::BlockHash,
@@ -36,7 +37,6 @@ use zcash_protocol::{
 };
 use zcash_transparent::address::TransparentAddress;
 use zcash_transparent::bundle::{OutPoint, TxOut};
-use zcash_transparent::keys::TransparentKeyScope;
 
 use super::note_selection::{self, Selection};
 use super::{LightWallet, error::WalletError, migration, output::OutputRef};
@@ -96,6 +96,16 @@ impl WalletRead for LightWallet {
         &self,
         _account_id: Self::AccountId,
     ) -> Result<Option<Self::Account>, Self::Error> {
+        unimplemented!()
+    }
+
+    fn pq_p2sh_receiver_request(
+        &self,
+        _account_id: Self::AccountId,
+    ) -> Result<
+        Option<zcash_client_backend::data_api::PqReceiverRequest<Self::AccountId>>,
+        Self::Error,
+    > {
         unimplemented!()
     }
 
@@ -588,7 +598,8 @@ impl WalletWrite for LightWallet {
         &mut self,
         _from_state: &zcash_client_backend::data_api::chain::ChainState,
         _blocks: Vec<zcash_client_backend::data_api::ScannedBlock<<Self as WalletRead>::AccountId>>,
-    ) -> Result<(), <Self as WalletRead>::Error> {
+    ) -> Result<(), zcash_client_backend::data_api::PutBlocksError<<Self as WalletRead>::Error>>
+    {
         unimplemented!()
     }
 
@@ -704,10 +715,20 @@ impl WalletWrite for LightWallet {
         unimplemented!()
     }
 
+    fn store_pq_p2sh_receivers(
+        &mut self,
+        _account_id: <Self as WalletRead>::AccountId,
+        _start: zcash_keys::keys::transparent::pq::PqKeyIndex,
+        _receivers: &[zcash_address::unified::PqP2shReceiver],
+    ) -> Result<(), <Self as WalletRead>::Error> {
+        unimplemented!()
+    }
+
     fn reserve_next_n_ephemeral_addresses(
         &mut self,
         account_id: <Self as WalletRead>::AccountId,
         n: usize,
+        _expiry: zcash_client_backend::data_api::TransactionExpiry,
     ) -> Result<Vec<(TransparentAddress, TransparentAddressMetadata)>, <Self as WalletRead>::Error>
     {
         Ok(self

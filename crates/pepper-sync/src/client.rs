@@ -485,7 +485,10 @@ mod tests {
 
     use tokio::sync::mpsc;
     use zcash_primitives::block;
-    use zcash_protocol::{PoolType, ShieldedPool, local_consensus::LocalNetwork};
+    use zcash_protocol::{
+        PoolType, ShieldedPool, consensus::NetworkUpgrade, local_consensus::LocalNetwork,
+    };
+    use zl_common::chain::local_network;
 
     use super::*;
     use crate::mocks;
@@ -494,19 +497,12 @@ mod tests {
     const ORCHARD_ACTIVATION: u32 = 200;
     const IRONWOOD_ACTIVATION: u32 = 300;
 
-    const NETWORK: LocalNetwork = LocalNetwork {
-        overwinter: Some(BlockHeight::from_u32(1)),
-        sapling: Some(BlockHeight::from_u32(SAPLING_ACTIVATION)),
-        blossom: Some(BlockHeight::from_u32(SAPLING_ACTIVATION)),
-        heartwood: Some(BlockHeight::from_u32(SAPLING_ACTIVATION)),
-        canopy: Some(BlockHeight::from_u32(SAPLING_ACTIVATION)),
-        nu5: Some(BlockHeight::from_u32(ORCHARD_ACTIVATION)),
-        nu6: Some(BlockHeight::from_u32(ORCHARD_ACTIVATION)),
-        nu6_1: Some(BlockHeight::from_u32(ORCHARD_ACTIVATION)),
-        nu6_2: Some(BlockHeight::from_u32(ORCHARD_ACTIVATION)),
-        nu6_3: Some(BlockHeight::from_u32(IRONWOOD_ACTIVATION)),
-        nu7: Some(BlockHeight::from_u32(IRONWOOD_ACTIVATION)),
-    };
+    const NETWORK: LocalNetwork = local_network(&[
+        (NetworkUpgrade::Overwinter, 1),
+        (NetworkUpgrade::Canopy, SAPLING_ACTIVATION),
+        (NetworkUpgrade::Nu6_2, ORCHARD_ACTIVATION),
+        (NetworkUpgrade::Nu7, IRONWOOD_ACTIVATION),
+    ]);
 
     /// Answers tree state requests with an empty tree for every pool except `omitted_pool`, whose tree state field
     /// is left empty.
