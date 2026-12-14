@@ -34,7 +34,12 @@ pub(crate) async fn address_discovery<W: SyncWallet>(
     config: TransparentAddressDiscovery,
     server_looks_up_pq_addresses: bool,
 ) -> Result<(), SyncError<W::Error>> {
-    if !config.scopes.external && !config.scopes.internal && !config.scopes.refund {
+    let legacy_searched = config.scopes.external || config.scopes.internal || config.scopes.refund;
+    // post-quantum receiver searched from NU8 on (no post-quantum output exists before it)
+    // `LightdInfo.pq_transparent_support` = false → UNIMPLEMENTED for a post-quantum lookup address
+    let post_quantum_searched = server_looks_up_pq_addresses
+        && consensus_parameters.is_nu_active(NetworkUpgrade::Nu8, chain_height);
+    if !legacy_searched && !post_quantum_searched {
         return Ok(());
     }
 
@@ -67,14 +72,12 @@ pub(crate) async fn address_discovery<W: SyncWallet>(
         book.watched().collect();
     let mut used: BTreeSet<TransparentAddressId> = BTreeSet::new();
     while let Some((address_id, receiver)) = unsearched.pop_front() {
-        // post-quantum receiver searched from NU8 on (no post-quantum output exists before it)
-        let post_quantum = receiver.legacy().is_none();
-        let nu8_active = consensus_parameters.is_nu_active(NetworkUpgrade::Nu8, chain_height);
-        if post_quantum && !nu8_active {
-            continue;
-        }
-        // `LightdInfo.pq_transparent_support` = false → UNIMPLEMENTED for a post-quantum lookup address
-        if post_quantum && !server_looks_up_pq_addresses {
+        let searched = if receiver.legacy().is_some() {
+            legacy_searched
+        } else {
+            post_quantum_searched
+        };
+        if !searched {
             continue;
         }
         let transactions = client::get_transparent_address_transactions(
