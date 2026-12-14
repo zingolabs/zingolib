@@ -279,11 +279,6 @@ impl TransparentAddressBook {
         Ok(newly_watched)
     }
 
-    #[must_use]
-    pub fn discovery(&self) -> &TransparentAddressDiscovery {
-        &self.discovery
-    }
-
     /// Receivers of the hd_keychain handed out or found in use (= child index the next reservation takes).
     pub fn reserved_count(
         &self,
