@@ -322,7 +322,7 @@ impl LightWallet {
             && spends
                 .transparent
                 .iter()
-                .all(|coin| coin.key_id().scope() == TransparentScope::Refund);
+                .all(|coin| coin.key_id().scope() == TransparentScope::SingleUse);
         spends
             .transparent
             .iter()
@@ -519,7 +519,7 @@ mod tests {
                 OnChainTransparentOutput::Legacy(TxOut::new(OUTPUT_VALUE, Script::default())),
             )
         };
-        let refund_output = output(TransparentScope::Refund, 1);
+        let refund_output = output(TransparentScope::SingleUse, 1);
         let external_output = output(TransparentScope::External, 2);
         let spends = |transparent| SpendsByPool {
             transparent,

@@ -29,12 +29,10 @@ pub fn derive_address(
         TransparentScope::Internal => account_pubkey
             .derive_internal_ivk()?
             .derive_address(address_index)?,
-        TransparentScope::Refund => account_pubkey
+        TransparentScope::SingleUse => account_pubkey
             .derive_ephemeral_ivk()?
             .derive_ephemeral_address(address_index)?,
-        TransparentScope::PostQuantum | TransparentScope::PostQuantumInternal => {
-            return Err(DeriveAddressError::PostQuantumScope);
-        }
+        TransparentScope::PQExternal => return Err(DeriveAddressError::PostQuantumScope),
     };
 
     Ok(address)
@@ -84,15 +82,14 @@ impl KeyIdInterface for TransparentAddressId {
 
 /// hd_keychain of one account's transparent receivers.
 ///
-/// - `External`, `Internal`, `Refund` = `change` path level of the BIP 44 hierarchy
-/// - `PostQuantum` = external scope of the ZIP 333 key tree (address index = ZIP 333 key index)
+/// - `External`, `Internal`, `SingleUse` = `change` path level of the BIP 44 hierarchy
+/// - `PQExternal` = external scope of the ZIP 333 key tree (address index = ZIP 333 key index)
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TransparentScope {
     External,
     Internal,
-    Refund,
-    PostQuantum,
-    PostQuantumInternal,
+    SingleUse,
+    PQExternal,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,21 +113,19 @@ impl std::fmt::Display for TransparentScope {
             match self {
                 TransparentScope::External => "external",
                 TransparentScope::Internal => "internal",
-                TransparentScope::Refund => "refund",
-                TransparentScope::PostQuantum => "post_quantum",
-                TransparentScope::PostQuantumInternal => "post_quantum_internal",
+                TransparentScope::SingleUse => "refund",
+                TransparentScope::PQExternal => "post_quantum",
             }
         )
     }
 }
 
 impl TransparentScope {
-    pub const ALL: [TransparentScope; 5] = [
+    pub const ALL: [TransparentScope; 4] = [
         TransparentScope::External,
         TransparentScope::Internal,
-        TransparentScope::Refund,
-        TransparentScope::PostQuantum,
-        TransparentScope::PostQuantumInternal,
+        TransparentScope::SingleUse,
+        TransparentScope::PQExternal,
     ];
 
     #[must_use]
@@ -138,20 +133,17 @@ impl TransparentScope {
         match self {
             TransparentScope::External => DerivationScheme::Bip44(TransparentKeyScope::EXTERNAL),
             TransparentScope::Internal => DerivationScheme::Bip44(TransparentKeyScope::INTERNAL),
-            TransparentScope::Refund => DerivationScheme::Bip44(TransparentKeyScope::EPHEMERAL),
-            TransparentScope::PostQuantum => DerivationScheme::Zip333(zip32::Scope::External),
-            TransparentScope::PostQuantumInternal => {
-                DerivationScheme::Zip333(zip32::Scope::Internal)
-            }
+            TransparentScope::SingleUse => DerivationScheme::Bip44(TransparentKeyScope::EPHEMERAL),
+            TransparentScope::PQExternal => DerivationScheme::Zip333(zip32::Scope::External),
         }
     }
 
     #[must_use]
     pub fn purpose(self) -> Purpose {
         match self {
-            TransparentScope::External | TransparentScope::PostQuantum => Purpose::External,
-            TransparentScope::Internal | TransparentScope::PostQuantumInternal => Purpose::Internal,
-            TransparentScope::Refund => Purpose::Refund,
+            TransparentScope::External | TransparentScope::PQExternal => Purpose::External,
+            TransparentScope::Internal => Purpose::Internal,
+            TransparentScope::SingleUse => Purpose::Refund,
         }
     }
 }
@@ -171,7 +163,7 @@ impl TryFrom<TransparentKeyScope> for TransparentScope {
             return Ok(TransparentScope::Internal);
         }
         if value == TransparentKeyScope::EPHEMERAL {
-            return Ok(TransparentScope::Refund);
+            return Ok(TransparentScope::SingleUse);
         }
 
         Err(UnsupportedTransparentKeyScope)
@@ -185,9 +177,8 @@ impl TryFrom<u8> for TransparentScope {
         match value {
             0 => Ok(TransparentScope::External),
             1 => Ok(TransparentScope::Internal),
-            2 => Ok(TransparentScope::Refund),
-            3 => Ok(TransparentScope::PostQuantum),
-            4 => Ok(TransparentScope::PostQuantumInternal),
+            2 => Ok(TransparentScope::SingleUse),
+            3 => Ok(TransparentScope::PQExternal),
             _ => Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "invalid scope value",
@@ -202,7 +193,7 @@ mod tests {
 
     use super::{DerivationScheme, Purpose, TransparentScope};
 
-    const PROPERTIES: [(TransparentScope, DerivationScheme, Purpose); 5] = [
+    const PROPERTIES: [(TransparentScope, DerivationScheme, Purpose); 4] = [
         (
             TransparentScope::External,
             DerivationScheme::Bip44(TransparentKeyScope::EXTERNAL),
@@ -214,19 +205,14 @@ mod tests {
             Purpose::Internal,
         ),
         (
-            TransparentScope::Refund,
+            TransparentScope::SingleUse,
             DerivationScheme::Bip44(TransparentKeyScope::EPHEMERAL),
             Purpose::Refund,
         ),
         (
-            TransparentScope::PostQuantum,
+            TransparentScope::PQExternal,
             DerivationScheme::Zip333(zip32::Scope::External),
             Purpose::External,
-        ),
-        (
-            TransparentScope::PostQuantumInternal,
-            DerivationScheme::Zip333(zip32::Scope::Internal),
-            Purpose::Internal,
         ),
     ];
 

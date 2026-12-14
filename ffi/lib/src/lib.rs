@@ -3506,7 +3506,7 @@ mod refund_address_tests {
     fn a_reserved_refund_address_reports_the_refund_scope() {
         let id = transparent::TransparentAddressId::new(
             AccountId::ZERO,
-            transparent::TransparentScope::Refund,
+            transparent::TransparentScope::SingleUse,
             NonHardenedChildIndex::ZERO,
         );
         let encoded_address = TransparentAddress::PublicKeyHash([7; 20])

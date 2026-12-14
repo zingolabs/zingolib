@@ -2016,7 +2016,7 @@ mod test {
 
         let paid_receiver = TransparentAddressId::new(
             zip32::AccountId::ZERO,
-            TransparentScope::PostQuantum,
+            TransparentScope::PQExternal,
             NonHardenedChildIndex::ZERO,
         );
         let payment = TransparentOutput::from_parts(

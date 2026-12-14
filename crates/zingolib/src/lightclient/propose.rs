@@ -2271,7 +2271,7 @@ mod op_return {
             wallet
                 .transparent_addresses()
                 .keys()
-                .all(|id| id.scope() != TransparentScope::Refund),
+                .all(|id| id.scope() != TransparentScope::SingleUse),
             "no Refund-scope address was reserved"
         );
     }

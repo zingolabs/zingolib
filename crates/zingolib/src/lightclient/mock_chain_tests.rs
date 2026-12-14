@@ -3757,7 +3757,7 @@ mod strict_chain {
         wallet
             .transparent_addresses()
             .keys()
-            .filter(|id| id.scope() == TransparentScope::Refund)
+            .filter(|id| id.scope() == TransparentScope::SingleUse)
             .count()
     }
 
@@ -3981,7 +3981,7 @@ mod strict_chain {
         wallet
             .transparent_addresses()
             .keys()
-            .filter(|id| id.scope() == TransparentScope::Refund && id.account_id() == account_id)
+            .filter(|id| id.scope() == TransparentScope::SingleUse && id.account_id() == account_id)
             .copied()
             .collect()
     }

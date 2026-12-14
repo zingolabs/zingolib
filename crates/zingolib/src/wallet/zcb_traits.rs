@@ -310,7 +310,8 @@ impl WalletRead for LightWallet {
         self.transparent_addresses()
             .iter()
             .filter(|(address_id, _)| {
-                address_id.account_id() == account && address_id.scope() != TransparentScope::Refund
+                address_id.account_id() == account
+                    && address_id.scope() != TransparentScope::SingleUse
             })
             .map(|(address_id, address)| {
                 Ok((
@@ -330,7 +331,8 @@ impl WalletRead for LightWallet {
         self.transparent_addresses()
             .iter()
             .filter(|(address_id, _)| {
-                address_id.account_id() == account && address_id.scope() == TransparentScope::Refund
+                address_id.account_id() == account
+                    && address_id.scope() == TransparentScope::SingleUse
             })
             .map(|(address_id, address)| Ok((*address, derived_metadata(*address_id)?)))
             .collect()

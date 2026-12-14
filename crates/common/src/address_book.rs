@@ -2,7 +2,7 @@
 //!
 //! - Every transparent receiver the wallet watches, per (account, scope) hd_keychain: reserved prefix + lookahead window
 //! - BIP 44 scopes: derivation + window placement = upstream `gap_limits` (hd_keychain cursors = only arithmetic here)
-//! - `TransparentScope::PostQuantum`: ZIP 333 key per index from the seed, ZIP 333 window in place of a gap limit
+//! - `TransparentScope::PQExternal`: ZIP 333 key per index from the seed, ZIP 333 window in place of a gap limit
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
@@ -760,8 +760,8 @@ mod tests {
                 (TransparentScope::External, 1),
                 (TransparentScope::Internal, 0),
                 (TransparentScope::Internal, 1),
-                (TransparentScope::Refund, 0),
-                (TransparentScope::Refund, 1),
+                (TransparentScope::SingleUse, 0),
+                (TransparentScope::SingleUse, 1),
             ]
         );
 
@@ -920,7 +920,7 @@ mod tests {
                 .unwrap();
         let post_quantum_zero = TransparentAddressId::new(
             ACCOUNT,
-            TransparentScope::PostQuantum,
+            TransparentScope::PQExternal,
             NonHardenedChildIndex::ZERO,
         );
 
@@ -973,7 +973,7 @@ mod tests {
                 .unwrap();
         let post_quantum_zero = TransparentAddressId::new(
             ACCOUNT,
-            TransparentScope::PostQuantum,
+            TransparentScope::PQExternal,
             NonHardenedChildIndex::ZERO,
         );
         assert_eq!(child_indexes(book.reserved()), [] as [u32; 0]);
@@ -981,13 +981,13 @@ mod tests {
 
         // wallet issues the only key index in the window
         let issued = book
-            .reserve_next(ACCOUNT, TransparentScope::PostQuantum)
+            .reserve_next(ACCOUNT, TransparentScope::PQExternal)
             .unwrap();
         assert_eq!(issued.id, post_quantum_zero);
         assert_eq!(child_indexes(book.reserved()), [0]);
         assert_eq!(child_indexes(book.watched()), [0]);
         assert!(matches!(
-            book.reserve_next(ACCOUNT, TransparentScope::PostQuantum),
+            book.reserve_next(ACCOUNT, TransparentScope::PQExternal),
             Err(BookError::PostQuantumWindowFull)
         ));
 
@@ -996,7 +996,7 @@ mod tests {
         assert_eq!(child_indexes(newly_watched), [] as [u32; 0]);
         assert_eq!(child_indexes(book.watched()), [0]);
         assert!(matches!(
-            book.reserve_next(ACCOUNT, TransparentScope::PostQuantum),
+            book.reserve_next(ACCOUNT, TransparentScope::PQExternal),
             Err(BookError::PostQuantumWindowFull)
         ));
 
@@ -1006,7 +1006,7 @@ mod tests {
         assert_eq!(child_indexes(book.reserved()), [0]);
         assert_eq!(child_indexes(book.watched()), [0, 1]);
         let issued = book
-            .reserve_next(ACCOUNT, TransparentScope::PostQuantum)
+            .reserve_next(ACCOUNT, TransparentScope::PQExternal)
             .unwrap();
         assert_eq!(issued.id.address_index().index(), 1);
 
@@ -1031,7 +1031,7 @@ mod tests {
                 .unwrap();
         assert_eq!(child_indexes(seedless_book.watched()), [] as [u32; 0]);
         assert!(matches!(
-            seedless_book.reserve_next(ACCOUNT, TransparentScope::PostQuantum),
+            seedless_book.reserve_next(ACCOUNT, TransparentScope::PQExternal),
             Err(BookError::NoPostQuantumKeySource)
         ));
 
@@ -1049,35 +1049,5 @@ mod tests {
                 PqDerivationError::ProvisionalMainnet
             ))
         ));
-    }
-
-    #[test]
-    fn the_zip_333_internal_hd_keychain_watches_nothing_and_issues_nothing() {
-        let ufvk = UnifiedSpendingKey::from_seed(&TEST_NETWORK, &[7; 32], ACCOUNT)
-            .expect("32 bytes of seed derive a spending key for account zero")
-            .to_unified_full_viewing_key();
-        let key_source = PqKeySource::new(NetworkType::Test, SecretVec::new(vec![7; 32]))
-            .expect("a 32-byte seed is inside the ZIP 333 seed length bounds");
-        let mut book =
-            TransparentAddressBook::new([(ACCOUNT, ufvk)], Some(key_source), external_only(0), [])
-                .expect("a test-network key source derives the external ZIP 333 window");
-
-        let watched_internal = book
-            .watched()
-            .filter(|(id, _)| id.scope() == TransparentScope::PostQuantumInternal)
-            .count();
-        assert_eq!(watched_internal, 0);
-
-        assert!(matches!(
-            book.reserve_next(ACCOUNT, TransparentScope::PostQuantumInternal),
-            Err(BookError::PostQuantumDerivation(
-                PqDerivationError::InternalScope
-            ))
-        ));
-        assert_eq!(
-            book.reserved_count(ACCOUNT, TransparentScope::PostQuantumInternal)
-                .expect("the book holds an hd_keychain for every scope of a known account"),
-            0
-        );
     }
 }
