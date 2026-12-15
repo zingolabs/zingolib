@@ -19,6 +19,7 @@ use crate::wallet::error::ProposeSendError;
 use crate::wallet::fees::StandardFeeReport;
 use crate::wallet::keys::unified::ReceiverSelection;
 
+mod nu8;
 mod property;
 mod twins;
 
