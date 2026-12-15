@@ -74,8 +74,9 @@ jobs:
       # candidate that moves within it has not moved. The project slug is
       # the BENCHER_PROJECT repository variable, and a repository without
       # one keeps the report as an artifact only.
+      # A run on any other branch than dev keeps it as an artifact only too.
       - name: Install Bencher
-        if: ${{ steps.arms.outputs.before != steps.arms.outputs.now && vars.BENCHER_PROJECT != '' }}
+        if: ${{ github.ref == 'refs/heads/dev' && steps.arms.outputs.before != steps.arms.outputs.now && vars.BENCHER_PROJECT != '' }}
         uses: bencherdev/bencher@v0.6.13
 
       # The measurement is the job; a Bencher outage or an expired key
@@ -83,7 +84,7 @@ jobs:
       # fail without failing the job. The CLI reads the key from its
       # environment, so the secret never appears in a command line.
       - name: Publish both arms to Bencher
-        if: ${{ steps.arms.outputs.before != steps.arms.outputs.now && vars.BENCHER_PROJECT != '' }}
+        if: ${{ github.ref == 'refs/heads/dev' && steps.arms.outputs.before != steps.arms.outputs.now && vars.BENCHER_PROJECT != '' }}
         continue-on-error: true
         env:
           BENCHER_API_KEY: ${{ secrets.BENCHER_API_KEY }}
