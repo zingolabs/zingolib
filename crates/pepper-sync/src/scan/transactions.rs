@@ -1004,7 +1004,7 @@ mod tests {
         );
         let wallet_post_quantum_id = TransparentAddressId::new(
             AccountId::ZERO,
-            TransparentScope::PostQuantum,
+            TransparentScope::PQExternal,
             NonHardenedChildIndex::ZERO,
         );
         let wallet_receivers: ReceiverIds = [

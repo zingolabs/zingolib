@@ -122,14 +122,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the gap limit is zero. `searches` says whether a scope is searched. A
   `TransparentAddressBook` is built from a `TransparentAddressDiscovery`,
   which `set_discovery` replaces.
-- **Breaking:** `TransparentScope` gains `PostQuantum`, the hd_keychain of an
+- **Breaking:** `TransparentScope` names its ephemeral BIP 44 scope `SingleUse`,
+  where it was `Refund`. It gains `PQExternal`, the hd_keychain of an
   account's ZIP 333 post-quantum receivers, whose address index is the ZIP 333
-  key index. It has no BIP 44 key scope: `TransparentKeyScope` converts from a
-  `TransparentScope` with `TryFrom`, which fails with `NoBip44KeyScope`, and
-  `derive_address` returns a `DeriveAddressError`.
+  key index. `TransparentScope::scheme` gives the `DerivationScheme` of a scope: `Bip44`
+  with its `zcash_keys` `TransparentKeyScope`, or `Zip333` with its
+  `zip32::Scope`. `TransparentScope::purpose` gives its `Purpose`: `External`,
+  `Internal` or `Refund`. `derive_address` returns a `DeriveAddressError`.
 - **Breaking:** `TransparentAddressBook::new` takes an optional `PqKeySource`,
   which derives the ZIP 333 keys of each account from the wallet seed. The
-  book holds the post-quantum receivers in the `PostQuantum` hd_keychain, in the
+  book holds the post-quantum receivers in the `PQExternal` hd_keychain, in the
   external scope, with the Bonsai scheme and the regular mode. It follows the
   ZIP 333 window of size 1: it watches one key index past the settled ones,
   `reserve_next` fails with `BookError::PostQuantumWindowFull` at the window

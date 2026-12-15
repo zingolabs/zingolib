@@ -65,7 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `TransparentAddressId`, where `transparent_addresses` mapped each id to an
   encoded string. The reader derives no address: the consumer derives the
   receiver of each id. A stored id may have the scope byte 3,
-  `TransparentScope::PostQuantum`, which an earlier release refuses. The
+  `TransparentScope::PQExternal`, which an earlier release refuses. The
   Wallet Version stays at 45.
 - **Breaking:** the Zcash stack moves to the librustzcash NU8 pre-release
   cohort `zl-common` pins. Every type these crates export through this

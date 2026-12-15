@@ -20,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whose wallet write fails issues no key index, so the next call can succeed.
   `LightWallet::address_ownership` reports such an address as
   `AddressOwnership::Transparent` with the scope
-  `TransparentScope::PostQuantum`, and
+  `TransparentScope::PQExternal`, and
   `LightWallet::transparent_wallet_receiver_id` gives the id of a legacy or
   post-quantum receiver the wallet has issued. The wallet finds payments to
   the address and counts them in its transparent balance. It cannot spend

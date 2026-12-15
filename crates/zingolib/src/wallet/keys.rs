@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use pepper_sync::{
-    keys::transparent::{TransparentAddressId, TransparentScope},
+    keys::transparent::{self, TransparentAddressId, TransparentScope},
     wallet::{KeyIdInterface, TransparentOutput},
 };
 use unified::{ReceiverSelection, UnifiedAddressId, UnifiedKeyStore};
@@ -236,7 +236,7 @@ impl LightWallet {
         }
         let reserved = self
             .transparent_book
-            .reserve_next(account_id, TransparentScope::PostQuantum)?;
+            .reserve_next(account_id, TransparentScope::PQExternal)?;
         // searched by the next address discovery (from NU8 on), not here
         let _searched_by_address_discovery = reserved.newly_watched;
         let TransparentReceiver::PqP2sh(receiver) = reserved.receiver else {
@@ -297,13 +297,13 @@ impl LightWallet {
         // derived from the key, not read from the book (`n` may reach past the lookahead window)
         let first_index =
             self.transparent_book
-                .reserved_count(account_id, TransparentScope::Refund)? as usize;
+                .reserved_count(account_id, TransparentScope::SingleUse)? as usize;
 
         (first_index..(first_index + n))
             .map(|address_index| {
                 let address_id = TransparentAddressId::new(
                     account_id,
-                    TransparentScope::Refund,
+                    TransparentScope::SingleUse,
                     NonHardenedChildIndex::from_index(address_index as u32)
                         .ok_or(KeyError::InvalidNonHardenedChildIndex)?,
                 );
@@ -329,7 +329,7 @@ impl LightWallet {
         for _ in 0..n {
             let reserved = self
                 .transparent_book
-                .reserve_next(account_id, TransparentScope::Refund)?;
+                .reserve_next(account_id, TransparentScope::SingleUse)?;
             // receivers that entered the window: searched by the next sync's address discovery
             let _searched_by_next_discovery = reserved.newly_watched;
             let refund_address = *reserved
@@ -460,8 +460,7 @@ impl LightWallet {
                 .transparent()
                 .and_then(|receiver| self.transparent_wallet_receiver_id(receiver))
                 .is_some_and(|address_id| {
-                    address_id.scope() == TransparentScope::External
-                        || address_id.scope() == TransparentScope::PostQuantum
+                    address_id.scope().purpose() == transparent::Purpose::External
                 }),
             encoded_address: address.to_string(),
         }))
@@ -576,7 +575,7 @@ impl LightWallet {
     pub(crate) fn highest_refund_address_index(&self) -> Option<NonHardenedChildIndex> {
         self.transparent_addresses()
             .keys()
-            .filter(|id| id.scope() == TransparentScope::Refund)
+            .filter(|id| id.scope() == TransparentScope::SingleUse)
             .max_by_key(|id| id.address_index())
             .map(|id| id.address_index())
     }
@@ -585,7 +584,7 @@ impl LightWallet {
         let accounts: BTreeSet<zip32::AccountId> = self
             .transparent_addresses()
             .keys()
-            .filter(|id| id.scope() == TransparentScope::Refund)
+            .filter(|id| id.scope() == TransparentScope::SingleUse)
             .map(|id| id.account_id())
             .collect();
         for account_id in accounts {
@@ -599,7 +598,7 @@ impl LightWallet {
                 .transparent_addresses()
                 .iter()
                 .filter(|(id, _)| {
-                    id.scope() == TransparentScope::Refund && id.account_id() == account_id
+                    id.scope() == TransparentScope::SingleUse && id.account_id() == account_id
                 })
                 .max_by_key(|(id, _)| id.address_index())
                 .map(|(id, address)| (*id, *address))
@@ -649,7 +648,7 @@ impl LightWallet {
         for account_id in accounts {
             let first_released = TransparentAddressId::new(
                 account_id,
-                TransparentScope::Refund,
+                TransparentScope::SingleUse,
                 first_released_index,
             );
             match self.transparent_book.release_from(first_released) {
@@ -773,7 +772,7 @@ mod tests {
             (
                 Some(AddressOwnership::Transparent {
                     account_id: zip32::AccountId::ZERO,
-                    scope: TransparentScope::Refund,
+                    scope: TransparentScope::SingleUse,
                     address_index: NonHardenedChildIndex::from_index(5)
                         .expect("5 lies below the hardened range"),
                     encoded_address: "t1refund".to_string(),
@@ -909,7 +908,7 @@ tmQuMoTTjU3GFfTjrhPiBYihbTVfYmPk5Gr"
             first[0].0,
             TransparentAddressId::new(
                 zip32::AccountId::ZERO,
-                TransparentScope::Refund,
+                TransparentScope::SingleUse,
                 NonHardenedChildIndex::ZERO
             )
         );
@@ -958,7 +957,7 @@ tmQuMoTTjU3GFfTjrhPiBYihbTVfYmPk5Gr"
             address_id,
             TransparentAddressId::new(
                 zip32::AccountId::ZERO,
-                TransparentScope::PostQuantum,
+                TransparentScope::PQExternal,
                 NonHardenedChildIndex::ZERO,
             )
         );
@@ -974,7 +973,7 @@ tmQuMoTTjU3GFfTjrhPiBYihbTVfYmPk5Gr"
             wallet.address_ownership(&parsed_address).unwrap(),
             Some(AddressOwnership::Transparent {
                 account_id: zip32::AccountId::ZERO,
-                scope: TransparentScope::PostQuantum,
+                scope: TransparentScope::PQExternal,
                 address_index: NonHardenedChildIndex::ZERO,
                 encoded_address,
             })

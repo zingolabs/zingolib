@@ -29,10 +29,10 @@ pub fn derive_address(
         TransparentScope::Internal => account_pubkey
             .derive_internal_ivk()?
             .derive_address(address_index)?,
-        TransparentScope::Refund => account_pubkey
+        TransparentScope::SingleUse => account_pubkey
             .derive_ephemeral_ivk()?
             .derive_ephemeral_address(address_index)?,
-        TransparentScope::PostQuantum => return Err(DeriveAddressError::PostQuantumScope),
+        TransparentScope::PQExternal => return Err(DeriveAddressError::PostQuantumScope),
     };
 
     Ok(address)
@@ -82,14 +82,27 @@ impl KeyIdInterface for TransparentAddressId {
 
 /// hd_keychain of one account's transparent receivers.
 ///
-/// - `External`, `Internal`, `Refund` = `change` path level of the BIP 44 hierarchy
-/// - `PostQuantum` = external scope of the ZIP 333 key tree (address index = ZIP 333 key index)
+/// - `External`, `Internal`, `SingleUse` = `change` path level of the BIP 44 hierarchy
+/// - `PQExternal` = external scope of the ZIP 333 key tree (address index = ZIP 333 key index)
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TransparentScope {
     External,
     Internal,
+    SingleUse,
+    PQExternal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DerivationScheme {
+    Bip44(TransparentKeyScope),
+    Zip333(zip32::Scope),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    External,
+    Internal,
     Refund,
-    PostQuantum,
 }
 
 impl std::fmt::Display for TransparentScope {
@@ -100,8 +113,8 @@ impl std::fmt::Display for TransparentScope {
             match self {
                 TransparentScope::External => "external",
                 TransparentScope::Internal => "internal",
-                TransparentScope::Refund => "refund",
-                TransparentScope::PostQuantum => "post_quantum",
+                TransparentScope::SingleUse => "refund",
+                TransparentScope::PQExternal => "post_quantum",
             }
         )
     }
@@ -111,24 +124,26 @@ impl TransparentScope {
     pub const ALL: [TransparentScope; 4] = [
         TransparentScope::External,
         TransparentScope::Internal,
-        TransparentScope::Refund,
-        TransparentScope::PostQuantum,
+        TransparentScope::SingleUse,
+        TransparentScope::PQExternal,
     ];
-}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("post-quantum scope has no BIP 44 key scope")]
-pub struct NoBip44KeyScope;
+    #[must_use]
+    pub fn scheme(self) -> DerivationScheme {
+        match self {
+            TransparentScope::External => DerivationScheme::Bip44(TransparentKeyScope::EXTERNAL),
+            TransparentScope::Internal => DerivationScheme::Bip44(TransparentKeyScope::INTERNAL),
+            TransparentScope::SingleUse => DerivationScheme::Bip44(TransparentKeyScope::EPHEMERAL),
+            TransparentScope::PQExternal => DerivationScheme::Zip333(zip32::Scope::External),
+        }
+    }
 
-impl TryFrom<TransparentScope> for TransparentKeyScope {
-    type Error = NoBip44KeyScope;
-
-    fn try_from(value: TransparentScope) -> Result<Self, NoBip44KeyScope> {
-        match value {
-            TransparentScope::External => Ok(TransparentKeyScope::EXTERNAL),
-            TransparentScope::Internal => Ok(TransparentKeyScope::INTERNAL),
-            TransparentScope::Refund => Ok(TransparentKeyScope::EPHEMERAL),
-            TransparentScope::PostQuantum => Err(NoBip44KeyScope),
+    #[must_use]
+    pub fn purpose(self) -> Purpose {
+        match self {
+            TransparentScope::External | TransparentScope::PQExternal => Purpose::External,
+            TransparentScope::Internal => Purpose::Internal,
+            TransparentScope::SingleUse => Purpose::Refund,
         }
     }
 }
@@ -148,7 +163,7 @@ impl TryFrom<TransparentKeyScope> for TransparentScope {
             return Ok(TransparentScope::Internal);
         }
         if value == TransparentKeyScope::EPHEMERAL {
-            return Ok(TransparentScope::Refund);
+            return Ok(TransparentScope::SingleUse);
         }
 
         Err(UnsupportedTransparentKeyScope)
@@ -162,12 +177,60 @@ impl TryFrom<u8> for TransparentScope {
         match value {
             0 => Ok(TransparentScope::External),
             1 => Ok(TransparentScope::Internal),
-            2 => Ok(TransparentScope::Refund),
-            3 => Ok(TransparentScope::PostQuantum),
+            2 => Ok(TransparentScope::SingleUse),
+            3 => Ok(TransparentScope::PQExternal),
             _ => Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "invalid scope value",
             )),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use zcash_keys::keys::transparent::TransparentKeyScope;
+
+    use super::{DerivationScheme, Purpose, TransparentScope};
+
+    const PROPERTIES: [(TransparentScope, DerivationScheme, Purpose); 4] = [
+        (
+            TransparentScope::External,
+            DerivationScheme::Bip44(TransparentKeyScope::EXTERNAL),
+            Purpose::External,
+        ),
+        (
+            TransparentScope::Internal,
+            DerivationScheme::Bip44(TransparentKeyScope::INTERNAL),
+            Purpose::Internal,
+        ),
+        (
+            TransparentScope::SingleUse,
+            DerivationScheme::Bip44(TransparentKeyScope::EPHEMERAL),
+            Purpose::Refund,
+        ),
+        (
+            TransparentScope::PQExternal,
+            DerivationScheme::Zip333(zip32::Scope::External),
+            Purpose::External,
+        ),
+    ];
+
+    #[test]
+    fn every_scope_has_one_derivation_scheme_and_one_purpose() {
+        assert_eq!(PROPERTIES.map(|(scope, _, _)| scope), TransparentScope::ALL);
+        for (scope, scheme, purpose) in PROPERTIES {
+            assert_eq!(scope.scheme(), scheme);
+            assert_eq!(scope.purpose(), purpose);
+        }
+    }
+
+    #[test]
+    fn every_scope_is_read_back_from_the_byte_the_wallet_file_holds_for_it() {
+        for scope in TransparentScope::ALL {
+            let read = TransparentScope::try_from(scope as u8)
+                .expect("the byte of a scope the wallet writes is a byte the wallet reads");
+            assert_eq!(read, scope);
         }
     }
 }

@@ -2110,7 +2110,7 @@ mod tests {
         ));
         let key_id = TransparentAddressId::new(
             zip32::AccountId::ZERO,
-            TransparentScope::PostQuantum,
+            TransparentScope::PQExternal,
             NonHardenedChildIndex::ZERO,
         );
         let mut written = TransparentOutput::from_parts(

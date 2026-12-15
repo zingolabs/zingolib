@@ -133,7 +133,7 @@ pub(crate) async fn address_discovery<W: SyncTransactions>(
         unsearched.extend(newly_watched);
 
         // ZIP 333 window moves at settlement, not at use (`record_use` watches nothing new)
-        if address_id.scope() != TransparentScope::PostQuantum {
+        if address_id.scope() != TransparentScope::PQExternal {
             continue;
         }
         // earliest transaction of the receiver = its payment, or a spend of an earlier payment
