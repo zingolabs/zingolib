@@ -1,4 +1,5 @@
-use zingo_common_components::protocol::ActivationHeights;
+use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
+use zcash_protocol::local_consensus::LocalNetwork;
 
 mod tree_state;
 
@@ -12,7 +13,19 @@ pub enum ChainType {
     /// Testnet
     Testnet,
     /// Regtest
-    Regtest(ActivationHeights),
+    Regtest(LocalNetwork),
+}
+
+impl ChainType {
+    /// Regtest on [`Self::DEFAULT_REGTEST_NETWORK`].
+    pub const DEFAULT_REGTEST: ChainType = ChainType::Regtest(Self::DEFAULT_REGTEST_NETWORK);
+
+    /// Every network upgrade through NU6.3 active from block 1 and no later one.
+    pub const DEFAULT_REGTEST_NETWORK: LocalNetwork =
+        match LocalNetwork::new(&[(NetworkUpgrade::Nu6_3, BlockHeight::from_u32(1))]) {
+            Ok(network) => network,
+            Err(_) => panic!("one activation step is in order"),
+        };
 }
 
 impl std::fmt::Display for ChainType {
@@ -33,7 +46,7 @@ impl TryFrom<&str> for ChainType {
         match value {
             "mainnet" | "main" => Ok(ChainType::Mainnet),
             "testnet" | "test" => Ok(ChainType::Testnet),
-            "regtest" => Ok(ChainType::Regtest(ActivationHeights::default())),
+            "regtest" => Ok(ChainType::DEFAULT_REGTEST),
             _ => Err(InvalidChainType(value.to_string())),
         }
     }
@@ -59,31 +72,7 @@ pub(crate) mod consealed {
             match self {
                 ChainType::Mainnet => MAIN_NETWORK.activation_height(nu),
                 ChainType::Testnet => TEST_NETWORK.activation_height(nu),
-                ChainType::Regtest(activation_heights) => match nu {
-                    NetworkUpgrade::Overwinter => {
-                        activation_heights.overwinter().map(BlockHeight::from_u32)
-                    }
-                    NetworkUpgrade::Sapling => {
-                        activation_heights.sapling().map(BlockHeight::from_u32)
-                    }
-                    NetworkUpgrade::Blossom => {
-                        activation_heights.blossom().map(BlockHeight::from_u32)
-                    }
-                    NetworkUpgrade::Heartwood => {
-                        activation_heights.heartwood().map(BlockHeight::from_u32)
-                    }
-                    NetworkUpgrade::Canopy => {
-                        activation_heights.canopy().map(BlockHeight::from_u32)
-                    }
-                    NetworkUpgrade::Nu5 => activation_heights.nu5().map(BlockHeight::from_u32),
-                    NetworkUpgrade::Nu6 => activation_heights.nu6().map(BlockHeight::from_u32),
-                    NetworkUpgrade::Nu6_1 => activation_heights.nu6_1().map(BlockHeight::from_u32),
-                    NetworkUpgrade::Nu6_2 => activation_heights.nu6_2().map(BlockHeight::from_u32),
-                    NetworkUpgrade::Nu6_3 => activation_heights.nu6_3().map(BlockHeight::from_u32),
-                    NetworkUpgrade::Nu7 => activation_heights.nu7().map(BlockHeight::from_u32),
-                    // `ActivationHeights` (zingo_common_components 0.4.0) = no NU8 height
-                    NetworkUpgrade::Nu8 => None,
-                },
+                ChainType::Regtest(local_network) => local_network.activation_height(nu),
             }
         }
     }
@@ -122,7 +111,6 @@ pub struct InvalidChainType(String);
 #[cfg(test)]
 mod tests {
     use super::ChainType;
-    use zingo_common_components::protocol::ActivationHeights;
 
     #[test]
     fn test_chaintypes_from_strings() {
@@ -147,7 +135,7 @@ mod tests {
         );
         assert_eq!(
             ChainType::try_from("regtest").expect("'regtest' names the regtest network"),
-            ChainType::Regtest(ActivationHeights::default())
+            ChainType::DEFAULT_REGTEST
         );
         assert!(ChainType::try_from("invalid").is_err());
         let err = ChainType::try_from("badvalue").expect_err("'badvalue' names no network");

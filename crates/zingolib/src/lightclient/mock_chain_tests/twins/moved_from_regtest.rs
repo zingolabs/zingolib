@@ -282,13 +282,12 @@ async fn mine_to_ironwood() {
 }
 #[tokio::test]
 async fn ironwood_miner_coinbase_distribution() {
-    use crate::testutils::mock_activation_heights_with;
     use crate::testutils::mock_indexer::MockChain;
 
     const NU6_3: u32 = 5;
     const ORCHARD_BLOCKS: u64 = (NU6_3 - 2) as u64;
     let mut net = MockNet::launch_with(MockChain::with_activation_heights(
-        mock_activation_heights_with(|era| era.set_nu6_3(Some(NU6_3)).set_nu7(None)),
+        crate::testutils::mock_activation_heights_deferring_nu6_3(NU6_3),
     ))
     .await;
     let mut miner = net.client(HOSPITAL_MUSEUM, None).await;

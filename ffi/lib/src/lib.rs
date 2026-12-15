@@ -25,7 +25,7 @@ use once_cell::sync::Lazy;
 use zcash_address::unified::{Container, Encoding, Ufvk};
 use zcash_keys::address::Address;
 use zcash_keys::keys::UnifiedFullViewingKey;
-use zcash_protocol::consensus::{NetworkType, NetworkUpgrade, Parameters};
+use zcash_protocol::consensus::{NetworkType, NetworkUpgrade, Parameters, UPGRADES_IN_ORDER};
 use zip32::AccountId;
 
 use tokio::runtime::Runtime;
@@ -66,7 +66,8 @@ use zingolib::{
     TransparentAddressDiscovery, transparent,
 };
 
-use zingo_common_components::protocol::ActivationHeights;
+use zcash_protocol::consensus::BlockHeight;
+use zcash_protocol::local_consensus::LocalNetwork;
 
 const INDEXER_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -687,22 +688,32 @@ mod private_migration_drivers;
 /// of `REGTEST_FIXTURE_HEIGHTS_CLI_STRING`): comma-separated `key=height`
 /// entries applied left to right over the bare-"regtest" default schedule,
 /// where `height` is a block height or `off`, and `all` sets every upgrade
-/// through NU6.3 at once. Unknown keys and malformed heights are errors,
-/// never silently dropped — a wrong schedule fails loudly here instead of
-/// as a consensus-branch-id rejection at broadcast.
-fn parse_regtest_activation_heights(spec: &str) -> Result<ActivationHeights, String> {
-    let default = ActivationHeights::default();
-    let mut overwinter = default.overwinter();
-    let mut sapling = default.sapling();
-    let mut blossom = default.blossom();
-    let mut heartwood = default.heartwood();
-    let mut canopy = default.canopy();
-    let mut nu5 = default.nu5();
-    let mut nu6 = default.nu6();
-    let mut nu6_1 = default.nu6_1();
-    let mut nu6_2 = default.nu6_2();
-    let mut nu6_3 = default.nu6_3();
-    let mut nu7 = default.nu7();
+/// through NU6.3 at once. Unknown keys, malformed heights and a schedule out
+/// of activation order (an upgrade below an earlier one, or above one that is
+/// `off`) are errors, never silently dropped — a wrong schedule fails loudly
+/// here instead of as a consensus-branch-id rejection at broadcast.
+fn parse_regtest_activation_heights(spec: &str) -> Result<LocalNetwork, String> {
+    const THROUGH_NU6_3: [NetworkUpgrade; 10] = [
+        NetworkUpgrade::Overwinter,
+        NetworkUpgrade::Sapling,
+        NetworkUpgrade::Blossom,
+        NetworkUpgrade::Heartwood,
+        NetworkUpgrade::Canopy,
+        NetworkUpgrade::Nu5,
+        NetworkUpgrade::Nu6,
+        NetworkUpgrade::Nu6_1,
+        NetworkUpgrade::Nu6_2,
+        NetworkUpgrade::Nu6_3,
+    ];
+    let mut schedule: Vec<(NetworkUpgrade, Option<BlockHeight>)> = UPGRADES_IN_ORDER
+        .iter()
+        .map(|&upgrade| {
+            (
+                upgrade,
+                ChainType::DEFAULT_REGTEST_NETWORK.activation_height(upgrade),
+            )
+        })
+        .collect();
 
     for entry in spec.split(',') {
         let entry = entry.trim();
@@ -714,52 +725,51 @@ fn parse_regtest_activation_heights(spec: &str) -> Result<ActivationHeights, Str
             .ok_or_else(|| format!("expected key=height, got \"{entry}\""))?;
         let height = match value.trim() {
             "off" => None,
-            v => Some(
-                v.parse::<u32>()
-                    .map_err(|_| format!("invalid height \"{v}\" for \"{}\"", key.trim()))?,
-            ),
+            v => Some(BlockHeight::from_u32(v.parse::<u32>().map_err(|_| {
+                format!("invalid height \"{v}\" for \"{}\"", key.trim())
+            })?)),
         };
-        match key.trim() {
-            "all" => {
-                overwinter = height;
-                sapling = height;
-                blossom = height;
-                heartwood = height;
-                canopy = height;
-                nu5 = height;
-                nu6 = height;
-                nu6_1 = height;
-                nu6_2 = height;
-                nu6_3 = height;
-            }
-            "overwinter" => overwinter = height,
-            "sapling" => sapling = height,
-            "blossom" => blossom = height,
-            "heartwood" => heartwood = height,
-            "canopy" => canopy = height,
-            "nu5" => nu5 = height,
-            "nu6" => nu6 = height,
-            "nu6_1" => nu6_1 = height,
-            "nu6_2" => nu6_2 = height,
-            "nu6_3" => nu6_3 = height,
-            "nu7" => nu7 = height,
+        let named: &[NetworkUpgrade] = match key.trim() {
+            "all" => &THROUGH_NU6_3,
+            "overwinter" => &[NetworkUpgrade::Overwinter],
+            "sapling" => &[NetworkUpgrade::Sapling],
+            "blossom" => &[NetworkUpgrade::Blossom],
+            "heartwood" => &[NetworkUpgrade::Heartwood],
+            "canopy" => &[NetworkUpgrade::Canopy],
+            "nu5" => &[NetworkUpgrade::Nu5],
+            "nu6" => &[NetworkUpgrade::Nu6],
+            "nu6_1" => &[NetworkUpgrade::Nu6_1],
+            "nu6_2" => &[NetworkUpgrade::Nu6_2],
+            "nu6_3" => &[NetworkUpgrade::Nu6_3],
+            "nu7" => &[NetworkUpgrade::Nu7],
+            "nu8" => &[NetworkUpgrade::Nu8],
             other => return Err(format!("unknown network upgrade \"{other}\"")),
+        };
+        for (upgrade, scheduled) in &mut schedule {
+            if named.contains(upgrade) {
+                *scheduled = height;
+            }
         }
     }
 
-    Ok(ActivationHeights::builder()
-        .set_overwinter(overwinter)
-        .set_sapling(sapling)
-        .set_blossom(blossom)
-        .set_heartwood(heartwood)
-        .set_canopy(canopy)
-        .set_nu5(nu5)
-        .set_nu6(nu6)
-        .set_nu6_1(nu6_1)
-        .set_nu6_2(nu6_2)
-        .set_nu6_3(nu6_3)
-        .set_nu7(nu7)
-        .build())
+    // one step per scheduled upgrade (a step also activates every earlier upgrade still off,
+    // so an upgrade scheduled above an `off` one is refused here)
+    let mut steps = Vec::new();
+    let mut first_off: Option<NetworkUpgrade> = None;
+    for (upgrade, scheduled) in schedule {
+        let Some(height) = scheduled else {
+            first_off = first_off.or(Some(upgrade));
+            continue;
+        };
+        if let Some(off) = first_off {
+            return Err(format!(
+                "{upgrade} is scheduled, but the earlier upgrade {off} is off"
+            ));
+        }
+        steps.push((upgrade, height));
+    }
+
+    LocalNetwork::new(&steps).map_err(|error| error.to_string())
 }
 
 #[derive(Clone, uniffi::Record)]
@@ -866,7 +876,7 @@ fn chain_type_from_hint(hint: &str) -> Result<ChainType, ZingolibError> {
     Ok(match hint {
         "main" => ChainType::Mainnet,
         "test" => ChainType::Testnet,
-        "regtest" => ChainType::Regtest(ActivationHeights::default()),
+        "regtest" => ChainType::DEFAULT_REGTEST,
         hint => match hint.strip_prefix("regtest:") {
             // A regtest chain has no universal schedule: the node that was
             // launched is the only authority on its activation heights
@@ -1464,7 +1474,7 @@ mod regtest_activation_heights_tests {
     #[test]
     fn empty_schedule_matches_the_bare_regtest_default() {
         let parsed = parse_regtest_activation_heights("").expect("empty schedule is valid");
-        assert_eq!(parsed, ActivationHeights::default());
+        assert_eq!(parsed, ChainType::DEFAULT_REGTEST_NETWORK);
     }
 
     #[test]
@@ -1474,20 +1484,57 @@ mod regtest_activation_heights_tests {
         let parsed =
             parse_regtest_activation_heights("all=1,nu5=2,nu6=2,nu6_1=5,nu6_2=5,nu6_3=5,nu7=off")
                 .expect("the fixture schedule is valid");
-        assert_eq!(parsed.canopy(), Some(1));
-        assert_eq!(parsed.nu5(), Some(2));
-        assert_eq!(parsed.nu6(), Some(2));
-        assert_eq!(parsed.nu6_1(), Some(5));
-        assert_eq!(parsed.nu6_2(), Some(5));
-        assert_eq!(parsed.nu6_3(), Some(5));
-        assert_eq!(parsed.nu7(), None);
+        assert_eq!(
+            parsed,
+            LocalNetwork::new(&[
+                (NetworkUpgrade::Canopy, BlockHeight::from_u32(1)),
+                (NetworkUpgrade::Nu6, BlockHeight::from_u32(2)),
+                (NetworkUpgrade::Nu6_3, BlockHeight::from_u32(5)),
+            ])
+            .expect("activation steps ascend")
+        );
     }
 
     #[test]
     fn entries_apply_left_to_right_over_all() {
         let parsed = parse_regtest_activation_heights("all=3,nu6_3=7").expect("override is valid");
-        assert_eq!(parsed.nu6(), Some(3));
-        assert_eq!(parsed.nu6_3(), Some(7));
+        assert_eq!(
+            parsed,
+            LocalNetwork::new(&[
+                (NetworkUpgrade::Nu6_2, BlockHeight::from_u32(3)),
+                (NetworkUpgrade::Nu6_3, BlockHeight::from_u32(7)),
+            ])
+            .expect("activation steps ascend")
+        );
+    }
+
+    /// `all` stops at NU6.3: NU7 and NU8 are scheduled by their own keys.
+    #[test]
+    fn nu7_and_nu8_are_scheduled_by_their_own_keys() {
+        let parsed =
+            parse_regtest_activation_heights("all=1,nu7=4,nu8=9").expect("the schedule ascends");
+        assert_eq!(
+            parsed,
+            LocalNetwork::new(&[
+                (NetworkUpgrade::Nu6_3, BlockHeight::from_u32(1)),
+                (NetworkUpgrade::Nu7, BlockHeight::from_u32(4)),
+                (NetworkUpgrade::Nu8, BlockHeight::from_u32(9)),
+            ])
+            .expect("activation steps ascend")
+        );
+    }
+
+    #[test]
+    fn a_schedule_out_of_activation_order_is_an_error() {
+        // NU5 above NU6, which the default leaves at height 1
+        let below_earlier = parse_regtest_activation_heights("nu5=9")
+            .expect_err("an upgrade below an earlier one must be rejected");
+        assert!(below_earlier.contains("below"), "{below_earlier}");
+
+        // NU7 scheduled above NU6.3 switched off
+        let above_off = parse_regtest_activation_heights("nu6_3=off,nu7=4")
+            .expect_err("an upgrade above one that is off must be rejected");
+        assert!(above_off.contains("is off"), "{above_off}");
     }
 
     #[test]
@@ -2587,7 +2634,7 @@ pub fn info_server() -> Result<String, ZingolibError> {
 
 /// Ironwood (NU6.3) activation height for `chain`, straight from zingolib's
 /// consensus parameters — mainnet and testnet delegate to `zcash_protocol`'s
-/// table, and regtest reports whatever its `ActivationHeights` were built
+/// table, and regtest reports whatever its `LocalNetwork` was built
 /// with. Sourcing it here keeps the app on exactly the schedule the wallet
 /// backend transacts against, instead of a copy that has to be kept in step by
 /// hand.
@@ -2746,7 +2793,7 @@ pub fn validate_wallet_bytes(wallet_bytes: Vec<u8>) -> Result<(), ZingolibError>
     let chains = [
         ChainType::Mainnet,
         ChainType::Testnet,
-        ChainType::Regtest(ActivationHeights::default()),
+        ChainType::DEFAULT_REGTEST,
     ];
     let mut deepest = (0usize, String::from("empty wallet bytes"));
     for chain in chains {
@@ -2956,7 +3003,7 @@ pub fn parse_address(address: String) -> Result<String, ZingolibError> {
                 [
                     ChainType::Mainnet,
                     ChainType::Testnet,
-                    ChainType::Regtest(ActivationHeights::default()),
+                    ChainType::DEFAULT_REGTEST,
                 ]
                 .iter()
                 .find_map(|chain| Address::decode(chain, address).zip(Some(*chain)))

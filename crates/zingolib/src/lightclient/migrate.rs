@@ -2562,17 +2562,14 @@ mod tests {
     /// tests' bucket arithmetic assumes. The grid's NU7 scaling has its own
     /// tests in `wallet::migration::schedule` and on the mock chain.
     fn wallet_with_migration_note(tip: u32) -> (LightWallet, BoundNote) {
-        wallet_with_migration_note_on(
-            tip,
-            crate::testutils::mock_activation_heights_with(|era| era.set_nu7(None)),
-        )
+        wallet_with_migration_note_on(tip, crate::config::ChainType::DEFAULT_REGTEST_NETWORK)
     }
 
     /// [`wallet_with_migration_note`] on a chain with the given activation
     /// schedule.
     fn wallet_with_migration_note_on(
         tip: u32,
-        heights: zingo_common_components::protocol::ActivationHeights,
+        heights: crate::LocalNetwork,
     ) -> (LightWallet, BoundNote) {
         let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
             .activation_heights(heights)
@@ -2954,12 +2951,16 @@ mod tests {
         #[test]
         fn a_straddling_window_builds_against_the_activation_once_crossed() {
             use shardtree::store::ShardStore as _;
-            use zcash_protocol::consensus::BlockHeight;
+            use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
             const ACTIVATION: u32 = 1_000;
             // Boundary 864 opens the last bucket below the activation, and the
             // grid's next boundary is 1_296.
             let heights = || {
-                crate::testutils::mock_activation_heights_with(|era| era.set_nu7(Some(ACTIVATION)))
+                crate::LocalNetwork::new(&[
+                    (NetworkUpgrade::Nu6_3, BlockHeight::from_u32(1)),
+                    (NetworkUpgrade::Nu7, BlockHeight::from_u32(ACTIVATION)),
+                ])
+                .expect("activation steps ascend")
             };
             for (tip, expected_target) in
                 [(999u32, 865u32), (1_000, ACTIVATION), (1_200, ACTIVATION)]

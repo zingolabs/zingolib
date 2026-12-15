@@ -368,9 +368,7 @@ mod tests {
         );
         assert_eq!(marginal_fee_of(&rule), Zatoshis::const_from_u64(1_000));
 
-        let unreduced = ChainType::Regtest(crate::testutils::mock_activation_heights_with(|era| {
-            era.set_nu7(None)
-        }));
+        let unreduced = ChainType::DEFAULT_REGTEST;
         let rule = effective_fee_rule(
             report(1_000, STATIC_ZIP317_ESTIMATOR),
             &unreduced,

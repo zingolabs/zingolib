@@ -832,14 +832,13 @@ mod tests {
         testutils::default_test_wallet_settings,
     };
     use tempfile::TempDir;
-    use zingo_common_components::protocol::ActivationHeights;
     use zingo_test_vectors::seeds::CHIMNEY_BETTER_SEED;
 
     #[tokio::test]
     async fn new_wallet_from_phrase() {
         let temp_dir = TempDir::new().unwrap();
         let config = ClientConfig::builder()
-            .set_chain_type(ChainType::Regtest(ActivationHeights::default()))
+            .set_chain_type(ChainType::DEFAULT_REGTEST)
             .set_wallet_dir(temp_dir.path().to_path_buf())
             .set_wallet_config(WalletConfig::MnemonicPhrase {
                 mnemonic_phrase: CHIMNEY_BETTER_SEED.to_string(),
@@ -883,7 +882,7 @@ mod tests {
     async fn from_bytes_roundtrip() {
         let temp_dir = TempDir::new().unwrap();
         let config = ClientConfig::builder()
-            .set_chain_type(ChainType::Regtest(ActivationHeights::default()))
+            .set_chain_type(ChainType::DEFAULT_REGTEST)
             .set_wallet_dir(temp_dir.path().to_path_buf())
             .set_wallet_config(WalletConfig::MnemonicPhrase {
                 mnemonic_phrase: CHIMNEY_BETTER_SEED.to_string(),
@@ -908,7 +907,7 @@ mod tests {
         // Reconstruct purely from bytes. Note the config carries no source file path,
         // confirming the constructor never touches the filesystem to load the wallet.
         let restored_config = ClientConfig::builder()
-            .set_chain_type(ChainType::Regtest(ActivationHeights::default()))
+            .set_chain_type(ChainType::DEFAULT_REGTEST)
             .set_wallet_dir(temp_dir.path().to_path_buf())
             .set_wallet_config(WalletConfig::Read)
             .build()
@@ -942,7 +941,7 @@ mod tests {
     async fn from_reader_with_one_byte_reads_matches_from_bytes() {
         let temp_dir = TempDir::new().unwrap();
         let config = ClientConfig::builder()
-            .set_chain_type(ChainType::Regtest(ActivationHeights::default()))
+            .set_chain_type(ChainType::DEFAULT_REGTEST)
             .set_wallet_dir(temp_dir.path().to_path_buf())
             .set_wallet_config(WalletConfig::MnemonicPhrase {
                 mnemonic_phrase: CHIMNEY_BETTER_SEED.to_string(),
@@ -964,7 +963,7 @@ mod tests {
 
         let read_config = || {
             ClientConfig::builder()
-                .set_chain_type(ChainType::Regtest(ActivationHeights::default()))
+                .set_chain_type(ChainType::DEFAULT_REGTEST)
                 .set_wallet_dir(temp_dir.path().to_path_buf())
                 .set_wallet_config(WalletConfig::Read)
                 .build()

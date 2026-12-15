@@ -82,7 +82,6 @@ zcash_transparent = { workspace = true, features = ["transparent-inputs"] }
 zl-common = { workspace = true }
 zl-file-format = { workspace = true, features = ["legacy"] }
 zl-netutils = { workspace = true, features = ["diag-serde"] }
-zingo_common_components = { workspace = true }
 zingo_test_vectors = { workspace = true, optional = true }
 zip32.workspace = true
 zaino-proto = { version = "0.2.0", default-features = false, features = [

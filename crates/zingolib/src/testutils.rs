@@ -8,8 +8,9 @@ use pepper_sync::config::{PerformanceLevel, SyncConfig, TransparentAddressDiscov
 use zcash_address::unified::Fvk;
 use zcash_keys::address::UnifiedAddress;
 use zcash_keys::encoding::AddressCodec;
+use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
+use zcash_protocol::local_consensus::LocalNetwork;
 use zcash_protocol::{PoolType, ShieldedPool, consensus};
-use zingo_common_components::protocol::{ActivationHeights, ActivationHeightsBuilder};
 
 use crate::lightclient::LightClient;
 use crate::lightclient::error::LightClientError;
@@ -24,37 +25,20 @@ use crate::wallet::summary::data::{
 /// NU7 active at height 1, so a mock chain validates the branch id mainnet
 /// carries from the NU7 activation.
 #[must_use]
-pub fn mock_activation_heights() -> ActivationHeights {
-    mock_activation_heights_with(|era| era)
+pub fn mock_activation_heights() -> LocalNetwork {
+    LocalNetwork::new(&[(NetworkUpgrade::Nu7, BlockHeight::from_u32(1))])
+        .expect("one activation step is in order")
 }
 
-/// The in-process era with `adjust` applied to its builder, for a test that
-/// moves one activation to make a boundary or switches one off.
-pub fn mock_activation_heights_with(
-    adjust: impl FnOnce(ActivationHeightsBuilder) -> ActivationHeightsBuilder,
-) -> ActivationHeights {
-    const GENESIS_SUCCESSOR: Option<u32> = Some(1);
-    adjust(
-        ActivationHeights::builder()
-            .set_overwinter(GENESIS_SUCCESSOR)
-            .set_sapling(GENESIS_SUCCESSOR)
-            .set_blossom(GENESIS_SUCCESSOR)
-            .set_heartwood(GENESIS_SUCCESSOR)
-            .set_canopy(GENESIS_SUCCESSOR)
-            .set_nu5(GENESIS_SUCCESSOR)
-            .set_nu6(GENESIS_SUCCESSOR)
-            .set_nu6_1(GENESIS_SUCCESSOR)
-            .set_nu6_2(GENESIS_SUCCESSOR)
-            .set_nu6_3(GENESIS_SUCCESSOR)
-            .set_nu7(GENESIS_SUCCESSOR),
-    )
-    .build()
-}
-
-/// The in-process era with NU6.3 activating at `activation` and NU7 switched off.
+/// Every network upgrade through NU6.2 active at height 1, NU6.3 activating
+/// at `activation`, and no later one.
 #[must_use]
-pub fn mock_activation_heights_deferring_nu6_3(activation: u32) -> ActivationHeights {
-    mock_activation_heights_with(|era| era.set_nu6_3(Some(activation)).set_nu7(None))
+pub fn mock_activation_heights_deferring_nu6_3(activation: u32) -> LocalNetwork {
+    LocalNetwork::new(&[
+        (NetworkUpgrade::Nu6_2, BlockHeight::from_u32(1)),
+        (NetworkUpgrade::Nu6_3, BlockHeight::from_u32(activation)),
+    ])
+    .expect("NU6.3 activates at or above height 1")
 }
 
 pub mod assertions;
