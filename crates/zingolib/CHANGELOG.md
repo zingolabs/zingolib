@@ -128,6 +128,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `testutils::mock_activation_heights_with` is removed. A test
   builds its regtest heights with `LocalNetwork::new` from activation steps
   in order, which refuses heights out of activation order.
+- **Breaking:** `testutils::chain_generics::fixtures::create_various_value_transfers`
+  takes the pool of the address that the sender pays itself with a memo. A
+  chain with NU8 active passes `ShieldedPool::Orchard`, because it accepts no
+  payment into Sapling from the funds the fixture gives the sender.
 - **Breaking:** the wallet keeps its transparent receivers in a
   `TransparentAddressBook`, which `LightWallet::transparent_address_book`
   returns. `LightWallet::transparent_addresses` returns an owned map of the
