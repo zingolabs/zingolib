@@ -16,7 +16,7 @@ use zcash_keys::encoding::AddressCodec;
 use zcash_primitives::transaction::{Transaction, TxId};
 use zcash_protocol::consensus::{self, BlockHeight};
 
-use zl_common::chain;
+use zl_common::blockchain;
 use zl_netutils::{Indexer, TransparentIndexer};
 
 use crate::{
@@ -68,7 +68,7 @@ pub enum FetchRequest {
     ),
     /// Gets the tree states for a specified block height.
     TreeState(
-        oneshot::Sender<Result<chain::TreeStateReply, protocol::Status>>,
+        oneshot::Sender<Result<blockchain::TreeStateReply, protocol::Status>>,
         BlockHeight,
     ),
     /// Get a full transaction by txid.
