@@ -30,8 +30,6 @@ where
     let mut sender = environment.fund_client_orchard(250_000).await;
     let sender_orchard_addr =
         get_base_address(&sender, PoolType::Shielded(ShieldedPool::Orchard)).await;
-    let sender_sapling_addr =
-        get_base_address(&sender, PoolType::Shielded(ShieldedPool::Sapling)).await;
     let sender_taddr = get_base_address(&sender, PoolType::Transparent).await;
     let send_value_for_recipient = 23_000;
     let send_value_self = 17_000;
@@ -50,7 +48,7 @@ where
                 Some("Orchard sender to recipient"),
             ),
             (
-                &sender_sapling_addr,
+                &sender_orchard_addr,
                 send_value_self,
                 Some("Orchard sender to self"),
             ),
