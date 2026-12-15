@@ -21,6 +21,13 @@
 # commit from before this trigger existed cannot be dispatched, and the
 # plan refuses it by name.
 #
+# `gh workflow run publish-bindings.yaml --ref <branch> --field
+# provisional=true` publishes the head of a branch that is not in dev. The
+# run builds and pushes both bundles, tagged by the commit, and writes no
+# record: the record names commits of dev alone, so the run skips the three
+# record steps. The plan refuses a provisional run for a commit of dev, and
+# for a commit other than the head it was dispatched at.
+#
 # The record is in order of publication, and each entry's changelog section
 # follows the earlier entries that are ancestors of its commit and of no
 # other such entry, so the plan refuses a commit none of whose ancestors is
@@ -52,6 +59,11 @@ on:
         required: false
         type: string
         default: ""
+      provisional:
+        description: Publish the head of a branch that is not in dev, and write no record.
+        required: false
+        type: boolean
+        default: false
 
 # The tag push needs contents, the relay needs actions, and the registry
 # push needs packages. The record's push and pull request use the App.
@@ -120,12 +132,18 @@ jobs:
         env:
           REQUESTED: ${{ inputs.commit || github.sha }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PROVISIONAL: ${{ inputs.provisional }}
         run: |
+          provisional=()
+          if [ "$PROVISIONAL" = true ]; then
+            provisional=(--provisional)
+          fi
           cargo run --quiet --manifest-path tools/workbench/Cargo.toml \
             --bin binding-publish -- --plan \
             --commit "$REQUESTED" \
             --run-at "$GITHUB_SHA" \
             --default-branch "origin/${DEFAULT_BRANCH}" \
+            "${provisional[@]}" \
             >> "$GITHUB_OUTPUT"
 
       - name: Report a recorded commit
@@ -302,12 +320,14 @@ jobs:
       # during the builds, and the tool that writes it is the one the
       # record's checks run.
       - name: Switch to the default branch
+        if: ${{ !inputs.provisional }}
         run: git switch --quiet --detach "origin/${DEFAULT_BRANCH}"
 
       # The tool writes `branch=<record branch>` when it pushed the record,
       # or when the branch existed already, and `recorded=true` when the
       # default branch records the commit.
       - name: Record the entry with the default branch's tool
+        if: ${{ !inputs.provisional }}
         id: record
         run: |
           cargo run --quiet --manifest-path tools/workbench/Cargo.toml \
@@ -315,7 +335,7 @@ jobs:
             >> "$GITHUB_OUTPUT"
 
       - name: Open the record pull request
-        if: ${{ steps.record.outputs.branch != '' }}
+        if: ${{ !inputs.provisional && steps.record.outputs.branch != '' }}
         env:
           GH_TOKEN: ${{ steps.publish-token.outputs.token }}
           BRANCH: ${{ steps.record.outputs.branch }}
