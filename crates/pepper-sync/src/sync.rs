@@ -546,9 +546,7 @@ where
                 chain_height,
             )
             .await?;
-        }
 
-        if new_blocks_mined || reorg_occured || !first_verification_complete {
             // subtree roots are always updated on the first continuous sync loop, even if no new blocks have been mined,
             // so they are added before any note commitments are inserted into the shard trees by scanning.
             // the shard store fills every shard below an inserted shard with an empty shard, and the shard tree resumes

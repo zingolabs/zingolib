@@ -562,16 +562,12 @@ impl SyncStateOps for SyncState {
 
     /// Lowers the transparent scan floor to `height` if `height` is below the current floor.
     fn lower_transparent_scan_floor(&mut self, height: BlockHeight) {
-        if let Some(floor) = self.transparent_scan_floor.as_mut() {
-            *floor = (*floor).min(height);
-        }
+        lower_scan_floor(&mut self.transparent_scan_floor, height);
     }
 
     /// - Lowers the post-quantum scan floor to `height` where `height` is below it.
     fn lower_pq_scan_floor(&mut self, height: BlockHeight) {
-        if let Some(floor) = self.pq_scan_floor.as_mut() {
-            *floor = (*floor).min(height);
-        }
+        lower_scan_floor(&mut self.pq_scan_floor, height);
     }
 
     /// Sets the caught up height to the last known chain height if the block at that height is scanned. Otherwise,
@@ -891,6 +887,12 @@ impl SyncState {
 
             lower_bound..higher_bound
         }
+    }
+}
+
+fn lower_scan_floor(scan_floor: &mut Option<BlockHeight>, height: BlockHeight) {
+    if let Some(floor) = scan_floor.as_mut() {
+        *floor = (*floor).min(height);
     }
 }
 
