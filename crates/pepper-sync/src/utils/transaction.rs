@@ -53,6 +53,8 @@ pub(crate) fn compact_tx(
         ironwood_actions: vec![protocol::CompactOrchardAction::default(); ironwood_actions],
         vin: vec![],
         vout: vec![],
+        pq_vin: vec![],
+        pq_vout: vec![],
     }
 }
 

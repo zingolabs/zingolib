@@ -19,9 +19,10 @@ with no network dependency.
 
 All proto types are generated at build time from the definitions of
 [`zcash/lightwallet-protocol`](https://github.com/zcash/lightwallet-protocol),
-copied unchanged into `proto/walletrpc` at tag `v0.6.0`, and are public in
-the `lightwallet_protocol` module. To move to a later protocol release,
-replace the two `.proto` files with those of its tag.
+copied unchanged into `proto/walletrpc` at commit `04ebce12` (`main` of
+2026-12-14, after tag `v0.6.0`), and are public in the
+`lightwallet_protocol` module. To move to a later protocol revision,
+replace the two `.proto` files with those of its commit or tag.
 
 ## Usage
 
