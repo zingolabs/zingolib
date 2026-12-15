@@ -4,7 +4,7 @@
 //! - own coder (rust-bitcoin's `GcsFilterReader` fits, but its crate graph adds `AsRef` impls that break
 //!   type inference in zingolib); rust-bitcoin kept as the test oracle
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 
 use siphasher::sip::SipHasher24;
 
@@ -36,7 +36,7 @@ pub struct TransparentOutPoint {
 /// - outpoints grow during sync (coins received in retrieved blocks)
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TransparentQuery {
-    scripts: HashSet<Vec<u8>>,
+    scripts: BTreeSet<Vec<u8>>,
     outpoints: BTreeSet<TransparentOutPoint>,
     items: Vec<Vec<u8>>,
 }
@@ -78,16 +78,8 @@ impl TransparentQuery {
         &self.items
     }
 
-    /// The watched scripts, sorted for a deterministic fold into a hash.
-    ///
-    /// Excludes `outpoints`: those grow during a normal sync as coins are
-    /// discovered, so they are sync *progress*, not sync *identity* — folding
-    /// them in here would make a store resumability check fail after every
-    /// successful sync.
-    pub(crate) fn scripts_sorted(&self) -> Vec<&[u8]> {
-        let mut scripts: Vec<&[u8]> = self.scripts.iter().map(Vec::as_slice).collect();
-        scripts.sort_unstable();
-        scripts
+    pub(crate) fn scripts(&self) -> impl Iterator<Item = &[u8]> {
+        self.scripts.iter().map(Vec::as_slice)
     }
 
     pub(crate) fn has_script(&self, script: &[u8]) -> bool {
