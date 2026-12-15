@@ -1969,11 +1969,11 @@ where
         .expect("wallet height must exist after sync is initialised")
         + 1;
 
-    let transaction = zcash_primitives::transaction::Transaction::read(
-        &raw_transaction.data[..],
-        consensus::BranchId::for_height(consensus_parameters, mempool_height),
-    )
-    .map_err(ServerError::InvalidTransaction)?;
+    let Some(transaction) =
+        client::read_transaction(consensus_parameters, mempool_height, &raw_transaction.data)?
+    else {
+        return Ok(());
+    };
 
     tracing::debug!(
         "mempool received txid {} at height {}",
