@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `wallet::payments_end` names the network upgrade from which a shielded pool
+  takes no payment, and `wallet::takes_payments` answers whether it takes one
+  at a height.
 - The crate holds the types a zingo wallet file stores and a consumer needs
   without the wallet, split out of `zingolib`. `zingolib` re-exports each at
   its old path.

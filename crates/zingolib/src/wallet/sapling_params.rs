@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use zcash_client_backend::proposal::Proposal;
-use zcash_protocol::{PoolType, ShieldedPool};
+use zcash_protocol::PoolType;
+
+use crate::data::proposal;
 
 // The published lengths and BLAKE2b digests of the Sapling MPC outputs, the
 // values `zcash_proofs` verifies against and keeps private.
@@ -107,22 +109,10 @@ pub enum SaplingParamsError {
 // bundle only once one of those has opened it.
 #[must_use]
 pub fn proves_sapling<FeeRule, NoteRef>(proposal: &Proposal<FeeRule, NoteRef>) -> bool {
-    proposal.steps().iter().any(|step| {
-        step.shielded_inputs().is_some_and(|inputs| {
-            inputs
-                .notes()
-                .iter()
-                .any(|note| note.note().pool() == ShieldedPool::Sapling)
-        }) || step
-            .payment_pools()
-            .values()
-            .any(|pool| *pool == PoolType::SAPLING)
-            || step
-                .balance()
-                .proposed_change()
-                .iter()
-                .any(|change| change.output_pool() == PoolType::SAPLING)
-    })
+    proposal::source_pools(proposal)
+        .chain(proposal::destination_pools(proposal))
+        .chain(proposal::change_pools(proposal))
+        .any(|pool| pool == PoolType::SAPLING)
 }
 
 pub(crate) struct SaplingParamBytes {

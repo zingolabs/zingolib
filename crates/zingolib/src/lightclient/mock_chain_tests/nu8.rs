@@ -1,4 +1,3 @@
-use zcash_address::ZcashAddress;
 use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
 use zcash_protocol::local_consensus::LocalNetwork;
 use zcash_protocol::{PoolType, ShieldedPool};
@@ -11,32 +10,45 @@ use crate::testutils::mock_indexer::{MockChain, MockNet};
 use crate::testutils::synthetic_wallet;
 use crate::wallet::error::ProposeSendError;
 
-const IRONWOOD_ACTIVATION: u32 = 1;
-const NU7_ACTIVATION: u32 = 2;
+const FIRST_HEIGHT: u32 = 1;
+// above the height that confirms the funding
+const IRONWOOD_AFTER_FUNDING: u32 = 8;
+const BLOCKS_BEFORE_FUNDING: u32 = 2;
 const NU8_ACTIVATION: u32 = 12;
 const BLOCKS_PAST_ACTIVATION: u32 = 2;
 const FUNDS: u64 = 1_000_000;
 const PAYMENT: u64 = 20_000;
-// above PAYMENT, below PAYMENT and the fee
-const SAPLING_SHORT_OF_THE_FEE: u64 = 25_000;
 
-async fn net_before_nu8() -> MockNet {
+async fn net_before_nu8(ironwood_activation: u32) -> MockNet {
     let heights = LocalNetwork::new(&[
+        (NetworkUpgrade::Nu6_2, BlockHeight::from_u32(FIRST_HEIGHT)),
         (
             NetworkUpgrade::Nu6_3,
-            BlockHeight::from_u32(IRONWOOD_ACTIVATION),
+            BlockHeight::from_u32(ironwood_activation),
         ),
-        (NetworkUpgrade::Nu7, BlockHeight::from_u32(NU7_ACTIVATION)),
+        (
+            NetworkUpgrade::Nu7,
+            BlockHeight::from_u32(ironwood_activation) + 1,
+        ),
         (NetworkUpgrade::Nu8, BlockHeight::from_u32(NU8_ACTIVATION)),
     ])
     .expect("the steps activate the upgrades in order");
     let net = MockNet::launch_with(MockChain::with_activation_heights(heights)).await;
-    net.chain.write().await.mine_empty_blocks(NU7_ACTIVATION);
+    net.chain
+        .write()
+        .await
+        .mine_empty_blocks(BLOCKS_BEFORE_FUNDING);
     net
 }
 
 async fn client_funded_before_nu8(funds: &[(PoolType, u64)]) -> (MockNet, LightClient) {
-    let mut net = net_before_nu8().await;
+    let holds_orchard = funds.iter().any(|(pool, _)| *pool == PoolType::ORCHARD);
+    let ironwood_activation = if holds_orchard {
+        IRONWOOD_AFTER_FUNDING
+    } else {
+        FIRST_HEIGHT
+    };
+    let mut net = net_before_nu8(ironwood_activation).await;
     let mut client = funded_client(&mut net, funds, 1).await;
     {
         let mut chain = net.chain.write().await;
@@ -59,37 +71,81 @@ async fn mine_and_sync(net: &MockNet, client: &mut LightClient) {
         .expect("the mock chain serves the block that holds the send");
 }
 
-async fn shielded_balance(client: &LightClient) -> u64 {
-    confirmed_balance(client, ShieldedPool::Ironwood).await
-        + confirmed_balance(client, ShieldedPool::Sapling).await
-}
-
 #[tokio::test]
 async fn every_route_out_of_a_funded_pool_still_sends_after_nu8() {
     let ironwood = synthetic_wallet::external_address(PoolType::ORCHARD);
-    let sapling = synthetic_wallet::external_address(PoolType::SAPLING);
     let transparent = synthetic_wallet::external_address(PoolType::Transparent);
     let tex = synthetic_wallet::external_tex_address();
 
-    for (source, recipient, fee) in [
-        (PoolType::IRONWOOD, &ironwood, 10_000),
-        (PoolType::IRONWOOD, &transparent, 15_000),
-        (PoolType::IRONWOOD, &tex, 25_000),
-        (PoolType::SAPLING, &sapling, 10_000),
-        (PoolType::SAPLING, &ironwood, 20_000),
-        (PoolType::SAPLING, &transparent, 15_000),
+    for (source, recipient, change, fee) in [
+        (
+            ShieldedPool::Ironwood,
+            &ironwood,
+            ShieldedPool::Ironwood,
+            10_000,
+        ),
+        (
+            ShieldedPool::Ironwood,
+            &transparent,
+            ShieldedPool::Ironwood,
+            15_000,
+        ),
+        (ShieldedPool::Ironwood, &tex, ShieldedPool::Ironwood, 25_000),
+        (
+            ShieldedPool::Orchard,
+            &ironwood,
+            ShieldedPool::Orchard,
+            20_000,
+        ),
+        (
+            ShieldedPool::Orchard,
+            &transparent,
+            ShieldedPool::Orchard,
+            15_000,
+        ),
+        (ShieldedPool::Orchard, &tex, ShieldedPool::Orchard, 25_000),
+        (
+            ShieldedPool::Sapling,
+            &ironwood,
+            ShieldedPool::Ironwood,
+            20_000,
+        ),
+        (
+            ShieldedPool::Sapling,
+            &transparent,
+            ShieldedPool::Sapling,
+            15_000,
+        ),
+        (ShieldedPool::Sapling, &tex, ShieldedPool::Sapling, 25_000),
     ] {
-        let (net, mut client) = client_funded_before_nu8(&[(source, FUNDS)]).await;
+        let (net, mut client) =
+            client_funded_before_nu8(&[(PoolType::Shielded(source), FUNDS)]).await;
+        assert_eq!(
+            confirmed_balance(&client, source).await,
+            FUNDS,
+            "{source:?} to {recipient}"
+        );
 
         let sent = from_inputs::quick_send(&mut client, vec![(recipient, PAYMENT, None)]).await;
         assert!(sent.is_ok(), "{source:?} to {recipient}: {sent:?}");
         mine_and_sync(&net, &mut client).await;
 
-        assert_eq!(
-            shielded_balance(&client).await,
-            FUNDS - PAYMENT - fee,
-            "{source:?} to {recipient}"
-        );
+        for pool in [
+            ShieldedPool::Ironwood,
+            ShieldedPool::Orchard,
+            ShieldedPool::Sapling,
+        ] {
+            let expected = if pool == change {
+                FUNDS - PAYMENT - fee
+            } else {
+                0
+            };
+            assert_eq!(
+                confirmed_balance(&client, pool).await,
+                expected,
+                "{source:?} to {recipient}: {pool:?} balance"
+            );
+        }
     }
 }
 
@@ -110,87 +166,68 @@ async fn transparent_funds_are_shielded_into_ironwood_after_nu8() {
     );
 }
 
-#[tokio::test]
-async fn sapling_notes_pay_a_sapling_recipient_before_ironwood_notes_do_after_nu8() {
-    const FEE: u64 = 10_000;
-    let (net, mut client) =
-        client_funded_before_nu8(&[(PoolType::IRONWOOD, FUNDS), (PoolType::SAPLING, FUNDS)]).await;
-    let recipient = synthetic_wallet::external_address(PoolType::SAPLING);
+fn fundings() -> [Vec<(PoolType, u64)>; 3] {
+    [
+        vec![(PoolType::IRONWOOD, FUNDS)],
+        vec![(PoolType::SAPLING, FUNDS)],
+        vec![(PoolType::IRONWOOD, FUNDS), (PoolType::SAPLING, FUNDS)],
+    ]
+}
 
-    from_inputs::quick_send(&mut client, vec![(&recipient, PAYMENT, None)])
-        .await
-        .expect("the Sapling funds cover the payment and its fee");
-    mine_and_sync(&net, &mut client).await;
-
-    assert_eq!(
-        confirmed_balance(&client, ShieldedPool::Sapling).await,
-        FUNDS - PAYMENT - FEE
-    );
-    assert_eq!(
-        confirmed_balance(&client, ShieldedPool::Ironwood).await,
-        FUNDS
-    );
+fn is_refused<T>(outcome: &Result<T, ProposeSendError>) -> bool {
+    matches!(outcome, Err(ProposeSendError::SaplingPoolClosed))
 }
 
 #[tokio::test]
-async fn a_send_that_moves_funds_into_sapling_is_refused_when_proposed_after_nu8() {
-    let recipient = synthetic_wallet::external_address(PoolType::SAPLING);
-    for funds in [
-        vec![(PoolType::IRONWOOD, FUNDS)],
-        vec![
-            (PoolType::IRONWOOD, FUNDS),
-            (PoolType::SAPLING, SAPLING_SHORT_OF_THE_FEE),
-        ],
-    ] {
+async fn a_payment_to_sapling_is_refused_after_nu8_whatever_the_wallet_holds() {
+    let sapling = synthetic_wallet::external_address(PoolType::SAPLING);
+    let orchard = synthetic_wallet::external_address(PoolType::ORCHARD);
+    for funds in fundings() {
         let (_net, mut client) = client_funded_before_nu8(&funds).await;
+        for request in [
+            vec![(&*sapling, PAYMENT, None)],
+            vec![(&*orchard, PAYMENT, None), (&*sapling, PAYMENT, None)],
+        ] {
+            let proposed = from_inputs::propose(&mut client, request.clone()).await;
+            assert!(is_refused(&proposed), "{funds:?}: {proposed:?}");
 
-        let proposed = from_inputs::propose(&mut client, vec![(&recipient, PAYMENT, None)]).await;
-        assert!(
-            matches!(proposed, Err(ProposeSendError::SaplingPoolClosed)),
-            "{funds:?}: {proposed:?}"
-        );
-
-        let sent = from_inputs::quick_send(&mut client, vec![(&recipient, PAYMENT, None)]).await;
-        assert!(
-            matches!(
-                sent,
-                Err(LightClientError::SendError(SendError::ProposeSendError(
-                    ProposeSendError::SaplingPoolClosed
-                )))
-            ),
-            "{funds:?}: {sent:?}"
-        );
+            let sent = from_inputs::quick_send(&mut client, request).await;
+            assert!(
+                matches!(
+                    sent,
+                    Err(LightClientError::SendError(SendError::ProposeSendError(
+                        ProposeSendError::SaplingPoolClosed
+                    )))
+                ),
+                "{funds:?}: {sent:?}"
+            );
+        }
     }
 }
 
 #[tokio::test]
-async fn a_send_all_to_sapling_is_refused_after_nu8_unless_every_fund_is_sapling() {
-    let recipient =
-        ZcashAddress::try_from_encoded(&synthetic_wallet::external_address(PoolType::SAPLING))
-            .expect("the test address is valid");
+async fn a_send_all_to_sapling_is_refused_after_nu8_whatever_the_wallet_holds() {
+    let account = zip32::AccountId::ZERO;
+    let address = synthetic_wallet::external_zcash_address(PoolType::SAPLING);
+    for funds in fundings() {
+        let (_net, mut client) = client_funded_before_nu8(&funds).await;
 
-    let (_net, ironwood_client) = client_funded_before_nu8(&[(PoolType::IRONWOOD, FUNDS)]).await;
-    let refused = ironwood_client
-        .max_send_value(recipient.clone(), zip32::AccountId::ZERO)
-        .await;
-    assert!(
-        matches!(refused, Err(ProposeSendError::SaplingPoolClosed)),
-        "{refused:?}"
-    );
-
-    let (_net, sapling_client) = client_funded_before_nu8(&[(PoolType::SAPLING, FUNDS)]).await;
-    let allowed = sapling_client
-        .max_send_value(recipient, zip32::AccountId::ZERO)
-        .await;
-    assert!(
-        allowed.as_ref().is_ok_and(|value| value.into_u64() > 0),
-        "{allowed:?}"
-    );
+        let max = client.max_send_value(address.clone(), account).await;
+        assert!(is_refused(&max), "{funds:?}: {max:?}");
+        let preview = client
+            .preview_send_all(address.clone(), None, account)
+            .await;
+        assert!(is_refused(&preview), "{funds:?}: {preview:?}");
+        let proposed = client
+            .propose_send_all(address.clone(), None, account)
+            .await;
+        assert!(is_refused(&proposed), "{funds:?}: {proposed:?}");
+    }
 }
 
 #[tokio::test]
 async fn ironwood_funds_pay_a_sapling_recipient_up_to_the_last_block_before_nu8() {
-    let mut net = net_before_nu8().await;
+    let mut net = net_before_nu8(FIRST_HEIGHT).await;
     let mut client = funded_client(&mut net, &[(PoolType::IRONWOOD, FUNDS)], 0).await;
     let recipient = synthetic_wallet::external_address(PoolType::SAPLING);
     // tip + 1 = height the send is proposed for

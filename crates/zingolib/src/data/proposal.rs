@@ -5,6 +5,7 @@ use std::convert::Infallible;
 use zcash_client_backend::proposal::Proposal;
 use zcash_primitives::transaction::TxId;
 use zcash_primitives::transaction::fees::zip317;
+use zcash_protocol::PoolType;
 use zcash_protocol::value::{BalanceError, Zatoshis};
 use zcash_transparent::address::TransparentAddress;
 
@@ -160,6 +161,39 @@ impl OpReturnProposal {
         self.deshield_txid = Some(txid);
         self
     }
+}
+
+pub fn source_pools<FeeRule, NoteRef>(
+    proposal: &Proposal<FeeRule, NoteRef>,
+) -> impl Iterator<Item = PoolType> {
+    proposal.steps().iter().flat_map(|step| {
+        let transparent = (!step.transparent_inputs().is_empty()).then_some(PoolType::Transparent);
+        let shielded = step
+            .shielded_inputs()
+            .into_iter()
+            .flat_map(|inputs| inputs.notes())
+            .map(|received| PoolType::Shielded(received.note().pool()));
+        transparent.into_iter().chain(shielded)
+    })
+}
+
+pub fn destination_pools<FeeRule, NoteRef>(
+    proposal: &Proposal<FeeRule, NoteRef>,
+) -> impl Iterator<Item = PoolType> {
+    proposal
+        .steps()
+        .iter()
+        .flat_map(|step| step.payment_pools().values().copied())
+}
+
+pub fn change_pools<FeeRule, NoteRef>(
+    proposal: &Proposal<FeeRule, NoteRef>,
+) -> impl Iterator<Item = PoolType> {
+    proposal
+        .steps()
+        .iter()
+        .flat_map(|step| step.balance().proposed_change())
+        .map(|change| change.output_pool())
 }
 
 /// total sum of all transaction request payment amounts in a proposal

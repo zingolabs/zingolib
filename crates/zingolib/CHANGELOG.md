@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `data::proposal::{source_pools, destination_pools, change_pools}` iterate
+  the pools that the steps of a proposal spend from, pay into and return
+  change to.
 - `testutils::test_vectors`, under the `testutils` feature, holds the seeds,
   addresses and txid that tests share.
 - `BasicNoteSummary::key_id` and `BasicTransparentOutputSummary::key_id` identify the key
@@ -288,11 +291,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **Breaking:** `ProposeSendError::SaplingPoolClosed` is a new variant. From
-  NU8 activation on, a send or a send-all that would move funds into the
-  Sapling pool fails with it when it is proposed, previewed or measured by
-  `LightClient::max_send_value`. The consensus rules of NU8 allow no
-  transaction to add value to that pool. A Sapling balance that covers the
-  payment and its fee can still pay a Sapling address.
+  NU8 activation on, a send or a send-all to a recipient that would be paid
+  in the Sapling pool fails with it when it is proposed, previewed or
+  measured by `LightClient::max_send_value`. The refusal depends only on the
+  recipients and the height, never on the notes the wallet holds. The
+  consensus rules of NU8 allow no transaction to add value to that pool, and
+  the wallet is stricter: only its own change may enter the pool.
 - The spendable balance no longer drops to zero, and a proposal no longer
   fails for lack of funds, each time a block is mined while the wallet is
   syncing. A newly mined block made every note and coin unspendable until it

@@ -1098,6 +1098,38 @@ pub fn pool_upgrade(pool: ShieldedPool) -> consensus::NetworkUpgrade {
     }
 }
 
+#[must_use]
+pub fn payments_end(pool: ShieldedPool) -> Option<consensus::NetworkUpgrade> {
+    match pool {
+        ShieldedPool::Sapling => Some(consensus::NetworkUpgrade::Nu8),
+        ShieldedPool::Orchard => Some(consensus::NetworkUpgrade::Nu6_3),
+        ShieldedPool::Ironwood => None,
+    }
+}
+
+/// ```
+/// use zcash_protocol::ShieldedPool;
+/// use zcash_protocol::consensus::{NetworkUpgrade, Parameters, TEST_NETWORK};
+/// use zl_common::wallet::takes_payments;
+///
+/// let nu8 = TEST_NETWORK
+///     .activation_height(NetworkUpgrade::Nu8)
+///     .expect("testnet activates NU8");
+/// assert!(takes_payments(&TEST_NETWORK, nu8 - 1, ShieldedPool::Sapling));
+/// assert!(!takes_payments(&TEST_NETWORK, nu8, ShieldedPool::Sapling));
+/// assert!(!takes_payments(&TEST_NETWORK, nu8, ShieldedPool::Orchard));
+/// assert!(takes_payments(&TEST_NETWORK, nu8, ShieldedPool::Ironwood));
+/// ```
+#[must_use]
+pub fn takes_payments(
+    consensus_parameters: &impl consensus::Parameters,
+    target_height: BlockHeight,
+    pool: ShieldedPool,
+) -> bool {
+    !payments_end(pool)
+        .is_some_and(|upgrade| consensus_parameters.is_nu_active(upgrade, target_height))
+}
+
 /// A pool's activation height: the block height at which the pool begins
 /// to exist on the chain.
 ///
