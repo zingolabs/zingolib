@@ -232,9 +232,9 @@ impl LightWallet {
 
 #[cfg(test)]
 mod tests {
+    use crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED;
     use pepper_sync::wallet::TransactionRecord;
     use zcash_primitives::transaction::TxId;
-    use zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED;
     use zl_common::status::ConfirmationStatus;
 
     use crate::{

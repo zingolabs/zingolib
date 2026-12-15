@@ -1287,7 +1287,7 @@ mod tests {
         )])
         .expect("one activation step is in order");
         crate::testutils::synthetic_wallet::SyntheticWalletBuilder::new(
-            zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
         )
         .activation_heights(heights)
         .build()

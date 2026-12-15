@@ -20,7 +20,7 @@ use crate::wallet::output::SpendStatus;
 use crate::wallet::summary::data::TransactionSummary;
 use crate::wallet::transparent::OpReturnData;
 
-const FAUCET_SEED: &str = zingo_test_vectors::seeds::CHIMNEY_BETTER_SEED;
+const FAUCET_SEED: &str = crate::testutils::test_vectors::seeds::CHIMNEY_BETTER_SEED;
 const SETUP_IRONWOOD_BLOCKS: u64 = 4;
 const BLOCK_ONE_SAPLING_COINBASE: u64 = REWARD_ZATS;
 const SAPLING_NOTE_STEP: u64 = 10_000;

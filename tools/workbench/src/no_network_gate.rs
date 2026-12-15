@@ -38,7 +38,6 @@ const TOKIO: &str = "tokio";
 const TONIC: &str = "tonic";
 const HYPER: &str = "hyper";
 const REQWEST: &str = "reqwest";
-const LIGHTWALLET_PROTOCOL: &str = "lightwallet-protocol";
 const FUTURES: &str = "futures";
 
 const ZCASH_PRIMITIVES: &str = "zcash_primitives";
@@ -54,7 +53,7 @@ const SHARDTREE: &str = "shardtree";
 
 const NETWORK_MEMBERS: [&str; 3] = [ZINGOLIB, PEPPER_SYNC, NETUTILS];
 const WALLET_MEMBERS: [&str; 4] = [COMMON, FILE_FORMAT, ZINGOLIB, PEPPER_SYNC];
-const FILE_FORMAT_REGISTRY: [&str; 5] = [REQWEST, TONIC, TOKIO, HYPER, LIGHTWALLET_PROTOCOL];
+const FILE_FORMAT_REGISTRY: [&str; 4] = [REQWEST, TONIC, TOKIO, HYPER];
 const WALLET_STACK_REGISTRY: [&str; 10] = [
     ZCASH_PRIMITIVES,
     ZCASH_PROTOCOL,
@@ -79,7 +78,7 @@ const RULES: [Rule; 4] = [
         package: COMMON,
         features: FeatureSet::Default,
         members: &NETWORK_MEMBERS,
-        registry: &[TOKIO, TONIC, HYPER, REQWEST, LIGHTWALLET_PROTOCOL, FUTURES],
+        registry: &[TOKIO, TONIC, HYPER, REQWEST, FUTURES],
     },
     Rule {
         package: FILE_FORMAT,

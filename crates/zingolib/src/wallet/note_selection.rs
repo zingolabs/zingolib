@@ -240,7 +240,7 @@ mod tests {
     ];
 
     fn funded_wallet() -> LightWallet {
-        SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
+        SyntheticWalletBuilder::new(crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
             .tip(20)
             .sapling_note(50_000)
             .orchard_note(100_000)
@@ -420,7 +420,7 @@ mod tests {
     }
 
     fn ladder_wallet() -> LightWallet {
-        SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
+        SyntheticWalletBuilder::new(crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
             .tip(20)
             .orchard_note(10_000)
             .orchard_note(30_000)
@@ -517,7 +517,7 @@ mod tests {
     }
 
     fn twin_wallet() -> LightWallet {
-        SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
+        SyntheticWalletBuilder::new(crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
             .tip(20)
             .orchard_note(30_000)
             .orchard_note(30_000)

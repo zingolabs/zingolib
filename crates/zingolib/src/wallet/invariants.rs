@@ -226,7 +226,7 @@ mod tests {
 
     use crate::lightclient::LightClient;
     use crate::testutils::synthetic_wallet::SyntheticWalletBuilder;
-    use zingo_test_vectors::seeds;
+    use crate::testutils::test_vectors::seeds;
 
     async fn funded_client() -> LightClient {
         LightClient::new_for_test(
