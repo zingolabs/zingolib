@@ -28,6 +28,7 @@ use crate::{
 pub(crate) mod fetch;
 
 const MAX_RETRIES: u8 = 3;
+const STREAM_RETRY_DELAY: Duration = Duration::from_secs(3);
 
 use zl_netutils::time::STREAM_MSG_TIMEOUT;
 
@@ -60,6 +61,10 @@ pub enum FetchRequest {
         oneshot::Sender<Result<protocol::CompactBlocks, protocol::Status>>,
         protocol::BlockSpan,
         bool,
+    ),
+    PqCompactBlockRange(
+        oneshot::Sender<Result<protocol::CompactBlocks, protocol::Status>>,
+        protocol::BlockSpan,
     ),
     /// Gets the specified range of nullifiers from the server (end exclusive).
     NullifierRange(
@@ -212,6 +217,47 @@ pub(crate) async fn get_compact_block_range(
         .map_err(ServerError::RequestFailed)?;
 
     Ok(block_stream)
+}
+
+/// - Sends one block range request that names only the post-quantum transparent pool to the fetcher.
+/// - Sends the request again after a retryable stream error, at most [`MAX_RETRIES`] times.
+pub(crate) async fn get_pq_compact_blocks(
+    fetch_request_sender: UnboundedSender<FetchRequest>,
+    block_span: protocol::BlockSpan,
+) -> Result<Vec<protocol::CompactBlock>, ServerError> {
+    let mut retry_count = 0;
+
+    'retry: loop {
+        let mut blocks = Vec::new();
+        let (reply_sender, reply_receiver) = oneshot::channel();
+        fetch_request_sender
+            .send(FetchRequest::PqCompactBlockRange(reply_sender, block_span))
+            .map_err(|_| ServerError::FetcherDropped)?;
+
+        let mut block_stream = reply_receiver
+            .await
+            .map_err(|_| ServerError::FetcherDropped)?
+            .map_err(ServerError::RequestFailed)?;
+
+        while let Some(block) = match next_stream_item(
+            &mut block_stream,
+            "PqCompactBlockRange stream message timeout",
+        )
+        .await
+        {
+            Ok(block) => block,
+            Err(status) if stream_error_is_retryable(&status) && retry_count < MAX_RETRIES => {
+                tokio::time::sleep(STREAM_RETRY_DELAY).await;
+                retry_count += 1;
+                continue 'retry;
+            }
+            Err(status) => return Err(status.into()),
+        } {
+            blocks.push(block);
+        }
+
+        return Ok(blocks);
+    }
 }
 
 /// Gets the specified range of nullifiers from the server (end exclusive).

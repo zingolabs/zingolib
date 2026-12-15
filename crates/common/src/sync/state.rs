@@ -42,6 +42,10 @@ impl SyncStateOps for SyncState {
         self.transparent_scan_floor
     }
 
+    fn pq_scan_floor(&self) -> Option<BlockHeight> {
+        self.pq_scan_floor
+    }
+
     /// - Replaces the initial sync state of the session.
     fn set_initial_sync_state(&mut self, initial_sync_state: InitialSyncState) {
         self.initial_sync_state = initial_sync_state;
@@ -50,6 +54,11 @@ impl SyncStateOps for SyncState {
     /// - Sets the transparent scan floor to `height`.
     fn set_transparent_scan_floor(&mut self, height: BlockHeight) {
         self.transparent_scan_floor = Some(height);
+    }
+
+    /// - Sets the post-quantum scan floor to `height`.
+    fn set_pq_scan_floor(&mut self, height: BlockHeight) {
+        self.pq_scan_floor = Some(height);
     }
 
     /// - Removes every held scan target that `keep` rejects.
@@ -554,6 +563,13 @@ impl SyncStateOps for SyncState {
     /// Lowers the transparent scan floor to `height` if `height` is below the current floor.
     fn lower_transparent_scan_floor(&mut self, height: BlockHeight) {
         if let Some(floor) = self.transparent_scan_floor.as_mut() {
+            *floor = (*floor).min(height);
+        }
+    }
+
+    /// - Lowers the post-quantum scan floor to `height` where `height` is below it.
+    fn lower_pq_scan_floor(&mut self, height: BlockHeight) {
+        if let Some(floor) = self.pq_scan_floor.as_mut() {
             *floor = (*floor).min(height);
         }
     }

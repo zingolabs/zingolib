@@ -26,7 +26,6 @@ const MAX_TRANSACTION_REQUESTS_IN_FLIGHT: usize = 16;
 pub(crate) async fn fetch<C>(
     mut fetch_request_receiver: UnboundedReceiver<FetchRequest>,
     mut client: C,
-    server_serves_pq_compact: bool,
 ) where
     C: Clone
         + Indexer<TreeState = blockchain::TreeStateReply>
@@ -48,13 +47,7 @@ pub(crate) async fn fetch<C>(
         let fetch_request = select_fetch_request(&mut fetch_request_queue);
 
         if let Some(request) = fetch_request {
-            fetch_from_server(
-                &mut client,
-                &transaction_requests,
-                request,
-                server_serves_pq_compact,
-            )
-            .await;
+            fetch_from_server(&mut client, &transaction_requests, request).await;
         }
     }
 }
@@ -110,7 +103,6 @@ async fn fetch_from_server<C>(
     client: &mut C,
     transaction_requests: &Arc<Semaphore>,
     fetch_request: FetchRequest,
-    server_serves_pq_compact: bool,
 ) where
     C: Clone
         + Indexer<TreeState = blockchain::TreeStateReply>
@@ -138,10 +130,25 @@ async fn fetch_from_server<C>(
                 &block_range,
                 include_transparent
             );
-            let pool_types = protocol::pool_types(include_transparent, server_serves_pq_compact);
             let block_stream = client
                 .get_block_range(
-                    protocol::block_range(block_range, &pool_types),
+                    protocol::block_range(
+                        block_range,
+                        protocol::scan_task_pool_types(include_transparent),
+                    ),
+                    FINITE_STREAM_TIMEOUT,
+                )
+                .await;
+            let _ignore_error = sender.send(block_stream);
+        }
+        FetchRequest::PqCompactBlockRange(sender, block_range) => {
+            tracing::debug!(
+                "Fetching post-quantum transparent compact blocks. {:?}",
+                &block_range
+            );
+            let block_stream = client
+                .get_block_range(
+                    protocol::block_range(block_range, &protocol::PQ_TRANSPARENT_POOL_TYPES),
                     FINITE_STREAM_TIMEOUT,
                 )
                 .await;

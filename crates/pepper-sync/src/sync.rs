@@ -53,6 +53,7 @@ use zl_common::address_book::ReceiverIds;
 
 use crate::witness;
 
+pub(crate) mod pq_scan;
 pub(crate) mod spend;
 pub(crate) mod state;
 pub(crate) mod transparent;
@@ -281,9 +282,10 @@ where
 
     // create channel for sending fetch requests and launch fetcher task
     let (fetch_request_sender, fetch_request_receiver) = mpsc::unbounded_channel();
-    let fetcher_handle = tokio::spawn(async move {
-        client::fetch::fetch(fetch_request_receiver, client_clone, pq_support.compact).await
-    });
+    let fetcher_handle =
+        tokio::spawn(
+            async move { client::fetch::fetch(fetch_request_receiver, client_clone).await },
+        );
 
     // create channel for receiving mempool transactions and launch mempool monitor
     let (mempool_transaction_sender, mut mempool_transaction_receiver) = mpsc::channel(100);
@@ -518,7 +520,6 @@ where
                 last_known_chain_height,
                 chain_height,
                 config.transparent_address_discovery.clone(),
-                pq_support.address_lookups,
             )
             .await?;
 
@@ -533,6 +534,18 @@ where
                 .set_save_flag()
                 .map_err(SyncError::WalletError)?;
             drop(wallet_guard);
+        }
+
+        if new_blocks_mined || reorg_occured || !first_verification_complete {
+            tracing::debug!("Sync stage: scanning for post-quantum transparent receipts.");
+            pq_scan::scan(
+                consensus_parameters,
+                wallet.clone(),
+                fetch_request_sender.clone(),
+                pq_support,
+                chain_height,
+            )
+            .await?;
         }
 
         if new_blocks_mined || reorg_occured || !first_verification_complete {
@@ -852,6 +865,7 @@ where
             // performed at the start of the sync session so the compact block transparent data of these blocks must
             // be scanned.
             sync_state.lower_transparent_scan_floor(chain_height);
+            sync_state.lower_pq_scan_floor(chain_height);
             sync_state.clear_caught_up_height_above(chain_height);
             wallet.set_save_flag().map_err(SyncError::WalletError)?;
             return Ok(chain_height);
@@ -1610,6 +1624,7 @@ where
                 // transparent address discovery is not performed again during this sync session so the compact block
                 // transparent data of the re-orged blocks must be scanned.
                 sync_state.lower_transparent_scan_floor(reorg_truncate_height);
+                sync_state.lower_pq_scan_floor(reorg_truncate_height);
                 sync_state.clear_caught_up_height_above(reorg_truncate_height);
 
                 // the truncated wallet with its scan ranges reopened is complete as it is. the requests made here
