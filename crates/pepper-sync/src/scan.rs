@@ -370,9 +370,7 @@ fn collect_outpoints_compact(
 ) {
     let txid = transaction::get_compact_txid(transaction);
 
-    // `prevout_index` = shared outpoint space for both lists (legacy outputs, then post-quantum outputs)
-    let inputs = transaction.vin.iter().chain(&transaction.pq_vin);
-    inputs.for_each(|outpoint| {
+    transaction.vin.iter().for_each(|outpoint| {
         let mut txid_bytes = [0u8; 32];
         txid_bytes.copy_from_slice(&outpoint.prevout_txid);
         let prevout_txid = TxId::from_bytes(txid_bytes);

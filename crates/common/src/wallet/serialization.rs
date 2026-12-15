@@ -1355,7 +1355,8 @@ impl SyncState {
     fn serialized_version() -> u8 {
         // Version 4 inserts the ironwood shard ranges after the orchard ones.
         // Version 5 appends the transparent scan floor.
-        5
+        // Version 6 appends the post-quantum scan floor.
+        6
     }
 
     /// Deserialize into `reader`
@@ -1455,6 +1456,13 @@ impl SyncState {
         } else {
             None
         };
+        let pq_scan_floor = if version >= 6 {
+            Optional::read(&mut reader, |r| {
+                Ok(BlockHeight::from_u32(r.read_u32::<LittleEndian>()?))
+            })?
+        } else {
+            None
+        };
 
         Ok(Self {
             scan_ranges,
@@ -1464,6 +1472,7 @@ impl SyncState {
             scan_targets,
             initial_sync_state: InitialSyncState::new(),
             transparent_scan_floor,
+            pq_scan_floor,
             caught_up_height: None,
         })
     }
@@ -1498,6 +1507,9 @@ impl SyncState {
             |w, &scan_target| scan_target.write(w),
         )?;
         Optional::write(&mut writer, self.transparent_scan_floor, |w, floor| {
+            w.write_u32::<LittleEndian>(floor.into())
+        })?;
+        Optional::write(&mut writer, self.pq_scan_floor, |w, floor| {
             w.write_u32::<LittleEndian>(floor.into())
         })
     }
@@ -1999,6 +2011,44 @@ mod tests {
             state.write(&mut bytes).expect("write should succeed");
             let recovered = SyncState::read(bytes.as_slice()).expect("read should succeed");
             assert_eq!(recovered.transparent_scan_floor, transparent_scan_floor);
+        }
+    }
+
+    fn v5_sync_state_bytes(transparent_scan_floor: u32) -> Vec<u8> {
+        let mut out = v4_sync_state_bytes();
+        out[0] = 5;
+        Optional::write(&mut out, Some(transparent_scan_floor), |w, floor| {
+            w.write_u32::<LittleEndian>(floor)
+        })
+        .expect("writing to a vec cannot fail");
+        out
+    }
+
+    #[test]
+    fn sync_state_v5_reads_with_unset_pq_scan_floor() {
+        let floor = 100;
+        let bytes = v5_sync_state_bytes(floor);
+        let sync_state = SyncState::read(bytes.as_slice())
+            .expect("the bytes hold every field of a version 5 sync state");
+        assert_eq!(
+            sync_state.transparent_scan_floor,
+            Some(BlockHeight::from_u32(floor))
+        );
+        assert_eq!(sync_state.pq_scan_floor, None);
+    }
+
+    #[test]
+    fn sync_state_v6_roundtrip_preserves_pq_scan_floor() {
+        for pq_scan_floor in [None, Some(BlockHeight::from_u32(100))] {
+            let mut state = SyncState::new();
+            state.pq_scan_floor = pq_scan_floor;
+            let mut bytes = Vec::new();
+            state
+                .write(&mut bytes)
+                .expect("writing to a vec cannot fail");
+            let recovered =
+                SyncState::read(bytes.as_slice()).expect("the bytes were written by this version");
+            assert_eq!(recovered.pq_scan_floor, pq_scan_floor);
         }
     }
 

@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `blockchain::PqScanRule` states which block heights a wallet must scan for
+  post-quantum transparent receipts: every height from NU8 activation on.
+  `PqScanRule::of` reads the activation height from the consensus parameters,
+  and `PqScanRule::required_in` returns the required part of a range of
+  heights.
 - The crate holds the types a zingo wallet file stores and a consumer needs
   without the wallet, split out of `zingolib`. `zingolib` re-exports each at
   its old path.
@@ -107,6 +112,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and is not written to the wallet file.
 
 ### Changed
+- **Breaking:** `SyncState` is stored as version 6, which adds the
+  post-quantum scan floor. A version 5 record reads with the floor unset. An
+  earlier build refuses a wallet file this build has written.
+  `engine::SyncStateOps` gains `pq_scan_floor`, `set_pq_scan_floor` and
+  `lower_pq_scan_floor`.
 - **Breaking:** `chain::ChainType::Regtest` holds a `zcash_protocol`
   `local_consensus::LocalNetwork`, where it held the `ActivationHeights` of
   `zingo_common_components`. The crate no longer depends on

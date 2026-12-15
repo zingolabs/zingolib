@@ -83,6 +83,13 @@ where
         /// The tree size the wallet's history accounts for.
         calculated_size: u32,
     },
+    #[error(
+        "the server serves no post-quantum transparent data, so blocks {first} to {last} cannot be scanned for post-quantum receipts"
+    )]
+    PqScanUnserved {
+        first: BlockHeight,
+        last: BlockHeight,
+    },
     /// Transparent address book error.
     #[error("transparent address book error. {0}")]
     TransparentAddressBookError(BookError),
@@ -170,6 +177,8 @@ impl<E: std::fmt::Debug + std::fmt::Display> SyncError<E> {
             }
             SyncError::ScanError(_) => SyncRecoveryObservables::Abort,
 
+            SyncError::PqScanUnserved { .. } => SyncRecoveryObservables::ServerUnavailable,
+
             // The wallet has already reopened the pool it could not account
             // for, so syncing again against the same server is exactly the
             // recovery.
@@ -213,6 +222,7 @@ impl ServerError {
             | ServerError::InvalidTransaction(_)
             | ServerError::InvalidSubtreeRoot
             | ServerError::ChainVerificationError
+            | ServerError::BlockRangeIncomplete { .. }
             | ServerError::TreeStateNotServed { .. }
             | ServerError::UnsupportedProtocolVersion { .. } => {
                 SyncRecoveryObservables::ServerUnavailable
@@ -433,6 +443,8 @@ pub enum ServerError {
     /// Fetcher task was dropped.
     #[error("fetcher task was dropped.")]
     FetcherDropped,
+    #[error("server left block {missing} out of a requested block range.")]
+    BlockRangeIncomplete { missing: BlockHeight },
     /// Server reports only the genesis block exists.
     #[error("server reports only the genesis block exists.")]
     GenesisBlockOnly,

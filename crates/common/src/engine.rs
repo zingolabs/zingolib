@@ -189,8 +189,11 @@ pub trait SyncStateOps: sealed::Sealed {
     fn initial_sync_state(&self) -> &InitialSyncState;
     #[must_use]
     fn transparent_scan_floor(&self) -> Option<BlockHeight>;
+    #[must_use]
+    fn pq_scan_floor(&self) -> Option<BlockHeight>;
     fn set_initial_sync_state(&mut self, initial_sync_state: InitialSyncState);
     fn set_transparent_scan_floor(&mut self, height: BlockHeight);
+    fn set_pq_scan_floor(&mut self, height: BlockHeight);
     fn retain_scan_targets(&mut self, keep: impl FnMut(&ScanTarget) -> bool);
     fn set_wallet_tree_bounds(&mut self, wallet_tree_bounds: TreeBounds);
     fn find_scan_targets(&self, block_range: &Range<BlockHeight>) -> BTreeSet<ScanTarget>;
@@ -234,6 +237,7 @@ pub trait SyncStateOps: sealed::Sealed {
         nullifier_map_limit_exceeded: bool,
     ) -> Option<ScanRange>;
     fn lower_transparent_scan_floor(&mut self, height: BlockHeight);
+    fn lower_pq_scan_floor(&mut self, height: BlockHeight);
     fn record_caught_up_height(&mut self);
     fn clear_caught_up_height(&mut self);
     fn clear_caught_up_height_above(&mut self, height: BlockHeight);

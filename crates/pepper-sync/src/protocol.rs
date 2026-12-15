@@ -7,14 +7,14 @@ use zcash_protocol::consensus::BlockHeight;
 use zl_netutils::request;
 
 pub(crate) use zl_netutils::lightwallet_protocol::{
-    BlockId, BlockRange, CompactBlock, CompactOrchardAction, CompactSaplingOutput, CompactTx,
-    GetAddressUtxosArg, GetAddressUtxosReply, GetSubtreeRootsArg, LightdInfo, PoolType,
+    BlockId, BlockRange, CompactBlock, CompactOrchardAction, CompactPqTxOut, CompactSaplingOutput,
+    CompactTx, GetAddressUtxosArg, GetAddressUtxosReply, GetSubtreeRootsArg, LightdInfo, PoolType,
     RawTransaction, SubtreeRoot, TransparentAddressBlockFilter, TreeState, TxFilter,
 };
 
 #[cfg(test)]
 pub(crate) use zl_netutils::lightwallet_protocol::{
-    ChainMetadata, CompactPqTxOut, CompactSaplingSpend, CompactTxIn, TxOut,
+    ChainMetadata, CompactSaplingSpend, CompactTxIn, TxOut,
 };
 
 pub(crate) use tonic::{Code, Status, Streaming, TimeoutExpired, transport};
@@ -27,13 +27,13 @@ pub(crate) const UNLIMITED_ENTRIES: u32 = 0;
 
 const SHIELDED_POOL_TYPES: [PoolType; 3] =
     [PoolType::Sapling, PoolType::Orchard, PoolType::Ironwood];
-const ALL_POOL_TYPES: [PoolType; 5] = [
+const LEGACY_TRANSPARENT_AND_SHIELDED_POOL_TYPES: [PoolType; 4] = [
     PoolType::Transparent,
-    PoolType::PqTransparent,
     PoolType::Sapling,
     PoolType::Orchard,
     PoolType::Ironwood,
 ];
+pub(crate) const PQ_TRANSPARENT_POOL_TYPES: [PoolType; 1] = [PoolType::PqTransparent];
 const EVERY_POOL_BY_DEFAULT: [PoolType; 0] = [];
 
 const EXCLUSIVE_END: u32 = 1;
@@ -53,19 +53,12 @@ impl BlockSpan {
     }
 }
 
-/// `server_serves_pq_compact` = `LightdInfo.pq_compact_support` (a server without it refuses `PoolType::PqTransparent`)
-pub(crate) fn pool_types(
-    include_transparent: bool,
-    server_serves_pq_compact: bool,
-) -> Vec<PoolType> {
-    if !include_transparent {
-        return SHIELDED_POOL_TYPES.to_vec();
+pub(crate) fn scan_task_pool_types(include_transparent: bool) -> &'static [PoolType] {
+    if include_transparent {
+        &LEGACY_TRANSPARENT_AND_SHIELDED_POOL_TYPES
+    } else {
+        &SHIELDED_POOL_TYPES
     }
-
-    ALL_POOL_TYPES
-        .into_iter()
-        .filter(|pool| server_serves_pq_compact || *pool != PoolType::PqTransparent)
-        .collect()
 }
 
 pub(crate) fn block_id_at(height: BlockHeight) -> BlockId {
@@ -133,7 +126,7 @@ mod tests {
 
     #[test]
     fn a_block_range_ends_at_the_block_below_its_exclusive_end() {
-        let range = span(FIRST, END).map(|span| block_range(span, &pool_types(false, false)));
+        let range = span(FIRST, END).map(|span| block_range(span, scan_task_pool_types(false)));
 
         assert_eq!(
             range,
