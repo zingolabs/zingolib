@@ -435,11 +435,14 @@ async fn reset_drains_a_task_left_in_flight_before_forgetting_its_window() {
         weight: 1,
     };
     let transport = MapTransport {
-        blocks: Arc::new(Mutex::new(BTreeMap::from([(height, Block {
+        blocks: Arc::new(Mutex::new(BTreeMap::from([(
             height,
-            hash: hash(height),
-            ..Block::default()
-        })]))),
+            Block {
+                height,
+                hash: hash(height),
+                ..Block::default()
+            },
+        )]))),
         log: Arc::new(Mutex::new(Vec::new())),
         started: tokio::time::Instant::now(),
     };
@@ -464,7 +467,10 @@ async fn reset_drains_a_task_left_in_flight_before_forgetting_its_window() {
     // against whatever window gets recorded next at the same index, nor
     // underflow that fresh window's in_flight.
     retriever.reset().await;
-    assert!(retriever.tasks.is_empty(), "reset leaves no stale task behind");
+    assert!(
+        retriever.tasks.is_empty(),
+        "reset leaves no stale task behind"
+    );
     assert!(retriever.windows.is_empty());
 
     // The rescan after the refusal records and closes a fresh window at the
