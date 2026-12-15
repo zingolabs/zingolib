@@ -52,6 +52,16 @@ gh workflow run publish-bindings.yaml --ref dev
 gh workflow run publish-bindings.yaml --ref dev --field commit=<sha>
 ```
 
+A provisional publication publishes the head of a branch that is not in
+`dev`. The run pushes both bundles, tagged by the commit, and writes no
+entry of the Publication Record, since the record names commits of `dev`
+alone. The plan refuses it for a commit of `dev`, and for a commit other
+than the head the run was dispatched at.
+
+```sh
+gh workflow run publish-bindings.yaml --ref <branch> --field provisional=true
+```
+
 An older commit is tagged `publish/<commit>` and built by a relayed run. The
 plan refuses a commit none of whose ancestors is in the record, and it
 refuses a publication while another record's pull request is pending. A

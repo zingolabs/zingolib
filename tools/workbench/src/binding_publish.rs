@@ -25,7 +25,8 @@ const PUSH_FLAG: &str = "--push";
 const RECORD_FLAG: &str = "--record";
 const RUN_AT_FLAG: &str = "--run-at";
 const DEFAULT_BRANCH_FLAG: &str = "--default-branch";
-const USAGE: &str = "usage: binding-publish --plan --commit <commit> --run-at <commit> --default-branch <ref> \
+const PROVISIONAL_FLAG: &str = "--provisional";
+const USAGE: &str = "usage: binding-publish --plan --commit <commit> --run-at <commit> --default-branch <ref> [--provisional] \
     | binding-publish --held --commit <commit> \
     | binding-publish --push --commit <commit> --bundles <directory holding each downloaded bundle artifact of the commit> \
     | binding-publish --record --commit <commit>";
@@ -389,6 +390,34 @@ pub fn planned(
     })
 }
 
+/// - Runs `git rev-parse` and `git merge-base --is-ancestor` in `root`.
+pub fn planned_provisional(
+    root: &Path,
+    commit: &str,
+    run_at: &str,
+    default_branch: &str,
+) -> Result<Plan, Vec<String>> {
+    let commit = crate::commit_of(root, commit)?;
+    let run_at = crate::commit_of(root, run_at)?;
+    if crate::is_ancestor(root, &commit, default_branch)? {
+        return Err(vec![format!(
+            "{commit} is a commit of {default_branch}, so publish it without {PROVISIONAL_FLAG} and the record names it"
+        )]);
+    }
+    if commit != run_at {
+        return Err(vec![format!(
+            "the run is at {run_at}, and a provisional publication of {commit} is dispatched at that commit, since no relay carries {PROVISIONAL_FLAG}"
+        )]);
+    }
+    Ok(Plan {
+        tag: publish_tag(&commit),
+        commit,
+        relay: false,
+        recorded: false,
+        entries: Vec::new(),
+    })
+}
+
 /// - Runs `orasust` child processes through [`binding_manifest::held_digest`], once per platform.
 fn held_digests(
     commit: &str,
@@ -409,13 +438,19 @@ fn held_digests(
 /// - Writes the plan to stdout, one `<name>=<value>` line per output.
 fn plan(root: &Path, args: &[String]) -> Result<(), Vec<String>> {
     let required = |flag: &str| crate::required_flag(args, flag, USAGE);
-    let plan = planned(
+    let provisional = args.iter().any(|arg| arg == PROVISIONAL_FLAG);
+    let planner = if provisional {
+        planned_provisional
+    } else {
+        planned
+    };
+    let plan = planner(
         root,
         required(COMMIT_FLAG)?,
         required(RUN_AT_FLAG)?,
         required(DEFAULT_BRANCH_FLAG)?,
     )?;
-    if !plan.recorded {
+    if !plan.recorded && !provisional {
         let own = record_branch(&plan.commit);
         let pending = pending_records(root, &plan.entries)?;
         let others: Vec<&str> = pending
@@ -1032,6 +1067,25 @@ mod tests {
             off_branch.contains(&side) && off_branch.contains(BRANCH),
             "{off_branch}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_provisional_plan_takes_only_a_commit_off_the_default_branch_at_the_run(
+    ) -> Result<(), Vec<String>> {
+        let repo = crate::scratch_dir("publish-plan-provisional")?;
+        crate::hermetic_git(&repo, &["init", "--quiet", "--initial-branch", BRANCH])?;
+        let tip = binding_manifest::commit_on(&repo, "tip")?;
+        crate::hermetic_git(&repo, &["switch", "--quiet", "--create", "side"])?;
+        let side = binding_manifest::commit_on(&repo, "side")?;
+        crate::hermetic_git(&repo, &["switch", "--quiet", BRANCH])?;
+
+        let provisional = planned_provisional(&repo, &side, &side, BRANCH)?;
+        assert_eq!(provisional.commit, side);
+        assert!(!provisional.relay && !provisional.recorded);
+        assert!(provisional.entries.is_empty());
+        assert!(planned_provisional(&repo, &tip, &tip, BRANCH).is_err());
+        assert!(planned_provisional(&repo, &side, &tip, BRANCH).is_err());
         Ok(())
     }
 
