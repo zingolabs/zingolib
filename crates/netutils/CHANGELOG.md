@@ -73,7 +73,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **Breaking:** `lightwallet_protocol` is a module of this crate, generated
   at build time from the `.proto` files of `zcash/lightwallet-protocol`
-  v0.6.0 in `proto/walletrpc`. It was a re-export of the
+  in `proto/walletrpc`, taken at commit `04ebce12`: `main` after v0.6.0,
+  with the post-quantum transparent messages (`CompactPqTxOut`,
+  `CompactTx.pq_vin` and `pq_vout`, `PoolType::PqTransparent`,
+  `LightdInfo.pq_transparent_support` and `pq_compact_support`,
+  `PqOutputData`, `GetAddressUtxosReply.pq`). It was a re-export of the
   `lightwallet-protocol` crate, which this crate no longer depends on. The
   same files produced that crate's code, so every message, the client and
   their paths are unchanged, except that the nested path

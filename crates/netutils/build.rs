@@ -1,4 +1,4 @@
-//! Generates gRPC bindings for `proto/walletrpc` (zcash/lightwallet-protocol v0.6.0) into `OUT_DIR`.
+//! Generates gRPC bindings for `proto/walletrpc` (zcash/lightwallet-protocol main 04ebce12) into `OUT_DIR`.
 //!
 //! - `protox` compiles the definitions (no `protoc` needed on the build host)
 //! - Server stubs only with `testutils` (mock indexers)
