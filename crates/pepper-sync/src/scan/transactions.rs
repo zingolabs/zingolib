@@ -179,7 +179,8 @@ pub(crate) async fn scan_transactions(
         let (transaction, block_height) = match reply.and_then(|raw_transaction| {
             client::parse_raw_transaction(consensus_parameters, &raw_transaction)
         }) {
-            Ok(fetched) => fetched,
+            Ok(Some(fetched)) => fetched,
+            Ok(None) => continue,
             // the server answered that it does not serve the transaction. a consumer's target may name a txid
             // that never existed, or one a re-org removed, and is dropped rather than failing every scan of its
             // range. a target the sync engine discovered came from the served data, so the same answer is an
