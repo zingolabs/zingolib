@@ -301,7 +301,7 @@ fn chain_type_from_stored(stored: &str) -> io::Result<ChainType> {
 /// must remain readable, and the wallet writable, forever after.
 #[must_use]
 pub const fn serialized_version() -> u64 {
-    45
+    46
 }
 
 /// Upper bound on the version word [`read_recovery_info`] accepts:
@@ -426,7 +426,7 @@ pub fn read_chain(bytes: &[u8]) -> io::Result<ChainType> {
                 format!("wallet version {version} parses under no chain"),
             )
         }),
-        32..=45 => {
+        32..=46 => {
             if version >= 41 {
                 chain_type_from_tag(reader.read_u8()?)
             } else if version == 40 {
@@ -472,7 +472,7 @@ impl<M: MigrationSection> WalletFile<M> {
             ..32 => Self::read_v0(reader, chain_type, version),
             // 43 is a burned version number with the final 42 layout; see
             // the `serialized_version` docs and ADR 0015.
-            32..=45 => Self::read_v32(reader, chain_type, version, v42_layout),
+            32..=46 => Self::read_v32(reader, chain_type, version, v42_layout),
             _ => Err(io::Error::new(
                 ErrorKind::InvalidData,
                 format!(
