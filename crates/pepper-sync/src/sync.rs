@@ -333,6 +333,7 @@ where
     rollback_unscanned_tree_states(&mut *wallet_guard)?;
     drop(wallet_guard);
 
+    let mut pq_scan_session = pq_scan::Session::default();
     let mut check_for_new_blocks = false;
     let mut first_verification_complete = false;
     let mut mempool_shutdown_timer = None;
@@ -537,28 +538,31 @@ where
         }
 
         if new_blocks_mined || reorg_occured || !first_verification_complete {
-            tracing::debug!("Sync stage: scanning for post-quantum transparent receipts.");
-            pq_scan::scan(
-                consensus_parameters,
-                wallet.clone(),
-                fetch_request_sender.clone(),
-                pq_support,
-                chain_height,
-            )
-            .await?;
-
             // subtree roots are always updated on the first continuous sync loop, even if no new blocks have been mined,
             // so they are added before any note commitments are inserted into the shard trees by scanning.
             // the shard store fills every shard below an inserted shard with an empty shard, and the shard tree resumes
             // fetching from the number of stored shards, so the subtree roots of these empty shards would never be
             // fetched. for example, a pool rescan (see `truncate_to_pool_activation_height`) clears the pool's shard
             // tree and ends the sync session, relying on the next sync session to fetch the pool's subtree roots.
-            tracing::debug!("Sync stage: requesting the subtree roots.");
-            let fetch_start = subtree_root_fetch_start(&*wallet.read().await)?;
-            let Some(subtree_roots) = unless_shutdown(
-                &sync_mode,
-                fetch_subtree_roots(fetch_request_sender.clone(), fetch_start),
-            )
+            let Some(subtree_roots) = unless_shutdown(&sync_mode, async {
+                tracing::debug!("Sync stage: scanning for post-quantum transparent receipts.");
+                pq_scan::scan(
+                    consensus_parameters,
+                    wallet.clone(),
+                    fetch_request_sender.clone(),
+                    &ufvks,
+                    &mut pq_scan_session,
+                    pq_support,
+                    chain_height,
+                )
+                .await?;
+
+                tracing::debug!("Sync stage: requesting the subtree roots.");
+                let fetch_start = subtree_root_fetch_start(&*wallet.read().await)?;
+                Ok::<_, SyncError<W::Error>>(
+                    fetch_subtree_roots(fetch_request_sender.clone(), fetch_start).await?,
+                )
+            })
             .await?
             else {
                 break 'continuous_sync;
@@ -863,7 +867,6 @@ where
             // performed at the start of the sync session so the compact block transparent data of these blocks must
             // be scanned.
             sync_state.lower_transparent_scan_floor(chain_height);
-            sync_state.lower_pq_scan_floor(chain_height);
             sync_state.clear_caught_up_height_above(chain_height);
             wallet.set_save_flag().map_err(SyncError::WalletError)?;
             return Ok(chain_height);
@@ -1622,7 +1625,6 @@ where
                 // transparent address discovery is not performed again during this sync session so the compact block
                 // transparent data of the re-orged blocks must be scanned.
                 sync_state.lower_transparent_scan_floor(reorg_truncate_height);
-                sync_state.lower_pq_scan_floor(reorg_truncate_height);
                 sync_state.clear_caught_up_height_above(reorg_truncate_height);
 
                 // the truncated wallet with its scan ranges reopened is complete as it is. the requests made here
@@ -2053,6 +2055,7 @@ where
             .highest_scanned_height()
             .expect("should be non-empty in this scope"),
     };
+    sync_state.lower_pq_scan_floor(truncate_height);
     match truncate::plan_truncation(wallet_state, truncate_height) {
         truncate::TruncationPlan::NoOp => Ok(()),
         truncate::TruncationPlan::ClearAll => {

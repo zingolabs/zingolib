@@ -110,7 +110,7 @@ where
         &ironwood_derived_nullifiers,
     ));
 
-    let spending_transactions = scan_spending_transactions(
+    let spending_transactions = scan_evaded_transactions(
         fetch_request_sender,
         consensus_parameters,
         wallet,
@@ -118,6 +118,7 @@ where
         spend_scan_targets.scan_targets(),
         scanned_blocks,
         scanned_transactions,
+        ReceiverIds::default(),
     )
     .await?;
     scanned_transactions.extend(spending_transactions);
@@ -158,7 +159,8 @@ where
 /// the `FoundNote` priorities will be automatically set for scan prioritisation. Transactions with incoming notes
 /// are required to be scanned in the context of a scan task to correctly derive the nullifiers and positions for
 /// spending.
-async fn scan_spending_transactions<L, P, W>(
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn scan_evaded_transactions<L, P, W>(
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
     consensus_parameters: &P,
     wallet: &W,
@@ -166,6 +168,7 @@ async fn scan_spending_transactions<L, P, W>(
     scan_targets: L,
     scanned_blocks: &BTreeMap<BlockHeight, WalletBlock>,
     scanned_transactions: &HashMap<TxId, TransactionRecord>,
+    transparent_receiver_ids: ReceiverIds,
 ) -> Result<HashMap<TxId, TransactionRecord>, SyncError<W::Error>>
 where
     L: Iterator<Item = ScanTarget>,
@@ -230,7 +233,7 @@ where
         DecryptedNoteData::new(),
         &wallet_blocks,
         &mut outpoint_map,
-        ReceiverIds::default(), // no need to scan transparent bundles as all relevant txs will not be evaded during scanning
+        transparent_receiver_ids,
     )
     .await?;
 
@@ -525,7 +528,7 @@ where
         &transparent_output_ids,
     ));
 
-    let spending_transactions = scan_spending_transactions(
+    let spending_transactions = scan_evaded_transactions(
         fetch_request_sender,
         consensus_parameters,
         wallet,
@@ -533,6 +536,7 @@ where
         transparent_spend_scan_targets.values().copied(),
         scanned_blocks,
         scanned_transactions,
+        ReceiverIds::default(),
     )
     .await?;
     scanned_transactions.extend(spending_transactions);

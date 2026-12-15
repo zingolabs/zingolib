@@ -77,6 +77,10 @@ impl ScanPriority {
         )
     }
 
+    pub fn awaits_scan(self) -> bool {
+        !self.is_scanned() && self != ScanPriority::Scanning
+    }
+
     /// Returns the priority the wallet holds a range selected at this priority while its scan task is in flight.
     pub fn in_flight(self) -> ScanPriority {
         if self == ScanPriority::ScannedWithoutMapping {

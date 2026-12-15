@@ -789,11 +789,7 @@ impl SyncState {
             std::mem::take(&mut self.scan_ranges),
             &block_range,
             scan_priority,
-            |priority| {
-                !priority.is_scanned()
-                    && priority != ScanPriority::Scanning
-                    && priority < scan_priority
-            },
+            |priority| priority.awaits_scan() && priority < scan_priority,
         );
     }
 

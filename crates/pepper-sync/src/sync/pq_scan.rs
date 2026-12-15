@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -6,11 +6,14 @@ use tokio::sync::{RwLock, mpsc};
 
 use zcash_address::unified::{PqP2shReceiver, PqScheme};
 use zcash_keys::address::TransparentReceiver;
+use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_keys::keys::transparent::window::SETTLEMENT_DEPTH;
+use zcash_primitives::block::BlockHash;
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::consensus::{self, BlockHeight};
 use zcash_transparent::bundle::pq;
-use zl_common::address_book::{BookError, TransparentAddressBook};
+use zip32::AccountId;
+use zl_common::address_book::{BookError, ReceiverIds, TransparentAddressBook};
 use zl_common::blockchain;
 
 use crate::client::{self, FetchRequest};
@@ -19,10 +22,10 @@ use crate::error::{ServerError, SyncError};
 use crate::keys::transparent::{TransparentAddressId, TransparentScope};
 use crate::protocol;
 use crate::utils::{block, transaction};
-use crate::wallet::traits::{SyncOutPoints, SyncTransactions};
+use crate::wallet::traits::{SyncBlocks, SyncOutPoints, SyncTransactions};
 use crate::wallet::{OutputId, ScanTarget};
 
-use super::spend;
+use super::{MAX_REORG_ALLOWANCE, ScanRange, spend};
 
 const PQ_SCAN_BLOCKS_PER_REQUEST: u32 = 1_000;
 const FIRST_CONFIRMATION: u32 = 1;
@@ -74,6 +77,92 @@ pub(crate) fn pq_scan_step(
         }
         PqScanCapability::LookupsOnly => PqScanStep::Lookups(required),
     }
+}
+
+struct ReadTip {
+    height: BlockHeight,
+    hash: Vec<u8>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ReadTipState {
+    Replaced,
+    Confirmed,
+    Unverified,
+}
+
+fn read_tip_state(
+    read_tip: &ReadTip,
+    chain_height: BlockHeight,
+    wallet_block_hash: Option<BlockHash>,
+    highest_scanned_height: Option<BlockHeight>,
+) -> ReadTipState {
+    if read_tip.height > chain_height {
+        return ReadTipState::Replaced;
+    }
+    match wallet_block_hash {
+        Some(hash) if hash.0.as_slice() == read_tip.hash.as_slice() => ReadTipState::Confirmed,
+        Some(_) => ReadTipState::Replaced,
+        None if highest_scanned_height.is_some_and(|scanned| read_tip.height <= scanned) => {
+            ReadTipState::Confirmed
+        }
+        None => ReadTipState::Unverified,
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Session {
+    first_scan_done: bool,
+    read_tips: Vec<ReadTip>,
+}
+
+impl Session {
+    fn takes_a_replaced_read_tip<W: SyncBlocks>(
+        &mut self,
+        wallet: &W,
+        chain_height: BlockHeight,
+        highest_scanned_height: Option<BlockHeight>,
+    ) -> bool {
+        let mut replaced = false;
+        self.read_tips.retain(|read_tip| {
+            let state = read_tip_state(
+                read_tip,
+                chain_height,
+                wallet
+                    .get_wallet_block(read_tip.height)
+                    .ok()
+                    .map(|wallet_block| wallet_block.block_hash()),
+                highest_scanned_height,
+            );
+            replaced |= state == ReadTipState::Replaced;
+            state == ReadTipState::Unverified
+        });
+
+        replaced
+    }
+}
+
+fn first_unread(
+    pq_scan_floor: Option<BlockHeight>,
+    birthday: BlockHeight,
+    chain_height: BlockHeight,
+    rereads_the_reorg_window: bool,
+) -> BlockHeight {
+    let Some(floor) = pq_scan_floor else {
+        return birthday;
+    };
+    let above_the_floor = floor + BLOCK_BELOW;
+    if rereads_the_reorg_window {
+        above_the_floor.min(chain_height.saturating_sub(MAX_REORG_ALLOWANCE) + BLOCK_BELOW)
+    } else {
+        above_the_floor
+    }
+}
+
+fn awaits_a_scan_task(scan_ranges: &[ScanRange], height: BlockHeight) -> bool {
+    scan_ranges.iter().any(|scan_range| {
+        scan_range.block_range().contains(&height) && scan_range.priority().awaits_scan()
+    })
 }
 
 struct Pass {
@@ -190,17 +279,21 @@ fn pq_receiver(output: &protocol::CompactPqTxOut) -> Option<TransparentReceiver>
 /// - Takes the wallet's read lock once, and its write lock once per block range request.
 /// - Requests compact blocks that name only the post-quantum transparent pool, or the history of each watched
 ///   post-quantum receiver from a server without them.
-/// - Writes scan targets, outpoints, receiver use and settlement, and the post-quantum scan floor to the wallet,
-///   and sets its save flag.
+/// - Requests each transaction that pays the wallet in a block a scan task has passed, with the write lock held.
+/// - Writes transactions, scan targets, outpoints, receiver use and settlement, and the post-quantum scan floor
+///   to the wallet, and sets its save flag.
+/// - Records in `session` the last block it read.
 pub(crate) async fn scan<W>(
     consensus_parameters: &impl consensus::Parameters,
     wallet: Arc<RwLock<W>>,
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
+    ufvks: &HashMap<AccountId, UnifiedFullViewingKey>,
+    session: &mut Session,
     pq_support: client::PqSupport,
     chain_height: BlockHeight,
 ) -> Result<(), SyncError<W::Error>>
 where
-    W: SyncTransactions + SyncOutPoints,
+    W: SyncBlocks + SyncTransactions + SyncOutPoints,
 {
     let wallet_guard = wallet.read().await;
     let book = wallet_guard
@@ -210,12 +303,19 @@ where
     let sync_state = wallet_guard
         .get_sync_state()
         .map_err(SyncError::WalletError)?;
-    let first_unread = match sync_state.pq_scan_floor() {
-        Some(floor) => floor + BLOCK_BELOW,
-        None => wallet_guard
+    let rereads_the_reorg_window = session.takes_a_replaced_read_tip(
+        &*wallet_guard,
+        chain_height,
+        sync_state.highest_scanned_height(),
+    ) || !session.first_scan_done;
+    let first_unread = first_unread(
+        sync_state.pq_scan_floor(),
+        wallet_guard
             .get_birthday()
             .map_err(SyncError::WalletError)?,
-    };
+        chain_height,
+        rereads_the_reorg_window,
+    );
     let unscanned_transactions = sync_state
         .scan_targets()
         .iter()
@@ -250,11 +350,13 @@ where
     };
 
     match step {
-        PqScanStep::Nothing => Ok(()),
-        PqScanStep::Refuse(required) => Err(SyncError::PqScanUnserved {
-            first: required.start,
-            last: required.end - BLOCK_BELOW,
-        }),
+        PqScanStep::Nothing => (),
+        PqScanStep::Refuse(required) => {
+            return Err(SyncError::PqScanUnserved {
+                first: required.start,
+                last: required.end - BLOCK_BELOW,
+            });
+        }
         PqScanStep::Compact(required) => {
             let mut next = required.start;
             while next < required.end {
@@ -280,14 +382,23 @@ where
                 }
 
                 write_findings(
+                    consensus_parameters,
                     &mut *wallet.write().await,
+                    fetch_request_sender.clone(),
+                    ufvks,
+                    pass.book.watched().collect(),
                     findings,
                     pass.floor_after(request_end - BLOCK_BELOW),
-                )?;
+                )
+                .await?;
+                session
+                    .read_tips
+                    .extend(compact_blocks.last().map(|compact_block| ReadTip {
+                        height: block::get_compact_height(compact_block),
+                        hash: compact_block.hash.clone(),
+                    }));
                 next = request_end;
             }
-
-            Ok(())
         }
         PqScanStep::Lookups(required) => {
             let mut findings = Findings::default();
@@ -322,22 +433,59 @@ where
             }
 
             write_findings(
+                consensus_parameters,
                 &mut *wallet.write().await,
+                fetch_request_sender,
+                ufvks,
+                pass.book.watched().collect(),
                 findings,
                 pass.floor_after(required.end - BLOCK_BELOW),
             )
+            .await?;
         }
     }
+    session.first_scan_done = true;
+
+    Ok(())
 }
 
-fn write_findings<W>(
+async fn write_findings<W>(
+    consensus_parameters: &impl consensus::Parameters,
     wallet: &mut W,
+    fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
+    ufvks: &HashMap<AccountId, UnifiedFullViewingKey>,
+    watched: ReceiverIds,
     mut findings: Findings,
     pq_scan_floor: BlockHeight,
 ) -> Result<(), SyncError<W::Error>>
 where
-    W: SyncOutPoints,
+    W: SyncBlocks + SyncTransactions + SyncOutPoints,
 {
+    let scan_ranges = wallet
+        .get_sync_state()
+        .map_err(SyncError::WalletError)?
+        .scan_ranges();
+    let (awaiting_a_scan_task, passed_by_scan_tasks): (BTreeSet<ScanTarget>, BTreeSet<ScanTarget>) =
+        findings
+            .scan_targets
+            .iter()
+            .copied()
+            .partition(|scan_target| awaits_a_scan_task(scan_ranges, scan_target.block_height()));
+    let scanned_here = spend::scan_evaded_transactions(
+        fetch_request_sender,
+        consensus_parameters,
+        &*wallet,
+        ufvks,
+        passed_by_scan_tasks.into_iter(),
+        &BTreeMap::new(),
+        &HashMap::new(),
+        watched,
+    )
+    .await?;
+    wallet
+        .extend_wallet_transactions(scanned_here)
+        .map_err(SyncError::WalletError)?;
+
     let wallet_book = wallet
         .get_transparent_address_book_mut()
         .map_err(SyncError::WalletError)?;
@@ -357,7 +505,7 @@ where
     let sync_state = wallet
         .get_sync_state_mut()
         .map_err(SyncError::WalletError)?;
-    for scan_target in findings.scan_targets {
+    for scan_target in awaiting_a_scan_task {
         sync_state.insert_scan_target(scan_target);
     }
     sync_state.set_pq_scan_floor(pq_scan_floor);
@@ -459,5 +607,128 @@ mod tests {
                 PqScanStep::Nothing
             );
         }
+    }
+
+    const BIRTHDAY: u32 = 5;
+    const FLOOR: u32 = 5_000;
+    const CHAIN_HEIGHT: u32 = 5_010;
+    const READ_TIP_HEIGHT: u32 = 5_005;
+    const READ_TIP_HASH: [u8; 32] = [7; 32];
+    const OTHER_HASH: [u8; 32] = [8; 32];
+
+    fn first_unread_of(floor: Option<u32>, rereads_the_reorg_window: bool) -> BlockHeight {
+        first_unread(
+            floor.map(BlockHeight::from_u32),
+            BlockHeight::from_u32(BIRTHDAY),
+            BlockHeight::from_u32(CHAIN_HEIGHT),
+            rereads_the_reorg_window,
+        )
+    }
+
+    #[test]
+    fn a_wallet_without_a_floor_reads_from_its_birthday() {
+        assert_eq!(
+            first_unread_of(None, false),
+            BlockHeight::from_u32(BIRTHDAY)
+        );
+        assert_eq!(first_unread_of(None, true), BlockHeight::from_u32(BIRTHDAY));
+    }
+
+    #[test]
+    fn a_scan_reads_from_the_block_above_its_floor() {
+        assert_eq!(
+            first_unread_of(Some(FLOOR), false),
+            BlockHeight::from_u32(FLOOR + BLOCK_BELOW)
+        );
+    }
+
+    #[test]
+    fn a_scan_that_rereads_the_reorg_window_starts_at_its_first_block() {
+        assert_eq!(
+            first_unread_of(Some(FLOOR), true),
+            BlockHeight::from_u32(CHAIN_HEIGHT - MAX_REORG_ALLOWANCE + BLOCK_BELOW)
+        );
+    }
+
+    #[test]
+    fn a_floor_below_the_reorg_window_is_not_raised_by_a_reread() {
+        assert_eq!(
+            first_unread_of(Some(BIRTHDAY), true),
+            BlockHeight::from_u32(BIRTHDAY + BLOCK_BELOW)
+        );
+    }
+
+    fn state_of(
+        chain_height: u32,
+        wallet_block_hash: Option<[u8; 32]>,
+        highest_scanned_height: Option<u32>,
+    ) -> ReadTipState {
+        read_tip_state(
+            &ReadTip {
+                height: BlockHeight::from_u32(READ_TIP_HEIGHT),
+                hash: READ_TIP_HASH.to_vec(),
+            },
+            BlockHeight::from_u32(chain_height),
+            wallet_block_hash.map(BlockHash),
+            highest_scanned_height.map(BlockHeight::from_u32),
+        )
+    }
+
+    #[test]
+    fn a_read_tip_above_the_chain_height_is_replaced() {
+        assert_eq!(
+            state_of(READ_TIP_HEIGHT - BLOCK_BELOW, Some(READ_TIP_HASH), None),
+            ReadTipState::Replaced
+        );
+    }
+
+    #[test]
+    fn a_read_tip_is_judged_by_the_hash_of_the_wallet_block_at_its_height() {
+        assert_eq!(
+            state_of(CHAIN_HEIGHT, Some(READ_TIP_HASH), None),
+            ReadTipState::Confirmed
+        );
+        assert_eq!(
+            state_of(CHAIN_HEIGHT, Some(OTHER_HASH), None),
+            ReadTipState::Replaced
+        );
+    }
+
+    #[test]
+    fn a_read_tip_without_a_wallet_block_is_unverified_until_scan_tasks_pass_it() {
+        assert_eq!(state_of(CHAIN_HEIGHT, None, None), ReadTipState::Unverified);
+        assert_eq!(
+            state_of(CHAIN_HEIGHT, None, Some(READ_TIP_HEIGHT - BLOCK_BELOW)),
+            ReadTipState::Unverified
+        );
+        assert_eq!(
+            state_of(CHAIN_HEIGHT, None, Some(READ_TIP_HEIGHT)),
+            ReadTipState::Confirmed
+        );
+    }
+
+    #[test]
+    fn a_height_awaits_a_scan_task_only_in_an_idle_unscanned_range() {
+        let height = BlockHeight::from_u32(READ_TIP_HEIGHT);
+        let range_at = |priority| {
+            [ScanRange::from_parts(
+                BlockHeight::from_u32(FLOOR)..BlockHeight::from_u32(CHAIN_HEIGHT),
+                priority,
+            )]
+        };
+
+        assert!(awaits_a_scan_task(
+            &range_at(zl_common::sync::ScanPriority::Historic),
+            height
+        ));
+        assert!(!awaits_a_scan_task(
+            &range_at(zl_common::sync::ScanPriority::Scanning),
+            height
+        ));
+        assert!(!awaits_a_scan_task(
+            &range_at(zl_common::sync::ScanPriority::Scanned),
+            height
+        ));
+        assert!(!awaits_a_scan_task(&[], height));
     }
 }
