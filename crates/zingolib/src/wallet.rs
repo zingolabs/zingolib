@@ -24,6 +24,7 @@ use pepper_sync::{
 use secrecy::SecretVec;
 use zcash_protocol::consensus::{NetworkType, Parameters};
 use zl_common::address_book::{BookError, PqKeySource, TransparentAddressBook};
+use zl_common::engine;
 use zl_common::price::PriceList;
 
 use crate::config::{ChainType, WalletConfig};
@@ -444,6 +445,10 @@ impl LightWallet {
             .add_account(account_id, ufvk)
             .map_err(KeyError::TransparentAddressBook)?;
         self.unified_key_store.insert(account_id, unified_key);
+        engine::SyncStateOps::lower_pq_scan_floor(
+            &mut self.sync_state,
+            zcash_protocol::consensus::H0,
+        );
         self.save_required = true;
 
         Ok(())

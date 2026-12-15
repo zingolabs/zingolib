@@ -618,6 +618,7 @@ mod tests {
             total_outputs_scanned: 0,
             total_outputs: 0,
             nullifier_retrieval_pending: false,
+            pq_scan_unserved: None,
         }
     }
 }

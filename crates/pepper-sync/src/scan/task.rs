@@ -17,6 +17,7 @@ use zcash_protocol::ShieldedPool;
 use zcash_protocol::consensus::{self, BlockHeight};
 use zip32::AccountId;
 use zl_common::address_book::TransparentAddressBook;
+use zl_common::blockchain;
 
 use crate::engine::{SyncStateOps, TransactionRecordOps};
 use crate::{
@@ -24,7 +25,10 @@ use crate::{
     config::PerformanceLevel,
     error::{ScanError, ServerError, SyncError, stream_error_is_retryable},
     protocol,
-    sync::{self, ScanPriority, ScanRange},
+    sync::{
+        self, ScanPriority, ScanRange,
+        pq_scan::{self, PqScanCapability, PqScanStep},
+    },
     utils::block,
     wallet::{
         ScanTarget, WalletBlock,
@@ -134,6 +138,8 @@ pub(crate) struct Scanner<P> {
     scan_results_sender: mpsc::UnboundedSender<(ScanLoad, Result<ScanResults, ScanError>)>,
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
     consensus_parameters: P,
+    pq_scan_rule: blockchain::PqScanRule,
+    pq_scan_capability: PqScanCapability,
     ufvks: HashMap<AccountId, UnifiedFullViewingKey>,
 }
 
@@ -143,6 +149,8 @@ where
 {
     pub(crate) fn new(
         consensus_parameters: P,
+        pq_scan_rule: blockchain::PqScanRule,
+        pq_scan_capability: PqScanCapability,
         scan_results_sender: mpsc::UnboundedSender<(ScanLoad, Result<ScanResults, ScanError>)>,
         fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
         ufvks: HashMap<AccountId, UnifiedFullViewingKey>,
@@ -160,6 +168,8 @@ where
             scan_results_sender,
             fetch_request_sender,
             consensus_parameters,
+            pq_scan_rule,
+            pq_scan_capability,
             ufvks,
         }
     }
@@ -215,6 +225,8 @@ where
         tracing::debug!("Spawning loader");
         let mut loader = Loader::new(
             self.consensus_parameters.clone(),
+            self.pq_scan_rule,
+            self.pq_scan_capability,
             self.fetch_request_sender.clone(),
         );
         loader.run(max_load_outputs);
@@ -416,6 +428,8 @@ struct Loader<P> {
     runner: ScanTaskRunner<Result<(), ServerError>>,
     load: Option<ScanTask>,
     consensus_parameters: P,
+    pq_scan_rule: blockchain::PqScanRule,
+    pq_scan_capability: PqScanCapability,
     load_receiver: Option<mpsc::Receiver<ScanTask>>,
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
 }
@@ -426,12 +440,16 @@ where
 {
     fn new(
         consensus_parameters: P,
+        pq_scan_rule: blockchain::PqScanRule,
+        pq_scan_capability: PqScanCapability,
         fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
     ) -> Self {
         Self {
             runner: ScanTaskRunner::new(),
             load: None,
             consensus_parameters,
+            pq_scan_rule,
+            pq_scan_capability,
             load_receiver: None,
             fetch_request_sender,
         }
@@ -448,6 +466,8 @@ where
 
         let fetch_request_sender = self.fetch_request_sender.clone();
         let consensus_parameters = self.consensus_parameters.clone();
+        let pq_scan_rule = self.pq_scan_rule;
+        let pq_scan_capability = self.pq_scan_capability;
 
         let handle: JoinHandle<Result<(), ServerError>> = tokio::spawn(async move {
             // save seam blocks between scan tasks for linear scanning continuity checks
@@ -483,7 +503,12 @@ where
                     fetch_request_sender.clone(),
                     block_span,
                     fetch_nullifiers_only,
-                    includes_blocks_above_floor(block_range, scan_task.transparent_scan_floor),
+                    scan_task_pools(
+                        pq_scan_rule,
+                        pq_scan_capability,
+                        block_range,
+                        scan_task.transparent_scan_floor,
+                    ),
                 )
                 .await
                 {
@@ -518,7 +543,9 @@ where
                                 fetch_request_sender.clone(),
                                 unfetched_span,
                                 fetch_nullifiers_only,
-                                includes_blocks_above_floor(
+                                scan_task_pools(
+                                    pq_scan_rule,
+                                    pq_scan_capability,
                                     &unfetched_blocks,
                                     scan_task.transparent_scan_floor,
                                 ),
@@ -757,7 +784,7 @@ where
 /// chain height is fetched to tell this apart from any other failure. If it is below the last block of the scan
 /// range, [`ServerError::ChainHeightBelowScanRange`] is returned, which recommends syncing again to verify the
 /// wallet against the server's chain. Otherwise `error` is returned.
-async fn fetch_failure(
+pub(crate) async fn fetch_failure(
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
     block_range: &Range<BlockHeight>,
     error: ServerError,
@@ -783,12 +810,26 @@ async fn open_block_stream(
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
     block_span: protocol::BlockSpan,
     fetch_nullifiers_only: bool,
-    include_transparent: bool,
+    pools: protocol::ScanTaskPools,
 ) -> Result<protocol::CompactBlocks, ServerError> {
     if fetch_nullifiers_only {
         client::get_nullifier_range(fetch_request_sender, block_span).await
     } else {
-        client::get_compact_block_range(fetch_request_sender, block_span, include_transparent).await
+        client::get_compact_block_range(fetch_request_sender, block_span, pools).await
+    }
+}
+
+fn scan_task_pools(
+    pq_scan_rule: blockchain::PqScanRule,
+    pq_scan_capability: PqScanCapability,
+    block_range: &Range<BlockHeight>,
+    transparent_scan_floor: BlockHeight,
+) -> protocol::ScanTaskPools {
+    let pq_scan_step = pq_scan::pq_scan_step(pq_scan_rule, pq_scan_capability, block_range.clone());
+
+    protocol::ScanTaskPools {
+        legacy_transparent: includes_blocks_above_floor(block_range, transparent_scan_floor),
+        post_quantum: matches!(pq_scan_step, PqScanStep::Compact(_)),
     }
 }
 

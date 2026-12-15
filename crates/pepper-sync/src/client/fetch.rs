@@ -124,18 +124,11 @@ async fn fetch_from_server<C>(
                 .await;
             let _ignore_error = sender.send(block);
         }
-        FetchRequest::CompactBlockRange(sender, block_range, include_transparent) => {
-            tracing::debug!(
-                "Fetching compact blocks. {:?}. include transparent: {}",
-                &block_range,
-                include_transparent
-            );
+        FetchRequest::CompactBlockRange(sender, block_range, pools) => {
+            tracing::debug!("Fetching compact blocks. {:?}. {:?}", &block_range, pools);
             let block_stream = client
                 .get_block_range(
-                    protocol::block_range(
-                        block_range,
-                        protocol::scan_task_pool_types(include_transparent),
-                    ),
+                    protocol::block_range(block_range, &protocol::scan_task_pool_types(pools)),
                     FINITE_STREAM_TIMEOUT,
                 )
                 .await;

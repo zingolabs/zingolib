@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use pepper_sync::config::TransparentAddressDiscovery;
 use pepper_sync::error::SyncError;
+use pepper_sync::sync::PqScanUnserved;
 use zcash_address::unified;
 use zcash_keys::address::TransparentReceiver;
 use zcash_keys::keys::transparent::window;
@@ -296,9 +297,9 @@ async fn payments_to_two_post_quantum_receivers_mined_during_one_session_are_bot
 }
 
 #[tokio::test]
-async fn a_post_quantum_payment_mined_during_a_session_is_found_without_compact_data() {
+async fn a_post_quantum_payment_mined_during_a_session_is_found_without_address_lookups() {
     let mut net = nu8_net().await;
-    net.chain.write().await.pq_compact_support = false;
+    net.chain.write().await.pq_transparent_support = false;
     let mut client = net
         .client(
             HOSPITAL_MUSEUM_SEED,
@@ -362,7 +363,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const REPLACED_BLOCKS: u32 = 3;
 const HELD_TRANSACTION_REPLY: Duration = Duration::from_secs(20);
 const WALLET_READ_ALLOWANCE: Duration = Duration::from_secs(2);
-const BLOCKS_FROM_THE_PAYMENT_TO_THE_BIRTHDAY: u32 = 5;
+const BIRTHDAY: u32 = 8;
 
 async fn wait_until_the_request_arrives(net: &MockNet, rpc: Rpc) {
     tokio::time::timeout(REQUEST_ALLOWANCE, async {
@@ -562,44 +563,77 @@ async fn a_spend_of_a_post_quantum_output_mined_during_a_session_is_found() {
 
 // finding 6: crates/pepper-sync/src/sync/pq_scan.rs:254
 #[tokio::test]
-async fn a_wallet_that_issued_no_post_quantum_address_is_refused_by_a_server_without_post_quantum_data()
- {
+async fn a_sync_with_a_server_without_compact_post_quantum_data_reports_the_blocks_left_unread() {
     let mut net = nu8_net().await;
-    {
-        let mut chain = net.chain.write().await;
-        chain.pq_transparent_support = false;
-        chain.pq_compact_support = false;
-    }
-    let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
-
-    let synced = client.sync_and_await().await;
-
-    assert!(
-        matches!(
-            synced,
-            Err(LightClientError::SyncError(
-                SyncError::PqScanUnserved { .. }
-            ))
-        ),
-        "{synced:?}"
-    );
-}
-
-// ruling on finding 6: a seed is assumed to have issued its first post-quantum address at NU8 activation
-#[tokio::test]
-async fn a_wallet_that_issued_no_post_quantum_address_finds_a_payment_mined_below_its_birthday() {
-    let mut net = nu8_net().await;
-    let mut issuer = net.client(HOSPITAL_MUSEUM_SEED, None).await;
-    let receiver = issue_receiver(&mut issuer).await;
-    pay(&net, &receiver, BLOCKS_FROM_THE_PAYMENT_TO_THE_BIRTHDAY + 1).await;
-    let birthday = net.chain.read().await.tip() - 1;
-    let mut restored = net
-        .client_with_birthday(HOSPITAL_MUSEUM_SEED, birthday, None)
+    net.chain.write().await.pq_compact_support = false;
+    let mut client = net
+        .client_with_birthday(HOSPITAL_MUSEUM_SEED, BIRTHDAY, None)
         .await;
+    let tip = net.chain.read().await.tip();
+
+    let synced = client
+        .sync_and_await()
+        .await
+        .expect("the rest of the sync proceeds");
 
     assert_eq!(
-        synced_transparent_balance(&mut restored).await,
+        synced.pq_scan_unserved,
+        Some(PqScanUnserved {
+            first: BlockHeight::from_u32(BIRTHDAY),
+            last: BlockHeight::from_u32(tip),
+        })
+    );
+    assert_eq!(u32::from(synced.sync_end_height), tip);
+}
+
+#[tokio::test]
+async fn a_payment_and_its_spend_left_unread_are_found_once_the_server_serves_them() {
+    let mut net = nu8_net().await;
+    let mut payer = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+    let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+    issue_and_pay(&net, &mut payer, 1).await;
+    assert_eq!(
+        synced_transparent_balance(&mut payer).await,
         Some(Zatoshis::const_from_u64(PAYMENT))
+    );
+    net.chain.write().await.pq_compact_support = false;
+    assert_eq!(
+        synced_transparent_balance(&mut client).await,
+        Some(Zatoshis::const_from_u64(0))
+    );
+    net.chain.write().await.pq_compact_support = true;
+    assert_eq!(
+        synced_transparent_balance(&mut client).await,
+        Some(Zatoshis::const_from_u64(PAYMENT))
+    );
+
+    let spend_height = net.chain.read().await.next_height();
+    let spend = payer
+        .wallet()
+        .read()
+        .await
+        .build_post_quantum_send_raw(
+            zip32::AccountId::ZERO,
+            &TransparentReceiver::Legacy(TransparentAddress::PublicKeyHash([2; 20])),
+            Zatoshis::const_from_u64(SPEND),
+            spend_height,
+        )
+        .expect("the scanned wallet holds PAYMENT zatoshis, enough for SPEND and the fee");
+    {
+        let mut chain = net.chain.write().await;
+        chain.mine_block(vec![spend]);
+        chain.mine_empty_blocks(1);
+        chain.pq_compact_support = false;
+    }
+    assert_eq!(
+        synced_transparent_balance(&mut client).await,
+        Some(Zatoshis::const_from_u64(PAYMENT))
+    );
+    net.chain.write().await.pq_compact_support = true;
+
+    assert_eq!(
+        synced_transparent_balance(&mut client).await,
+        Some(Zatoshis::const_from_u64(PAYMENT - SPEND - SPEND_FEE))
     );
 }
 
@@ -618,9 +652,8 @@ async fn a_synced_wallet_that_issued_no_post_quantum_address_has_its_scan_floor_
 
 // second review: crates/pepper-sync/src/sync/pq_scan.rs:474
 #[tokio::test]
-async fn a_spend_in_a_block_that_replaces_a_scanned_block_is_found_without_compact_data() {
+async fn a_spend_in_a_block_that_replaces_a_scanned_block_is_found() {
     let mut net = nu8_net().await;
-    net.chain.write().await.pq_compact_support = false;
     let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
     issue_and_pay(&net, &mut client, REPLACED_BLOCKS + 1).await;
     assert_eq!(
@@ -661,9 +694,8 @@ async fn a_spend_in_a_block_that_replaces_a_scanned_block_is_found_without_compa
 
 // second review: crates/pepper-sync/src/sync/pq_scan.rs:403
 #[tokio::test]
-async fn a_payment_in_a_block_that_replaces_a_looked_up_block_is_found_in_the_same_session() {
+async fn a_payment_in_a_block_that_replaces_a_read_block_is_found_in_a_continuous_session() {
     let mut net = nu8_net().await;
-    net.chain.write().await.pq_compact_support = false;
     let mut client = net
         .client(
             HOSPITAL_MUSEUM_SEED,
@@ -681,7 +713,9 @@ async fn a_payment_in_a_block_that_replaces_a_looked_up_block_is_found_in_the_sa
     let tip = {
         let mut chain = net.chain.write().await;
         chain.mine_empty_blocks(REPLACED_BLOCKS + 1);
-        // the lookup scan sends no block range request, so the first one is a scan task's
+        chain
+            .faults
+            .inject(Rpc::BlockRange, Fault::Delay(Duration::ZERO));
         chain
             .faults
             .inject(Rpc::BlockRange, Fault::Delay(DELAYED_BLOCK_RANGE_REPLY));

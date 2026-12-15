@@ -326,7 +326,12 @@ fn scan_task_that_holds_no_block() -> ScanTask {
 #[tokio::test]
 async fn a_scan_task_that_holds_no_block_ends_no_loader() {
     let (fetch_request_sender, request_count) = mocks::spawn_request_counter();
-    let mut loader = Loader::new(MAIN_NETWORK, fetch_request_sender);
+    let mut loader = Loader::new(
+        MAIN_NETWORK,
+        blockchain::PqScanRule::of(&MAIN_NETWORK, 0.into()),
+        PqScanCapability::NoKeys,
+        fetch_request_sender,
+    );
     loader.run(MAX_LOAD_OUTPUTS);
     loader.add_scan_task(scan_task_that_holds_no_block());
 

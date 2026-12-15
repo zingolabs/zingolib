@@ -517,20 +517,39 @@ pub(super) async fn fetch_reopened_block_bound<W>(
 where
     W: SyncWallet + SyncBlocks,
 {
-    let upper_block_bound_height = from_height - 1;
-    if wallet.get_wallet_block(upper_block_bound_height).is_ok() {
+    let Some(height) = missing_block_bound_height(wallet, from_height) else {
         return Ok(None);
-    }
+    };
 
     Ok(Some(
-        wallet_block_from_compact_block(
-            consensus_parameters,
-            fetch_request_sender.clone(),
-            &client::get_compact_block(fetch_request_sender.clone(), upper_block_bound_height)
-                .await?,
-        )
-        .await?,
+        fetch_wallet_block(consensus_parameters, fetch_request_sender, height).await?,
     ))
+}
+
+pub(super) fn missing_block_bound_height<W>(
+    wallet: &W,
+    from_height: BlockHeight,
+) -> Option<BlockHeight>
+where
+    W: SyncBlocks,
+{
+    let block_bound_height = from_height - 1;
+    wallet
+        .get_wallet_block(block_bound_height)
+        .is_err()
+        .then_some(block_bound_height)
+}
+
+/// - Sends the requests for the compact block at `height` and for the tree sizes it leaves out.
+pub(super) async fn fetch_wallet_block(
+    consensus_parameters: &impl consensus::Parameters,
+    fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
+    height: BlockHeight,
+) -> Result<WalletBlock, ServerError> {
+    let compact_block = client::get_compact_block(fetch_request_sender.clone(), height).await?;
+
+    wallet_block_from_compact_block(consensus_parameters, fetch_request_sender, &compact_block)
+        .await
 }
 
 /// - Adds the shard ranges of `subtree_roots` to `sync_state` through [`SyncState::add_shard_ranges`].

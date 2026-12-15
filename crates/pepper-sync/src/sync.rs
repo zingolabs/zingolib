@@ -40,6 +40,7 @@ use crate::scan::ScanResults;
 use crate::scan::task::{ScanLoad, Scanner, ScannerState, TaskId};
 use crate::scan::transactions::scan_transaction;
 use crate::shardtree_ext::{RollbackOutcome, ShardTreeExt};
+use crate::sync::pq_scan::PqScanCapability;
 use crate::sync::state::{ScanResultsStanding, VerifyEnd};
 use crate::wallet::traits::{
     SyncBlocks, SyncNullifiers, SyncOutPoints, SyncShardTrees, SyncTransactions, SyncWallet,
@@ -173,6 +174,13 @@ pub struct SyncResult {
     pub total_outputs_scanned: u64,
     pub total_outputs: u64,
     pub nullifier_retrieval_pending: bool,
+    pub pq_scan_unserved: Option<PqScanUnserved>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PqScanUnserved {
+    pub first: BlockHeight,
+    pub last: BlockHeight,
 }
 
 /// Returns the scan ranges the wallet holds at `priority`, in wallet order.
@@ -313,9 +321,27 @@ where
         .await
         .get_unified_full_viewing_keys()
         .map_err(SyncError::WalletError)?;
+    let pq_scan_rule = blockchain::PqScanRule::of(
+        consensus_parameters,
+        wallet
+            .read()
+            .await
+            .get_birthday()
+            .map_err(SyncError::WalletError)?,
+    );
+    let pq_scan_capability = PqScanCapability::of(
+        wallet
+            .read()
+            .await
+            .get_transparent_address_book()
+            .map_err(SyncError::WalletError)?,
+        pq_support,
+    );
     let (scan_results_sender, mut scan_results_receiver) = mpsc::unbounded_channel();
     let mut scanner = Scanner::new(
         consensus_parameters.clone(),
+        pq_scan_rule,
+        pq_scan_capability,
         scan_results_sender,
         fetch_request_sender.clone(),
         ufvks.clone(),
@@ -333,7 +359,7 @@ where
     rollback_unscanned_tree_states(&mut *wallet_guard)?;
     drop(wallet_guard);
 
-    let mut pq_scan_session = pq_scan::Session::default();
+    let mut pq_scan_session = pq_scan::Session::of(pq_scan_rule, pq_scan_capability);
     let mut check_for_new_blocks = false;
     let mut first_verification_complete = false;
     let mut mempool_shutdown_timer = None;
@@ -350,10 +376,18 @@ where
         tracing::debug!("Sync stage: requesting the chain height.");
         // every server request made before scanning begins is abandoned when shutdown is requested, so a stop is
         // not held behind a slow server. the requests are made with the wallet lock released.
-        let Some(chain_height) = unless_shutdown(
-            &sync_mode,
-            client::get_chain_height(fetch_request_sender.clone()),
-        )
+        let Some(chain_height) = unless_shutdown(&sync_mode, async {
+            let chain_height = client::get_chain_height(fetch_request_sender.clone()).await?;
+            pq_scan_session
+                .discover(
+                    consensus_parameters,
+                    wallet.clone(),
+                    fetch_request_sender.clone(),
+                    chain_height,
+                )
+                .await?;
+            Ok::<_, SyncError<W::Error>>(chain_height)
+        })
         .await?
         else {
             break 'continuous_sync;
@@ -537,11 +571,7 @@ where
             drop(wallet_guard);
         }
 
-        if new_blocks_mined
-            || reorg_occured
-            || !first_verification_complete
-            || pq_scan_session.reread_is_due()
-        {
+        if new_blocks_mined || reorg_occured || !first_verification_complete {
             // subtree roots are always updated on the first continuous sync loop, even if no new blocks have been mined,
             // so they are added before any note commitments are inserted into the shard trees by scanning.
             // the shard store fills every shard below an inserted shard with an empty shard, and the shard tree resumes
@@ -549,18 +579,6 @@ where
             // fetched. for example, a pool rescan (see `truncate_to_pool_activation_height`) clears the pool's shard
             // tree and ends the sync session, relying on the next sync session to fetch the pool's subtree roots.
             let Some(subtree_roots) = unless_shutdown(&sync_mode, async {
-                tracing::debug!("Sync stage: scanning for post-quantum transparent receipts.");
-                pq_scan::scan(
-                    consensus_parameters,
-                    wallet.clone(),
-                    fetch_request_sender.clone(),
-                    &ufvks,
-                    &mut pq_scan_session,
-                    pq_support,
-                    chain_height,
-                )
-                .await?;
-
                 tracing::debug!("Sync stage: requesting the subtree roots.");
                 let fetch_start = subtree_root_fetch_start(&*wallet.read().await)?;
                 Ok::<_, SyncError<W::Error>>(
@@ -648,9 +666,6 @@ where
                                 .map_err(SyncError::WalletError)?
                                 .scan_ranges(),
                         );
-                        check_for_new_blocks |= pq_scan_session
-                            .note_replaced_read_tips(&*wallet_guard, chain_height)
-                            .map_err(SyncError::WalletError)?;
                         if let Some(reorg_detection_start_height) = reorg_detection_start_height {
                             // the scanner only scans ranges with `Verify` priority while verifying, and a new continuous
                             // sync loop waits for it to finish.
@@ -733,7 +748,13 @@ where
 
                     scanner.update(&mut *wallet.write().await, nullifier_map_limit_exceeded).await?;
 
-                    if matches!(scanner.state, ScannerState::Complete) && config.shutdown_on_completion {
+                    let pq_discovery_is_due = matches!(scanner.state, ScannerState::Complete)
+                        && pq_scan_session.awaits_scan_tasks();
+                    check_for_new_blocks |= pq_discovery_is_due;
+                    if matches!(scanner.state, ScannerState::Complete)
+                        && config.shutdown_on_completion
+                        && !pq_discovery_is_due
+                    {
                         tracing::debug!("Sync stage: the scan is complete, requesting shutdown.");
                         let _ignore_mode_before_completion = SyncMode::apply(&sync_mode, SyncMode::on_completion)?;
                     }
@@ -823,6 +844,7 @@ where
         total_outputs_scanned: sync_status.total_outputs_scanned,
         total_outputs: sync_status.total_outputs,
         nullifier_retrieval_pending: sync_status.nullifier_retrieval_pending(),
+        pq_scan_unserved: pq_scan_session.unserved(),
     })
 }
 

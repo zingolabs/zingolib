@@ -149,6 +149,7 @@ impl From<SyncProgress> for JsonValue {
 ///     total_outputs_scanned: 60,
 ///     total_outputs: 60,
 ///     nullifier_retrieval_pending: false,
+///     pq_scan_unserved: None,
 /// };
 /// let report = SessionReport::from(result);
 /// assert_eq!(report.percentage_total_outputs_scanned, 100.0);
@@ -268,6 +269,7 @@ mod tests {
             total_outputs_scanned: scanned,
             total_outputs: total,
             nullifier_retrieval_pending,
+            pq_scan_unserved: None,
         }
     }
 

@@ -9,9 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `blockchain::PqScanRule` states which block heights a wallet must scan for
-  post-quantum transparent receipts: every height from NU8 activation on.
-  `PqScanRule::of` reads the activation height from the consensus parameters,
-  and `PqScanRule::required_in` returns the required part of a range of
+  post-quantum transparent receipts: every height from NU8 activation on that
+  is not below the birthday. `PqScanRule::of` takes the consensus parameters
+  and the birthday, and `PqScanRule::required_in` returns the required part of a range of
   heights.
 - The crate holds the types a zingo wallet file stores and a consumer needs
   without the wallet, split out of `zingolib`. `zingolib` re-exports each at

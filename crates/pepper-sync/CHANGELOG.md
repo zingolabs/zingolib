@@ -24,18 +24,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   truncated below it.
 
 ### Changed
-- **Breaking:** one post-quantum scan reads the post-quantum transparent
-  receipts of every block that `zl_common::blockchain::PqScanRule` requires,
-  in height order, on each loop of a sync session that finds new blocks. It
-  asks for compact blocks that name only `PoolType::PqTransparent` where the
-  server reports `pqCompactSupport`, and for the history of each watched
-  post-quantum receiver where the server reports only
-  `pqTransparentSupport`. Scan tasks and transparent address discovery read
-  no post-quantum data. `FetchRequest::PqCompactBlockRange` is a new variant.
-  `SyncError::PqScanUnserved` reports a server that offers neither route to
-  a wallet that holds post-quantum keys, and recommends another server.
-  `ServerError::BlockRangeIncomplete` reports a block range that leaves out
-  a requested block.
+- **Breaking:** a scan task reads the post-quantum transparent data of every
+  block that `zl_common::blockchain::PqScanRule` requires, beside the data of
+  its other pools. `FetchRequest::CompactBlockRange` holds the pools that a
+  scan task asks for, where it held a `bool`. Before it creates scan ranges, a
+  sync session reads the post-quantum compact data of the blocks above the
+  post-quantum scan floor in height order. That pass records the receivers in
+  use and the settled ones, and fetches no transaction.
+  `FetchRequest::PqCompactBlockRange` is its request.
+- A sync session rescans from the lowest post-quantum payment or spend that
+  the wallet lacks and that no scan task will reach. It reads no block below
+  the birthday.
+- **Breaking:** `SyncResult::pq_scan_unserved` holds the blocks that a wallet
+  with post-quantum keys could not read, because the server reports no
+  `pqCompactSupport`. The rest of the sync proceeds, and a later session with
+  a server that serves the data reads those blocks. Post-quantum receipts are
+  never looked up by address.
+- `ServerError::BlockRangeIncomplete` reports a block range that leaves out a
+  requested block.
 - **Breaking:** the sync engine reads and moves the wallet's
   `zl_common::address_book::TransparentAddressBook` where it kept its own
   maps of transparent addresses. `SyncWallet::get_transparent_address_book`

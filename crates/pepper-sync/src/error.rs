@@ -83,13 +83,6 @@ where
         /// The tree size the wallet's history accounts for.
         calculated_size: u32,
     },
-    #[error(
-        "the server serves no post-quantum transparent data, so blocks {first} to {last} cannot be scanned for post-quantum receipts"
-    )]
-    PqScanUnserved {
-        first: BlockHeight,
-        last: BlockHeight,
-    },
     /// Transparent address book error.
     #[error("transparent address book error. {0}")]
     TransparentAddressBookError(BookError),
@@ -176,8 +169,6 @@ impl<E: std::fmt::Debug + std::fmt::Display> SyncError<E> {
                 SyncRecoveryObservables::ServerUnavailable
             }
             SyncError::ScanError(_) => SyncRecoveryObservables::Abort,
-
-            SyncError::PqScanUnserved { .. } => SyncRecoveryObservables::ServerUnavailable,
 
             // The wallet has already reopened the pool it could not account
             // for, so syncing again against the same server is exactly the

@@ -112,20 +112,22 @@ pub struct InvalidChainType(String);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PqScanRule {
-    activation: Option<BlockHeight>,
+    first_required: Option<BlockHeight>,
 }
 
 impl PqScanRule {
     #[must_use]
-    pub fn of(consensus_parameters: &impl consensus::Parameters) -> Self {
+    pub fn of(consensus_parameters: &impl consensus::Parameters, birthday: BlockHeight) -> Self {
         Self {
-            activation: consensus_parameters.activation_height(NetworkUpgrade::Nu8),
+            first_required: consensus_parameters
+                .activation_height(NetworkUpgrade::Nu8)
+                .map(|activation| activation.max(birthday)),
         }
     }
 
     #[must_use]
     pub fn required_in(&self, heights: Range<BlockHeight>) -> Option<Range<BlockHeight>> {
-        let start = heights.start.max(self.activation?);
+        let start = heights.start.max(self.first_required?);
 
         (start < heights.end).then_some(start..heights.end)
     }
@@ -139,10 +141,12 @@ mod tests {
 
     const NU8_ACTIVATION: u32 = 100;
     const BLOCKS_READ: u32 = 10;
+    const BIRTHDAY_BELOW_NU8: u32 = 1;
+    const BIRTHDAY_ABOVE_NU8: u32 = NU8_ACTIVATION + BLOCKS_READ;
 
     fn rule_with_nu8() -> PqScanRule {
         PqScanRule {
-            activation: Some(BlockHeight::from_u32(NU8_ACTIVATION)),
+            first_required: Some(BlockHeight::from_u32(NU8_ACTIVATION)),
         }
     }
 
@@ -152,7 +156,10 @@ mod tests {
 
     #[test]
     fn a_chain_without_nu8_requires_no_post_quantum_scan() {
-        let rule = PqScanRule::of(&ChainType::DEFAULT_REGTEST_NETWORK);
+        let rule = PqScanRule::of(
+            &ChainType::DEFAULT_REGTEST_NETWORK,
+            BlockHeight::from_u32(BIRTHDAY_BELOW_NU8),
+        );
 
         assert_eq!(rule.required_in(heights(1, NU8_ACTIVATION)), None);
     }
@@ -161,7 +168,24 @@ mod tests {
     fn the_rule_reads_the_nu8_activation_height_of_the_chain() {
         let network = local_network(&[(NetworkUpgrade::Nu8, NU8_ACTIVATION)]);
 
-        assert_eq!(PqScanRule::of(&network), rule_with_nu8());
+        let rule = PqScanRule::of(&network, BlockHeight::from_u32(BIRTHDAY_BELOW_NU8));
+
+        assert_eq!(rule, rule_with_nu8());
+    }
+
+    #[test]
+    fn no_height_below_the_birthday_is_required() {
+        let network = local_network(&[(NetworkUpgrade::Nu8, NU8_ACTIVATION)]);
+        let rule = PqScanRule::of(&network, BlockHeight::from_u32(BIRTHDAY_ABOVE_NU8));
+
+        assert_eq!(rule.required_in(heights(1, BIRTHDAY_ABOVE_NU8)), None);
+        assert_eq!(
+            rule.required_in(heights(1, BIRTHDAY_ABOVE_NU8 + BLOCKS_READ)),
+            Some(heights(
+                BIRTHDAY_ABOVE_NU8,
+                BIRTHDAY_ABOVE_NU8 + BLOCKS_READ
+            ))
+        );
     }
 
     #[test]
