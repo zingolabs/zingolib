@@ -60,6 +60,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `MAX_RECOVERABLE_BIRTHDAY` constants.
 
 ### Changed
+- A wallet file of a version that stores no sync config reads with
+  `SyncConfig::unrecognized_bundles` set to `Fail`.
 - **Breaking:** the transparent addresses of a wallet file are
   `zcash_transparent::address::TransparentAddress` values, where they were
   encoded strings. This change leaves the bytes of the file unchanged.

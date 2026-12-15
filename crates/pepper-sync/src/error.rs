@@ -3,7 +3,10 @@
 use std::{array::TryFromSliceError, convert::Infallible};
 
 use shardtree::error::ShardTreeError;
-use zcash_primitives::{block::BlockHash, transaction::TxId};
+use zcash_primitives::{
+    block::BlockHash,
+    transaction::{TxId, zip248::BundleId},
+};
 use zcash_protocol::consensus::BlockHeight;
 use zcash_protocol::{PoolType, ShieldedPool};
 
@@ -219,6 +222,8 @@ impl ServerError {
             }
             // Empty chain. No point retrying anywhere.
             ServerError::GenesisBlockOnly => SyncRecoveryObservables::Abort,
+            // The chain holds a bundle this build cannot read, on every server. The user updates.
+            ServerError::UnrecognizedBundles { .. } => SyncRecoveryObservables::Abort,
         }
     }
 }
@@ -421,6 +426,13 @@ pub enum ServerError {
     /// Server returned invalid transaction.
     #[error("server returned invalid transaction. {0}")]
     InvalidTransaction(std::io::Error),
+    #[error(
+        "the transaction at block {block_height} holds bundles this build does not recognize: {bundles:?}. update to a version that recognizes them and sync again."
+    )]
+    UnrecognizedBundles {
+        block_height: BlockHeight,
+        bundles: Vec<BundleId>,
+    },
     /// Server returned invalid subtree root.
     // TODO: add more info
     #[error("server returned invalid subtree root.")]
@@ -852,6 +864,15 @@ mod tests {
                     ServerError::GenesisBlockOnly.recovery_recommendation(),
                     SyncRecoveryObservables::Abort
                 );
+            }
+
+            #[test]
+            fn unrecognized_bundles() {
+                let e = ServerError::UnrecognizedBundles {
+                    block_height: BlockHeight::from_u32(100),
+                    bundles: Vec::new(),
+                };
+                assert_eq!(e.recovery_recommendation(), SyncRecoveryObservables::Abort);
             }
 
             #[test]

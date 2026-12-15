@@ -21,7 +21,7 @@ use zl_common::address_book::TransparentAddressBook;
 use crate::engine::{SyncStateOps, TransactionRecordOps};
 use crate::{
     client::{self, FetchRequest},
-    config::PerformanceLevel,
+    config::{PerformanceLevel, UnrecognizedBundles},
     error::{ScanError, ServerError, SyncError, stream_error_is_retryable},
     protocol,
     sync::{self, ScanPriority, ScanRange},
@@ -135,6 +135,7 @@ pub(crate) struct Scanner<P> {
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
     consensus_parameters: P,
     ufvks: HashMap<AccountId, UnifiedFullViewingKey>,
+    unrecognized_bundles: UnrecognizedBundles,
 }
 
 impl<P> Scanner<P>
@@ -146,6 +147,7 @@ where
         scan_results_sender: mpsc::UnboundedSender<(ScanLoad, Result<ScanResults, ScanError>)>,
         fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
         ufvks: HashMap<AccountId, UnifiedFullViewingKey>,
+        unrecognized_bundles: UnrecognizedBundles,
     ) -> Self {
         let workers: Vec<ScanWorker<P>> = Vec::with_capacity(MAX_WORKER_POOLSIZE);
 
@@ -161,6 +163,7 @@ where
             fetch_request_sender,
             consensus_parameters,
             ufvks,
+            unrecognized_bundles,
         }
     }
 
@@ -251,6 +254,7 @@ where
             self.scan_results_sender.clone(),
             self.fetch_request_sender.clone(),
             self.ufvks.clone(),
+            self.unrecognized_bundles,
         );
         worker.run(max_outputs);
         self.workers.push(worker);
@@ -814,6 +818,7 @@ pub(crate) struct ScanWorker<P> {
     scan_results_sender: mpsc::UnboundedSender<(ScanLoad, Result<ScanResults, ScanError>)>,
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
     ufvks: HashMap<AccountId, UnifiedFullViewingKey>,
+    unrecognized_bundles: UnrecognizedBundles,
 }
 
 impl<P> ScanWorker<P>
@@ -826,6 +831,7 @@ where
         scan_results_sender: mpsc::UnboundedSender<(ScanLoad, Result<ScanResults, ScanError>)>,
         fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
         ufvks: HashMap<AccountId, UnifiedFullViewingKey>,
+        unrecognized_bundles: UnrecognizedBundles,
     ) -> Self {
         Self {
             id,
@@ -834,6 +840,7 @@ where
             scan_results_sender,
             fetch_request_sender,
             ufvks,
+            unrecognized_bundles,
         }
     }
 
@@ -852,6 +859,7 @@ where
         let fetch_request_sender = self.fetch_request_sender.clone();
         let consensus_parameters = self.consensus_parameters.clone();
         let ufvks = self.ufvks.clone();
+        let unrecognized_bundles = self.unrecognized_bundles;
 
         let handle = tokio::spawn(async move {
             while let Some(scan_task) = scan_task_receiver.recv().await {
@@ -867,6 +875,7 @@ where
                     &ufvks,
                     scan_task,
                     max_outputs,
+                    unrecognized_bundles,
                 )
                 .await;
                 let _ignore_error = scan_results_sender.send((load, scan_results));

@@ -24,6 +24,7 @@ use zl_common::blockchain;
 use zl_netutils::{Indexer, TransparentIndexer};
 
 use crate::{
+    config::UnrecognizedBundles,
     error::{MempoolError, ServerError, stream_error_is_retryable},
     protocol,
     witness::Frontiers,
@@ -342,17 +343,22 @@ pub(crate) async fn get_raw_transaction(
     }
 }
 
+/// - Logs a warning when it skips a transaction that holds a bundle this build does not recognize.
 pub(crate) fn parse_raw_transaction(
     consensus_parameters: &impl consensus::Parameters,
     raw_transaction: &protocol::RawTransaction,
+    unrecognized_bundles: UnrecognizedBundles,
 ) -> Result<Option<(Transaction, BlockHeight)>, ServerError> {
     let block_height =
         BlockHeight::from_u32(u32::try_from(raw_transaction.height).expect("should be valid u32"));
 
-    Ok(
-        read_transaction(consensus_parameters, block_height, &raw_transaction.data)?
-            .map(|transaction| (transaction, block_height)),
-    )
+    Ok(read_transaction(
+        consensus_parameters,
+        block_height,
+        &raw_transaction.data,
+        unrecognized_bundles,
+    )?
+    .map(|transaction| (transaction, block_height)))
 }
 
 /// - Logs a warning when it skips a transaction that holds a bundle this build does not recognize.
@@ -360,6 +366,7 @@ pub(crate) fn read_transaction(
     consensus_parameters: &impl consensus::Parameters,
     block_height: BlockHeight,
     data: &[u8],
+    unrecognized_bundles: UnrecognizedBundles,
 ) -> Result<Option<Transaction>, ServerError> {
     match Transaction::read(
         data,
@@ -367,19 +374,27 @@ pub(crate) fn read_transaction(
     ) {
         Ok(transaction) => Ok(Some(transaction)),
         Err(e) => {
-            let unrecognized = unrecognized_bundles(data);
-            if unrecognized.is_empty() {
+            let bundles = find_unrecognized_bundles(data);
+            if bundles.is_empty() {
                 return Err(ServerError::InvalidTransaction(e));
             }
-            tracing::warn!(
-                "skipping a transaction at block {block_height} with bundles this build does not recognize: {unrecognized:?}"
-            );
-            Ok(None)
+            match unrecognized_bundles {
+                UnrecognizedBundles::Fail => Err(ServerError::UnrecognizedBundles {
+                    block_height,
+                    bundles,
+                }),
+                UnrecognizedBundles::Skip => {
+                    tracing::warn!(
+                        "skipping a transaction at block {block_height} with bundles this build does not recognize: {bundles:?}"
+                    );
+                    Ok(None)
+                }
+            }
         }
     }
 }
 
-fn unrecognized_bundles(data: &[u8]) -> Vec<BundleId> {
+fn find_unrecognized_bundles(data: &[u8]) -> Vec<BundleId> {
     match TransactionBytes::read(data).map(TransactionBytes::into_body) {
         Ok(TransactionBodyBytes::V7(body)) => body
             .effect_bundles()
@@ -427,6 +442,7 @@ pub(crate) async fn get_transparent_address_transactions(
     consensus_parameters: &impl consensus::Parameters,
     transparent_address: TransparentAddress,
     block_range: Range<BlockHeight>,
+    unrecognized_bundles: UnrecognizedBundles,
 ) -> Result<Vec<(BlockHeight, Transaction)>, ServerError> {
     let Some(block_span) = protocol::BlockSpan::of(&block_range) else {
         return Ok(Vec::new());
@@ -477,9 +493,14 @@ pub(crate) async fn get_transparent_address_transactions(
                 u32::try_from(raw_transaction.height).expect("should be valid u32"),
             );
 
-            read_transaction(consensus_parameters, block_height, &raw_transaction.data)
-                .map(|transaction| transaction.map(|transaction| (block_height, transaction)))
-                .transpose()
+            read_transaction(
+                consensus_parameters,
+                block_height,
+                &raw_transaction.data,
+                unrecognized_bundles,
+            )
+            .map(|transaction| transaction.map(|transaction| (block_height, transaction)))
+            .transpose()
         })
         .collect::<Result<Vec<(BlockHeight, Transaction)>, ServerError>>()?;
 
@@ -701,6 +722,7 @@ mod tests {
             &NETWORK,
             TRANSPARENT_ADDRESS,
             mocks::empty_block_range(),
+            UnrecognizedBundles::Fail,
         )
         .await;
 
@@ -827,41 +849,80 @@ mod tests {
         hex::decode(hex_data.trim()).expect("the test data is hex")
     }
 
-    fn read_testnet(data: &[u8]) -> Result<Option<Transaction>, ServerError> {
+    const SETTINGS: [UnrecognizedBundles; 2] =
+        [UnrecognizedBundles::Fail, UnrecognizedBundles::Skip];
+
+    fn read_testnet(
+        data: &[u8],
+        unrecognized_bundles: UnrecognizedBundles,
+    ) -> Result<Option<Transaction>, ServerError> {
         read_transaction(
             &consensus::TEST_NETWORK,
             BlockHeight::from_u32(V7_PQ_FUND_HEIGHT),
             data,
+            unrecognized_bundles,
+        )
+    }
+
+    fn unknown_bundle() -> BundleId {
+        BundleId::new(
+            zcash_primitives::transaction::zip248::BundleType::new(UNKNOWN_BUNDLE_TYPE)
+                .expect("a small bundle type has a compactSize encoding"),
+            zcash_primitives::transaction::zip248::BundleVariant::DEFAULT,
         )
     }
 
     #[test]
     fn a_v7_transaction_with_pq_parts_is_read() {
-        let transaction = read_testnet(&decode(V7_PQ_FUND_HEX))
-            .expect("the transaction holds only recognized bundles")
-            .expect("a transaction with recognized bundles is not skipped");
-        assert_eq!(transaction.txid().to_string(), V7_PQ_FUND_TXID);
+        for setting in SETTINGS {
+            let transaction = read_testnet(&decode(V7_PQ_FUND_HEX), setting)
+                .expect("the transaction holds only recognized bundles")
+                .expect("a transaction with recognized bundles is read");
+            assert_eq!(
+                transaction.txid().to_string(),
+                V7_PQ_FUND_TXID,
+                "{setting:?}"
+            );
+        }
     }
 
     #[test]
-    fn a_transaction_with_an_unrecognized_bundle_is_skipped() {
+    fn an_unrecognized_bundle_fails_with_the_block_and_the_bundles() {
         let data = decode(V7_UNKNOWN_BUNDLE_HEX);
-        let unknown = BundleId::new(
-            zcash_primitives::transaction::zip248::BundleType::new(UNKNOWN_BUNDLE_TYPE)
-                .expect("a small bundle type has a compactSize encoding"),
-            zcash_primitives::transaction::zip248::BundleVariant::DEFAULT,
-        );
-        assert_eq!(unrecognized_bundles(&data), vec![unknown]);
-        assert!(matches!(read_testnet(&data), Ok(None)));
+        assert_eq!(find_unrecognized_bundles(&data), vec![unknown_bundle()]);
+        match read_testnet(&data, UnrecognizedBundles::Fail) {
+            Err(ServerError::UnrecognizedBundles {
+                block_height,
+                bundles,
+            }) => {
+                assert_eq!(block_height, BlockHeight::from_u32(V7_PQ_FUND_HEIGHT));
+                assert_eq!(bundles, vec![unknown_bundle()]);
+            }
+            other => panic!("expected UnrecognizedBundles, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_transaction_with_an_unrecognized_bundle_is_skipped_when_set() {
+        let data = decode(V7_UNKNOWN_BUNDLE_HEX);
+        assert!(matches!(
+            read_testnet(&data, UnrecognizedBundles::Skip),
+            Ok(None)
+        ));
     }
 
     #[test]
     fn a_truncated_transaction_is_an_error() {
         let data = decode(V7_PQ_FUND_HEX);
         let (_, truncated) = data.split_last().expect("the transaction is not empty");
-        assert!(matches!(
-            read_testnet(truncated),
-            Err(ServerError::InvalidTransaction(_))
-        ));
+        for setting in SETTINGS {
+            assert!(
+                matches!(
+                    read_testnet(truncated, setting),
+                    Err(ServerError::InvalidTransaction(_))
+                ),
+                "{setting:?}"
+            );
+        }
     }
 }

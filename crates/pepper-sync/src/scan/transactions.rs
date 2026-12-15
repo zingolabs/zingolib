@@ -42,6 +42,7 @@ use crate::engine::{
 };
 use crate::{
     client::{self, FetchRequest},
+    config::UnrecognizedBundles,
     error::{ScanError, ServerError, status_is_network_weather},
     keys::{self, KeyId, transparent::TransparentAddressId},
     wallet::{
@@ -130,6 +131,7 @@ pub(crate) async fn scan_transactions(
     wallet_blocks: &BTreeMap<BlockHeight, WalletBlock>,
     outpoint_map: &mut BTreeMap<OutputId, ScanTarget>,
     transparent_inuse_addresses: HashMap<TransparentAddress, TransparentAddressId>,
+    unrecognized_bundles: UnrecognizedBundles,
 ) -> Result<ScannedTransactions, ScanError> {
     let mut transactions = HashMap::with_capacity(scan_targets.len());
     let mut dropped_targets = BTreeSet::new();
@@ -176,7 +178,11 @@ pub(crate) async fn scan_transactions(
             None => client::get_raw_transaction(fetch_request_sender.clone(), txid).await,
         };
         let (transaction, block_height) = match reply.and_then(|raw_transaction| {
-            client::parse_raw_transaction(consensus_parameters, &raw_transaction)
+            client::parse_raw_transaction(
+                consensus_parameters,
+                &raw_transaction,
+                unrecognized_bundles,
+            )
         }) {
             Ok(Some(fetched)) => fetched,
             Ok(None) => continue,
@@ -786,6 +792,7 @@ mod tests {
             wallet_blocks,
             &mut BTreeMap::new(),
             HashMap::new(),
+            UnrecognizedBundles::Fail,
         )
         .await
     }

@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   truncated below it.
 
 ### Changed
+- **Breaking:** `error::ServerError` has the variant `UnrecognizedBundles`.
 - **Breaking:** the sync engine reads and moves the wallet's
   `zl_common::address_book::TransparentAddressBook` where it kept its own
   maps of transparent addresses. `SyncWallet::get_transparent_address_book`
@@ -126,11 +127,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   enables it through `zl-common/serialization`.
 
 ### Fixed
-- The sync skips a transaction that holds a v7 bundle this build does not
-  recognize, and logs a warning that names the bundles, where it stopped with
-  `ServerError::InvalidTransaction`. This applies to scanned blocks, the
-  mempool and the transactions of a transparent address. Any other failure to
-  read a transaction is still `ServerError::InvalidTransaction`.
+- A transaction that holds a v7 bundle this build does not recognize follows
+  `SyncConfig::unrecognized_bundles`, where the sync stopped with
+  `ServerError::InvalidTransaction`. With `Fail`, the default, the sync stops
+  with the new `ServerError::UnrecognizedBundles`, which names the block and
+  the `(bundleType, bundleVariant)` of each bundle, and whose recovery
+  recommendation is `Abort`: the consumer asks the user to update. With
+  `Skip`, the sync passes over the transaction and logs a warning that names
+  the bundles. The wallet then misses the notes the transaction holds for it.
+  The setting applies to scanned transactions, spending transactions and the
+  transactions of a transparent address. A mempool transaction this build
+  cannot read is always skipped with the warning, since the mempool holds
+  transactions of other wallets too; once mined, it follows the setting. Any
+  other failure to read a transaction is still
+  `ServerError::InvalidTransaction`.
 - A fetch of a block range that holds no block sends no request. The fetcher
   computed the last block as the end height minus one and did not compare it
   with the start, so an empty range such as `5..5` asked the indexer for

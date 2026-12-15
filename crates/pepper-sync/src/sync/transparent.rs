@@ -8,7 +8,7 @@ use zcash_keys::address::TransparentReceiver;
 use zcash_protocol::consensus::{self, BlockHeight};
 
 use crate::client::{self, FetchRequest};
-use crate::config::TransparentAddressDiscovery;
+use crate::config::{TransparentAddressDiscovery, UnrecognizedBundles};
 use crate::engine::{ScanTargetOps, SyncStateOps};
 use crate::error::SyncError;
 use crate::keys::transparent::TransparentAddressId;
@@ -32,6 +32,7 @@ pub(crate) async fn address_discovery<W: SyncWallet>(
     last_known_chain_height: BlockHeight,
     chain_height: BlockHeight,
     config: TransparentAddressDiscovery,
+    unrecognized_bundles: UnrecognizedBundles,
 ) -> Result<(), SyncError<W::Error>> {
     if !config.scopes.external && !config.scopes.internal && !config.scopes.refund {
         return Ok(());
@@ -75,6 +76,7 @@ pub(crate) async fn address_discovery<W: SyncWallet>(
             consensus_parameters,
             *address,
             block_range.clone(),
+            unrecognized_bundles,
         )
         .await?;
         if transactions.is_empty() {

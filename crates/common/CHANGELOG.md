@@ -107,6 +107,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and is not written to the wallet file.
 
 ### Changed
+- **Breaking:** `config::SyncConfig` has the field `unrecognized_bundles`, a
+  `config::UnrecognizedBundles`: `Fail` (the default) or `Skip`. It sets what
+  the sync does with a transaction that holds a v7 bundle this build does not
+  recognize. `SyncConfig` serializes at version 3, with the setting as one
+  byte after `shutdown_on_completion`. A version 2 config reads as `Fail`.
 - **Breaking:** `chain::ChainType::Regtest` holds a `zcash_protocol`
   `local_consensus::LocalNetwork`, where it held the `ActivationHeights` of
   `zingo_common_components`. The crate no longer depends on

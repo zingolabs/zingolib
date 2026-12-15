@@ -3003,6 +3003,7 @@ mod perspective {
                         },
                         performance_level: PerformanceLevel::High,
                         shutdown_on_completion: false,
+                        unrecognized_bundles: pepper_sync::config::UnrecognizedBundles::Fail,
                     },
                     min_confirmations: NonZeroU32::try_from(1)
                         .expect("hard-coded non-zero integer"),
@@ -3033,6 +3034,7 @@ mod perspective {
                         },
                         performance_level: PerformanceLevel::High,
                         shutdown_on_completion: false,
+                        unrecognized_bundles: pepper_sync::config::UnrecognizedBundles::Fail,
                     },
                     min_confirmations: NonZeroU32::try_from(1)
                         .expect("hard-coded non-zero integer"),

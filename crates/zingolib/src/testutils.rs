@@ -64,6 +64,7 @@ pub fn default_test_wallet_settings() -> WalletSettings {
             transparent_address_discovery: TransparentAddressDiscovery::minimal(),
             performance_level: PerformanceLevel::High,
             shutdown_on_completion: true,
+            unrecognized_bundles: pepper_sync::config::UnrecognizedBundles::Fail,
         },
         min_confirmations: NonZeroU32::try_from(1).expect("hard-coded non-zero integer"),
     }

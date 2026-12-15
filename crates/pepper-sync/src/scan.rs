@@ -22,6 +22,7 @@ use crate::protocol;
 use crate::engine::ScanTargetOps;
 use crate::{
     client::FetchRequest,
+    config::UnrecognizedBundles,
     error::{ScanError, ServerError},
     keys::transparent::TransparentAddressId,
     sync::ScanPriority,
@@ -147,6 +148,7 @@ pub(crate) async fn scan<P>(
     ufvks: &HashMap<AccountId, UnifiedFullViewingKey>,
     scan_task: ScanTask,
     max_outputs: usize,
+    unrecognized_bundles: UnrecognizedBundles,
 ) -> Result<ScanResults, ScanError>
 where
     P: consensus::Parameters + Sync + Send + 'static,
@@ -270,6 +272,7 @@ where
         &wallet_blocks,
         &mut outpoints,
         transparent_watched_addresses,
+        unrecognized_bundles,
     )
     .await?;
     // below the transparent scan floor = no compact pass, so uses come from the transactions scanned

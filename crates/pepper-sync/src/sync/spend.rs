@@ -14,6 +14,7 @@ use crate::engine::SyncStateOps;
 use crate::{
     SyncDomain,
     client::{self, FetchRequest},
+    config::UnrecognizedBundles,
     error::SyncError,
     scan::{
         DecryptedNoteData,
@@ -74,6 +75,7 @@ fn transactions_with_scanned<'a>(
 ///
 /// In the edge case where a spending transaction received no change, the transaction evaded trial decryption. It is
 /// fetched, scanned and added to `scanned_transactions`.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn locate_shielded_spends<P, W>(
     consensus_parameters: &P,
     wallet: &W,
@@ -82,6 +84,7 @@ pub(super) async fn locate_shielded_spends<P, W>(
     scanned_blocks: &BTreeMap<BlockHeight, WalletBlock>,
     scanned_transactions: &mut HashMap<TxId, TransactionRecord>,
     scanned_nullifiers: &NullifierMap,
+    unrecognized_bundles: UnrecognizedBundles,
 ) -> Result<ShieldedSpendScanTargets, SyncError<W::Error>>
 where
     P: consensus::Parameters,
@@ -116,6 +119,7 @@ where
         spend_scan_targets.scan_targets(),
         scanned_blocks,
         scanned_transactions,
+        unrecognized_bundles,
     )
     .await?;
     scanned_transactions.extend(spending_transactions);
@@ -156,6 +160,7 @@ where
 /// the `FoundNote` priorities will be automatically set for scan prioritisation. Transactions with incoming notes
 /// are required to be scanned in the context of a scan task to correctly derive the nullifiers and positions for
 /// spending.
+#[allow(clippy::too_many_arguments)]
 async fn scan_spending_transactions<L, P, W>(
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
     consensus_parameters: &P,
@@ -164,6 +169,7 @@ async fn scan_spending_transactions<L, P, W>(
     scan_targets: L,
     scanned_blocks: &BTreeMap<BlockHeight, WalletBlock>,
     scanned_transactions: &HashMap<TxId, TransactionRecord>,
+    unrecognized_bundles: UnrecognizedBundles,
 ) -> Result<HashMap<TxId, TransactionRecord>, SyncError<W::Error>>
 where
     L: Iterator<Item = ScanTarget>,
@@ -229,6 +235,7 @@ where
         &wallet_blocks,
         &mut outpoint_map,
         HashMap::new(), // no need to scan transparent bundles as all relevant txs will not be evaded during scanning
+        unrecognized_bundles,
     )
     .await?;
 
@@ -494,6 +501,7 @@ pub fn pending_spends(
 ///
 /// In the edge case where a spending transaction received no change, the transaction evaded transparent output
 /// scanning. It is fetched, scanned and added to `scanned_transactions`.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn locate_transparent_spends<P, W>(
     consensus_parameters: &P,
     wallet: &W,
@@ -502,6 +510,7 @@ pub(super) async fn locate_transparent_spends<P, W>(
     scanned_blocks: &BTreeMap<BlockHeight, WalletBlock>,
     scanned_transactions: &mut HashMap<TxId, TransactionRecord>,
     scanned_outpoints: &BTreeMap<OutputId, ScanTarget>,
+    unrecognized_bundles: UnrecognizedBundles,
 ) -> Result<BTreeMap<OutputId, ScanTarget>, SyncError<W::Error>>
 where
     P: consensus::Parameters,
@@ -531,6 +540,7 @@ where
         transparent_spend_scan_targets.values().copied(),
         scanned_blocks,
         scanned_transactions,
+        unrecognized_bundles,
     )
     .await?;
     scanned_transactions.extend(spending_transactions);
