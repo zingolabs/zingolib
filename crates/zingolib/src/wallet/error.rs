@@ -290,6 +290,10 @@ pub enum ProposeSendError {
     /// failed to construct a transaction request
     #[error("{0}")]
     TransactionRequestFailed(#[from] zcash_client_backend::zip321::Zip321Error),
+    #[error(
+        "the Sapling pool accepts no new funds since NU8. Ask the recipient for an address with an Orchard or transparent receiver. A Sapling address can be paid only from a Sapling balance that covers the payment and its fee"
+    )]
+    SaplingPoolClosed,
 }
 
 /// Errors that can result from constructing shield proposals.
