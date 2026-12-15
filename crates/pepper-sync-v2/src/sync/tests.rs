@@ -2205,7 +2205,10 @@ async fn resumed_sync_matches_a_full_sync_from_the_birthday() {
     // range it already marked settled was only ever checked against the old, smaller address
     // set — a payment to the new address in that range would otherwise never be looked at again.
     let grown_query = TransparentQuery::new(
-        [wallet_script.clone(), vec![0x76, 0xa9, 0x14, 0x99, 0x88, 0xac]],
+        [
+            wallet_script.clone(),
+            vec![0x76, 0xa9, 0x14, 0x99, 0x88, 0xac],
+        ],
         [],
     );
     assert!(!stored.can_resume_from(&MainNetwork, birthday, &ufvks, &grown_query));
