@@ -193,6 +193,11 @@ impl Driver {
         let ended = loop {
             let deadline = self.deadline;
             let step = tokio::select! {
+                // A reply that arrived must win over the first-reply deadline firing in the same
+                // poll: without `biased`, select! picks randomly among ready branches, so a
+                // reply landing right at the deadline could be discarded in favor of a spurious
+                // failover roughly half the time instead of always being honored.
+                biased;
                 reply = self.replies.recv() => self.on_reply(reply).await,
                 command = self.commands.recv(), if !self.local_closed => self.on_command(command).await,
                 () = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
