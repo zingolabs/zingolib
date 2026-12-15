@@ -1,3 +1,5 @@
+mod discovery;
+
 use std::time::Duration;
 
 use pepper_sync::config::TransparentAddressDiscovery;
