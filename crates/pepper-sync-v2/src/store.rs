@@ -120,7 +120,7 @@ pub(crate) fn keys_fingerprint(
             hasher.write(&key.unwrap_or_default());
         }
     }
-    for script in transparent.scripts_sorted() {
+    for script in transparent.scripts() {
         hasher.write(&(script.len() as u64).to_le_bytes());
         hasher.write(script);
     }
