@@ -971,7 +971,7 @@ mod tests {
     use zcash_protocol::consensus::NetworkUpgrade;
     use zcash_protocol::local_consensus::LocalNetwork;
 
-    use crate::chain::local_network;
+    use crate::blockchain::local_network;
 
     fn range(start: u32, end: u32) -> Range<BlockHeight> {
         BlockHeight::from_u32(start)..BlockHeight::from_u32(end)

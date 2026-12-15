@@ -1414,7 +1414,7 @@ mod corrupt_input {
     use zcash_primitives::merkle_tree::write_incremental_witness;
 
     use super::*;
-    use zl_common::{chain::ChainType, keys::UnifiedKeyStore};
+    use zl_common::{blockchain::ChainType, keys::UnifiedKeyStore};
 
     const TRANSPARENT_OUTPUT_VERSION: u64 = 5;
     const NOTE_WITH_DISCARDED_PREFIX: u8 = 1;

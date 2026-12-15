@@ -16,7 +16,7 @@ use zcash_protocol::consensus::Parameters;
 use zcash_transparent::address::TransparentAddress;
 use zip32::{AccountId, DiversifierIndex, Scope};
 
-use crate::chain::ChainType;
+use crate::blockchain::ChainType;
 use crate::serialization::ReadableWriteable;
 use crate::{engine::KeyIdOps, wallet::KeyIdInterface};
 use transparent::TransparentScope;

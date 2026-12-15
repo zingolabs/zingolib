@@ -19,7 +19,7 @@ use zcash_transparent::address::TransparentAddress;
 
 use super::WitnessTrees;
 use zl_common::{
-    chain::ChainType,
+    blockchain::ChainType,
     keys::{
         KEY_TYPE_EMPTY, KEY_TYPE_SPEND, KEY_TYPE_VIEW, KeyError, ReceiverSelection, UnifiedKeyStore,
     },
