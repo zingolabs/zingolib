@@ -110,19 +110,33 @@ fn read_tip_state(
     }
 }
 
+fn read_tip(compact_block: &protocol::CompactBlock) -> ReadTip {
+    ReadTip {
+        height: block::get_compact_height(compact_block),
+        hash: compact_block.hash.clone(),
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Session {
     first_scan_done: bool,
+    reread_due: bool,
     read_tips: Vec<ReadTip>,
 }
 
 impl Session {
-    fn takes_a_replaced_read_tip<W: SyncBlocks>(
+    pub(crate) fn reread_is_due(&self) -> bool {
+        self.reread_due
+    }
+
+    /// - Forgets each remembered block that the wallet has confirmed or found replaced.
+    /// - Marks a reread of the reorg window as due when a remembered block was replaced.
+    pub(crate) fn note_replaced_read_tips<W: SyncBlocks>(
         &mut self,
         wallet: &W,
         chain_height: BlockHeight,
-        highest_scanned_height: Option<BlockHeight>,
-    ) -> bool {
+    ) -> Result<bool, W::Error> {
+        let highest_scanned_height = wallet.get_sync_state()?.highest_scanned_height();
         let mut replaced = false;
         self.read_tips.retain(|read_tip| {
             let state = read_tip_state(
@@ -137,19 +151,19 @@ impl Session {
             replaced |= state == ReadTipState::Replaced;
             state == ReadTipState::Unverified
         });
+        self.reread_due |= replaced;
 
-        replaced
+        Ok(self.reread_due)
     }
 }
 
 fn first_unread(
     pq_scan_floor: Option<BlockHeight>,
-    birthday: BlockHeight,
     chain_height: BlockHeight,
     rereads_the_reorg_window: bool,
 ) -> BlockHeight {
     let Some(floor) = pq_scan_floor else {
-        return birthday;
+        return consensus::H0;
     };
     let above_the_floor = floor + BLOCK_BELOW;
     if rereads_the_reorg_window {
@@ -276,10 +290,10 @@ fn pq_receiver(output: &protocol::CompactPqTxOut) -> Option<TransparentReceiver>
     )))
 }
 
-/// - Takes the wallet's read lock once, and its write lock once per block range request.
+/// - Takes the wallet's read lock, and its write lock once per block range request.
 /// - Requests compact blocks that name only the post-quantum transparent pool, or the history of each watched
 ///   post-quantum receiver from a server without them.
-/// - Requests each transaction that pays the wallet in a block a scan task has passed, with the write lock held.
+/// - Requests each transaction that pays the wallet in a block a scan task has passed, with the read lock held.
 /// - Writes transactions, scan targets, outpoints, receiver use and settlement, and the post-quantum scan floor
 ///   to the wallet, and sets its save flag.
 /// - Records in `session` the last block it read.
@@ -303,16 +317,12 @@ where
     let sync_state = wallet_guard
         .get_sync_state()
         .map_err(SyncError::WalletError)?;
-    let rereads_the_reorg_window = session.takes_a_replaced_read_tip(
-        &*wallet_guard,
-        chain_height,
-        sync_state.highest_scanned_height(),
-    ) || !session.first_scan_done;
+    let rereads_the_reorg_window = session
+        .note_replaced_read_tips(&*wallet_guard, chain_height)
+        .map_err(SyncError::WalletError)?
+        || !session.first_scan_done;
     let first_unread = first_unread(
         sync_state.pq_scan_floor(),
-        wallet_guard
-            .get_birthday()
-            .map_err(SyncError::WalletError)?,
         chain_height,
         rereads_the_reorg_window,
     );
@@ -381,9 +391,9 @@ where
                     return Err(ServerError::BlockRangeIncomplete { missing: expected }.into());
                 }
 
-                write_findings(
+                record_findings(
                     consensus_parameters,
-                    &mut *wallet.write().await,
+                    &wallet,
                     fetch_request_sender.clone(),
                     ufvks,
                     pass.book.watched().collect(),
@@ -393,14 +403,15 @@ where
                 .await?;
                 session
                     .read_tips
-                    .extend(compact_blocks.last().map(|compact_block| ReadTip {
-                        height: block::get_compact_height(compact_block),
-                        hash: compact_block.hash.clone(),
-                    }));
+                    .extend(compact_blocks.last().map(read_tip));
                 next = request_end;
             }
         }
         PqScanStep::Lookups(required) => {
+            let tip_before_the_lookups =
+                client::get_compact_block(fetch_request_sender.clone(), required.end - BLOCK_BELOW)
+                    .await?;
+            session.read_tips.push(read_tip(&tip_before_the_lookups));
             let mut findings = Findings::default();
             let mut unsearched: VecDeque<(TransparentAddressId, TransparentReceiver)> = pass
                 .book
@@ -432,9 +443,9 @@ where
                 );
             }
 
-            write_findings(
+            record_findings(
                 consensus_parameters,
-                &mut *wallet.write().await,
+                &wallet,
                 fetch_request_sender,
                 ufvks,
                 pass.book.watched().collect(),
@@ -445,13 +456,17 @@ where
         }
     }
     session.first_scan_done = true;
+    session.reread_due = false;
 
     Ok(())
 }
 
-async fn write_findings<W>(
+/// - Takes the wallet's read lock for the requests, then its write lock for the writes.
+/// - Requests each transaction of `findings` in a block that a scan task has passed.
+/// - Writes the findings and the post-quantum scan floor to the wallet, and sets its save flag.
+async fn record_findings<W>(
     consensus_parameters: &impl consensus::Parameters,
-    wallet: &mut W,
+    wallet: &RwLock<W>,
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
     ufvks: &HashMap<AccountId, UnifiedFullViewingKey>,
     watched: ReceiverIds,
@@ -461,7 +476,8 @@ async fn write_findings<W>(
 where
     W: SyncBlocks + SyncTransactions + SyncOutPoints,
 {
-    let scan_ranges = wallet
+    let wallet_guard = wallet.read().await;
+    let scan_ranges = wallet_guard
         .get_sync_state()
         .map_err(SyncError::WalletError)?
         .scan_ranges();
@@ -474,14 +490,36 @@ where
     let scanned_here = spend::scan_evaded_transactions(
         fetch_request_sender,
         consensus_parameters,
-        &*wallet,
+        &*wallet_guard,
         ufvks,
         passed_by_scan_tasks.into_iter(),
         &BTreeMap::new(),
         &HashMap::new(),
         watched,
+        &mut findings.outpoints,
     )
     .await?;
+    drop(wallet_guard);
+
+    write_findings(
+        &mut *wallet.write().await,
+        findings,
+        scanned_here,
+        awaiting_a_scan_task,
+        pq_scan_floor,
+    )
+}
+
+fn write_findings<W>(
+    wallet: &mut W,
+    mut findings: Findings,
+    scanned_here: HashMap<TxId, crate::wallet::TransactionRecord>,
+    awaiting_a_scan_task: BTreeSet<ScanTarget>,
+    pq_scan_floor: BlockHeight,
+) -> Result<(), SyncError<W::Error>>
+where
+    W: SyncTransactions + SyncOutPoints,
+{
     wallet
         .extend_wallet_transactions(scanned_here)
         .map_err(SyncError::WalletError)?;
@@ -609,7 +647,7 @@ mod tests {
         }
     }
 
-    const BIRTHDAY: u32 = 5;
+    const LOW_FLOOR: u32 = 5;
     const FLOOR: u32 = 5_000;
     const CHAIN_HEIGHT: u32 = 5_010;
     const READ_TIP_HEIGHT: u32 = 5_005;
@@ -619,19 +657,15 @@ mod tests {
     fn first_unread_of(floor: Option<u32>, rereads_the_reorg_window: bool) -> BlockHeight {
         first_unread(
             floor.map(BlockHeight::from_u32),
-            BlockHeight::from_u32(BIRTHDAY),
             BlockHeight::from_u32(CHAIN_HEIGHT),
             rereads_the_reorg_window,
         )
     }
 
     #[test]
-    fn a_wallet_without_a_floor_reads_from_its_birthday() {
-        assert_eq!(
-            first_unread_of(None, false),
-            BlockHeight::from_u32(BIRTHDAY)
-        );
-        assert_eq!(first_unread_of(None, true), BlockHeight::from_u32(BIRTHDAY));
+    fn a_wallet_without_a_floor_reads_from_the_first_block() {
+        assert_eq!(first_unread_of(None, false), consensus::H0);
+        assert_eq!(first_unread_of(None, true), consensus::H0);
     }
 
     #[test]
@@ -653,8 +687,8 @@ mod tests {
     #[test]
     fn a_floor_below_the_reorg_window_is_not_raised_by_a_reread() {
         assert_eq!(
-            first_unread_of(Some(BIRTHDAY), true),
-            BlockHeight::from_u32(BIRTHDAY + BLOCK_BELOW)
+            first_unread_of(Some(LOW_FLOOR), true),
+            BlockHeight::from_u32(LOW_FLOOR + BLOCK_BELOW)
         );
     }
 
@@ -730,5 +764,19 @@ mod tests {
             height
         ));
         assert!(!awaits_a_scan_task(&[], height));
+    }
+
+    #[test]
+    fn a_read_tip_holds_the_height_and_the_hash_of_its_compact_block() {
+        let compact_block = protocol::CompactBlock {
+            height: u64::from(READ_TIP_HEIGHT),
+            hash: READ_TIP_HASH.to_vec(),
+            ..Default::default()
+        };
+
+        let read_tip = read_tip(&compact_block);
+
+        assert_eq!(read_tip.height, BlockHeight::from_u32(READ_TIP_HEIGHT));
+        assert_eq!(read_tip.hash, READ_TIP_HASH.to_vec());
     }
 }

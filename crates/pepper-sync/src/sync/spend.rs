@@ -119,6 +119,7 @@ where
         scanned_blocks,
         scanned_transactions,
         ReceiverIds::default(),
+        &mut BTreeMap::new(),
     )
     .await?;
     scanned_transactions.extend(spending_transactions);
@@ -169,6 +170,7 @@ pub(super) async fn scan_evaded_transactions<L, P, W>(
     scanned_blocks: &BTreeMap<BlockHeight, WalletBlock>,
     scanned_transactions: &HashMap<TxId, TransactionRecord>,
     transparent_receiver_ids: ReceiverIds,
+    outpoint_map: &mut BTreeMap<OutputId, ScanTarget>,
 ) -> Result<HashMap<TxId, TransactionRecord>, SyncError<W::Error>>
 where
     L: Iterator<Item = ScanTarget>,
@@ -219,7 +221,6 @@ where
         wallet_blocks.insert(block_height, wallet_block);
     }
 
-    let mut outpoint_map = BTreeMap::new(); // dummy outpoint map
     // spend targets are discovered by the sync engine, so a transaction the server does not serve is an error
     // and no target is dropped.
     let ScannedTransactions {
@@ -232,7 +233,7 @@ where
         spending_scan_targets,
         DecryptedNoteData::new(),
         &wallet_blocks,
-        &mut outpoint_map,
+        outpoint_map,
         transparent_receiver_ids,
     )
     .await?;
@@ -537,6 +538,7 @@ where
         scanned_blocks,
         scanned_transactions,
         ReceiverIds::default(),
+        &mut BTreeMap::new(),
     )
     .await?;
     scanned_transactions.extend(spending_transactions);

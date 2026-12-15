@@ -537,7 +537,11 @@ where
             drop(wallet_guard);
         }
 
-        if new_blocks_mined || reorg_occured || !first_verification_complete {
+        if new_blocks_mined
+            || reorg_occured
+            || !first_verification_complete
+            || pq_scan_session.reread_is_due()
+        {
             // subtree roots are always updated on the first continuous sync loop, even if no new blocks have been mined,
             // so they are added before any note commitments are inserted into the shard trees by scanning.
             // the shard store fills every shard below an inserted shard with an empty shard, and the shard tree resumes
@@ -644,6 +648,9 @@ where
                                 .map_err(SyncError::WalletError)?
                                 .scan_ranges(),
                         );
+                        check_for_new_blocks |= pq_scan_session
+                            .note_replaced_read_tips(&*wallet_guard, chain_height)
+                            .map_err(SyncError::WalletError)?;
                         if let Some(reorg_detection_start_height) = reorg_detection_start_height {
                             // the scanner only scans ranges with `Verify` priority while verifying, and a new continuous
                             // sync loop waits for it to finish.

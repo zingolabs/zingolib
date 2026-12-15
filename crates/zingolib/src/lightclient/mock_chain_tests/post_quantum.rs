@@ -386,7 +386,7 @@ async fn replace_the_top_blocks_with_a_payment(net: &MockNet, receiver: &unified
     assert_eq!(chain.tip(), tip);
 }
 
-async fn run_a_session_whose_read_blocks_are_replaced(
+async fn start_a_session_whose_read_blocks_are_replaced(
     net: &MockNet,
     client: &mut LightClient,
     receiver: &unified::PqP2shReceiver,
@@ -409,6 +409,14 @@ async fn run_a_session_whose_read_blocks_are_replaced(
         .expect("a client that is not syncing launches a session");
     wait_until_the_block_range_request_arrives(net).await;
     replace_the_top_blocks_with_a_payment(net, receiver).await;
+}
+
+async fn run_a_session_whose_read_blocks_are_replaced(
+    net: &MockNet,
+    client: &mut LightClient,
+    receiver: &unified::PqP2shReceiver,
+) {
+    start_a_session_whose_read_blocks_are_replaced(net, client, receiver).await;
     client
         .await_sync()
         .await
@@ -695,18 +703,12 @@ async fn the_wallet_is_readable_while_the_post_quantum_scan_waits_for_a_transact
     let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
     let receiver = issue_receiver(&mut client).await;
     let _first_session_scans_to_the_tip = synced_transparent_balance(&mut client).await;
-    run_a_session_whose_read_blocks_are_replaced(&net, &mut client, &receiver).await;
-    {
-        let mut chain = net.chain.write().await;
-        chain.mine_empty_blocks(1);
-        chain
-            .faults
-            .inject(Rpc::Transaction, Fault::Delay(HELD_TRANSACTION_REPLY));
-    }
-    client
-        .sync()
+    net.chain
+        .write()
         .await
-        .expect("a client that is not syncing launches a session");
+        .faults
+        .inject(Rpc::Transaction, Fault::Delay(HELD_TRANSACTION_REPLY));
+    start_a_session_whose_read_blocks_are_replaced(&net, &mut client, &receiver).await;
     wait_until_the_request_arrives(&net, Rpc::Transaction).await;
 
     let wallet_was_readable = {
