@@ -24,6 +24,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   truncated below it.
 
 ### Changed
+- **Breaking:** `ServerError::ChainHeightBelowWallet` is a new variant. A sync
+  session returns it when the server's chain height is below the wallet's and
+  the server's blocks differ from none the wallet holds. The wallet's data is
+  kept. Earlier the session removed the wallet's data above the server's chain
+  height.
+- A sync session compares block hashes with the server before it removes any
+  wallet data. It rewinds the wallet to the highest block the two share, where
+  earlier it removed a verification window of blocks at a time.
+- `ServerError::ChainVerificationError` no longer clears the wallet. A session
+  returns it when the wallet shares no block with the server within
+  `MAX_REORG_ALLOWANCE`, and the wallet's data is kept.
 - **Breaking:** the sync engine reads and moves the wallet's
   `zl_common::address_book::TransparentAddressBook` where it kept its own
   maps of transparent addresses. `SyncWallet::get_transparent_address_book`
