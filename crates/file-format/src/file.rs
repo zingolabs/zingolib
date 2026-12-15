@@ -21,7 +21,7 @@ use crate::{
     strings,
 };
 use zl_common::{
-    chain::ChainType,
+    blockchain::ChainType,
     config::{PerformanceLevel, SyncConfig, TransparentAddressDiscovery},
     keys::{
         KeyError, ReceiverSelection, UnifiedAddressId, UnifiedKeyStore,
@@ -1086,7 +1086,7 @@ mod tests {
     use crate::ChainMismatch;
     use crate::{RawMigration, WalletFile};
     use std::{error::Error as _, io};
-    use zl_common::{chain::ChainType, price::PriceList};
+    use zl_common::{blockchain::ChainType, price::PriceList};
 
     const ALLOW_V6_TRANSACTIONS_FALSE: u8 = 0;
     const PRICE_LIST_VERSION: u8 = 0;
@@ -1299,7 +1299,7 @@ mod tests {
     #[cfg(not(feature = "legacy"))]
     #[test]
     fn a_legacy_file_without_the_legacy_feature_names_the_feature() {
-        use zl_common::chain::ChainType;
+        use zl_common::blockchain::ChainType;
 
         let legacy_version: u64 = 31;
         let bytes = legacy_version.to_le_bytes();

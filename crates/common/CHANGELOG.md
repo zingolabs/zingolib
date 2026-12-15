@@ -11,13 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The crate holds the types a zingo wallet file stores and a consumer needs
   without the wallet, split out of `zingolib`. `zingolib` re-exports each at
   its old path.
-- `chain` module: `ChainType` and `InvalidChainType`. It also holds the
+- `blockchain` module: `ChainType` and `InvalidChainType`. It also holds the
   tree state that an indexer serves, as `TreeStateReply`. The height is a
   `BlockHeight` and the hash is a `BlockHash`, or the `InvalidTreeState` that
   names the field. The tree of each pool is a `Tree`, which is `Omitted`,
   `Served` with its bytes, or `Malformed` with the hex error. The crate
   depends on `hex` for these types.
-- `chain::local_network`, behind the `test-features` feature: a `const`
+- `blockchain::local_network`, behind the `test-features` feature: a `const`
   constructor of a `zcash_protocol::local_consensus::LocalNetwork` from
   `(NetworkUpgrade, height)` activation steps. The feature turns on
   `zcash_protocol/local-consensus`.
