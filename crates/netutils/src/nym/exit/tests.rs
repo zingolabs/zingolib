@@ -457,6 +457,41 @@ async fn pre_reply_exit_failures_fail_over_with_replay_until_exhausted() {
     );
 }
 
+/// A reply landing at the exact moment the first-reply deadline elapses must still be honored,
+/// not lost to a spurious failover: `data()` buffers the reply synchronously (no scheduling), so
+/// by the time `tokio::time::advance` lets the driver's `select!` poll again, both the reply and
+/// the now-elapsed deadline are ready in the same poll — the race `biased` exists to resolve.
+#[tokio::test(start_paused = true)]
+async fn a_reply_at_the_deadline_wins_over_a_spurious_failover() {
+    let (mixnet, mut requests, conns) = fake_mixnet(5);
+    let mut stream = mixnet
+        .open("https://zec.rocks".parse().unwrap())
+        .await
+        .unwrap();
+    let opened = next_request(&mut requests).await;
+    let conn = conn_of(&opened);
+    stream.write_all(b"client hello").await.unwrap();
+    let hello = next_request(&mut requests).await.request;
+    assert_eq!(
+        hello,
+        send(conn, 0, false, b"client hello"),
+        "deadline armed"
+    );
+
+    data(&conns, conn, 0, false, b"server hello");
+    tokio::time::advance(EXIT_FIRST_REPLY_DEADLINE).await;
+
+    let mut buf = [0u8; 12];
+    tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        stream.read_exact(&mut buf),
+    )
+    .await
+    .expect("must not hang")
+    .expect("the reply already in hand must win, not a spurious failover");
+    assert_eq!(&buf, b"server hello");
+}
+
 #[test]
 fn exit_walk_is_a_fresh_permutation_every_round() {
     assert!(Exits::new(Vec::new(), StdRng::seed_from_u64(0)).is_none());
