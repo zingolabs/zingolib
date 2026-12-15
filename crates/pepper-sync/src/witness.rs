@@ -19,7 +19,7 @@ use zcash_protocol::{
     PoolType, ShieldedPool,
     consensus::{self, BlockHeight},
 };
-use zl_common::{chain, wallet::pool_upgrade};
+use zl_common::{blockchain, wallet::pool_upgrade};
 
 use crate::protocol;
 use crate::sync::SHARDTREE_CHECKPOINT_ROLLING_WINDOW_SIZE;
@@ -306,7 +306,7 @@ impl Frontiers {
 
 impl Frontiers {
     pub(crate) fn of_tree_state(
-        reply: &chain::TreeStateReply,
+        reply: &blockchain::TreeStateReply,
         consensus_parameters: &impl consensus::Parameters,
         block_height: BlockHeight,
     ) -> Result<Self, ServerError> {
@@ -314,7 +314,7 @@ impl Frontiers {
         // empty tree is served as a serialized empty tree, so an omitted tree state means the server does not serve the
         // pool.
         let unserved_pool = reply.trees().find_map(|(pool, tree)| {
-            (*tree == chain::Tree::Omitted
+            (*tree == blockchain::Tree::Omitted
                 && consensus_parameters.is_nu_active(pool_upgrade(pool), block_height))
             .then_some(pool)
         });
@@ -328,8 +328,8 @@ impl Frontiers {
         Self::of_served_tree_state(reply).map_err(ServerError::InvalidFrontier)
     }
 
-    fn of_served_tree_state(reply: &chain::TreeStateReply) -> std::io::Result<Self> {
-        if let Err(not_hex @ chain::InvalidTreeState::InvalidHashHex(_)) = reply.hash {
+    fn of_served_tree_state(reply: &blockchain::TreeStateReply) -> std::io::Result<Self> {
+        if let Err(not_hex @ blockchain::InvalidTreeState::InvalidHashHex(_)) = reply.hash {
             return Err(invalid_data(not_hex));
         }
 
@@ -343,12 +343,12 @@ impl Frontiers {
     }
 }
 
-fn invalid_data(invalid: chain::InvalidTreeState) -> std::io::Error {
+fn invalid_data(invalid: blockchain::InvalidTreeState) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidData, invalid.to_string())
 }
 
 fn commitment_tree<Leaf: merkle_tree::HashSer, const DEPTH: u8>(
-    tree: &chain::Tree,
+    tree: &blockchain::Tree,
     pool: ShieldedPool,
 ) -> std::io::Result<CommitmentTree<Leaf, DEPTH>> {
     match tree.bytes(pool).map_err(invalid_data)? {
@@ -496,7 +496,7 @@ mod tests {
     fn report_of_a_tree_that_is_not_hex<Leaf: merkle_tree::HashSer, const DEPTH: u8>(
         pool: ShieldedPool,
     ) -> Option<String> {
-        commitment_tree::<Leaf, DEPTH>(&chain::Tree::from_hex(ODD_LENGTH_HEX), pool)
+        commitment_tree::<Leaf, DEPTH>(&blockchain::Tree::from_hex(ODD_LENGTH_HEX), pool)
             .err()
             .map(|unread| unread.to_string())
     }

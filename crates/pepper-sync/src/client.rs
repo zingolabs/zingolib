@@ -16,7 +16,7 @@ use zcash_primitives::transaction::{Transaction, TxId};
 use zcash_protocol::consensus::{self, BlockHeight};
 use zcash_transparent::address::TransparentAddress;
 
-use zl_common::chain;
+use zl_common::blockchain;
 use zl_netutils::{Indexer, TransparentIndexer};
 
 use crate::{
@@ -68,7 +68,7 @@ pub enum FetchRequest {
     ),
     /// Gets the tree states for a specified block height.
     TreeState(
-        oneshot::Sender<Result<chain::TreeStateReply, protocol::Status>>,
+        oneshot::Sender<Result<blockchain::TreeStateReply, protocol::Status>>,
         BlockHeight,
     ),
     /// Get a full transaction by txid.
@@ -487,10 +487,8 @@ mod tests {
 
     use tokio::sync::mpsc;
     use zcash_primitives::block;
-    use zcash_protocol::{
-        PoolType, ShieldedPool, consensus::NetworkUpgrade, local_consensus::LocalNetwork,
-    };
-    use zl_common::chain::local_network;
+    use zcash_protocol::consensus::NetworkUpgrade;
+    use zcash_protocol::{PoolType, ShieldedPool, local_consensus::LocalNetwork};
 
     use super::*;
     use crate::mocks;
@@ -499,12 +497,24 @@ mod tests {
     const ORCHARD_ACTIVATION: u32 = 200;
     const IRONWOOD_ACTIVATION: u32 = 300;
 
-    const NETWORK: LocalNetwork = local_network(&[
-        (NetworkUpgrade::Overwinter, 1),
-        (NetworkUpgrade::Canopy, SAPLING_ACTIVATION),
-        (NetworkUpgrade::Nu6_2, ORCHARD_ACTIVATION),
-        (NetworkUpgrade::Nu7, IRONWOOD_ACTIVATION),
-    ]);
+    const NETWORK: LocalNetwork = match LocalNetwork::new(&[
+        (NetworkUpgrade::Overwinter, BlockHeight::from_u32(1)),
+        (
+            NetworkUpgrade::Canopy,
+            BlockHeight::from_u32(SAPLING_ACTIVATION),
+        ),
+        (
+            NetworkUpgrade::Nu6_2,
+            BlockHeight::from_u32(ORCHARD_ACTIVATION),
+        ),
+        (
+            NetworkUpgrade::Nu7,
+            BlockHeight::from_u32(IRONWOOD_ACTIVATION),
+        ),
+    ]) {
+        Ok(network) => network,
+        Err(_) => panic!("activation steps ascend"),
+    };
 
     /// Answers tree state requests with an empty tree for every pool except `omitted_pool`, whose tree state field
     /// is left empty.

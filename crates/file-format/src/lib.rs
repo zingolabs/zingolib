@@ -12,7 +12,7 @@ use zcash_transparent::address::TransparentAddress;
 
 use zl_common::price::PriceList;
 use zl_common::{
-    chain::ChainType,
+    blockchain::ChainType,
     config::SyncConfig,
     keys::{UnifiedAddressId, UnifiedKeyStore, transparent::TransparentAddressId},
     sync::SyncState,
@@ -150,7 +150,7 @@ mod tests {
 
     use super::{MigrationSection, RawMigration, WalletFile, WalletFileRef, WalletSettings};
     use zcash_protocol::consensus::BlockHeight;
-    use zl_common::chain::ChainType;
+    use zl_common::blockchain::ChainType;
     use zl_common::price::PriceList;
     use zl_common::shardtree_ext::{DOWNSTREAM_BOUNDARY_PATH, assert_raw_boolean_calls_confined};
     use zl_common::sync::SyncState;

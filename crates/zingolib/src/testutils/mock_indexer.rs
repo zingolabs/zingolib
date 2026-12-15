@@ -656,6 +656,12 @@ impl RequestedPools {
                 Ok(ProtoPoolType::Sapling) => pools.sapling = true,
                 Ok(ProtoPoolType::Orchard) => pools.orchard = true,
                 Ok(ProtoPoolType::Ironwood) => pools.ironwood = true,
+                // `LightdInfo.pq_compact_support` = false (protocol: such a server answers UNIMPLEMENTED)
+                Ok(ProtoPoolType::PqTransparent) => {
+                    return Err(Status::unimplemented(
+                        "this indexer serves no post-quantum transparent compact data",
+                    ));
+                }
                 Ok(ProtoPoolType::Invalid) | Err(_) => {
                     return Err(Status::invalid_argument(format!(
                         "invalid pool type {pool_type}"
@@ -1623,6 +1629,7 @@ impl MockChain {
                     script: target_script.0.0.clone(),
                     value_zat: i64::from(ZatBalance::from(txout.value())),
                     height: u64::from(u32::from(mined.height)),
+                    pq: None,
                 });
             }
         }
@@ -1938,6 +1945,8 @@ fn compact_transaction(index: u64, transaction: &Transaction) -> CompactTx {
         ironwood_actions,
         vin,
         vout,
+        pq_vin: vec![],
+        pq_vout: vec![],
     }
 }
 
