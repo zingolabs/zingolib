@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `blockchain::PqScanRule` states which block heights a wallet must scan for
+  post-quantum transparent receipts: every height from NU8 activation on.
+  `PqScanRule::of` reads the activation height from the consensus parameters,
+  and `PqScanRule::required_in` returns the required part of a range of
+  heights.
 - The crate holds the types a zingo wallet file stores and a consumer needs
   without the wallet, split out of `zingolib`. `zingolib` re-exports each at
   its old path.
@@ -107,6 +112,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and is not written to the wallet file.
 
 ### Changed
+- **Breaking:** `SyncState` is stored as version 6, which adds the
+  post-quantum scan floor. A version 5 record reads with the floor unset. An
+  earlier build refuses a wallet file this build has written.
+  `engine::SyncStateOps` gains `pq_scan_floor`, `set_pq_scan_floor` and
+  `lower_pq_scan_floor`.
 - **Breaking:** `chain::ChainType::Regtest` holds a `zcash_protocol`
   `local_consensus::LocalNetwork`, where it held the `ActivationHeights` of
   `zingo_common_components`. The crate no longer depends on
@@ -121,9 +131,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   window of the searched scopes as `zcash_keys` `GapLimits`, or `None` when
   the gap limit is zero. `searches` says whether a scope is searched. A
   `TransparentAddressBook` is built from a `TransparentAddressDiscovery`,
-  which `discovery` returns and `set_discovery` replaces.
+  which `set_discovery` replaces.
+- **Breaking:** `TransparentScope` names its ephemeral BIP 44 scope `SingleUse`,
+  where it was `Refund`. It gains `PQExternal`, the hd_keychain of an
+  account's ZIP 333 post-quantum receivers, whose address index is the ZIP 333
+  key index. `TransparentScope::scheme` gives the `DerivationScheme` of a scope: `Bip44`
+  with its `zcash_keys` `TransparentKeyScope`, or `Zip333` with its
+  `zip32::Scope`. `TransparentScope::purpose` gives its `Purpose`: `External`,
+  `Internal` or `Refund`. `derive_address` returns a `DeriveAddressError`.
+- **Breaking:** `TransparentAddressBook::new` takes an optional `PqKeySource`,
+  which derives the ZIP 333 keys of each account from the wallet seed. The
+  book holds the post-quantum receivers in the `PQExternal` hd_keychain, in the
+  external scope, with the Bonsai scheme and the regular mode. It follows the
+  ZIP 333 window of size 1: it watches one key index past the settled ones,
+  `reserve_next` fails with `BookError::PostQuantumWindowFull` at the window
+  end, `record_settled` moves the window, and `release_from` fails with
+  `BookError::PostQuantumIssued`. `pq_signing_key` gives the key origin and
+  public key of a receiver. A book without a key source holds no
+  post-quantum receiver. ZIP 333 allows no Mainnet key yet.
+- `UnifiedKeyStore::holds_transparent_key` says whether the key store can
+  derive transparent addresses.
+- **Breaking:** a `wallet::TransparentOutput`, the wallet's record of an
+  output it owns, holds an `OnChainTransparentOutput`, the output as its
+  transaction carries it: a legacy `TxOut` or a ZIP 273 post-quantum output.
+  `on_chain` returns it, `legacy_txout` returns the legacy `TxOut` as an
+  `Option`, and `TransparentOutputOps::from_parts` takes an
+  `OnChainTransparentOutput`. `OnChainTransparentOutput::receiver` gives the
+  receiver that the output pays, and
+  `wallet::post_quantum_output` gives the post-quantum output that pays a
+  receiver. The record is written as version 3, which stores the output
+  format. Versions 1 and 2 still read, and an earlier release refuses a
+  version 3 record.
+- `address_book::ReceiverIds` looks up the id of a receiver in a
+  set of book entries, and `wallet::settled_post_quantum_receivers` lists the
+  post-quantum receivers paid with the `zcash_keys` `SETTLEMENT_DEPTH`
+  confirmations.
 - `TransparentAddressBook::add_account` adds an account's viewing key, and
-  `reserved_count` gives how many receivers of a chain are handed out or
+  `reserved_count` gives how many receivers of an hd_keychain are handed out or
   found in use. `BookError` gains `AccountExists`.
 - **Breaking:** the Zcash stack moves to the librustzcash NU8 pre-release
   cohort: `zcash_keys` 0.18.0-pre.1, `zcash_primitives` 0.32.0-pre.1,

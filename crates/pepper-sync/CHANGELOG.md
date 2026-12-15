@@ -24,6 +24,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   truncated below it.
 
 ### Changed
+- **Breaking:** one post-quantum scan reads the post-quantum transparent
+  receipts of every block that `zl_common::blockchain::PqScanRule` requires,
+  in height order, on each loop of a sync session that finds new blocks. It
+  asks for compact blocks that name only `PoolType::PqTransparent` where the
+  server reports `pqCompactSupport`, and for the history of each watched
+  post-quantum receiver where the server reports only
+  `pqTransparentSupport`. Scan tasks and transparent address discovery read
+  no post-quantum data. `FetchRequest::PqCompactBlockRange` is a new variant.
+  `SyncError::PqScanUnserved` reports a server that offers neither route to
+  a wallet that holds post-quantum keys, and recommends another server.
+  `ServerError::BlockRangeIncomplete` reports a block range that leaves out
+  a requested block.
 - **Breaking:** the sync engine reads and moves the wallet's
   `zl_common::address_book::TransparentAddressBook` where it kept its own
   maps of transparent addresses. `SyncWallet::get_transparent_address_book`
@@ -31,7 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `get_transparent_addresses` and `get_transparent_addresses_mut`. Address
   discovery searches every receiver the book watches. A payment in a
   confirmed transaction marks its receiver used, which moves the lookahead
-  window of its chain. A payment in a pending transaction is matched against
+  window of its hd_keychain. A payment in a pending transaction is matched against
   the receivers the wallet handed out and marks none used.
 - **Breaking:** `SyncError::TransparentAddressBookError` replaces
   `TransparentAddressDerivationError`, and
@@ -54,10 +66,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `BTreeMap<TransparentAddressId, TransparentAddress>`.
 - The stored form of a transparent output is version 2, which leaves out the
   encoded address. A version 1 record still reads.
-- A scan reads a transaction's incoming transparent coins from its legacy
-  outputs alone. An output that pays a post-quantum key (ZIP 273) is never a
-  wallet coin, because the wallet derives no such key. Spend detection reads
-  every outpoint the transaction spends.
+- A scan of a full transaction reads its incoming transparent outputs from its
+  legacy outputs and its post-quantum outputs (ZIP 273), and matches both
+  against the receivers of the wallet's transparent address book. It stores a
+  post-quantum output under its index in the shared outpoint space of ZIP
+  248, after the legacy outputs. Spend detection reads every outpoint the
+  transaction spends.
+- Transparent address discovery asks the server for the history of each
+  post-quantum receiver the wallet watches, once NU8 is active at the chain
+  height, when the server sets `LightdInfo.pqTransparentSupport`. The request
+  carries the post-quantum lookup address of the lightwallet protocol: the
+  unified address that holds the receiver alone. A discovery config with
+  every BIP 44 scope off still searches the post-quantum receivers.
+- A scan of compact blocks requests `PoolType::PQ_TRANSPARENT` beside the
+  transparent pool when the server sets `LightdInfo.pqCompactSupport`. It
+  matches each `CompactTx.pqVout` of ZIP 273 format 0 against the wallet's
+  post-quantum receivers, and reads `CompactTx.pqVin` for spend detection.
+  A server without that flag is never asked for the pool.
+- After each scan result, a sync moves the ZIP 333 window of a post-quantum
+  receiver whose payment has 100 confirmations at the chain height.
+  Transparent address discovery moves it too, for a payment that the wallet
+  holds or that the server returns with 100 confirmations, and searches the
+  receiver that enters the window in the same pass. A wallet restored from
+  its seed finds each settled post-quantum payment in one sync.
 - BREAKING: the Zcash stack moves to librustzcash `main` of 2026-12-14, nine
   commits past the `zcash_protocol-0.12.0` tag, pinned by git revision: `zcash_client_backend` 0.25.0, `zcash_keys` 0.18.0-pre.1, `zcash_primitives` 0.32.0-pre.1, `zcash_proofs` 0.32.0, `zcash_protocol` 0.12.0, `zcash_address` 0.15.0-pre.1, `zcash_transparent` 0.13.0-pre.1, `zcash_encoding` 0.6.0, `orchard` 0.17.0-pre.0 and `sapling-crypto` 0.10.0.
   `zcash_protocol` 0.12.0 sets the NU8 mainnet activation height, 3,685,000.

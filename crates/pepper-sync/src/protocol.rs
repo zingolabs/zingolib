@@ -7,8 +7,8 @@ use zcash_protocol::consensus::BlockHeight;
 use zl_netutils::request;
 
 pub(crate) use zl_netutils::lightwallet_protocol::{
-    BlockId, BlockRange, CompactBlock, CompactOrchardAction, CompactSaplingOutput, CompactTx,
-    GetAddressUtxosArg, GetAddressUtxosReply, GetSubtreeRootsArg, LightdInfo, PoolType,
+    BlockId, BlockRange, CompactBlock, CompactOrchardAction, CompactPqTxOut, CompactSaplingOutput,
+    CompactTx, GetAddressUtxosArg, GetAddressUtxosReply, GetSubtreeRootsArg, LightdInfo, PoolType,
     RawTransaction, SubtreeRoot, TransparentAddressBlockFilter, TreeState, TxFilter,
 };
 
@@ -27,12 +27,13 @@ pub(crate) const UNLIMITED_ENTRIES: u32 = 0;
 
 const SHIELDED_POOL_TYPES: [PoolType; 3] =
     [PoolType::Sapling, PoolType::Orchard, PoolType::Ironwood];
-const ALL_POOL_TYPES: [PoolType; 4] = [
+const LEGACY_TRANSPARENT_AND_SHIELDED_POOL_TYPES: [PoolType; 4] = [
     PoolType::Transparent,
     PoolType::Sapling,
     PoolType::Orchard,
     PoolType::Ironwood,
 ];
+pub(crate) const PQ_TRANSPARENT_POOL_TYPES: [PoolType; 1] = [PoolType::PqTransparent];
 const EVERY_POOL_BY_DEFAULT: [PoolType; 0] = [];
 
 const EXCLUSIVE_END: u32 = 1;
@@ -52,9 +53,9 @@ impl BlockSpan {
     }
 }
 
-pub(crate) fn pool_types(include_transparent: bool) -> &'static [PoolType] {
+pub(crate) fn scan_task_pool_types(include_transparent: bool) -> &'static [PoolType] {
     if include_transparent {
-        &ALL_POOL_TYPES
+        &LEGACY_TRANSPARENT_AND_SHIELDED_POOL_TYPES
     } else {
         &SHIELDED_POOL_TYPES
     }
@@ -125,7 +126,7 @@ mod tests {
 
     #[test]
     fn a_block_range_ends_at_the_block_below_its_exclusive_end() {
-        let range = span(FIRST, END).map(|span| block_range(span, pool_types(false)));
+        let range = span(FIRST, END).map(|span| block_range(span, scan_task_pool_types(false)));
 
         assert_eq!(
             range,

@@ -130,10 +130,25 @@ async fn fetch_from_server<C>(
                 &block_range,
                 include_transparent
             );
-            let pool_types = protocol::pool_types(include_transparent);
             let block_stream = client
                 .get_block_range(
-                    protocol::block_range(block_range, pool_types),
+                    protocol::block_range(
+                        block_range,
+                        protocol::scan_task_pool_types(include_transparent),
+                    ),
+                    FINITE_STREAM_TIMEOUT,
+                )
+                .await;
+            let _ignore_error = sender.send(block_stream);
+        }
+        FetchRequest::PqCompactBlockRange(sender, block_range) => {
+            tracing::debug!(
+                "Fetching post-quantum transparent compact blocks. {:?}",
+                &block_range
+            );
+            let block_stream = client
+                .get_block_range(
+                    protocol::block_range(block_range, &protocol::PQ_TRANSPARENT_POOL_TYPES),
                     FINITE_STREAM_TIMEOUT,
                 )
                 .await;

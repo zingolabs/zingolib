@@ -176,8 +176,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whose boundaries sit three times as many blocks apart from NU7 activation,
   and the window times count 25 seconds a block from there (zingo-adrs
   zingolib/0056, amended). Below the activation nothing changes.
-- BREAKING: moves to the librustzcash revision zingolib pins, the commit
-  tagged `zcash_protocol-0.12.0` (`zcash_client_backend` 0.25.0, `zcash_keys`
+- BREAKING: moves to the librustzcash revision zingolib pins, `main` of
+  2026-12-14, nine commits past the `zcash_protocol-0.12.0` tag (`zcash_client_backend` 0.25.0, `zcash_keys`
   0.18.0-pre.1, `zcash_primitives` 0.32.0-pre.1, `zcash_protocol` 0.12.0 and
   their siblings), which sets the NU7 mainnet activation height, 3,543,405,
   and the NU8 mainnet activation height, 3,685,000. The viewing key parser lists a P2SH

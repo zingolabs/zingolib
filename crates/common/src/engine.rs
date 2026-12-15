@@ -9,9 +9,7 @@ use zcash_protocol::{
     ShieldedPool,
     consensus::{self, BlockHeight},
     memo::Memo,
-    value::Zatoshis,
 };
-use zcash_transparent::bundle::TxOut;
 use zip32::Scope;
 
 use crate::{
@@ -20,10 +18,10 @@ use crate::{
     status::ConfirmationStatus,
     sync::{InitialSyncState, ScanPriority, ScanRange, SyncState},
     wallet::{
-        IronwoodNote, OrchardNote, OutgoingIronwoodNote, OutgoingNote, OutgoingOrchardNote,
-        OutgoingSaplingNote, OutputId, SHARDTREE_CHECKPOINT_ROLLING_WINDOW_SIZE, SaplingNote,
-        ScanTarget, ShardTrees, TransactionRecord, TransparentOutput, TreeBounds, WalletBlock,
-        WalletNote,
+        IronwoodNote, OnChainTransparentOutput, OrchardNote, OutgoingIronwoodNote, OutgoingNote,
+        OutgoingOrchardNote, OutgoingSaplingNote, OutputId,
+        SHARDTREE_CHECKPOINT_ROLLING_WINDOW_SIZE, SaplingNote, ScanTarget, ShardTrees,
+        TransactionRecord, TransparentOutput, TreeBounds, WalletBlock, WalletNote,
     },
 };
 
@@ -149,7 +147,7 @@ pub trait TransparentOutputOps: sealed::Sealed {
     fn from_parts(
         output_id: OutputId,
         key_id: TransparentAddressId,
-        txout: TxOut<Zatoshis>,
+        on_chain: OnChainTransparentOutput,
     ) -> Self;
 }
 
@@ -191,8 +189,11 @@ pub trait SyncStateOps: sealed::Sealed {
     fn initial_sync_state(&self) -> &InitialSyncState;
     #[must_use]
     fn transparent_scan_floor(&self) -> Option<BlockHeight>;
+    #[must_use]
+    fn pq_scan_floor(&self) -> Option<BlockHeight>;
     fn set_initial_sync_state(&mut self, initial_sync_state: InitialSyncState);
     fn set_transparent_scan_floor(&mut self, height: BlockHeight);
+    fn set_pq_scan_floor(&mut self, height: BlockHeight);
     fn retain_scan_targets(&mut self, keep: impl FnMut(&ScanTarget) -> bool);
     fn set_wallet_tree_bounds(&mut self, wallet_tree_bounds: TreeBounds);
     fn find_scan_targets(&self, block_range: &Range<BlockHeight>) -> BTreeSet<ScanTarget>;
@@ -236,6 +237,7 @@ pub trait SyncStateOps: sealed::Sealed {
         nullifier_map_limit_exceeded: bool,
     ) -> Option<ScanRange>;
     fn lower_transparent_scan_floor(&mut self, height: BlockHeight);
+    fn lower_pq_scan_floor(&mut self, height: BlockHeight);
     fn record_caught_up_height(&mut self);
     fn clear_caught_up_height(&mut self);
     fn clear_caught_up_height_above(&mut self, height: BlockHeight);

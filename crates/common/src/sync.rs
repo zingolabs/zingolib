@@ -77,6 +77,10 @@ impl ScanPriority {
         )
     }
 
+    pub fn awaits_scan(self) -> bool {
+        !self.is_scanned() && self != ScanPriority::Scanning
+    }
+
     /// Returns the priority the wallet holds a range selected at this priority while its scan task is in flight.
     pub fn in_flight(self) -> ScanPriority {
         if self == ScanPriority::ScannedWithoutMapping {
@@ -305,6 +309,7 @@ pub struct SyncState {
     /// Blocks mined during a sync session are above the floor and may still be unscanned when the session ends, so
     /// the transparent address discovery of the next sync session searches from the block above the floor.
     pub(crate) transparent_scan_floor: Option<BlockHeight>,
+    pub(crate) pq_scan_floor: Option<BlockHeight>,
     /// The chain height the wallet last caught up to during the current sync session: the last known chain height
     /// at a moment its block was scanned, recorded as the session went on to check for newly mined blocks.
     ///
@@ -328,6 +333,7 @@ impl SyncState {
             scan_targets: BTreeSet::new(),
             initial_sync_state: InitialSyncState::new(),
             transparent_scan_floor: None,
+            pq_scan_floor: None,
             caught_up_height: None,
         }
     }

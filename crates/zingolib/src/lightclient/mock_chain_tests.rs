@@ -19,6 +19,7 @@ use crate::wallet::error::ProposeSendError;
 use crate::wallet::fees::StandardFeeReport;
 use crate::wallet::keys::unified::ReceiverSelection;
 
+mod post_quantum;
 mod property;
 mod twins;
 
@@ -1535,7 +1536,7 @@ async fn first_sync_discovers_payments_past_the_first_lookahead_window() {
     use std::collections::BTreeMap;
 
     use pepper_sync::keys::transparent::TransparentScope;
-    use zcash_keys::encoding::AddressCodec as _;
+    use zcash_keys::encoding::AddressCodec;
 
     let mut net = MockNet::launch().await;
     net.chain.write().await.mine_empty_blocks(10);
@@ -1594,7 +1595,7 @@ async fn wallet_read_from_file_rebuilds_the_same_transparent_address_book() {
     use std::collections::BTreeMap;
 
     use pepper_sync::keys::transparent::TransparentScope;
-    use zcash_keys::encoding::AddressCodec as _;
+    use zcash_keys::encoding::AddressCodec;
 
     let mut net = MockNet::launch().await;
     net.chain.write().await.mine_empty_blocks(10);
@@ -3756,7 +3757,7 @@ mod strict_chain {
         wallet
             .transparent_addresses()
             .keys()
-            .filter(|id| id.scope() == TransparentScope::Refund)
+            .filter(|id| id.scope() == TransparentScope::SingleUse)
             .count()
     }
 
@@ -3980,7 +3981,7 @@ mod strict_chain {
         wallet
             .transparent_addresses()
             .keys()
-            .filter(|id| id.scope() == TransparentScope::Refund && id.account_id() == account_id)
+            .filter(|id| id.scope() == TransparentScope::SingleUse && id.account_id() == account_id)
             .copied()
             .collect()
     }

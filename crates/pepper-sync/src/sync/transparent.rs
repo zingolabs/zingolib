@@ -13,7 +13,7 @@ use crate::engine::{ScanTargetOps, SyncStateOps};
 use crate::error::SyncError;
 use crate::keys::transparent::TransparentAddressId;
 use crate::wallet::ScanTarget;
-use crate::wallet::traits::SyncWallet;
+use crate::wallet::traits::SyncTransactions;
 
 use super::MAX_REORG_ALLOWANCE;
 
@@ -25,7 +25,7 @@ use super::MAX_REORG_ALLOWANCE;
 /// - Searches every receiver the wallet's address book watches
 /// - Receiver found in use → `record_use` (lookahead window moves), newly watched receivers searched in turn
 // TODO: improve this to not make all the calls at once
-pub(crate) async fn address_discovery<W: SyncWallet>(
+pub(crate) async fn address_discovery<W: SyncTransactions>(
     consensus_parameters: &impl consensus::Parameters,
     wallet: Arc<RwLock<W>>,
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
@@ -33,7 +33,8 @@ pub(crate) async fn address_discovery<W: SyncWallet>(
     chain_height: BlockHeight,
     config: TransparentAddressDiscovery,
 ) -> Result<(), SyncError<W::Error>> {
-    if !config.scopes.external && !config.scopes.internal && !config.scopes.refund {
+    let legacy_searched = config.scopes.external || config.scopes.internal || config.scopes.refund;
+    if !legacy_searched {
         return Ok(());
     }
 
@@ -62,18 +63,16 @@ pub(crate) async fn address_discovery<W: SyncWallet>(
     let _searched_with_the_watch_set = book
         .set_discovery(config.clone())
         .map_err(SyncError::TransparentAddressBookError)?;
-    let mut unsearched: VecDeque<(TransparentAddressId, TransparentReceiver)> =
-        book.watched().collect();
+    let mut unsearched: VecDeque<(TransparentAddressId, TransparentReceiver)> = book
+        .watched()
+        .filter(|(_, receiver)| receiver.legacy().is_some())
+        .collect();
     let mut used: BTreeSet<TransparentAddressId> = BTreeSet::new();
     while let Some((address_id, receiver)) = unsearched.pop_front() {
-        // server address index = legacy addresses only
-        let Some(address) = receiver.legacy() else {
-            continue;
-        };
         let transactions = client::get_transparent_address_transactions(
             fetch_request_sender.clone(),
             consensus_parameters,
-            *address,
+            &receiver,
             block_range.clone(),
         )
         .await?;
@@ -105,7 +104,11 @@ pub(crate) async fn address_discovery<W: SyncWallet>(
         let newly_watched = book
             .record_use(address_id)
             .map_err(SyncError::TransparentAddressBookError)?;
-        unsearched.extend(newly_watched);
+        unsearched.extend(
+            newly_watched
+                .into_iter()
+                .filter(|(_, receiver)| receiver.legacy().is_some()),
+        );
     }
 
     let mut wallet_guard = wallet.write().await;

@@ -217,7 +217,7 @@ where
         }
     }
 
-    // use of a watched receiver → `record_use` moves its chain's lookahead window
+    // use of a watched receiver → `record_use` moves its hd_keychain's lookahead window
     // window moved → another pass (receivers that entered it unchecked in the blocks already passed)
     let mut transparent_used = BTreeSet::new();
     loop {
@@ -229,18 +229,8 @@ where
             for transaction in &block.vtx {
                 let txid = transaction::get_compact_txid(transaction);
 
-                for output in transaction.vout.iter() {
-                    let output = zcash_transparent::bundle::TxOut::new(
-                        Zatoshis::from_u64(output.value)
-                            .map_err(|_| ScanError::TransparentOutputInvalidValue(output.value))?,
-                        script_from_bytes(output.script_pub_key.clone()),
-                    );
-                    let Some(address) = output.recipient_address() else {
-                        continue;
-                    };
-                    let Some(address_id) =
-                        transparent_book.id_of(&TransparentReceiver::Legacy(address))
-                    else {
+                for receiver in paid_transparent_receivers(transaction)? {
+                    let Some(address_id) = transparent_book.id_of(&receiver) else {
                         continue;
                     };
                     decrypted_scan_targets.insert(ScanTarget::internal(block_height, txid));
@@ -273,6 +263,24 @@ where
         transparent_book,
         transparent_used,
     })
+}
+
+fn paid_transparent_receivers(
+    transaction: &protocol::CompactTx,
+) -> Result<Vec<TransparentReceiver>, ScanError> {
+    let mut receivers = Vec::new();
+    for output in &transaction.vout {
+        let output = zcash_transparent::bundle::TxOut::new(
+            Zatoshis::from_u64(output.value)
+                .map_err(|_| ScanError::TransparentOutputInvalidValue(output.value))?,
+            script_from_bytes(output.script_pub_key.clone()),
+        );
+        if let Some(address) = output.recipient_address() {
+            receivers.push(TransparentReceiver::Legacy(address));
+        }
+    }
+
+    Ok(receivers)
 }
 
 fn script_from_bytes(bytes: Vec<u8>) -> Script {
@@ -996,7 +1004,7 @@ mod tests {
         ufvk: &UnifiedFullViewingKey,
         index: u32,
     ) -> zcash_transparent::address::TransparentAddress {
-        use zcash_keys::keys::transparent::{IncomingViewingKey as _, NonHardenedChildIndex};
+        use zcash_keys::keys::transparent::{IncomingViewingKey, NonHardenedChildIndex};
 
         ufvk.p2pkh()
             .expect("the test key has a transparent component")
@@ -1018,7 +1026,7 @@ mod tests {
         )
     }
 
-    // external chain = only chain watched in these tests, so child indexes name its receivers
+    // external hd_keychain = only hd_keychain watched in these tests, so child indexes name its receivers
     fn used(scan_data: &ScanData) -> Vec<u32> {
         let used_ids = scan_data.transparent_used.iter();
         used_ids.map(|id| id.address_index().index()).collect()
@@ -1042,6 +1050,7 @@ mod tests {
     fn book_reserving_external_zero(ufvk: &UnifiedFullViewingKey) -> TransparentAddressBook {
         TransparentAddressBook::new(
             [(AccountId::ZERO, ufvk.clone())],
+            None,
             TransparentAddressDiscovery {
                 gap_limit: GAP_LIMIT,
                 scopes: TransparentAddressDiscoveryScopes {
@@ -1211,5 +1220,67 @@ mod tests {
         assert_eq!(scan_data.decrypted_scan_targets.len(), 1);
         assert_eq!(used(&scan_data), [2]);
         assert_eq!(reserved(&scan_data), [0, 1, 2]);
+    }
+
+    #[test]
+    fn a_compact_transaction_names_its_post_quantum_receivers_and_spent_outpoints() {
+        use zcash_transparent::address::TransparentAddress;
+
+        // one legacy output, then three post-quantum outputs: ZIP 273 format 0, unknown format, short commitment
+        let legacy_address = TransparentAddress::PublicKeyHash([2; 20]);
+        let transaction = protocol::CompactTx {
+            index: 1,
+            txid: vec![9; 32],
+            fee: 0,
+            spends: vec![],
+            outputs: vec![],
+            actions: vec![],
+            ironwood_actions: vec![],
+            vin: vec![protocol::CompactTxIn {
+                prevout_txid: vec![5; 32],
+                prevout_index: 0,
+            }],
+            vout: vec![protocol::TxOut {
+                value: 10_000,
+                script_pub_key: Script::from(legacy_address.script()).0.0,
+            }],
+            pq_vin: vec![protocol::CompactTxIn {
+                prevout_txid: vec![6; 32],
+                prevout_index: 3,
+            }],
+            pq_vout: vec![
+                protocol::CompactPqTxOut {
+                    value: 10_000,
+                    format: 0,
+                    scheme: 1,
+                    commitment: vec![4; 32],
+                    index: 1,
+                },
+                protocol::CompactPqTxOut {
+                    value: 10_000,
+                    format: 1,
+                    scheme: 1,
+                    commitment: vec![4; 32],
+                    index: 2,
+                },
+                protocol::CompactPqTxOut {
+                    value: 10_000,
+                    format: 0,
+                    scheme: 1,
+                    commitment: vec![4; 31],
+                    index: 3,
+                },
+            ],
+        };
+
+        // the post-quantum lists are read by the post-quantum scan, not by a scan task
+        let receivers = paid_transparent_receivers(&transaction)
+            .expect("every output value is in the money range");
+        assert_eq!(receivers, vec![TransparentReceiver::Legacy(legacy_address)]);
+
+        let mut outpoints = BTreeMap::new();
+        collect_outpoints_compact(&mut outpoints, BlockHeight::from_u32(100), &transaction);
+        let spent: Vec<OutputId> = outpoints.keys().copied().collect();
+        assert_eq!(spent, vec![OutputId::new(TxId::from_bytes([5; 32]), 0)]);
     }
 }

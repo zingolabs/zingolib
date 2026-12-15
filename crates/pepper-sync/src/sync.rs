@@ -11,7 +11,6 @@ use std::time::{Duration, Instant, SystemTime};
 use shardtree::ShardTree;
 use shardtree::store::memory::MemoryShardStore;
 use tokio::sync::{RwLock, mpsc, watch};
-use zcash_transparent::address::TransparentAddress;
 
 use incrementalmerkletree::{Marking, Retention};
 use orchard::tree::MerkleHashOrchard;
@@ -25,7 +24,7 @@ use zl_netutils::{Indexer, TransparentIndexer};
 
 use crate::protocol;
 
-use zl_common::{blockchain, status::ConfirmationStatus};
+use zl_common::{blockchain, status::ConfirmationStatus, wallet::settled_post_quantum_receivers};
 
 use crate::client::{self, FetchRequest};
 use crate::config::{PerformanceLevel, SyncConfig};
@@ -50,9 +49,11 @@ use crate::wallet::{
     ScanTarget, SyncMode, TransactionRecord, WalletBlock,
 };
 use crate::witness::{ANCHOR_RETENTION_INTERVALS, LocatedTreeData};
+use zl_common::address_book::ReceiverIds;
 
 use crate::witness;
 
+pub(crate) mod pq_scan;
 pub(crate) mod spend;
 pub(crate) mod state;
 pub(crate) mod transparent;
@@ -277,7 +278,7 @@ where
     // transparent and ironwood data is required in compact blocks so the server must be checked before any tasks are
     // launched.
     let mut client_clone = client.clone();
-    client::check_lightwallet_protocol_version(&mut client_clone).await?;
+    let pq_support = client::check_lightwallet_protocol_version(&mut client_clone).await?;
 
     // create channel for sending fetch requests and launch fetcher task
     let (fetch_request_sender, fetch_request_receiver) = mpsc::unbounded_channel();
@@ -332,6 +333,7 @@ where
     rollback_unscanned_tree_states(&mut *wallet_guard)?;
     drop(wallet_guard);
 
+    let mut pq_scan_session = pq_scan::Session::default();
     let mut check_for_new_blocks = false;
     let mut first_verification_complete = false;
     let mut mempool_shutdown_timer = None;
@@ -542,12 +544,25 @@ where
             // fetching from the number of stored shards, so the subtree roots of these empty shards would never be
             // fetched. for example, a pool rescan (see `truncate_to_pool_activation_height`) clears the pool's shard
             // tree and ends the sync session, relying on the next sync session to fetch the pool's subtree roots.
-            tracing::debug!("Sync stage: requesting the subtree roots.");
-            let fetch_start = subtree_root_fetch_start(&*wallet.read().await)?;
-            let Some(subtree_roots) = unless_shutdown(
-                &sync_mode,
-                fetch_subtree_roots(fetch_request_sender.clone(), fetch_start),
-            )
+            let Some(subtree_roots) = unless_shutdown(&sync_mode, async {
+                tracing::debug!("Sync stage: scanning for post-quantum transparent receipts.");
+                pq_scan::scan(
+                    consensus_parameters,
+                    wallet.clone(),
+                    fetch_request_sender.clone(),
+                    &ufvks,
+                    &mut pq_scan_session,
+                    pq_support,
+                    chain_height,
+                )
+                .await?;
+
+                tracing::debug!("Sync stage: requesting the subtree roots.");
+                let fetch_start = subtree_root_fetch_start(&*wallet.read().await)?;
+                Ok::<_, SyncError<W::Error>>(
+                    fetch_subtree_roots(fetch_request_sender.clone(), fetch_start).await?,
+                )
+            })
             .await?
             else {
                 break 'continuous_sync;
@@ -1076,11 +1091,10 @@ where
     }
 
     // reserved receivers only (unconfirmed payment = no use, so no window receiver gets an output)
-    let transparent_addresses: HashMap<TransparentAddress, TransparentAddressId> = wallet
+    let transparent_receiver_ids: ReceiverIds = wallet
         .get_transparent_address_book()
         .map_err(SyncError::WalletError)?
         .reserved()
-        .filter_map(|(address_id, receiver)| Some((*receiver.legacy()?, address_id)))
         .collect();
     let mut pending_transaction_nullifiers = NullifierMap::new();
     let mut pending_transaction_outpoints = BTreeMap::new();
@@ -1093,7 +1107,7 @@ where
         None,
         &mut pending_transaction_nullifiers,
         &mut pending_transaction_outpoints,
-        &transparent_addresses,
+        &transparent_receiver_ids,
         datetime,
     )?;
 
@@ -2041,6 +2055,7 @@ where
             .highest_scanned_height()
             .expect("should be non-empty in this scope"),
     };
+    sync_state.lower_pq_scan_floor(truncate_height);
     match truncate::plan_truncation(wallet_state, truncate_height) {
         truncate::TruncationPlan::NoOp => Ok(()),
         truncate::TruncationPlan::ClearAll => {
@@ -2234,6 +2249,13 @@ where
     wallet
         .append_outpoints(outpoints)
         .map_err(SyncError::WalletError)?;
+    let settled_post_quantum = settled_post_quantum_receivers(
+        wallet
+            .get_wallet_transactions()
+            .map_err(SyncError::WalletError)?
+            .values(),
+        chain_height,
+    );
     let transparent_book = wallet
         .get_transparent_address_book_mut()
         .map_err(SyncError::WalletError)?;
@@ -2241,6 +2263,12 @@ where
         // re-check of scanned blocks = next session's address discovery (searches from the scan floor)
         let _searched_by_next_discovery = transparent_book
             .record_use(*address_id)
+            .map_err(SyncError::TransparentAddressBookError)?;
+    }
+    for address_id in settled_post_quantum {
+        // searched by the next address discovery (from NU8 on), not here
+        let _searched_by_address_discovery = transparent_book
+            .record_settled(address_id)
             .map_err(SyncError::TransparentAddressBookError)?;
     }
 
@@ -3897,7 +3925,7 @@ mod test {
         pub(super) fn funding_transaction(spending_transaction: Option<TxId>) -> TransactionRecord {
             let (_, recipient) = spending_key()
                 .sapling()
-                .expect("a seed derives every key")
+                .expect("a key derived from a seed holds every component")
                 .default_address();
             let crypto_note = sapling_crypto::Note::from_parts(
                 recipient,
@@ -4110,8 +4138,8 @@ mod test {
             mocks::{self, MockWallet, MockWalletBuilder, MockWalletError},
             sync::spend,
             wallet::{
-                OutputId, OutputInterface as _, ScanTarget, TransactionRecord, TransparentOutput,
-                TreeBounds, WalletBlock,
+                OnChainTransparentOutput, OutputId, OutputInterface, ScanTarget, TransactionRecord,
+                TransparentOutput, TreeBounds, WalletBlock,
                 traits::{SyncOutPoints, SyncTransactions},
             },
         };
@@ -4141,7 +4169,10 @@ mod test {
                     TransparentScope::External,
                     NonHardenedChildIndex::ZERO,
                 ),
-                TxOut::new(Zatoshis::const_from_u64(100_000), Script::default()),
+                OnChainTransparentOutput::Legacy(TxOut::new(
+                    Zatoshis::const_from_u64(100_000),
+                    Script::default(),
+                )),
             );
             let funding_transaction = TransactionRecord::new_for_test(
                 FUNDING_TXID,

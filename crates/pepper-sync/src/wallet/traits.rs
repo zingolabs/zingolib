@@ -69,7 +69,7 @@ pub trait SyncWallet {
     ) -> Result<(), Self::Error>;
 
     /// Returns the wallet's transparent address book: the receivers handed out or found in use, and the lookahead
-    /// window of each chain.
+    /// window of each hd_keychain.
     fn get_transparent_address_book(&self) -> Result<&TransparentAddressBook, Self::Error>;
 
     /// Returns the wallet's transparent address book as a mutable reference.

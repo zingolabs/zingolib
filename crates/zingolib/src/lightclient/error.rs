@@ -76,6 +76,14 @@ pub enum LightClientError {
 /// [`crate::wallet::migration`]). Plain-data payloads so an FFI layer can
 /// map each variant mechanically.
 #[derive(Debug, thiserror::Error)]
+pub enum PostQuantumAddressError {
+    #[error("{0}")]
+    Key(#[from] crate::wallet::error::KeyError),
+    #[error("failed to write the wallet before showing the address. {0}")]
+    Save(#[from] std::io::Error),
+}
+
+#[derive(Debug, thiserror::Error)]
 pub enum MigrationError {
     /// An operation needed a migration and none is in progress.
     #[error("No migration in progress.")]
