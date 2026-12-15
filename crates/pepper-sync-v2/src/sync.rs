@@ -663,7 +663,7 @@ where
     /// Tip range scanned afresh: `range` compact from a segment's first block, its hits retrieved
     async fn scan_tip_range(&mut self, range: Range<u64>) -> Result<(), SyncError> {
         self.state_mut().reset_tip();
-        self.tip_range.reset();
+        self.tip_range.reset().await;
         self.tip = None;
         self.view_tip = None;
         self.tip_prev_hash = None;

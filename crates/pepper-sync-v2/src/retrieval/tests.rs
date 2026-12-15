@@ -419,3 +419,80 @@ async fn failed_retrievals_are_sent_again_twice_unless_the_status_is_permanent()
         );
     }
 }
+
+/// A tip refusal rescans via `reset()`, which may run with a fetch task from the
+/// previous window still in flight. `reset()` must abort and drain it, not just
+/// assert it's already gone — otherwise the rescan records a fresh window at the
+/// same index with `in_flight` starting at 0, and the stale task's completion
+/// later underflows that counter in `finish()`.
+#[tokio::test(start_paused = true)]
+async fn reset_drains_a_task_left_in_flight_before_forgetting_its_window() {
+    let height = 10;
+    let block = || WindowBlock {
+        height,
+        hash: hash(height),
+        filter: Vec::new(),
+        weight: 1,
+    };
+    let transport = MapTransport {
+        blocks: Arc::new(Mutex::new(BTreeMap::from([(height, Block {
+            height,
+            hash: hash(height),
+            ..Block::default()
+        })]))),
+        log: Arc::new(Mutex::new(Vec::new())),
+        started: tokio::time::Instant::now(),
+    };
+    let mut retriever = Retriever::new(
+        transport,
+        Duration::from_secs(60),
+        StdRng::seed_from_u64(1),
+        false,
+    );
+
+    // Window 0 gets a real request launched and closed (a window only
+    // launches a fetch once closed — `needs_batch()` requires it); nothing
+    // has yielded to the runtime yet, so the spawned fetch task is still
+    // outstanding (in_flight == 1) when reset() runs below.
+    retriever.record([block()]);
+    retriever.request(height, false);
+    retriever.close_all();
+    assert_eq!(retriever.tasks.len(), 1, "fetch launched on close");
+
+    // A tip refusal rescans via reset(): it must abort and drain that task
+    // before clearing windows, so a stale completion can never surface
+    // against whatever window gets recorded next at the same index, nor
+    // underflow that fresh window's in_flight.
+    retriever.reset().await;
+    assert!(retriever.tasks.is_empty(), "reset leaves no stale task behind");
+    assert!(retriever.windows.is_empty());
+
+    // The rescan after the refusal records and closes a fresh window at the
+    // SAME index, unaffected by the discarded stale task.
+    retriever.record([block()]);
+    retriever.close_all();
+    assert_eq!(
+        retriever
+            .windows
+            .iter()
+            .map(|w| (w.index, w.in_flight))
+            .collect::<Vec<_>>(),
+        vec![(0, 1)],
+        "the fresh window's own batch, not any stale remnant"
+    );
+
+    let result = retriever.next().await;
+    assert!(
+        matches!(result, Some(Ok(_))),
+        "the fresh window's batch completes cleanly: {result:?}"
+    );
+    assert_eq!(
+        retriever
+            .windows
+            .iter()
+            .map(|w| (w.index, w.in_flight))
+            .collect::<Vec<_>>(),
+        vec![(0, 0)],
+        "no underflow: in_flight returns to exactly 0"
+    );
+}
