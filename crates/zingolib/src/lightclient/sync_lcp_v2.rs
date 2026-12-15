@@ -143,7 +143,7 @@ impl LightClient {
             )
         };
         let store = self.lcp_v2_store().await?.filter(|store| {
-            let usable = store.matches(&params, birthday, &ufvks);
+            let usable = store.can_resume_from(&params, birthday, &ufvks, &transparent);
             if !usable {
                 tracing::warn!(
                     "lcp v2 store built for another birthday or viewing keys, syncing from the birthday"

@@ -25,7 +25,7 @@ use zl_common::{serialization::read_version, wallet::ShardTrees};
 
 use crate::{
     client::SubtreeRoot,
-    filter::TransparentOutPoint,
+    filter::{TransparentOutPoint, TransparentQuery},
     full::MEMO_SIZE,
     scan::{KeyOwner, MempoolTx, NoteWitness, ReceivedNote, Spendability},
     segment::scanned_height,
@@ -89,13 +89,18 @@ pub(crate) struct ResumePoint {
     pub(crate) filters_absent: u64,
 }
 
-/// Viewing keys the store was built from (a key change needs a rescan from the birthday)
+/// Identity the store was built from (a change needs a rescan from the birthday)
 ///
-/// - SipHash-2-4, zero key, over `(account, Sapling DFVK, Orchard FVK)` sorted by account (the keys scanning uses;
-///   change detection, not secrecy)
+/// - SipHash-2-4, zero key, over `(account, Sapling DFVK, Orchard FVK)` sorted by account, then every
+///   watched transparent script sorted lexicographically (the keys scanning uses; change detection, not
+///   secrecy). Outpoints are excluded: they grow during a normal sync as coins are discovered, so they are
+///   sync progress, not sync identity.
 pub(crate) type KeysFingerprint = [u8; 16];
 
-pub(crate) fn keys_fingerprint(ufvks: &[(AccountId, UnifiedFullViewingKey)]) -> KeysFingerprint {
+pub(crate) fn keys_fingerprint(
+    ufvks: &[(AccountId, UnifiedFullViewingKey)],
+    transparent: &TransparentQuery,
+) -> KeysFingerprint {
     let mut sorted = ufvks
         .iter()
         .map(|(account, ufvk)| {
@@ -114,6 +119,10 @@ pub(crate) fn keys_fingerprint(ufvks: &[(AccountId, UnifiedFullViewingKey)]) -> 
             hasher.write(&[u8::from(key.is_some())]);
             hasher.write(&key.unwrap_or_default());
         }
+    }
+    for script in transparent.scripts_sorted() {
+        hasher.write(&(script.len() as u64).to_le_bytes());
+        hasher.write(script);
     }
     let hash = hasher.finish128();
     let mut fingerprint = [0; 16];
@@ -481,12 +490,19 @@ impl WalletStore {
         }
     }
 
-    /// `true` when a sync with these parameters can resume from this store (same network, birthday and keys)
-    pub fn matches<P: consensus::Parameters>(
+    /// `true` when a sync with this identity can resume from this store (same network, birthday,
+    /// viewing keys and watched transparent scripts).
+    ///
+    /// All four must match: a store built for a smaller transparent address set is NOT safe to
+    /// resume from for a larger one — the history range it already marked settled was only ever
+    /// checked against its own, smaller set, so a payment to a newly-derived address in that
+    /// range would otherwise never be looked at again.
+    pub fn can_resume_from<P: consensus::Parameters>(
         &self,
         params: &P,
         birthday: BlockHeight,
         ufvks: &[(AccountId, UnifiedFullViewingKey)],
+        transparent: &TransparentQuery,
     ) -> bool {
         let sapling_activation = params
             .activation_height(NetworkUpgrade::Sapling)
@@ -495,7 +511,7 @@ impl WalletStore {
             == (
                 sapling_activation,
                 u64::from(birthday),
-                keys_fingerprint(ufvks),
+                keys_fingerprint(ufvks, transparent),
             )
     }
 

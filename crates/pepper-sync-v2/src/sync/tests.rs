@@ -2197,9 +2197,21 @@ async fn resumed_sync_matches_a_full_sync_from_the_birthday() {
             .to_unified_full_viewing_key(),
     )];
     let birthday = BlockHeight::from(start as u32);
-    assert!(stored.matches(&MainNetwork, birthday, &ufvks));
-    assert!(!stored.matches(&MainNetwork, birthday, &other_ufvks));
-    assert!(!stored.matches(&MainNetwork, birthday + 1, &ufvks));
+    assert!(stored.can_resume_from(&MainNetwork, birthday, &ufvks, &query()));
+    assert!(!stored.can_resume_from(&MainNetwork, birthday, &other_ufvks, &query()));
+    assert!(!stored.can_resume_from(&MainNetwork, birthday + 1, &ufvks, &query()));
+    // Same network, birthday and viewing keys, but the wallet has since derived a new
+    // transparent address: the store must NOT be treated as resumable, because the history
+    // range it already marked settled was only ever checked against the old, smaller address
+    // set — a payment to the new address in that range would otherwise never be looked at again.
+    let grown_query = TransparentQuery::new(
+        [
+            wallet_script.clone(),
+            vec![0x76, 0xa9, 0x14, 0x99, 0x88, 0xac],
+        ],
+        [],
+    );
+    assert!(!stored.can_resume_from(&MainNetwork, birthday, &ufvks, &grown_query));
     let (other_keys, _) =
         sync_chain(&chain_2, &other_ufvks, start, query(), Some(stored.clone())).await;
     assert!(matches!(

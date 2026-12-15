@@ -306,7 +306,7 @@ where
                 .activation_height(NetworkUpgrade::Sapling)
                 .map_or(0, u64::from),
             u64::from(request.birthday),
-            keys_fingerprint(&request.ufvks),
+            keys_fingerprint(&request.ufvks, &request.transparent),
         ),
     };
     let report_distrusted = async |progress: &Option<mpsc::Sender<WalletStore>>| {
@@ -402,9 +402,9 @@ where
         );
     }
 
-    let keys = keys_fingerprint(&ufvks);
+    let keys = keys_fingerprint(&ufvks, &transparent);
     if let Some(store) = &store
-        && !store.matches(&params, birthday, &ufvks)
+        && !store.can_resume_from(&params, birthday, &ufvks, &transparent)
     {
         return Err(SyncError::StoreMismatch {
             store: (store.sapling_activation, store.birthday),

@@ -78,6 +78,18 @@ impl TransparentQuery {
         &self.items
     }
 
+    /// The watched scripts, sorted for a deterministic fold into a hash.
+    ///
+    /// Excludes `outpoints`: those grow during a normal sync as coins are
+    /// discovered, so they are sync *progress*, not sync *identity* — folding
+    /// them in here would make a store resumability check fail after every
+    /// successful sync.
+    pub(crate) fn scripts_sorted(&self) -> Vec<&[u8]> {
+        let mut scripts: Vec<&[u8]> = self.scripts.iter().map(Vec::as_slice).collect();
+        scripts.sort_unstable();
+        scripts
+    }
+
     pub(crate) fn has_script(&self, script: &[u8]) -> bool {
         self.scripts.contains(script)
     }
