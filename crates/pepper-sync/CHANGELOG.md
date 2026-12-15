@@ -24,6 +24,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   truncated below it.
 
 ### Changed
+- **Breaking:** the sync engine reads and moves the wallet's
+  `zl_common::address_book::TransparentAddressBook` where it kept its own
+  maps of transparent addresses. `SyncWallet::get_transparent_address_book`
+  and `get_transparent_address_book_mut` replace
+  `get_transparent_addresses` and `get_transparent_addresses_mut`. Address
+  discovery searches every receiver the book watches. A payment in a
+  confirmed transaction marks its receiver used, which moves the lookahead
+  window of its chain. A payment in a pending transaction is matched against
+  the receivers the wallet handed out and marks none used.
+- **Breaking:** `SyncError::TransparentAddressBookError` replaces
+  `TransparentAddressDerivationError`, and
+  `ScanError::TransparentAddressBookError` replaces `AllAddressesInUse` and
+  `TransparentAddressDerivationError`. Each holds a `BookError`.
+- **Breaking:** `wallet::TransparentCoin` is `wallet::TransparentOutput` and
+  `TransparentCoinOps` is `TransparentOutputOps`. The output holds the
+  `zcash_transparent::bundle::TxOut` the chain carried, which `txout`
+  returns, where it held a script, a value and an encoded address. `address`
+  returns the `Option<TransparentAddress>` of that script, and `script` is
+  removed. `TransactionRecord::transparent_coins` and `transparent_coins_mut`
+  are `transparent_outputs` and `transparent_outputs_mut`,
+  `TransactionRecordParts::transparent_coins` is `transparent_outputs`, and
+  `TransactionRecord::with_transparent_coins_for_test` is
+  `with_transparent_outputs_for_test`.
+- **Breaking:** a wallet's transparent addresses are
+  `zcash_transparent::address::TransparentAddress` values, where they were
+  encoded strings. `SyncWallet::get_transparent_addresses` and
+  `get_transparent_addresses_mut` return a
+  `BTreeMap<TransparentAddressId, TransparentAddress>`.
+- The stored form of a transparent output is version 2, which leaves out the
+  encoded address. A version 1 record still reads.
+- A scan reads a transaction's incoming transparent coins from its legacy
+  outputs alone. An output that pays a post-quantum key (ZIP 273) is never a
+  wallet coin, because the wallet derives no such key. Spend detection reads
+  every outpoint the transaction spends.
 - BREAKING: the Zcash stack moves to the librustzcash commit tagged
   `zcash_protocol-0.12.0`, pinned by git revision: `zcash_client_backend` 0.25.0, `zcash_keys` 0.18.0-pre.1, `zcash_primitives` 0.32.0-pre.1, `zcash_proofs` 0.32.0, `zcash_protocol` 0.12.0, `zcash_address` 0.15.0-pre.1, `zcash_transparent` 0.13.0-pre.1, `zcash_encoding` 0.6.0, `orchard` 0.17.0-pre.0 and `sapling-crypto` 0.10.0.
   `zcash_protocol` 0.12.0 sets the NU8 mainnet activation height, 3,685,000.
@@ -72,6 +106,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 
 ### Removed
+- **Breaking:** `keys::decode_address`, `keys::decode_unified_address` and
+  `keys::transparent::encode_address`. Parse with
+  `zcash_address::ZcashAddress::try_from_encoded` and
+  `zcash_keys::address::Address::try_from_zcash_address`, decode a unified
+  address with `UnifiedAddress::decode`, and encode with
+  `zcash_keys::encoding::AddressCodec::encode`.
 - BREAKING: `SyncError::recommend_same_server` and
   `ServerError::recommend_same_server`. Call `recovery_recommendation`
   instead. It returns `SyncRecoveryObservables::MaybeRecoverableServer`

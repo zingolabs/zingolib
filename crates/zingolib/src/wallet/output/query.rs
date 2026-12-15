@@ -63,7 +63,7 @@ impl OutputSpendStatusQuery {
 /// Selects received notes by pool
 #[derive(Clone, Copy)]
 pub struct OutputPoolQuery {
-    /// will the query include transparent coins?
+    /// will the query include transparent outputs?
     pub transparent: bool,
     /// will the query include sapling notes?
     pub sapling: bool,
@@ -198,7 +198,7 @@ impl OutputQuery {
     pub fn spent(&self) -> bool {
         self.spend_status.spent
     }
-    /// will the query include transparent notes? (coins)
+    /// will the query include transparent notes? (transparent outputs)
     #[must_use]
     pub fn transparent(&self) -> bool {
         self.pools.transparent

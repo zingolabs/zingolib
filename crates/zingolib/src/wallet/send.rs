@@ -89,7 +89,7 @@ impl LightWallet {
             &proposal,
             expiry_height,
         )
-        .map_err(CalculateTransactionError::Calculation)
+        .map_err(|error| CalculateTransactionError::Calculation(Box::new(error)))
     }
 
     /// The expiry height the wallet asks the backend to give a proposal's

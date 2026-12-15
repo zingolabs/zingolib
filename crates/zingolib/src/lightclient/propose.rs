@@ -108,7 +108,7 @@ impl LightClient {
     /// under the same stored-proposal pause as [`Self::propose_send`],
     /// which the caller settles the same way. To show the shield fee
     /// without proposing, use [`Self::preview_shield`]. The shield path
-    /// previously read spendable coins without pausing the engine at all.
+    /// previously read spendable transparent outputs without pausing the engine at all.
     pub async fn propose_shield(
         &mut self,
         account_id: zip32::AccountId,
@@ -144,7 +144,7 @@ impl LightClient {
     /// describes and the fees it reports.
     pub async fn propose_send_with_op_return(
         &mut self,
-        recipient: &str,
+        recipient: ZcashAddress,
         amount: Zatoshis,
         data: OpReturnData,
         account_id: zip32::AccountId,
@@ -173,7 +173,7 @@ impl LightClient {
     /// the deshield proposal for `amount` plus that fee.
     pub(crate) async fn create_op_return_proposal(
         &mut self,
-        recipient: &str,
+        recipient: ZcashAddress,
         amount: Zatoshis,
         data: OpReturnData,
         account_id: zip32::AccountId,
@@ -183,8 +183,7 @@ impl LightClient {
         let mut wallet = self.wallet().write().await;
         let chain_type = wallet.chain_type();
 
-        let (recipient, tex_recipients) = match ZcashAddress::try_from_encoded(recipient)
-            .map_err(|e| SendError::OpReturn(WalletError::ParseError(e)))?
+        let (recipient, tex_recipients) = match recipient
             .convert_if_network::<zcash_keys::address::Address>(chain_type.network_type())
         {
             Ok(zcash_keys::address::Address::Transparent(address)) => (address, Vec::new()),
@@ -222,10 +221,8 @@ impl LightClient {
             ))
         })?;
 
-        let source_zcash_address = ZcashAddress::try_from_encoded(
-            &pepper_sync::keys::transparent::encode_address(&chain_type, source_address),
-        )
-        .map_err(|e| SendError::OpReturn(WalletError::ParseError(e)))?;
+        let source_zcash_address =
+            zcash_keys::address::Address::Transparent(source_address).to_zcash_address(&chain_type);
 
         let deshield_request = transaction_request_from_receivers(vec![Receiver::new(
             source_zcash_address,
@@ -317,7 +314,9 @@ impl LightClient {
     ) -> Result<Zatoshis, ProposeSendError> {
         match self.preview_send_all(address, None, account_id).await {
             Ok(proposal) => Ok(recipient_amount(&proposal)),
-            Err(ProposeSendError::Proposal(ProposalError::InsufficientFunds { .. })) => {
+            Err(ProposeSendError::Proposal(refusal))
+                if matches!(*refusal, ProposalError::InsufficientFunds { .. }) =>
+            {
                 Ok(Zatoshis::ZERO)
             }
             Err(e) => Err(e),
@@ -327,7 +326,6 @@ impl LightClient {
 
 #[cfg(test)]
 mod shielding {
-    use zcash_protocol::consensus::Parameters;
     use zingo_test_vectors::seeds;
 
     use crate::{
@@ -359,32 +357,28 @@ mod shielding {
             .await
             .create_shield_proposal(zip32::AccountId::ZERO);
         match propose_shield_result {
-            Err(ProposeShieldError::Component(
-                zcash_client_backend::data_api::error::Error::ScanRequired,
-            )) => true,
+            Err(ProposeShieldError::Component(refusal))
+                if matches!(
+                    *refusal,
+                    zcash_client_backend::data_api::error::Error::ScanRequired
+                ) =>
+            {
+                true
+            }
             _ => panic!("Unexpected error state!"),
         };
     }
     #[tokio::test]
     async fn get_transparent_addresses() {
         let basic_client = create_basic_client().await;
-        let network = basic_client.chain_type();
-
-        // TODO: store t addrs as concrete types instead of encoded
-        let transparent_addresses = basic_client
+        let transparent_addresses: Vec<_> = basic_client
             .wallet()
             .read()
             .await
             .transparent_addresses()
             .values()
-            .map(|address| {
-                crate::wallet::keys::transparent_address_from_encoded(
-                    network.network_type(),
-                    address,
-                )
-            })
-            .collect::<Result<Vec<_>, zcash_address::ParseError>>()
-            .unwrap();
+            .copied()
+            .collect();
 
         assert_eq!(
             transparent_addresses,
@@ -408,10 +402,10 @@ mod send_all {
 
     use crate::lightclient::LightClient;
     use crate::testutils::synthetic_wallet::{self, SyntheticWalletBuilder};
-    use crate::utils::conversion::address_from_str;
     use crate::wallet::error::ProposeSendError;
     use crate::wallet::keys::unified::ReceiverSelection;
 
+    use zcash_address::ZcashAddress;
     /// Migrated from libtonode `send_all::ptfm_insufficient_funds`: a
     /// send-all whose only note cannot cover the fee of a cross-pool spend
     /// reports the fee plus one as the required amount.
@@ -430,18 +424,18 @@ mod send_all {
             )
             .await;
 
-        match proposal_error {
-            Err(ProposeSendError::Proposal(
-                zcash_client_backend::data_api::error::Error::InsufficientFunds {
-                    available: a,
-                    required: r,
-                },
-            )) => {
-                assert_eq!(a, Zatoshis::const_from_u64(10_000));
-                assert_eq!(r, Zatoshis::const_from_u64(20_001));
-            }
-            _ => panic!("expected an InsufficientFunds error"),
-        }
+        let Err(ProposeSendError::Proposal(refusal)) = proposal_error else {
+            panic!("expected a refused proposal")
+        };
+        let zcash_client_backend::data_api::error::Error::InsufficientFunds {
+            available,
+            required,
+        } = *refusal
+        else {
+            panic!("expected an InsufficientFunds error")
+        };
+        assert_eq!(available, Zatoshis::const_from_u64(10_000));
+        assert_eq!(required, Zatoshis::const_from_u64(20_001));
     }
 
     /// Migrated from libtonode `send_all::ptfm_zero_value`: a send-all
@@ -464,18 +458,18 @@ mod send_all {
             )
             .await;
 
-        match proposal_error {
-            Err(ProposeSendError::Proposal(
-                zcash_client_backend::data_api::error::Error::InsufficientFunds {
-                    available: a,
-                    required: r,
-                },
-            )) => {
-                assert_eq!(a, Zatoshis::const_from_u64(20_000));
-                assert_eq!(r, Zatoshis::const_from_u64(20_001));
-            }
-            _ => panic!("expected an InsufficientFunds error"),
-        }
+        let Err(ProposeSendError::Proposal(refusal)) = proposal_error else {
+            panic!("expected a refused proposal")
+        };
+        let zcash_client_backend::data_api::error::Error::InsufficientFunds {
+            available,
+            required,
+        } = *refusal
+        else {
+            panic!("expected an InsufficientFunds error")
+        };
+        assert_eq!(available, Zatoshis::const_from_u64(20_000));
+        assert_eq!(required, Zatoshis::const_from_u64(20_001));
     }
 
     /// Migrated from libtonode `send_all::ptfm_general`: a send-all from a
@@ -561,7 +555,8 @@ mod send_all {
         let (_, own_sapling) = wallet
             .generate_unified_address(ReceiverSelection::sapling_only(), zip32::AccountId::ZERO)
             .unwrap();
-        let destination = address_from_str(&own_sapling.encode(&wallet.chain_type())).unwrap();
+        let destination =
+            ZcashAddress::try_from_encoded(&own_sapling.encode(&wallet.chain_type())).unwrap();
         let mut client = LightClient::new_for_test(wallet).await;
 
         let proposal = client
@@ -660,9 +655,7 @@ mod send_all {
                     zip32::AccountId::ZERO
                 )
                 .await,
-            Err(ProposeSendError::Proposal(
-                zcash_client_backend::data_api::error::Error::ScanRequired
-            ))
+            Err(ProposeSendError::Proposal(refusal)) if matches!(*refusal, zcash_client_backend::data_api::error::Error::ScanRequired)
         ));
     }
 
@@ -706,11 +699,7 @@ mod send_all {
             .await;
         assert!(matches!(
             proposal_error,
-            Err(ProposeSendError::Proposal(
-                zcash_client_backend::data_api::error::Error::Payment(
-                    zcash_client_backend::zip321::PaymentError::TransparentMemo
-                )
-            ))
+            Err(ProposeSendError::Proposal(refusal)) if matches!(*refusal, zcash_client_backend::data_api::error::Error::Payment( zcash_client_backend::zip321::PaymentError::TransparentMemo ))
         ));
     }
 
@@ -736,9 +725,7 @@ mod send_all {
             .await;
         assert!(matches!(
             proposal_error,
-            Err(ProposeSendError::Proposal(
-                zcash_client_backend::data_api::error::Error::ScanRequired
-            ))
+            Err(ProposeSendError::Proposal(refusal)) if matches!(*refusal, zcash_client_backend::data_api::error::Error::ScanRequired)
         ));
     }
 
@@ -791,9 +778,7 @@ mod send_all {
             client
                 .propose_send(past_request, zip32::AccountId::ZERO)
                 .await,
-            Err(ProposeSendError::Proposal(
-                zcash_client_backend::data_api::error::Error::InsufficientFunds { .. }
-            ))
+            Err(ProposeSendError::Proposal(refusal)) if matches!(*refusal, zcash_client_backend::data_api::error::Error::InsufficientFunds { .. })
         ));
     }
 
@@ -838,9 +823,7 @@ mod send_all {
             client
                 .propose_send(past_request, zip32::AccountId::ZERO)
                 .await,
-            Err(ProposeSendError::Proposal(
-                zcash_client_backend::data_api::error::Error::InsufficientFunds { .. }
-            ))
+            Err(ProposeSendError::Proposal(refusal)) if matches!(*refusal, zcash_client_backend::data_api::error::Error::InsufficientFunds { .. })
         ));
     }
 
@@ -1549,14 +1532,14 @@ mod proposal_shape {
 
     /// Migrated from libtonode `shield_transparent` (long `#[ignore]`d):
     /// shielding transparent funds proposes without error, consuming the
-    /// coin into shielded change minus the fee. The original asserted
+    /// transparent output into shielded change minus the fee. The original asserted
     /// nothing beyond the operations succeeding, so the offline proposal
     /// covers everything it protected.
     #[tokio::test]
     async fn shield_transparent() {
         let value = 100_000;
         let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .transparent_coin(value)
+            .transparent_output(value)
             .build();
         let mut client = LightClient::new_for_test(wallet).await;
 
@@ -1575,23 +1558,23 @@ mod proposal_shape {
     }
 
     /// Migrated from libtonode `fast::mine_to_transparent_and_propose_shielding`:
-    /// a four-coin shield proposes as a single step spending all four
-    /// coins into one change output, with the zip317 fee for four
+    /// a four-transparent output shield proposes as a single step spending all four
+    /// transparent outputs into one change output, with the zip317 fee for four
     /// transparent inputs plus the orchard action pair. The original
-    /// mined the coins and waited out coinbase maturity. Propose logic
+    /// mined the transparent outputs and waited out coinbase maturity. Propose logic
     /// detects coinbase through the stored transaction's transparent
-    /// bundle (`spendable_transparent_coins` demands 100 extra
+    /// bundle (`spendable_transparent_outputs` demands 100 extra
     /// confirmations for it), and fabricated records carry no transparent
-    /// bundle, so these coins present as ordinary mature ones and the
+    /// bundle, so these transparent outputs present as ordinary mature ones and the
     /// proposal shape is identical.
     #[tokio::test]
-    async fn four_coin_shield_proposal_shape() {
-        let coin_value = 1_000_000;
+    async fn four_transparent_output_shield_proposal_shape() {
+        let transparent_output_value = 1_000_000;
         let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .transparent_coin(coin_value)
-            .transparent_coin(coin_value)
-            .transparent_coin(coin_value)
-            .transparent_coin(coin_value)
+            .transparent_output(transparent_output_value)
+            .transparent_output(transparent_output_value)
+            .transparent_output(transparent_output_value)
+            .transparent_output(transparent_output_value)
             .build();
         let mut client = LightClient::new_for_test(wallet).await;
 
@@ -1603,7 +1586,7 @@ mod proposal_shape {
         assert_eq!(step.balance().proposed_change().len(), 1);
         assert_eq!(
             u64::from(step.balance().proposed_change()[0].value()),
-            4 * coin_value - 30_000
+            4 * transparent_output_value - 30_000
         );
     }
 
@@ -1904,13 +1887,13 @@ mod sync_pause_contract {
     }
 
     /// A shield proposal must not come into existence while the engine is
-    /// running: the proposal reads spendable coins the engine mutates.
+    /// running: the proposal reads spendable transparent outputs the engine mutates.
     /// `propose_send` pauses for exactly this reason. The shield path
     /// never did.
     #[tokio::test]
     async fn shield_proposal_is_never_created_under_a_running_engine() {
         let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .transparent_coin(100_000)
+            .transparent_output(100_000)
             .build();
         let mut client = client_with_running_engine(wallet).await;
 
@@ -1931,7 +1914,7 @@ mod sync_pause_contract {
     #[tokio::test]
     async fn quick_shield_never_builds_under_a_running_engine() {
         let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .transparent_coin(100_000)
+            .transparent_output(100_000)
             .build();
         let mut client = client_with_running_engine(wallet).await;
         let sync_mode = client.sync_mode.clone();
@@ -2062,6 +2045,7 @@ mod sync_pause_contract {
 #[cfg(test)]
 mod op_return {
     use pepper_sync::keys::transparent::TransparentScope;
+    use zcash_address::ZcashAddress;
     use zcash_protocol::TxId;
     use zcash_protocol::value::Zatoshis;
 
@@ -2096,7 +2080,13 @@ mod op_return {
         let amount = Zatoshis::const_from_u64(100_000);
 
         let proposal = client
-            .propose_send_with_op_return(zingo_test_vectors::EXT_TADDR, amount, data(), ACCOUNT)
+            .propose_send_with_op_return(
+                ZcashAddress::try_from_encoded(zingo_test_vectors::EXT_TADDR)
+                    .expect("EXT_TADDR parses"),
+                amount,
+                data(),
+                ACCOUNT,
+            )
             .await
             .unwrap();
 
@@ -2136,7 +2126,13 @@ mod op_return {
         let mut client = client().await;
         let amount = Zatoshis::const_from_u64(100_000);
         let proposal = client
-            .propose_send_with_op_return(zingo_test_vectors::EXT_TADDR, amount, data(), ACCOUNT)
+            .propose_send_with_op_return(
+                ZcashAddress::try_from_encoded(zingo_test_vectors::EXT_TADDR)
+                    .expect("EXT_TADDR parses"),
+                amount,
+                data(),
+                ACCOUNT,
+            )
             .await
             .expect("a funded wallet proposes to a transparent recipient");
         let deshield_txid = TxId::from_bytes([9; 32]);
@@ -2149,7 +2145,13 @@ mod op_return {
             ));
 
         let refused = client
-            .propose_send_with_op_return(zingo_test_vectors::EXT_TADDR, amount, data(), ACCOUNT)
+            .propose_send_with_op_return(
+                ZcashAddress::try_from_encoded(zingo_test_vectors::EXT_TADDR)
+                    .expect("EXT_TADDR parses"),
+                amount,
+                data(),
+                ACCOUNT,
+            )
             .await;
 
         assert!(matches!(
@@ -2177,11 +2179,23 @@ mod op_return {
         let amount = Zatoshis::const_from_u64(100_000);
 
         let first = client
-            .propose_send_with_op_return(zingo_test_vectors::EXT_TADDR, amount, data(), ACCOUNT)
+            .propose_send_with_op_return(
+                ZcashAddress::try_from_encoded(zingo_test_vectors::EXT_TADDR)
+                    .expect("EXT_TADDR parses"),
+                amount,
+                data(),
+                ACCOUNT,
+            )
             .await
             .unwrap();
         let second = client
-            .propose_send_with_op_return(zingo_test_vectors::EXT_TADDR, amount, data(), ACCOUNT)
+            .propose_send_with_op_return(
+                ZcashAddress::try_from_encoded(zingo_test_vectors::EXT_TADDR)
+                    .expect("EXT_TADDR parses"),
+                amount,
+                data(),
+                ACCOUNT,
+            )
             .await
             .unwrap();
 
@@ -2235,7 +2249,12 @@ mod op_return {
         let tex = zcash_address::ZcashAddress::from_tex(network(&client).await, hash).encode();
 
         let proposal = client
-            .propose_send_with_op_return(&tex, Zatoshis::const_from_u64(100_000), data(), ACCOUNT)
+            .propose_send_with_op_return(
+                ZcashAddress::try_from_encoded(&tex).expect("tex address parses"),
+                Zatoshis::const_from_u64(100_000),
+                data(),
+                ACCOUNT,
+            )
             .await
             .unwrap();
 
@@ -2252,13 +2271,12 @@ mod op_return {
         use zcash_address::ToAddress as _;
         let mut client = client().await;
         let p2pkh =
-            zcash_address::ZcashAddress::from_transparent_p2pkh(network(&client).await, [4u8; 20])
-                .encode();
+            zcash_address::ZcashAddress::from_transparent_p2pkh(network(&client).await, [4u8; 20]);
 
         let proposal = client
-            .propose_send_with_op_return(&p2pkh, Zatoshis::const_from_u64(100_000), data(), ACCOUNT)
+            .propose_send_with_op_return(p2pkh, Zatoshis::const_from_u64(100_000), data(), ACCOUNT)
             .await
-            .unwrap();
+            .expect("a funded client proposes an OP_RETURN send to a P2PKH address");
 
         assert!(deshield_tex_recipients(&proposal).is_empty());
     }
@@ -2274,7 +2292,12 @@ mod op_return {
             .encode();
 
         let proposal = client
-            .propose_send_with_op_return(&p2sh, Zatoshis::const_from_u64(100_000), data(), ACCOUNT)
+            .propose_send_with_op_return(
+                ZcashAddress::try_from_encoded(&p2sh).expect("p2sh address parses"),
+                Zatoshis::const_from_u64(100_000),
+                data(),
+                ACCOUNT,
+            )
             .await
             .unwrap();
 
@@ -2295,7 +2318,7 @@ mod op_return {
 
         let result = client
             .propose_send_with_op_return(
-                &unified,
+                ZcashAddress::try_from_encoded(&unified).expect("unified address parses"),
                 Zatoshis::const_from_u64(100_000),
                 data(),
                 ACCOUNT,
@@ -2318,7 +2341,8 @@ mod op_return {
 
         let result = client
             .propose_send_with_op_return(
-                zingo_test_vectors::EXT_TADDR,
+                ZcashAddress::try_from_encoded(zingo_test_vectors::EXT_TADDR)
+                    .expect("EXT_TADDR parses"),
                 Zatoshis::const_from_u64(5_000_000),
                 data(),
                 ACCOUNT,
@@ -2338,7 +2362,8 @@ mod op_return {
         let mut client = client().await;
         client
             .propose_send_with_op_return(
-                zingo_test_vectors::EXT_TADDR,
+                ZcashAddress::try_from_encoded(zingo_test_vectors::EXT_TADDR)
+                    .expect("EXT_TADDR parses"),
                 Zatoshis::const_from_u64(100_000),
                 data(),
                 ACCOUNT,

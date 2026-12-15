@@ -145,7 +145,7 @@ async fn send_and_sync_with_multiple_notes_no_panic() {
 #[tokio::test]
 async fn mine_to_transparent() {
     use crate::lightclient::LightClient;
-    use pepper_sync::wallet::TransparentCoin;
+    use pepper_sync::wallet::TransparentOutput;
 
     const FIRST_BLOCKS: u64 = 3;
     let mut net = MockNet::launch().await;
@@ -166,7 +166,7 @@ async fn mine_to_transparent() {
             .wallet()
             .read()
             .await
-            .get_filtered_balance::<TransparentCoin, _>(|_, _| true, AccountId::ZERO)
+            .get_filtered_balance::<TransparentOutput, _>(|_, _| true, AccountId::ZERO)
             .expect("a few coinbase rewards sum within the money range")
             .into_u64()
     }
@@ -185,7 +185,7 @@ async fn mine_to_transparent() {
 #[tokio::test]
 async fn mine_to_transparent_coinbase_maturity() {
     use crate::lightclient::LightClient;
-    use pepper_sync::wallet::TransparentCoin;
+    use pepper_sync::wallet::TransparentOutput;
 
     const FIRST_BLOCKS: u64 = 3;
     let mut net = MockNet::launch().await;
@@ -206,7 +206,7 @@ async fn mine_to_transparent_coinbase_maturity() {
             .wallet()
             .read()
             .await
-            .confirmed_balance_excluding_dust::<TransparentCoin>(AccountId::ZERO)
+            .confirmed_balance_excluding_dust::<TransparentOutput>(AccountId::ZERO)
             .expect("a few coinbase rewards sum within the money range")
             .into_u64()
     }

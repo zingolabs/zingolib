@@ -18,7 +18,6 @@ use zcash_protocol::{PoolType, ShieldedPool};
 use zip32::AccountId;
 
 use crate::error::{ServerError, SyncError};
-use crate::keys::transparent::TransparentAddressId;
 use crate::reset_spends;
 use crate::shardtree_ext::{RollbackOutcome, ShardTreeExt};
 use crate::sync::truncate::{PoolTruncation, plan_pool_truncation, tree_facts};
@@ -29,6 +28,7 @@ use crate::wallet::{
 };
 use crate::witness::LocatedTreeData;
 use crate::{SyncDomain, client, sync::set_transactions_failed_unchecked};
+use zl_common::address_book::TransparentAddressBook;
 
 use super::{FetchRequest, ScanTarget};
 use crate::witness;
@@ -68,19 +68,14 @@ pub trait SyncWallet {
         diversifier_index: DiversifierIndex,
     ) -> Result<(), Self::Error>;
 
-    /// Returns a reference to all transparent addresses known to this wallet.
-    ///
-    /// These addresses must be in-use, they do not include gap addresses.
-    fn get_transparent_addresses(
-        &self,
-    ) -> Result<&BTreeMap<TransparentAddressId, String>, Self::Error>;
+    /// Returns the wallet's transparent address book: the receivers handed out or found in use, and the lookahead
+    /// window of each chain.
+    fn get_transparent_address_book(&self) -> Result<&TransparentAddressBook, Self::Error>;
 
-    /// Returns a mutable reference to all transparent addresses known to this wallet.
-    ///
-    /// These addresses must be in-use, they do not include gap addresses.
-    fn get_transparent_addresses_mut(
+    /// Returns the wallet's transparent address book as a mutable reference.
+    fn get_transparent_address_book_mut(
         &mut self,
-    ) -> Result<&mut BTreeMap<TransparentAddressId, String>, Self::Error>;
+    ) -> Result<&mut TransparentAddressBook, Self::Error>;
 
     /// Aids in-memory wallets to only save when the wallet state has changed by setting a flag to mark that save is
     /// required.

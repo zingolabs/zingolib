@@ -10,9 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `transactions` prints the account id and scope of each wallet-received
   note, and the account id, scope and address index of each wallet-received
-  transparent coin.
+  transparent output.
 
 ### Changed
+- **Breaking.** The `coins` command is `transparent_outputs`, and its JSON
+  key `transparent_coins` is `transparent_outputs`. `transactions` prints
+  `transparent_outputs` and `outgoing_transparent_outputs`, where it printed
+  `transparent_coins` and `outgoing_transparent_coins`.
 - BREAKING: moves to the librustzcash revision zingolib pins, which sets the
   NU8 mainnet activation height, 3,685,000.
 - **Breaking.** `CommandError::Migration` and `CommandError::Network` hold
@@ -24,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `https://testnet.zec.rocks:443`, testnet's Default Indexer, when no
   `--server` or `change_server` named one. Before, testnet consent without
   a named server refused.
+- **Breaking.** `check_address` prints `is_wallet_address` as the JSON
+  boolean `true` or `false`, where 0.5.0 printed the string `"true"` or
+  `"false"`. Every other field is unchanged.
 
 ### Deprecated
 

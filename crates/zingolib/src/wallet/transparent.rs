@@ -95,7 +95,7 @@ pub(crate) fn op_return_texts(transaction: &Transaction) -> Vec<String> {
     transaction
         .transparent_bundle()
         .into_iter()
-        .flat_map(|bundle| bundle.vout().iter())
+        .flat_map(|bundle| bundle.vout())
         .filter_map(|out| null_data_payload(out.script_pubkey().0.0.as_slice()))
         .filter_map(|payload| String::from_utf8(payload).ok())
         .collect()
@@ -231,7 +231,7 @@ impl LightWallet {
         let usk = self.unified_spending_key(account_id)?;
         let secret_key = usk
             .transparent()
-            .ok_or(crate::wallet::error::KeyError::NoSpendCapability)?
+            .ok_or(KeyError::NoSpendCapability)?
             .derive_secret_key(
                 TransparentKeyScope::from(source_address_id.scope()),
                 source_address_id.address_index(),
@@ -284,7 +284,7 @@ impl LightWallet {
     }
 
     /// Finds the transparent output that pays `address` in the wallet
-    /// transaction `txid`. Returns the outpoint and the coin.
+    /// transaction `txid`. Returns the outpoint and the transparent output.
     pub(crate) fn find_transparent_output(
         &self,
         txid: TxId,
@@ -309,7 +309,7 @@ impl LightWallet {
     }
 
     /// Records a calculated transparent transaction in the wallet. Marks
-    /// the spent coins and stores the transaction with `Calculated` status
+    /// the spent transparent outputs and stores the transaction with `Calculated` status
     /// for `transmit_transactions`. This is the same procedure
     /// [`crate::wallet::migration`] uses for its calculated transactions.
     fn record_transparent_transaction(
@@ -595,7 +595,10 @@ mod tests {
                 .unwrap_or_else(|e| panic!("payload {payload_len} to {recipient:?}: {e}"));
             let transaction = read_tx(&wallet, &raw, target_height);
             assert_eq!(
-                transaction.transparent_bundle().unwrap().vout().len(),
+                transaction
+                    .transparent_bundle()
+                    .expect("an OP_RETURN send carries a transparent bundle")
+                    .output_count(),
                 2,
                 "payload {payload_len}: recipient + OP_RETURN, no change"
             );
@@ -706,8 +709,7 @@ mod tests {
             transaction
                 .transparent_bundle()
                 .expect("transparent")
-                .vout()
-                .len(),
+                .output_count(),
             2,
             "recipient + empty OP_RETURN"
         );

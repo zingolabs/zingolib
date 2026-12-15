@@ -1,12 +1,12 @@
 use std::collections::BTreeSet;
 
-use crate::wallet::fees::REVISION_1_MARGINAL_FEE;
 use pepper_sync::wallet::{
     IronwoodNote, KeyIdInterface, NoteInterface, OrchardNote, OutputInterface, SaplingNote,
 };
 
 use crate::testutils::mock_indexer::PoolNullifier;
 use crate::wallet::LightWallet;
+use crate::wallet::fees::REVISION_1_MARGINAL_FEE;
 
 /// The reconciliation invariant: no note the wallet counts as spendable has a
 /// nullifier the chain has revealed. `revealed` is the mock chain's ground

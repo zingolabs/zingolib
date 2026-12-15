@@ -255,13 +255,15 @@ pub enum CalculateTransactionError<NoteRef> {
     SaplingParams(#[from] crate::wallet::sapling_params::SaplingParamsError),
     #[error("Failed to calculate transaction. {0}")]
     Calculation(
-        zcash_client_backend::data_api::error::Error<
-            WalletError,
-            Infallible,
-            Infallible,
-            zcash_primitives::transaction::fees::zip317::FeeError,
-            zcash_primitives::transaction::fees::zip317::FeeError,
-            NoteRef,
+        Box<
+            zcash_client_backend::data_api::error::Error<
+                WalletError,
+                Infallible,
+                Infallible,
+                zcash_primitives::transaction::fees::zip317::FeeError,
+                zcash_primitives::transaction::fees::zip317::FeeError,
+                NoteRef,
+            >,
         >,
     ),
     #[error("Only tex multistep transactions are supported!")]
@@ -274,13 +276,15 @@ pub enum ProposeSendError {
     /// error in using trait to create spend proposal
     #[error("{0}")]
     Proposal(
-        zcash_client_backend::data_api::error::Error<
-            WalletError,
-            WalletError,
-            zcash_client_backend::data_api::wallet::input_selection::GreedyInputSelectorError,
-            zcash_primitives::transaction::fees::zip317::FeeError,
-            zcash_primitives::transaction::fees::zip317::FeeError,
-            OutputRef,
+        Box<
+            zcash_client_backend::data_api::error::Error<
+                WalletError,
+                WalletError,
+                zcash_client_backend::data_api::wallet::input_selection::GreedyInputSelectorError,
+                zcash_primitives::transaction::fees::zip317::FeeError,
+                zcash_primitives::transaction::fees::zip317::FeeError,
+                OutputRef,
+            >,
         >,
     ),
     /// failed to construct a transaction request
@@ -294,13 +298,15 @@ pub enum ProposeShieldError {
     /// error in using trait to create shielding proposal
     #[error("{0}")]
     Component(
-        zcash_client_backend::data_api::error::Error<
-            WalletError,
-            WalletError,
-            zcash_client_backend::data_api::wallet::input_selection::GreedyInputSelectorError,
-            zcash_primitives::transaction::fees::zip317::FeeError,
-            zcash_primitives::transaction::fees::zip317::FeeError,
-            Infallible,
+        Box<
+            zcash_client_backend::data_api::error::Error<
+                WalletError,
+                WalletError,
+                zcash_client_backend::data_api::wallet::input_selection::GreedyInputSelectorError,
+                zcash_primitives::transaction::fees::zip317::FeeError,
+                zcash_primitives::transaction::fees::zip317::FeeError,
+                Infallible,
+            >,
         >,
     ),
     /// Insufficient transparent funds to shield.

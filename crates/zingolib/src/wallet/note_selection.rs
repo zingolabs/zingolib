@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 
-use crate::wallet::fees::REVISION_1_MARGINAL_FEE;
 use pepper_sync::wallet::{IronwoodNote, OrchardNote, OutputId, OutputInterface, SaplingNote};
 use zcash_client_backend::data_api::{MaxSpendMode, TargetValue};
 use zcash_protocol::ShieldedPool;
+
+use super::fees::REVISION_1_MARGINAL_FEE;
 
 pub(crate) struct Candidate<N> {
     pub(crate) note: N,

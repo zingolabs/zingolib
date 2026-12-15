@@ -107,9 +107,9 @@ pub fn assert_null_data_send(
     >,
     payload: &[u8],
 ) {
-    assert_eq!(bundle.vin().len(), 1, "spends exactly one output");
+    assert_eq!(bundle.input_count(), 1, "spends exactly one output");
     assert_eq!(
-        bundle.vout().len(),
+        bundle.output_count(),
         2,
         "recipient + OP_RETURN, no change output"
     );

@@ -6,12 +6,11 @@
 //! but instead write down UAs on-chain for recovery after rescan.
 
 #![warn(missing_docs)]
-use std::borrow::Cow;
 use std::io::{self, Read, Write};
 
 use zcash_address::unified::{
-    Address, Container, Encoding, MetadataItem, MetadataTypecode, Receiver, Revision, Typecode,
-    Uitem,
+    Address, Container, DataTypecode, Encoding, Item as _, MetadataItem, MetadataTypecode,
+    PqP2shReceiver, Receiver, Revision, Typecode, Uitem,
 };
 use zcash_encoding::{CompactSize, Vector};
 use zcash_keys::address::UnifiedAddress;
@@ -439,21 +438,8 @@ pub fn write_unified_address_to_raw_encoding<W: Write>(
     }
     let receivers = container.items();
     Vector::write(writer, &receivers, |w, receiver| {
-        let (typecode, data) = receiver_bytes(receiver);
-        write_item(w, typecode, &data)
+        w.write_all(&receiver.typed_encoding())
     })
-}
-
-/// A receiver's typecode and raw bytes.
-fn receiver_bytes(receiver: &Receiver) -> (u32, Cow<'_, [u8]>) {
-    match receiver {
-        Receiver::PqP2sh(receiver) => (4, Cow::Owned(receiver.to_bytes().to_vec())),
-        Receiver::Orchard(data) => (3, Cow::Borrowed(data)),
-        Receiver::Sapling(data) => (2, Cow::Borrowed(data)),
-        Receiver::P2sh(data) => (1, Cow::Borrowed(data)),
-        Receiver::P2pkh(data) => (0, Cow::Borrowed(data)),
-        Receiver::Unknown { typecode, data } => (*typecode, Cow::Borrowed(data)),
-    }
 }
 
 /// A helper function to decode a UA from a `CompactSize` specifying the number of
@@ -482,10 +468,7 @@ pub fn write_unified_address_with_revision<W: Write>(
     };
     CompactSize::write(&mut writer, revision)?;
     Vector::write(writer, container.items_as_parsed(), |w, item| match item {
-        Uitem::Data(receiver) => {
-            let (typecode, data) = receiver_bytes(receiver);
-            write_item(w, typecode, &data)
-        }
+        Uitem::Data(receiver) => w.write_all(&receiver.typed_encoding()),
         Uitem::Metadata(metadata) => write_item(
             w,
             metadata.combined_typecode().typecode_value(),
@@ -563,43 +546,34 @@ fn decode_metadata(typecode: MetadataTypecode, data: Vec<u8>) -> io::Result<Meta
 }
 
 fn decode_receiver(typecode: usize, data: Vec<u8>) -> io::Result<Receiver> {
-    Ok(match typecode {
-        0 => Receiver::P2pkh(<[u8; 20]>::try_from(data).map_err(|e| {
+    fn fixed<const N: usize>(typecode: usize, name: &str, data: Vec<u8>) -> io::Result<[u8; N]> {
+        <[u8; N]>::try_from(data).map_err(|e| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!(
-                    "Typecode {typecode} (P2pkh) indicates 20 bytes, found length of {}",
+                    "Typecode {typecode} ({name}) indicates {N} bytes, found length of {}",
                     e.len()
                 ),
             )
-        })?),
-        1 => Receiver::P2sh(<[u8; 20]>::try_from(data).map_err(|e| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "Typecode {typecode} (P2sh) indicates 20 bytes, found length of {}",
-                    e.len()
-                ),
-            )
-        })?),
-        2 => Receiver::Sapling(<[u8; 43]>::try_from(data).map_err(|e| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "Typecode {typecode} (Sapling) indicates 43 bytes, found length of {}",
-                    e.len()
-                ),
-            )
-        })?),
-        3 => Receiver::Orchard(<[u8; 43]>::try_from(data).map_err(|e| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "Typecode {typecode} (Orchard) indicates 43 bytes, found length of {}",
-                    e.len()
-                ),
-            )
-        })?),
+        })
+    }
+    let known = u32::try_from(typecode)
+        .ok()
+        .and_then(|value| Typecode::try_from(value).ok());
+    Ok(match known {
+        Some(Typecode::Data(DataTypecode::P2pkh)) => {
+            Receiver::P2pkh(fixed(typecode, "P2pkh", data)?)
+        }
+        Some(Typecode::Data(DataTypecode::P2sh)) => Receiver::P2sh(fixed(typecode, "P2sh", data)?),
+        Some(Typecode::Data(DataTypecode::Sapling)) => {
+            Receiver::Sapling(fixed(typecode, "Sapling", data)?)
+        }
+        Some(Typecode::Data(DataTypecode::Orchard)) => {
+            Receiver::Orchard(fixed(typecode, "Orchard", data)?)
+        }
+        Some(Typecode::Data(DataTypecode::PqP2sh)) => {
+            Receiver::PqP2sh(PqP2shReceiver::from_bytes(fixed(typecode, "PqP2sh", data)?))
+        }
         _ => Receiver::Unknown {
             typecode: typecode as u32,
             data,
@@ -615,9 +589,9 @@ mod tests {
     use super::test_vectors as zingomemo_vectors;
     use super::*;
     use test_vectors::TestVector;
+    use zcash_address::unified::PqScheme;
     use zcash_keys::address::TransparentReceiver;
     use zcash_protocol::consensus::{BlockHeight, MAIN_NETWORK};
-    use zcash_transparent::address::TransparentAddress;
 
     fn unified(uas: &[UnifiedAddress]) -> Vec<Recipient> {
         uas.iter()
@@ -665,35 +639,40 @@ mod tests {
         Ok(())
     }
 
-    fn legacy_transparent(ua: &UnifiedAddress) -> Option<TransparentAddress> {
-        ua.transparent()
-            .and_then(TransparentReceiver::legacy)
-            .copied()
-    }
-
     /// The same receivers as `ua`, with expiry metadata that only ZIP 316
     /// Revision 2 can carry.
     fn with_expiry(ua: &UnifiedAddress) -> UnifiedAddress {
         UnifiedAddress::from_receivers(
             ua.orchard().copied(),
             ua.sapling().cloned(),
-            legacy_transparent(ua),
+            ua.transparent()
+                .and_then(TransparentReceiver::legacy)
+                .copied(),
             Some(BlockHeight::from_u32(3_000_000)),
             Some(1_900_000_000),
         )
         .expect("the vector has a receiver")
     }
 
-    /// A version 2 memo reads back an expiring address with its metadata, and
-    /// a transparent-only address, which Revision 0 cannot carry at all.
+    /// Version 2 round trip: expiring address + metadata, transparent-only address, PQ P2SH
+    /// address (none expressible in Revision 0)
     #[test]
     fn version_2_records_revision_2_addresses_exactly() -> io::Result<()> {
+        const PQ_COMMITMENT: [u8; 32] = [7; 32];
         for test_vector in zingomemo_vectors::UA_TEST_VECTORS {
             let (ua, _) = get_serialiazed_ua(test_vector)?;
-            let mut uas = vec![with_expiry(&ua)];
-            if let Some(transparent) = legacy_transparent(&ua) {
+            let mut uas = vec![
+                with_expiry(&ua),
+                UnifiedAddress::from_pq_p2sh_receiver(
+                    ua.orchard().copied(),
+                    PqP2shReceiver::from_parts(PqScheme::BONSAI, PQ_COMMITMENT),
+                    None,
+                    None,
+                ),
+            ];
+            if let Some(transparent) = ua.transparent().and_then(TransparentReceiver::legacy) {
                 uas.push(
-                    UnifiedAddress::from_receivers(None, None, Some(transparent), None, None)
+                    UnifiedAddress::from_receivers(None, None, Some(*transparent), None, None)
                         .expect("a transparent receiver suffices"),
                 );
             }

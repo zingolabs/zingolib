@@ -302,6 +302,15 @@ mod tests {
             REVISION_1_MARGINAL_FEE,
             "the day before the reduction, the 1_000 report clamps up to the standard"
         );
+
+        assert_eq!(
+            [
+                zip317::marginal_fee(&mainnet, day_before).into_u64(),
+                zip317::marginal_fee(&mainnet, reduced).into_u64(),
+            ],
+            [REVISION_1_MARGINAL_FEE.into_u64(), REVISION_2_MARGINAL_FEE],
+            "the local revision constants and reduction height are the crate's schedule"
+        );
     }
 
     #[test]

@@ -2,10 +2,9 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use crate::wallet::fees::REVISION_1_MARGINAL_FEE;
 use pepper_sync::wallet::{
     IronwoodNote, KeyIdInterface, NoteInterface, OrchardNote, OutputId, OutputInterface,
-    SaplingNote, TransparentCoin,
+    SaplingNote, TransparentOutput,
 };
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::value::Zatoshis;
@@ -13,6 +12,7 @@ use zl_common::status::ConfirmationStatus;
 
 use super::LightWallet;
 use super::balance::AccountBalance;
+use super::fees::REVISION_1_MARGINAL_FEE;
 
 impl LightWallet {
     /// Every violated invariant, by description. Empty means the wallet holds.
@@ -21,14 +21,14 @@ impl LightWallet {
         let mut violations = Vec::new();
         let pending_spends = pepper_sync::pending_spends(&self.wallet_transactions);
 
-        check_outputs::<TransparentCoin>(self, &pending_spends, &mut violations);
+        check_outputs::<TransparentOutput>(self, &pending_spends, &mut violations);
         check_outputs::<SaplingNote>(self, &pending_spends, &mut violations);
         check_outputs::<OrchardNote>(self, &pending_spends, &mut violations);
         check_outputs::<IronwoodNote>(self, &pending_spends, &mut violations);
         check_confirmed_spends_recorded::<SaplingNote>(self, &mut violations);
         check_confirmed_spends_recorded::<OrchardNote>(self, &mut violations);
         check_confirmed_spends_recorded::<IronwoodNote>(self, &mut violations);
-        check_confirmed_spends_recorded::<TransparentCoin>(self, &mut violations);
+        check_confirmed_spends_recorded::<TransparentOutput>(self, &mut violations);
         check_balances::<SaplingNote>(self, &pending_spends, &mut violations);
         check_balances::<OrchardNote>(self, &pending_spends, &mut violations);
         check_balances::<IronwoodNote>(self, &pending_spends, &mut violations);
