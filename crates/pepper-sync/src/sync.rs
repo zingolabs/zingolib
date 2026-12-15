@@ -2829,13 +2829,8 @@ mod test {
     use zcash_protocol::local_consensus::LocalNetwork;
     use zl_common::chain::local_network;
 
-    /// A local network with every upgrade active from `height`.
-    const fn activated_at(height: u32) -> LocalNetwork {
-        local_network(&[(NetworkUpgrade::Nu7, height)])
-    }
-
     /// A local network with every upgrade active from block 1.
-    const NETWORK: LocalNetwork = activated_at(1);
+    const NETWORK: LocalNetwork = local_network(&[(NetworkUpgrade::Nu8, 1)]);
 
     /// The completion contract of [`crate::sync::SyncStatus::is_complete`]:
     /// completion is the sync task's own terminal condition (sync has
@@ -4312,13 +4307,16 @@ mod test {
     }
 
     mod checked_height_validation {
-        use zcash_protocol::consensus::BlockHeight;
+        use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
         use zcash_protocol::local_consensus::LocalNetwork;
         /// Sapling activates above the first block, so a birthday can fall below it.
-        const LOCAL_NETWORK: LocalNetwork = super::local_network(&[
-            (super::NetworkUpgrade::Overwinter, 1),
-            (super::NetworkUpgrade::Nu7, 3),
-        ]);
+        const LOCAL_NETWORK: LocalNetwork = match LocalNetwork::new(&[
+            (NetworkUpgrade::Overwinter, BlockHeight::from_u32(1)),
+            (NetworkUpgrade::Nu8, BlockHeight::from_u32(3)),
+        ]) {
+            Ok(network) => network,
+            Err(_) => panic!("activation steps ascend"),
+        };
         use crate::{error::SyncError, mocks::MockWalletError, sync::checked_wallet_height};
         // It's possible an error from an implementor's get_sync_state could bubble up to checked_wallet_height
         // this test shows that such an error is raies wrapped in a WalletError and return as the Err variant
@@ -6030,7 +6028,7 @@ mod test {
         use tokio::sync::mpsc;
         use zcash_primitives::block::BlockHash;
         use zcash_primitives::transaction::TxId;
-        use zcash_protocol::consensus::{self, BlockHeight, Parameters as _};
+        use zcash_protocol::consensus::{self, BlockHeight, NetworkUpgrade, Parameters as _};
         use zcash_protocol::local_consensus::LocalNetwork;
         use zcash_protocol::{PoolType, ShieldedPool};
         use zl_common::status::ConfirmationStatus;
@@ -6046,10 +6044,13 @@ mod test {
         };
 
         /// NU6.3 activates at block 100, so a rescan can straddle the Ironwood boundary.
-        const NETWORK: LocalNetwork = super::local_network(&[
-            (super::NetworkUpgrade::Nu6_2, 1),
-            (super::NetworkUpgrade::Nu7, 100),
-        ]);
+        const NETWORK: LocalNetwork = match LocalNetwork::new(&[
+            (NetworkUpgrade::Nu6_2, BlockHeight::from_u32(1)),
+            (NetworkUpgrade::Nu8, BlockHeight::from_u32(100)),
+        ]) {
+            Ok(network) => network,
+            Err(_) => panic!("activation steps ascend"),
+        };
 
         fn block(height: u32) -> WalletBlock {
             WalletBlock::from_parts(WalletBlockParts {

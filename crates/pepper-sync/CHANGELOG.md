@@ -58,11 +58,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   outputs alone. An output that pays a post-quantum key (ZIP 273) is never a
   wallet coin, because the wallet derives no such key. Spend detection reads
   every outpoint the transaction spends.
-- BREAKING: the Zcash stack moves to the librustzcash commit tagged
-  `zcash_protocol-0.12.0`, pinned by git revision: `zcash_client_backend` 0.25.0, `zcash_keys` 0.18.0-pre.1, `zcash_primitives` 0.32.0-pre.1, `zcash_proofs` 0.32.0, `zcash_protocol` 0.12.0, `zcash_address` 0.15.0-pre.1, `zcash_transparent` 0.13.0-pre.1, `zcash_encoding` 0.6.0, `orchard` 0.17.0-pre.0 and `sapling-crypto` 0.10.0.
+- BREAKING: the Zcash stack moves to librustzcash `main` of 2026-12-14, nine
+  commits past the `zcash_protocol-0.12.0` tag, pinned by git revision: `zcash_client_backend` 0.25.0, `zcash_keys` 0.18.0-pre.1, `zcash_primitives` 0.32.0-pre.1, `zcash_proofs` 0.32.0, `zcash_protocol` 0.12.0, `zcash_address` 0.15.0-pre.1, `zcash_transparent` 0.13.0-pre.1, `zcash_encoding` 0.6.0, `orchard` 0.17.0-pre.0 and `sapling-crypto` 0.10.0.
   `zcash_protocol` 0.12.0 sets the NU8 mainnet activation height, 3,685,000.
   The transparent key types are now those of `zcash_keys::keys::transparent`,
-  where 0.7.0 used `zcash_transparent::keys`.
+  where 0.7.0 used `zcash_transparent::keys`. `LocalNetwork` hides its fields
+  and is built with `LocalNetwork::new` from activation steps in order.
 - A scan requests a wallet transaction from the server together with every
   other transaction of its block. At 0.7.0 a scan requested the wallet's
   transactions alone, which showed the server which transactions belong to

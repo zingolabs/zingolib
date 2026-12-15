@@ -92,13 +92,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - The schedule of a `regtest:<schedule>` chain hint accepts the key `nu8`.
+  A schedule out of activation order now fails when it is parsed: an upgrade
+  below an earlier one, or an upgrade scheduled above one that is `off`.
   The key `all` still stops at NU6.3.
 - **Breaking:** the JSON of a transaction summary names its transparent
   outputs `transparent_outputs` and `outgoing_transparent_outputs`, where it
   named them `transparent_coins` and `outgoing_transparent_coins`.
-- **Breaking:** moves to the librustzcash NU8 pre-release cohort zingolib
-  pins. No binding changes its behavior: NU8 has no activation height on
-  mainnet or testnet.
 - **Breaking:** `ZingolibError` exposes its fields to Kotlin and Swift. Every
   variant that held a `String` is now the one variant `Failed`. `Failed` has
   two fields. `failure` is a value of the new enum `FailureKind`, and it names

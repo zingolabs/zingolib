@@ -122,6 +122,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ActivationHeights`. The crate no longer depends on
   `zingo_common_components`. `ChainType::DEFAULT_REGTEST` replaces
   `ChainType::Regtest(ActivationHeights::default())`.
+- **Breaking:** `testutils::mock_activation_heights_with` is removed. A test
+  builds its regtest heights with `LocalNetwork::new` from activation steps
+  in order, which refuses heights out of activation order.
 - **Breaking:** the wallet keeps its transparent receivers in a
   `TransparentAddressBook`, which `LightWallet::transparent_address_book`
   returns. `LightWallet::transparent_addresses` returns an owned map of the
@@ -154,8 +157,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The dust line and the fee tables read the ZIP 317 Revision 1 marginal fee
   from `wallet::fees`, in place of `zip317::MARGINAL_FEE`, which the cohort
   deprecates. The value, 5,000 zatoshi, is unchanged.
-- **Breaking:** the Zcash stack moves to the librustzcash commit tagged
-  `zcash_protocol-0.12.0`, pinned by git revision: `zcash_client_backend` 0.25.0, `zcash_keys` 0.18.0-pre.1, `zcash_primitives` 0.32.0-pre.1, `zcash_proofs` 0.32.0, `zcash_protocol` 0.12.0, `zcash_address` 0.15.0-pre.1, `zcash_transparent` 0.13.0-pre.1, `zcash_encoding` 0.6.0, `zcash_pool_migration` 0.2.0, `orchard` 0.17.0-pre.0 and `sapling-crypto` 0.10.0.
+- **Breaking:** the Zcash stack moves to librustzcash `main` of 2026-12-14,
+  nine commits past the `zcash_protocol-0.12.0` tag, pinned by git revision: `zcash_client_backend` 0.25.0, `zcash_keys` 0.18.0-pre.1, `zcash_primitives` 0.32.0-pre.1, `zcash_proofs` 0.32.0, `zcash_protocol` 0.12.0, `zcash_address` 0.15.0-pre.1, `zcash_transparent` 0.13.0-pre.1, `zcash_encoding` 0.6.0, `zcash_pool_migration` 0.2.0, `orchard` 0.17.0-pre.0 and `sapling-crypto` 0.10.0.
   `zcash_protocol` 0.12.0 sets the NU8 mainnet activation height, 3,685,000,
   so a mainnet session crosses NU8 on the network's schedule and commits to
   the NU8 branch id `0x42E13092` above it. Every type these crates export
@@ -163,7 +166,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   revision. The transparent key types (`AccountPrivKey`, `AccountPubKey`,
   `NonHardenedChildIndex`, `TransparentKeyScope`) are now those of
   `zcash_keys::keys::transparent`, where 8.0.0 used `zcash_transparent::keys`.
-  A regtest chain has no NU8 activation height.
+  A regtest chain has no NU8 activation height unless its `LocalNetwork` names
+  one.
 - **Breaking:** `SelfSendValueTransfer::Refund` is renamed
   `SelfSendValueTransfer::TexDeshield` and displays as `tex-deshield` in place
   of `refund`. The old name read as receiving a refund, where the transfer
