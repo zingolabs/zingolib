@@ -310,8 +310,14 @@ impl<T: BlockTransport> Retriever<T> {
     }
 
     /// Forgets every window (tip range rescanned)
-    pub(crate) fn reset(&mut self) {
-        debug_assert!(self.tasks.is_empty());
+    ///
+    /// Aborts and drains any task still in flight first, discarding its result: a stale
+    /// completion must never surface through `next()`/`try_next()` against a window built
+    /// after this call (it may share the same window index), and must never decrement a
+    /// fresh window's `in_flight` that it was never counted against.
+    pub(crate) async fn reset(&mut self) {
+        self.tasks.abort_all();
+        while self.tasks.join_next().await.is_some() {}
         self.windows.clear();
     }
 
