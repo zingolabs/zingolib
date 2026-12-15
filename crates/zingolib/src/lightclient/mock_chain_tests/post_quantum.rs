@@ -1,10 +1,12 @@
 use pepper_sync::config::TransparentAddressDiscovery;
+use zcash_address::unified;
 use zcash_keys::address::TransparentReceiver;
 use zcash_keys::keys::transparent::window;
 use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
 use zcash_protocol::local_consensus::LocalNetwork;
 use zcash_protocol::value::Zatoshis;
 use zcash_transparent::address::TransparentAddress;
+use zl_common::engine;
 
 use crate::lightclient::LightClient;
 use crate::lightclient::error::PostQuantumAddressError;
@@ -128,23 +130,43 @@ async fn nu8_net() -> MockNet {
     net
 }
 
-async fn issue_and_pay(net: &MockNet, client: &mut LightClient, blocks_on_top: u32) {
+async fn issue_receiver(client: &mut LightClient) -> unified::PqP2shReceiver {
     let (_address_id, address) = client
         .generate_post_quantum_address(zip32::AccountId::ZERO)
         .await
         .expect("a seeded wallet on an NU8 chain issues a post-quantum address inside its window");
-    let receiver = *address
+    *address
         .pq_p2sh()
-        .expect("a post-quantum address holds a post-quantum receiver");
-    let mut chain = net.chain.write().await;
-    let funding = post_quantum_funding_transaction(
+        .expect("a post-quantum address holds a post-quantum receiver")
+}
+
+fn payment_at(height: u32, receiver: &unified::PqP2shReceiver) -> Vec<u8> {
+    post_quantum_funding_transaction(
         nu8_from_block_1(),
-        chain.next_height(),
-        &receiver,
+        BlockHeight::from_u32(height),
+        receiver,
         PAYMENT,
-    );
+    )
+}
+
+async fn pay(net: &MockNet, receiver: &unified::PqP2shReceiver, blocks_on_top: u32) {
+    let mut chain = net.chain.write().await;
+    let funding = payment_at(chain.tip() + 1, receiver);
     chain.mine_block(vec![funding]);
     chain.mine_empty_blocks(blocks_on_top);
+}
+
+async fn issue_and_pay(net: &MockNet, client: &mut LightClient, blocks_on_top: u32) {
+    let receiver = issue_receiver(client).await;
+    pay(net, &receiver, blocks_on_top).await;
+}
+
+async fn transparent_balance(client: &LightClient) -> Option<Zatoshis> {
+    client
+        .account_balance(zip32::AccountId::ZERO)
+        .await
+        .expect("account zero exists in the wallet")
+        .confirmed_transparent_balance
 }
 
 async fn synced_transparent_balance(client: &mut LightClient) -> Option<Zatoshis> {
@@ -152,11 +174,28 @@ async fn synced_transparent_balance(client: &mut LightClient) -> Option<Zatoshis
         .sync_and_await()
         .await
         .expect("the mock indexer serves every request of a sync");
+    transparent_balance(client).await
+}
+
+async fn stop_session(client: &mut LightClient) {
     client
-        .account_balance(zip32::AccountId::ZERO)
+        .stop_sync()
+        .expect("the session launched by the test is running");
+    client
+        .await_sync()
         .await
-        .expect("account zero exists in the wallet")
-        .confirmed_transparent_balance
+        .expect("a stopped session returns its result");
+}
+
+async fn receivers_of_key_indexes_0_and_1() -> [unified::PqP2shReceiver; 2] {
+    let mut net = nu8_net().await;
+    let mut issuer = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+    let key_index_0 = issue_receiver(&mut issuer).await;
+    pay(&net, &key_index_0, BLOCKS_TO_SETTLE).await;
+    let _settles_key_index_0 = synced_transparent_balance(&mut issuer).await;
+    let key_index_1 = issue_receiver(&mut issuer).await;
+
+    [key_index_0, key_index_1]
 }
 
 #[tokio::test]
@@ -197,6 +236,90 @@ async fn sync_finds_a_post_quantum_payment_with_every_bip_44_discovery_scope_dis
         synced_transparent_balance(&mut client).await,
         Some(Zatoshis::const_from_u64(PAYMENT))
     );
+}
+
+#[tokio::test]
+async fn a_post_quantum_payment_mined_between_sessions_is_found_without_address_lookups() {
+    let mut net = nu8_net().await;
+    net.chain.write().await.pq_transparent_support = false;
+    let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+    let _first_session_sets_the_scan_floor = synced_transparent_balance(&mut client).await;
+
+    issue_and_pay(&net, &mut client, 1).await;
+
+    assert_eq!(
+        synced_transparent_balance(&mut client).await,
+        Some(Zatoshis::const_from_u64(PAYMENT))
+    );
+}
+
+#[tokio::test]
+async fn payments_to_two_post_quantum_receivers_mined_during_one_session_are_both_found() {
+    let [key_index_0, key_index_1] = receivers_of_key_indexes_0_and_1().await;
+    let mut net = nu8_net().await;
+    let mut client = net
+        .client(
+            HOSPITAL_MUSEUM_SEED,
+            Some(super::continuous_sync_wallet_settings()),
+        )
+        .await;
+    let initial_tip = net.chain.read().await.tip();
+    let first_payment_height = initial_tip + engine::VERIFY_BLOCK_RANGE_SIZE + 1;
+    let second_payment_height = first_payment_height + BLOCKS_TO_SETTLE + 1;
+    let first_payment = payment_at(first_payment_height, &key_index_0);
+    let second_payment = payment_at(second_payment_height, &key_index_1);
+    client
+        .sync()
+        .await
+        .expect("a client that is not syncing launches a session");
+    super::wait_until_scanned_to(&client, initial_tip).await;
+
+    let tip = {
+        let mut chain = net.chain.write().await;
+        chain.mine_empty_blocks(engine::VERIFY_BLOCK_RANGE_SIZE);
+        chain.mine_block(vec![first_payment]);
+        chain.mine_empty_blocks(BLOCKS_TO_SETTLE);
+        chain.mine_block(vec![second_payment]);
+        chain.mine_empty_blocks(1);
+        chain.tip()
+    };
+    super::wait_until_scanned_to(&client, tip).await;
+    let balance = transparent_balance(&client).await;
+    stop_session(&mut client).await;
+
+    assert_eq!(balance, Some(Zatoshis::const_from_u64(2 * PAYMENT)));
+}
+
+#[tokio::test]
+async fn a_post_quantum_payment_mined_during_a_session_is_found_without_compact_data() {
+    let mut net = nu8_net().await;
+    net.chain.write().await.pq_compact_support = false;
+    let mut client = net
+        .client(
+            HOSPITAL_MUSEUM_SEED,
+            Some(super::continuous_sync_wallet_settings()),
+        )
+        .await;
+    let receiver = issue_receiver(&mut client).await;
+    let initial_tip = net.chain.read().await.tip();
+    let payment = payment_at(initial_tip + 1, &receiver);
+    client
+        .sync()
+        .await
+        .expect("a client that is not syncing launches a session");
+    super::wait_until_scanned_to(&client, initial_tip).await;
+
+    let tip = {
+        let mut chain = net.chain.write().await;
+        chain.mine_block(vec![payment]);
+        chain.mine_empty_blocks(1);
+        chain.tip()
+    };
+    super::wait_until_scanned_to(&client, tip).await;
+    let balance = transparent_balance(&client).await;
+    stop_session(&mut client).await;
+
+    assert_eq!(balance, Some(Zatoshis::const_from_u64(PAYMENT)));
 }
 
 #[tokio::test]

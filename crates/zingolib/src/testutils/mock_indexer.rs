@@ -666,6 +666,8 @@ pub struct MockChain {
     /// The `lightwalletProtocolVersion` reported by `GetLightdInfo`. Defaults to v0.5.0, the minimum version sync
     /// accepts. Set it lower, or empty for a server pre-dating the field, to exercise the rejection of old servers.
     pub lightwallet_protocol_version: String,
+    pub pq_transparent_support: bool,
+    pub pq_compact_support: bool,
     /// The `StandardFee` `GetStandardFee` serves. Defaults to the ZIP 317
     /// standard marginal fee, estimator version 0, so every test prices by
     /// the standard rule unless it sets this to a backend the wallet must
@@ -1140,6 +1142,8 @@ impl MockChain {
             transaction_request_log: Vec::new(),
             serve_counters: ServeCounters::default(),
             lightwallet_protocol_version: "v0.5.0".to_string(),
+            pq_transparent_support: true,
+            pq_compact_support: true,
             standard_fee: StandardFeeReport::default(),
             branch_seed: 0,
         }
@@ -2185,7 +2189,15 @@ impl MockIndexerService {
         if end > chain.blocks.len() {
             return Err(Status::not_found(format!("no block at height {end}")));
         }
-        let pools = RequestedPools::from_range(&range)?;
+        let mut pools = RequestedPools::from_range(&range)?;
+        if pools.pq_transparent && !chain.pq_compact_support {
+            if !nullifiers_only {
+                return Err(Status::unimplemented(
+                    "this indexer serves no post-quantum transparent compact data",
+                ));
+            }
+            pools.pq_transparent = false;
+        }
         let mut blocks: Vec<_> = (start == 0)
             .then(|| chain.genesis_compact_block())
             .into_iter()
@@ -2251,12 +2263,18 @@ impl CompactTxStreamer for MockIndexerService {
         if height == u64::from(u32::from(GENESIS_HEIGHT)) {
             return Ok(chain.serve_counters.reply(chain.genesis_compact_block()));
         }
-        chain
+        let mut block = chain
             .blocks
             .get(height as usize - 1)
             .cloned()
-            .map(|block| chain.serve_counters.reply(block))
-            .ok_or_else(|| Status::not_found(format!("no block at height {height}")))
+            .ok_or_else(|| Status::not_found(format!("no block at height {height}")))?;
+        if !chain.pq_compact_support {
+            for transaction in &mut block.vtx {
+                transaction.pq_vin.clear();
+                transaction.pq_vout.clear();
+            }
+        }
+        Ok(chain.serve_counters.reply(block))
     }
 
     async fn get_block_nullifiers(
@@ -2435,6 +2453,11 @@ impl CompactTxStreamer for MockIndexerService {
         let chain = self.chain.read().await;
         let target = transparent_receiver(&filter.address, &chain.chain_type())
             .map_err(Status::invalid_argument)?;
+        if target.legacy().is_none() && !chain.pq_transparent_support {
+            return Err(Status::unimplemented(
+                "this indexer looks up no post-quantum transparent address",
+            ));
+        }
         // A transaction involves the receiver if an output pays it, or an
         // input spends an output that paid it.
         let mut involved: Vec<(BlockHeight, usize, Vec<u8>)> = Vec::new();
@@ -2565,8 +2588,8 @@ impl CompactTxStreamer for MockIndexerService {
             block_height: u64::from(tip),
             estimated_height: u64::from(tip),
             lightwallet_protocol_version: chain.lightwallet_protocol_version.clone(),
-            pq_transparent_support: true,
-            pq_compact_support: true,
+            pq_transparent_support: chain.pq_transparent_support,
+            pq_compact_support: chain.pq_compact_support,
             ..Default::default()
         }))
     }
