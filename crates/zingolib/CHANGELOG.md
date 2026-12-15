@@ -308,6 +308,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   names it through `zingolib` or `zl-common`.
 
 ### Fixed
+- **Breaking:** `ProposeSendError::SaplingPoolClosed` is a new variant. From
+  NU8 activation on, a send or a send-all that would move funds into the
+  Sapling pool fails with it when it is proposed, previewed or measured by
+  `LightClient::max_send_value`. The consensus rules of NU8 allow no
+  transaction to add value to that pool. A Sapling balance that covers the
+  payment and its fee can still pay a Sapling address.
 - The spendable balance no longer drops to zero, and a proposal no longer
   fails for lack of funds, each time a block is mined while the wallet is
   syncing. A newly mined block made every note and coin unspendable until it
