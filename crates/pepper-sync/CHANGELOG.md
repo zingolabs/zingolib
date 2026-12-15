@@ -126,6 +126,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   enables it through `zl-common/serialization`.
 
 ### Fixed
+- The sync skips a transaction that holds a v7 bundle this build does not
+  recognize, and logs a warning that names the bundles, where it stopped with
+  `ServerError::InvalidTransaction`. This applies to scanned blocks, the
+  mempool and the transactions of a transparent address. Any other failure to
+  read a transaction is still `ServerError::InvalidTransaction`.
 - A fetch of a block range that holds no block sends no request. The fetcher
   computed the last block as the end height minus one and did not compare it
   with the start, so an empty range such as `5..5` asked the indexer for
