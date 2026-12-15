@@ -122,7 +122,7 @@ const EXPECTED_ERROR: &str = "pepper_sync::client::fetch";
 /// exists only with the mixnet capability compiled in.
 #[cfg(feature = "nym")]
 #[tokio::test]
-async fn tracing_error_from_pepper_sync_goes_to_log_file() {
+async fn tracing_error_from_pepper_sync_goes_to_log_file() -> std::io::Result<()> {
     use zingolib::testutils::mock_indexer::{Fault, MockNet, Rpc};
 
     let net = MockNet::launch().await;
@@ -132,41 +132,10 @@ async fn tracing_error_from_pepper_sync_goes_to_log_file() {
     );
     let server_uri = net.indexer_uri().to_string();
 
-    let tmp = tempfile::tempdir().expect("create temp dir");
+    let tmp = tempfile::tempdir()?;
     let log_path = tmp.path().join("cli.log");
-    let data_dir = tmp.path().join("wallets");
-    let socks5_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind fake SOCKS5");
-    let socks5_addr = socks5_listener.local_addr().expect("local addr");
-    tokio::spawn(serve_provable_socks5(socks5_listener));
-    let stub_proxy = write_stub_proxy(tmp.path(), socks5_addr);
-
-    let mut child = Command::new(zingolib_cli_binary())
-        .env("RUST_LOG", "info")
-        .arg("--server")
-        .arg(&server_uri)
-        // The mixnet is unconditional for a connected session, and the
-        // blocking enable fails closed on a client that cannot prove, so
-        // the stub announces the test-hosted SOCKS5 endpoint above: the
-        // Sentinel's round trip gets bytes back, the standing client is
-        // born proven, and the nakednet sync — the sole nakednet
-        // exception — runs against the mock to produce the ERROR.
-        .arg("--nym-proxy")
-        .arg(&stub_proxy)
-        .arg("--data-dir")
-        .arg(&data_dir)
-        .arg("--log-file")
-        .arg(&log_path)
-        .arg("--seed")
-        .arg("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art")
-        .arg("--birthday")
-        .arg("600000")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("failed to spawn zingolib-cli");
+    let mut child =
+        spawn_connected_cli(&server_uri, tmp.path(), &log_path, StartupSync::Run).await?;
 
     // Wait for the tracing ERROR to reach the log file, polling instead of
     // sleeping a fixed interval. The mock answers immediately with its
@@ -210,6 +179,100 @@ async fn tracing_error_from_pepper_sync_goes_to_log_file() {
         !stderr.contains(" ERROR "),
         "Tracing errors should go to the log file, not stderr. Got:\n{stderr}"
     );
+    Ok(())
+}
+
+#[cfg(feature = "nym")]
+#[tokio::test]
+async fn startup_without_sync_leaves_the_lightd_info_fault_queued() -> std::io::Result<()> {
+    use zingolib::testutils::mock_indexer::{Fault, MockNet, Rpc};
+
+    let net = MockNet::launch().await;
+    net.chain.write().await.faults.inject(
+        Rpc::LightdInfo,
+        Fault::Fail(tonic::Code::DeadlineExceeded, String::new()),
+    );
+    let server_uri = net.indexer_uri().to_string();
+
+    let tmp = tempfile::tempdir()?;
+    let log_path = tmp.path().join("cli.log");
+    let mut child =
+        spawn_connected_cli(&server_uri, tmp.path(), &log_path, StartupSync::Skip).await?;
+    if let Some(stdin) = child.stdin.as_mut() {
+        writeln!(stdin, "quit")?;
+    }
+    let output = tokio::task::spawn_blocking(move || child.wait_with_output()).await??;
+
+    assert!(output.status.success());
+    assert_eq!(
+        net.chain.read().await.faults.pending(Rpc::LightdInfo),
+        QUEUED_LIGHTD_INFO_FAULTS
+    );
+    Ok(())
+}
+
+#[cfg(feature = "nym")]
+const QUEUED_LIGHTD_INFO_FAULTS: usize = 1;
+
+#[cfg(feature = "nym")]
+const TEST_SEED: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art";
+
+#[cfg(feature = "nym")]
+const TEST_BIRTHDAY: &str = "600000";
+
+#[cfg(feature = "nym")]
+const NO_SYNC_FLAG: &str = "--nosync";
+
+#[cfg(feature = "nym")]
+#[derive(Clone, Copy)]
+enum StartupSync {
+    Run,
+    Skip,
+}
+
+/// - Binds a loopback TCP listener and spawns a task that serves it.
+/// - Writes the stub proxy script under `scratch`.
+/// - Spawns a `zingolib-cli` child process.
+#[cfg(feature = "nym")]
+async fn spawn_connected_cli(
+    server_uri: &str,
+    scratch: &std::path::Path,
+    log_path: &std::path::Path,
+    startup_sync: StartupSync,
+) -> std::io::Result<std::process::Child> {
+    let socks5_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let socks5_addr = socks5_listener.local_addr()?;
+    tokio::spawn(serve_provable_socks5(socks5_listener));
+    let stub_proxy = write_stub_proxy(scratch, socks5_addr);
+
+    let mut command = Command::new(zingolib_cli_binary());
+    command
+        .env("RUST_LOG", "info")
+        .arg("--server")
+        .arg(server_uri)
+        // The mixnet is unconditional for a connected session, and the
+        // blocking enable fails closed on a client that cannot prove, so
+        // the stub announces the test-hosted SOCKS5 endpoint above: the
+        // Sentinel's round trip gets bytes back, the standing client is
+        // born proven, and the nakednet sync — the sole nakednet
+        // exception — runs against the mock to produce the ERROR.
+        .arg("--nym-proxy")
+        .arg(&stub_proxy)
+        .arg("--data-dir")
+        .arg(scratch.join("wallets"))
+        .arg("--log-file")
+        .arg(log_path)
+        .arg("--seed")
+        .arg(TEST_SEED)
+        .arg("--birthday")
+        .arg(TEST_BIRTHDAY)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let StartupSync::Skip = startup_sync {
+        command.arg(NO_SYNC_FLAG);
+    }
+    command.spawn()
 }
 
 /// The stem of the Exit Node identities the stub proxy discovers, numbered
