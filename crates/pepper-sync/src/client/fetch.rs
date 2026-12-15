@@ -6,7 +6,7 @@ use tokio::sync::{Semaphore, mpsc::UnboundedReceiver};
 
 use tracing::instrument;
 use zcash_protocol::consensus::BlockHeight;
-use zl_common::chain;
+use zl_common::blockchain;
 use zl_netutils::{Indexer, TransparentIndexer};
 
 use crate::{client::FetchRequest, protocol};
@@ -28,7 +28,7 @@ pub(crate) async fn fetch<C>(
     mut client: C,
 ) where
     C: Clone
-        + Indexer<TreeState = chain::TreeStateReply>
+        + Indexer<TreeState = blockchain::TreeStateReply>
         + TransparentIndexer
         + Sync
         + Send
@@ -105,7 +105,7 @@ async fn fetch_from_server<C>(
     fetch_request: FetchRequest,
 ) where
     C: Clone
-        + Indexer<TreeState = chain::TreeStateReply>
+        + Indexer<TreeState = blockchain::TreeStateReply>
         + TransparentIndexer
         + Sync
         + Send
@@ -241,10 +241,10 @@ where
 async fn get_tree_state<C>(
     client: &mut C,
     block_height: BlockHeight,
-) -> Result<chain::TreeStateReply, protocol::Status>
+) -> Result<blockchain::TreeStateReply, protocol::Status>
 where
     C: Clone
-        + Indexer<TreeState = chain::TreeStateReply>
+        + Indexer<TreeState = blockchain::TreeStateReply>
         + TransparentIndexer
         + Sync
         + Send

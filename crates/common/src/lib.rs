@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod address_book;
-pub mod chain;
+pub mod blockchain;
 pub mod config;
 #[doc(hidden)]
 pub mod engine;

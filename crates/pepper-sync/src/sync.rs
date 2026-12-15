@@ -25,7 +25,7 @@ use zl_netutils::{Indexer, TransparentIndexer};
 
 use crate::protocol;
 
-use zl_common::{chain, status::ConfirmationStatus};
+use zl_common::{blockchain, status::ConfirmationStatus};
 
 use crate::client::{self, FetchRequest};
 use crate::config::{PerformanceLevel, SyncConfig};
@@ -250,7 +250,7 @@ pub async fn sync<C, P, W>(
 ) -> Result<SyncResult, SyncError<W::Error>>
 where
     C: Clone
-        + Indexer<TreeState = chain::TreeStateReply>
+        + Indexer<TreeState = blockchain::TreeStateReply>
         + TransparentIndexer
         + Sync
         + Send
@@ -2827,7 +2827,7 @@ fn max_nullifier_map_size(performance_level: PerformanceLevel) -> Option<usize> 
 mod test {
     use zcash_protocol::consensus::NetworkUpgrade;
     use zcash_protocol::local_consensus::LocalNetwork;
-    use zl_common::chain::local_network;
+    use zl_common::blockchain::local_network;
 
     /// A local network with every upgrade active from block 1.
     const NETWORK: LocalNetwork = local_network(&[(NetworkUpgrade::Nu8, 1)]);
