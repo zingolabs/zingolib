@@ -11,10 +11,11 @@ use zcash_client_backend::{
         },
     },
     fees::{DustAction, DustOutputPolicy},
+    proposal::Step,
     zip321::TransactionRequest,
 };
 use zcash_protocol::{
-    ShieldedPool,
+    PoolType, ShieldedPool,
     consensus::{BlockHeight, NetworkUpgrade, Parameters},
     memo::{Memo, MemoBytes},
     value::Zatoshis,
@@ -24,6 +25,7 @@ use zl_common::memo::{Recipient, TexHash};
 use super::{
     LightWallet,
     error::{ProposeSendError, ProposeShieldError, WalletError},
+    output::OutputRef,
 };
 use crate::{
     config::ChainType,
@@ -65,6 +67,50 @@ pub fn payment_pool(chain: &ChainType, chain_height: BlockHeight) -> ShieldedPoo
     } else {
         ShieldedPool::Orchard
     }
+}
+
+fn refuse_sapling_deposit(
+    chain: &ChainType,
+    proposal: ProportionalFeeProposal,
+) -> Result<ProportionalFeeProposal, ProposeSendError> {
+    let sapling_is_closed = chain.is_nu_active(
+        NetworkUpgrade::Nu8,
+        BlockHeight::from(proposal.min_target_height()),
+    );
+    if sapling_is_closed && proposal.steps().iter().any(deposits_into_sapling) {
+        Err(ProposeSendError::SaplingPoolClosed)
+    } else {
+        Ok(proposal)
+    }
+}
+
+// same sum as the transaction builder's: Sapling outputs, change included, against Sapling spends
+fn deposits_into_sapling(step: &Step<OutputRef>) -> bool {
+    let spent = step
+        .shielded_inputs()
+        .into_iter()
+        .flat_map(|inputs| inputs.notes())
+        .map(|received| received.note())
+        .filter(|note| note.pool() == ShieldedPool::Sapling)
+        .map(|note| note.value().into_u64())
+        .sum::<u64>();
+    let payments = step.transaction_request().payments();
+    let paid = step
+        .payment_pools()
+        .iter()
+        .filter(|(_, pool)| **pool == PoolType::SAPLING)
+        .filter_map(|(index, _)| payments.get(index)?.amount())
+        .map(Zatoshis::into_u64)
+        .sum::<u64>();
+    let change = step
+        .balance()
+        .proposed_change()
+        .iter()
+        .filter(|change| change.output_pool() == PoolType::SAPLING)
+        .map(|change| change.value().into_u64())
+        .sum::<u64>();
+
+    paid + change > spent
 }
 
 impl LightWallet {
@@ -124,6 +170,7 @@ impl LightWallet {
             None,
         )
         .map_err(|error| ProposeSendError::Proposal(Box::new(error)))
+        .and_then(|proposal| refuse_sapling_deposit(&chain_type, proposal))
     }
 
     /// Creates a proposal that sends the whole shielded spendable balance,
@@ -212,6 +259,7 @@ impl LightWallet {
             None,
         )
         .map_err(|error| ProposeSendError::Proposal(Box::new(error)))
+        .and_then(|proposal| refuse_sapling_deposit(&chain_type, proposal))
     }
 
     /// The shield operation consumes a proposal that transfers value
