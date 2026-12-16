@@ -120,3 +120,9 @@ commit = "2e639c63f853059febf88cd0afe0c4b2877d98aa"
 audited = ["zingolib-ffi (ffi/lib)", "zingolib (crates/zingolib)", "zingolib-nym-proxy-ffi (crates/netutils/nym-proxy-ffi)", "zl-netutils (crates/netutils)"]
 android = "sha256:6781678e4c6ee1ee664ee5c0580bf45674f6f2749d832a248d4320b0c3e3b36a"
 ios = "sha256:ade61060f6ad5dd7759dfb2ef7c9d15c9409eb5c4f3cea7f06e63c7fa3c95798"
+
+[[entry]]
+commit = "0d1c32abfb7055814a7fe30e151b4e1d82ca3081"
+audited = ["zingolib-ffi (ffi/lib)", "zingolib (crates/zingolib)", "zingolib-nym-proxy-ffi (crates/netutils/nym-proxy-ffi)", "zl-netutils (crates/netutils)"]
+android = "sha256:6a126d05d2295824b136fbeec4d2d90af1c2577180f073f2a144247ccd73e15c"
+ios = "sha256:52348a4601f9a0d17d5ad435d516f1c8fa99e3c7addf6fff9d6086f6bf369b5c"
