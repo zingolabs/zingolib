@@ -189,6 +189,8 @@ pub trait SyncStateOps: sealed::Sealed {
     fn initial_sync_state(&self) -> &InitialSyncState;
     #[must_use]
     fn transparent_scan_floor(&self) -> Option<BlockHeight>;
+    #[must_use]
+    fn pq_unread_from(&self) -> Option<BlockHeight>;
     fn set_initial_sync_state(&mut self, initial_sync_state: InitialSyncState);
     fn set_transparent_scan_floor(&mut self, height: BlockHeight);
     fn retain_scan_targets(&mut self, keep: impl FnMut(&ScanTarget) -> bool);
@@ -234,6 +236,8 @@ pub trait SyncStateOps: sealed::Sealed {
         nullifier_map_limit_exceeded: bool,
     ) -> Option<ScanRange>;
     fn lower_transparent_scan_floor(&mut self, height: BlockHeight);
+    fn mark_pq_unread_from(&mut self, height: BlockHeight);
+    fn clear_pq_unread(&mut self);
     fn record_caught_up_height(&mut self);
     fn clear_caught_up_height(&mut self);
     fn clear_caught_up_height_above(&mut self, height: BlockHeight);

@@ -131,7 +131,7 @@ impl LightWallet {
             let settled_post_quantum =
                 settled_post_quantum_receivers(wallet_transactions.values(), chain_height);
             for address_id in settled_post_quantum {
-                let _searched_by_address_discovery = transparent_book.record_settled(address_id)?;
+                let _watched_by_the_next_scan = transparent_book.record_settled(address_id)?;
             }
         }
 

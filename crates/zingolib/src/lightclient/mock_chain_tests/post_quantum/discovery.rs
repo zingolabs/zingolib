@@ -1,11 +1,22 @@
+use pepper_sync::error::SyncRecoveryObservables;
+use pepper_sync::keys::transparent::TransparentScope;
+use pepper_sync::wallet::traits::SyncWallet;
+use pepper_sync::wallet::{TransactionRecord, TransparentOutput};
 use zcash_primitives::transaction::{Transaction, TxId};
 use zcash_protocol::consensus::BranchId;
 use zcash_protocol::{PoolType, ShieldedPool};
+use zcash_transparent::address::Script;
+use zcash_transparent::bundle::{OutPoint, TxIn, TxOut};
+use zl_common::status::ConfirmationStatus;
 
 use super::*;
 use crate::config::ChainType;
 use crate::lightclient::mock_chain_tests::confirmed_balance;
-use crate::testutils::lightclient::get_base_address;
+use crate::testutils::lightclient::{from_inputs, get_base_address};
+use crate::testutils::mock_indexer::{
+    post_quantum_and_ironwood_funding_transaction, transparent_only_transaction,
+};
+use crate::testutils::synthetic_wallet;
 use crate::testutils::test_vectors::seeds::ABANDON_ART_SEED;
 
 const FIRST_ACCOUNT_ADDED: zip32::AccountId = zip32::AccountId::const_from_u32(1);
@@ -13,6 +24,8 @@ const BLOCKS_BELOW_THE_REORG_WINDOW: u32 = 1_001;
 const NU7_ACTIVATION: u32 = 4;
 const NU8_ACTIVATION: u32 = 5;
 const NOTE: u64 = 200_000;
+const LEGACY_COIN: u64 = 50_000;
+const WRITER_QUEUE_ALLOWANCE: Duration = Duration::from_millis(200);
 
 fn txid_of(activation_heights: LocalNetwork, height: u32, bytes: &[u8]) -> TxId {
     let branch_id = BranchId::for_height(
@@ -45,6 +58,83 @@ async fn start_a_session_whose_first_scan_task_waits(net: &MockNet, client: &mut
         .await
         .expect("a client that is not syncing launches a session");
     wait_until_the_block_range_request_arrives(net).await;
+}
+
+async fn forget_the_scan_of(
+    client: &LightClient,
+    txid: TxId,
+    height: u32,
+    record_left: Option<TransactionRecord>,
+) {
+    let wallet = client.wallet();
+    let mut wallet = wallet.write().await;
+    wallet.wallet_transactions.remove(&txid);
+    wallet
+        .wallet_transactions
+        .extend(record_left.map(|record| (txid, record)));
+    engine::SyncStateOps::mark_pq_unread_from(
+        &mut wallet.sync_state,
+        BlockHeight::from_u32(height),
+    );
+}
+
+#[tokio::test]
+async fn a_transaction_in_a_scanned_block_that_pays_a_receiver_and_a_note_is_found() {
+    let mut net = nu8_net().await;
+    let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+    let receiver = issue_receiver(&mut client).await;
+    let address = get_base_address(&client, PoolType::ORCHARD).await;
+    let height = net.chain.read().await.tip() + 1;
+    let funding = post_quantum_and_ironwood_funding_transaction(
+        nu8_from_block_1(),
+        BlockHeight::from_u32(height),
+        &receiver,
+        &address,
+        PAYMENT,
+    )
+    .await;
+    let txid = txid_of(nu8_from_block_1(), height, &funding);
+    {
+        let mut chain = net.chain.write().await;
+        chain.mine_block(vec![funding]);
+        chain.mine_empty_blocks(1);
+    }
+    let _session_scans_the_transaction = synced_transparent_balance(&mut client).await;
+    forget_the_scan_of(&client, txid, height, None).await;
+
+    let synced = client.sync_and_await().await;
+
+    assert!(synced.is_ok(), "{synced:?}");
+    assert_eq!(
+        transparent_balance(&client).await,
+        Some(Zatoshis::const_from_u64(PAYMENT))
+    );
+    assert_eq!(
+        confirmed_balance(&client, ShieldedPool::Ironwood).await,
+        PAYMENT
+    );
+}
+
+#[tokio::test]
+async fn the_session_that_finds_a_reorg_finds_the_payment_in_its_replacement_blocks() {
+    let mut net = nu8_net().await;
+    let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+    let receiver = issue_receiver(&mut client).await;
+    let _first_session_scans_to_the_tip = synced_transparent_balance(&mut client).await;
+    {
+        let mut chain = net.chain.write().await;
+        let scanned_tip = chain.tip();
+        let _no_transaction_is_discarded = chain.reorg_to(scanned_tip - REPLACED_BLOCKS);
+        chain.mine_empty_blocks(1);
+        let funding = payment_at(chain.tip() + 1, &receiver);
+        chain.mine_block(vec![funding]);
+        chain.mine_empty_blocks(REPLACED_BLOCKS - 1);
+    }
+
+    assert_eq!(
+        synced_transparent_balance(&mut client).await,
+        Some(Zatoshis::const_from_u64(PAYMENT))
+    );
 }
 
 #[tokio::test]
@@ -191,6 +281,35 @@ async fn a_spend_in_a_block_that_replaces_a_read_block_is_found_in_the_same_sess
     );
 }
 
+#[tokio::test]
+async fn a_payment_in_a_transaction_recorded_without_its_output_is_found() {
+    let mut net = nu8_net().await;
+    let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+    let receiver = issue_receiver(&mut client).await;
+    let height = net.chain.read().await.tip() + 1;
+    let payment = payment_at(height, &receiver);
+    let txid = txid_of(nu8_from_block_1(), height, &payment);
+    {
+        let mut chain = net.chain.write().await;
+        chain.mine_block(vec![payment]);
+        chain.mine_empty_blocks(1);
+    }
+    assert_eq!(
+        synced_transparent_balance(&mut client).await,
+        Some(Zatoshis::const_from_u64(PAYMENT))
+    );
+    let without_outputs = TransactionRecord::new_for_test(
+        txid,
+        ConfirmationStatus::Confirmed(BlockHeight::from_u32(height)),
+    );
+    forget_the_scan_of(&client, txid, height, Some(without_outputs)).await;
+
+    assert_eq!(
+        synced_transparent_balance(&mut client).await,
+        Some(Zatoshis::const_from_u64(PAYMENT))
+    );
+}
+
 async fn receiver_of_the_added_account(net: &mut MockNet) -> unified::PqP2shReceiver {
     let mut issuer = net.client(HOSPITAL_MUSEUM_SEED, None).await;
     add_an_account(&issuer).await;
@@ -256,6 +375,68 @@ async fn an_account_added_after_a_sync_finds_its_older_payment() {
     );
 }
 
+#[tokio::test]
+async fn the_wallet_is_readable_behind_a_writer_while_a_transaction_is_awaited() {
+    let mut net = nu8_net().await;
+    let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+    let receiver = issue_receiver(&mut client).await;
+    let _first_session_scans_to_the_tip = synced_transparent_balance(&mut client).await;
+    net.chain
+        .write()
+        .await
+        .faults
+        .inject(Rpc::Transaction, Fault::Delay(HELD_TRANSACTION_REPLY));
+    start_a_session_whose_read_blocks_are_replaced(&net, &mut client, &receiver).await;
+    wait_until_the_request_arrives(&net, Rpc::Transaction).await;
+
+    let writer = tokio::spawn({
+        let wallet = client.wallet().clone();
+        async move { drop(wallet.write().await) }
+    });
+    tokio::time::sleep(WRITER_QUEUE_ALLOWANCE).await;
+    let wallet_was_readable = {
+        let wallet = client.wallet();
+        tokio::time::timeout(WALLET_READ_ALLOWANCE, wallet.read())
+            .await
+            .is_ok()
+    };
+    stop_session(&mut client).await;
+    writer.await.expect("the writer only takes the lock");
+
+    assert!(wallet_was_readable);
+}
+
+#[tokio::test]
+async fn a_tip_rolled_back_during_discovery_recommends_syncing_again() {
+    let mut net = nu8_net().await;
+    let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+    net.chain
+        .write()
+        .await
+        .faults
+        .inject(Rpc::BlockRange, Fault::Delay(DELAYED_BLOCK_RANGE_REPLY));
+    client
+        .sync()
+        .await
+        .expect("a client that is not syncing launches a session");
+    wait_until_the_block_range_request_arrives(&net).await;
+    {
+        let mut chain = net.chain.write().await;
+        let lower_tip = chain.tip() - 1;
+        let _no_transaction_is_discarded = chain.reorg_to(lower_tip);
+    }
+
+    let synced = client.await_sync().await;
+
+    let Err(LightClientError::SyncError(error)) = synced else {
+        panic!("the session asks for a block that no longer exists: {synced:?}");
+    };
+    assert_eq!(
+        error.recovery_recommendation(),
+        SyncRecoveryObservables::MaybeRecoverableServer
+    );
+}
+
 async fn synced_balance_of_the_added_account(client: &mut LightClient) -> Option<Zatoshis> {
     client
         .sync_and_await()
@@ -288,4 +469,225 @@ async fn an_account_added_while_a_scan_task_waits_finds_its_older_payment() {
         synced_balance_of_the_added_account(&mut client).await,
         Some(Zatoshis::const_from_u64(PAYMENT))
     );
+}
+
+#[tokio::test]
+async fn a_rescan_for_an_added_account_still_finds_a_reorg() {
+    let mut net = nu8_net().await;
+    let receiver_of_the_account = receiver_of_the_added_account(&mut net).await;
+    pay(&net, &receiver_of_the_account, 1).await;
+    let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+    issue_and_pay(&net, &mut client, 1).await;
+    assert_eq!(
+        synced_transparent_balance(&mut client).await,
+        Some(Zatoshis::const_from_u64(PAYMENT))
+    );
+    replace_the_top_blocks(&net, vec![]).await;
+    net.chain.write().await.mine_empty_blocks(1);
+    add_an_account(&client).await;
+
+    assert_eq!(
+        synced_balance_of_the_added_account(&mut client).await,
+        Some(Zatoshis::const_from_u64(PAYMENT))
+    );
+    assert_eq!(
+        transparent_balance(&client).await,
+        Some(Zatoshis::const_from_u64(0))
+    );
+}
+
+const RECEIVERS_PAST_ONE_BATCH: u32 = 11;
+
+async fn receivers_past_one_batch(client: &LightClient) -> Vec<unified::PqP2shReceiver> {
+    let wallet = client.wallet();
+    let mut wallet = wallet.write().await;
+    let book = SyncWallet::get_transparent_address_book_mut(&mut *wallet)
+        .expect("a wallet in memory always holds its address book");
+    (0..RECEIVERS_PAST_ONE_BATCH)
+        .map(|index| {
+            let reserved = book
+                .reserve_next(zip32::AccountId::ZERO, TransparentScope::PQExternal)
+                .expect("every lower key index is settled");
+            assert_eq!(reserved.id.address_index().index(), index);
+            let _next_receiver_is_issued = book
+                .record_settled(reserved.id)
+                .expect("the receiver is reserved");
+            let TransparentReceiver::PqP2sh(receiver) = reserved.receiver else {
+                panic!("the post-quantum scope holds post-quantum receivers only");
+            };
+            receiver
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_restored_wallet_finds_a_payment_to_a_receiver_past_its_first_batch() {
+    let mut net = nu8_net().await;
+    let issuer = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+    for receiver in receivers_past_one_batch(&issuer).await {
+        pay(&net, &receiver, BLOCKS_TO_SETTLE).await;
+    }
+    let mut restored = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+
+    assert_eq!(
+        synced_transparent_balance(&mut restored).await,
+        Some(Zatoshis::const_from_u64(
+            u64::from(RECEIVERS_PAST_ONE_BATCH) * PAYMENT
+        ))
+    );
+}
+
+fn spend_of_the_legacy_coin(height: u32, funding: &[u8]) -> Vec<u8> {
+    let chain_type = ChainType::Regtest(nu8_from_block_1());
+    let branch_id = BranchId::for_height(&chain_type, BlockHeight::from_u32(height));
+    let funding = Transaction::read(funding, branch_id)
+        .expect("the faucet's own transaction parses on the branch it was aimed at");
+    let coin_index = funding
+        .transparent_bundle()
+        .and_then(|bundle| {
+            bundle
+                .vout()
+                .iter()
+                .position(|output| output.value() == Zatoshis::const_from_u64(LEGACY_COIN))
+        })
+        .and_then(|index| u32::try_from(index).ok())
+        .expect("the funding transaction pays the legacy coin");
+    let stranger = TransparentAddress::PublicKeyHash([2; 20]);
+
+    transparent_only_transaction(
+        &chain_type,
+        BlockHeight::from_u32(height),
+        vec![TxIn::from_parts(
+            OutPoint::new(*funding.txid().as_ref(), coin_index),
+            Script::default(),
+            u32::MAX,
+        )],
+        vec![TxOut::new(
+            Zatoshis::const_from_u64(LEGACY_COIN),
+            stranger.script().into(),
+        )],
+    )
+}
+
+async fn assert_a_rescan_leaves_a_legacy_coin_spent(blocks_above_the_spend: u32) {
+    let mut net = nu8_net().await;
+    let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+    let shielded = get_base_address(&client, PoolType::ORCHARD).await;
+    let legacy = get_base_address(&client, PoolType::Transparent).await;
+    let funding = net
+        .funding_transaction(vec![(&shielded, NOTE, None), (&legacy, LEGACY_COIN, None)])
+        .await;
+    {
+        let mut chain = net.chain.write().await;
+        let spend = spend_of_the_legacy_coin(chain.tip() + 2, &funding);
+        chain.mine_block(vec![funding]);
+        chain.mine_block(vec![spend]);
+        chain.mine_empty_blocks(blocks_above_the_spend);
+    }
+    assert_eq!(
+        synced_transparent_balance(&mut client).await,
+        Some(Zatoshis::ZERO)
+    );
+    let legacy_coins_held = client
+        .wallet()
+        .read()
+        .await
+        .wallet_outputs::<TransparentOutput>()
+        .len();
+    assert_eq!(legacy_coins_held, 1);
+    add_an_account(&client).await;
+
+    assert_eq!(
+        synced_transparent_balance(&mut client).await,
+        Some(Zatoshis::ZERO)
+    );
+}
+
+#[tokio::test]
+async fn a_rescan_leaves_a_spent_legacy_coin_spent() {
+    assert_a_rescan_leaves_a_legacy_coin_spent(BLOCKS_BELOW_THE_REORG_WINDOW).await;
+}
+
+#[tokio::test]
+async fn a_rescan_leaves_a_legacy_coin_spent_in_the_newest_blocks_spent() {
+    assert_a_rescan_leaves_a_legacy_coin_spent(1).await;
+}
+
+async fn client_that_holds_a_payment_in_the_top_blocks(net: &mut MockNet) -> LightClient {
+    let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+    issue_and_pay(net, &mut client, 1).await;
+    assert_eq!(
+        synced_transparent_balance(&mut client).await,
+        Some(Zatoshis::const_from_u64(PAYMENT))
+    );
+    client
+}
+
+async fn assert_the_next_session_drops_the_payment(net: &MockNet, client: &mut LightClient) {
+    net.chain.write().await.mine_empty_blocks(1);
+    let next_session = client.sync_and_await().await;
+    assert!(next_session.is_ok(), "{next_session:?}");
+    assert_eq!(transparent_balance(client).await, Some(Zatoshis::ZERO));
+}
+
+#[tokio::test]
+async fn a_reorg_while_a_rescan_reads_its_blocks_is_found() {
+    let mut net = nu8_net().await;
+    let mut client = client_that_holds_a_payment_in_the_top_blocks(&mut net).await;
+    add_an_account(&client).await;
+    start_a_session_whose_first_scan_task_waits(&net, &mut client).await;
+    replace_the_top_blocks(&net, vec![]).await;
+    let _session_may_report_the_reorg = client.await_sync().await;
+
+    assert_the_next_session_drops_the_payment(&net, &mut client).await;
+}
+
+#[tokio::test]
+async fn a_reorg_after_an_interrupted_rescan_is_found() {
+    let mut net = nu8_net().await;
+    let mut client = client_that_holds_a_payment_in_the_top_blocks(&mut net).await;
+    add_an_account(&client).await;
+    net.chain.write().await.faults.inject(
+        Rpc::BlockRange,
+        Fault::Fail(tonic::Code::NotFound, String::new()),
+    );
+    let interrupted_session = client.sync_and_await().await;
+    assert!(interrupted_session.is_err(), "{interrupted_session:?}");
+    replace_the_top_blocks(&net, vec![]).await;
+
+    assert_the_next_session_drops_the_payment(&net, &mut client).await;
+}
+
+#[tokio::test]
+async fn a_note_below_the_reorg_window_is_spendable_after_a_rescan() {
+    let mut net = nu8_net().await;
+    let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+    let address = get_base_address(&client, PoolType::ORCHARD).await;
+    let note = net.funding_transaction(vec![(&address, NOTE, None)]).await;
+    {
+        let mut chain = net.chain.write().await;
+        assert!(chain.rules.anchors);
+        chain.mine_block(vec![note]);
+        chain.mine_empty_blocks(BLOCKS_BELOW_THE_REORG_WINDOW);
+    }
+    let _session_finds_the_note = synced_transparent_balance(&mut client).await;
+    add_an_account(&client).await;
+    let _session_rescans = synced_transparent_balance(&mut client).await;
+
+    let sent = from_inputs::quick_send(
+        &mut client,
+        vec![(
+            &synthetic_wallet::external_address(PoolType::ORCHARD),
+            NOTE / 2,
+            None,
+        )],
+    )
+    .await;
+
+    assert!(sent.is_ok(), "{sent:?}");
+    assert_eq!(net.chain.read().await.mempool_len(), 1);
+    net.chain.write().await.mine_mempool();
+    let _session_confirms_the_send = synced_transparent_balance(&mut client).await;
+    let change = confirmed_balance(&client, ShieldedPool::Ironwood).await;
+    assert!(0 < change && change < NOTE / 2, "{change}");
 }

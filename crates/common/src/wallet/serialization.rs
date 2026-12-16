@@ -26,7 +26,7 @@ use zcash_primitives::{
     },
 };
 use zcash_protocol::{
-    consensus::{self, BlockHeight},
+    consensus::{self, BlockHeight, H0},
     memo::Memo,
     value::Zatoshis,
 };
@@ -1355,13 +1355,14 @@ impl SyncState {
     fn serialized_version() -> u8 {
         // Version 4 inserts the ironwood shard ranges after the orchard ones.
         // Version 5 appends the transparent scan floor.
-        5
+        // Version 6 appends the first height whose post-quantum data is unread.
+        6
     }
 
     /// Deserialize into `reader`
     pub fn read<R: Read>(mut reader: R) -> std::io::Result<Self> {
         let version = read_version(&mut reader, "SyncState", Self::serialized_version())?;
-        let scan_ranges = Vector::read(&mut reader, |r| {
+        let scan_ranges: Vec<ScanRange> = Vector::read(&mut reader, |r| {
             let start = BlockHeight::from_u32(r.read_u32::<LittleEndian>()?);
             let end = BlockHeight::from_u32(r.read_u32::<LittleEndian>()?);
             let priority = match version {
@@ -1456,6 +1457,14 @@ impl SyncState {
             None
         };
 
+        let pq_unread_from = if version >= 6 {
+            Optional::read(&mut reader, |r| {
+                Ok(BlockHeight::from_u32(r.read_u32::<LittleEndian>()?))
+            })?
+        } else {
+            (!scan_ranges.is_empty()).then_some(H0)
+        };
+
         Ok(Self {
             scan_ranges,
             sapling_shard_ranges,
@@ -1464,6 +1473,7 @@ impl SyncState {
             scan_targets,
             initial_sync_state: InitialSyncState::new(),
             transparent_scan_floor,
+            pq_unread_from,
             caught_up_height: None,
         })
     }
@@ -1499,6 +1509,9 @@ impl SyncState {
         )?;
         Optional::write(&mut writer, self.transparent_scan_floor, |w, floor| {
             w.write_u32::<LittleEndian>(floor.into())
+        })?;
+        Optional::write(&mut writer, self.pq_unread_from, |w, height| {
+            w.write_u32::<LittleEndian>(height.into())
         })
     }
 }
@@ -1999,6 +2012,45 @@ mod tests {
             state.write(&mut bytes).expect("write should succeed");
             let recovered = SyncState::read(bytes.as_slice()).expect("read should succeed");
             assert_eq!(recovered.transparent_scan_floor, transparent_scan_floor);
+        }
+    }
+
+    const UNREAD_FROM: BlockHeight = BlockHeight::from_u32(100);
+
+    #[test]
+    fn sync_state_v5_reads_with_every_scanned_post_quantum_block_unread() {
+        const UNSET_OPTIONAL_LEN: usize = 1;
+        let scanned = ScanRange::from_parts(UNREAD_FROM..UNREAD_FROM + 1, ScanPriority::Scanned);
+
+        for (scan_ranges, unread_from) in [(vec![], None), (vec![scanned], Some(H0))] {
+            let mut version_5 = Vec::new();
+            SyncState::new_for_test(scan_ranges)
+                .write(&mut version_5)
+                .expect("writing to a vec cannot fail");
+            version_5[0] = 5;
+            version_5.truncate(version_5.len() - UNSET_OPTIONAL_LEN);
+
+            let sync_state = SyncState::read(version_5.as_slice())
+                .expect("the bytes hold every field of a version 5 sync state");
+
+            assert_eq!(sync_state.pq_unread_from, unread_from);
+        }
+    }
+
+    #[test]
+    fn sync_state_v6_keeps_the_first_unread_post_quantum_height() {
+        for pq_unread_from in [None, Some(UNREAD_FROM)] {
+            let mut state = SyncState::new();
+            state.pq_unread_from = pq_unread_from;
+            let mut bytes = Vec::new();
+            state
+                .write(&mut bytes)
+                .expect("writing to a vec cannot fail");
+
+            let read =
+                SyncState::read(bytes.as_slice()).expect("the bytes were written by this version");
+
+            assert_eq!(read.pq_unread_from, pq_unread_from);
         }
     }
 

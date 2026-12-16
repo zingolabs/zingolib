@@ -53,13 +53,10 @@ pub enum FetchRequest {
         oneshot::Sender<Result<protocol::CompactBlock, protocol::Status>>,
         BlockHeight,
     ),
-    /// Gets the specified range of compact blocks from the server (end exclusive).
-    ///
-    /// Compact blocks include transparent data if the `bool` is true, otherwise only shielded data.
     CompactBlockRange(
         oneshot::Sender<Result<protocol::CompactBlocks, protocol::Status>>,
         protocol::BlockSpan,
-        bool,
+        protocol::ScanTaskPools,
     ),
     /// Gets the specified range of nullifiers from the server (end exclusive).
     NullifierRange(
@@ -100,35 +97,22 @@ pub enum FetchRequest {
 /// v0.5.0 added the Ironwood pool.
 const MIN_LIGHTWALLET_PROTOCOL_VERSION: (u64, u64, u64) = (0, 5, 0);
 
-/// Post-quantum transparent data a server serves, as its `LightdInfo` declares.
-/// A server without `compact` answers UNIMPLEMENTED to a block range naming `PoolType::PqTransparent`,
-/// and one without `address_lookups` to a post-quantum lookup address.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PqSupport {
-    pub(crate) address_lookups: bool,
-    pub(crate) compact: bool,
-}
-
 /// Checks the server's lightwallet protocol version is at least [`MIN_LIGHTWALLET_PROTOCOL_VERSION`] so that it serves
-/// the transparent and Ironwood data in compact blocks required for sync, and returns its [`PqSupport`].
+/// the transparent and Ironwood data in compact blocks required for sync.
 ///
 /// Servers that pre-date the protocol version field do not set it and are rejected.
-pub(crate) async fn check_lightwallet_protocol_version<C>(
-    client: &mut C,
-) -> Result<PqSupport, ServerError>
+pub(crate) async fn check_lightwallet_protocol_version<C>(client: &mut C) -> Result<(), ServerError>
 where
     C: Indexer,
 {
-    let info = fetch::get_lightd_info(client).await?;
-    let version = info.lightwallet_protocol_version;
+    let version = fetch::get_lightd_info(client)
+        .await?
+        .lightwallet_protocol_version;
 
     if parse_protocol_version(&version)
         .is_some_and(|version| version >= MIN_LIGHTWALLET_PROTOCOL_VERSION)
     {
-        Ok(PqSupport {
-            address_lookups: info.pq_transparent_support,
-            compact: info.pq_compact_support,
-        })
+        Ok(())
     } else {
         Err(ServerError::UnsupportedProtocolVersion { version })
     }
@@ -195,14 +179,14 @@ pub(crate) async fn get_compact_block(
 pub(crate) async fn get_compact_block_range(
     fetch_request_sender: UnboundedSender<FetchRequest>,
     block_span: protocol::BlockSpan,
-    include_transparent: bool,
+    pools: protocol::ScanTaskPools,
 ) -> Result<protocol::CompactBlocks, ServerError> {
     let (reply_sender, reply_receiver) = oneshot::channel();
     fetch_request_sender
         .send(FetchRequest::CompactBlockRange(
             reply_sender,
             block_span,
-            include_transparent,
+            pools,
         ))
         .map_err(|_| ServerError::FetcherDropped)?;
 

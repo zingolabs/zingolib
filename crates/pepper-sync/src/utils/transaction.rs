@@ -1,12 +1,45 @@
+use zcash_address::unified::{PqP2shReceiver, PqScheme};
+use zcash_keys::address::TransparentReceiver;
 use zcash_protocol::{ShieldedPool, TxId};
+use zcash_transparent::bundle::pq;
 
 use crate::protocol;
+use crate::wallet::OutputId;
 
 /// Returns the transaction Id
 pub(crate) fn get_compact_txid(compact_tx: &protocol::CompactTx) -> TxId {
     let mut txid_bytes = [0u8; 32];
     txid_bytes.copy_from_slice(&compact_tx.txid);
     TxId::from_bytes(txid_bytes)
+}
+
+fn pq_receiver(output: &protocol::CompactPqTxOut) -> Option<TransparentReceiver> {
+    if output.format != u32::from(pq::Format::V0.to_byte()) {
+        return None;
+    }
+    let scheme = u8::try_from(output.scheme).ok()?;
+    let commitment = <[u8; pq::COMMITMENT_BYTES]>::try_from(output.commitment.as_slice()).ok()?;
+
+    Some(TransparentReceiver::PqP2sh(PqP2shReceiver::from_parts(
+        PqScheme::from_u8(scheme),
+        commitment,
+    )))
+}
+
+pub(crate) fn pq_payments(
+    compact_tx: &protocol::CompactTx,
+) -> impl Iterator<Item = TransparentReceiver> {
+    compact_tx.pq_vout.iter().filter_map(pq_receiver)
+}
+
+pub(crate) fn pq_spends(compact_tx: &protocol::CompactTx) -> impl Iterator<Item = OutputId> {
+    compact_tx.pq_vin.iter().filter_map(|input| {
+        let prevout_txid = <[u8; 32]>::try_from(input.prevout_txid.as_slice()).ok()?;
+        Some(OutputId::new(
+            TxId::from_bytes(prevout_txid),
+            input.prevout_index,
+        ))
+    })
 }
 
 pub(crate) fn shielded_output_count(compact_tx: &protocol::CompactTx, pool: ShieldedPool) -> u32 {

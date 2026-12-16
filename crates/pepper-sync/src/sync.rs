@@ -53,6 +53,7 @@ use zl_common::address_book::ReceiverIds;
 
 use crate::witness;
 
+pub(crate) mod pq_scan;
 pub(crate) mod spend;
 pub(crate) mod state;
 pub(crate) mod transparent;
@@ -277,13 +278,14 @@ where
     // transparent and ironwood data is required in compact blocks so the server must be checked before any tasks are
     // launched.
     let mut client_clone = client.clone();
-    let pq_support = client::check_lightwallet_protocol_version(&mut client_clone).await?;
+    client::check_lightwallet_protocol_version(&mut client_clone).await?;
 
     // create channel for sending fetch requests and launch fetcher task
     let (fetch_request_sender, fetch_request_receiver) = mpsc::unbounded_channel();
-    let fetcher_handle = tokio::spawn(async move {
-        client::fetch::fetch(fetch_request_receiver, client_clone, pq_support.compact).await
-    });
+    let fetcher_handle =
+        tokio::spawn(
+            async move { client::fetch::fetch(fetch_request_receiver, client_clone).await },
+        );
 
     // create channel for receiving mempool transactions and launch mempool monitor
     let (mempool_transaction_sender, mut mempool_transaction_receiver) = mpsc::channel(100);
@@ -311,9 +313,18 @@ where
         .await
         .get_unified_full_viewing_keys()
         .map_err(SyncError::WalletError)?;
+    let pq_scan_rule = blockchain::PqScanRule::of(
+        consensus_parameters,
+        wallet
+            .read()
+            .await
+            .get_birthday()
+            .map_err(SyncError::WalletError)?,
+    );
     let (scan_results_sender, mut scan_results_receiver) = mpsc::unbounded_channel();
     let mut scanner = Scanner::new(
         consensus_parameters.clone(),
+        pq_scan_rule,
         scan_results_sender,
         fetch_request_sender.clone(),
         ufvks.clone(),
@@ -518,7 +529,6 @@ where
                 last_known_chain_height,
                 chain_height,
                 config.transparent_address_discovery.clone(),
-                pq_support.address_lookups,
             )
             .await?;
 
@@ -719,9 +729,16 @@ where
 
                     scanner.update(&mut *wallet.write().await, nullifier_map_limit_exceeded).await?;
 
-                    if matches!(scanner.state, ScannerState::Complete) && config.shutdown_on_completion {
-                        tracing::debug!("Sync stage: the scan is complete, requesting shutdown.");
-                        let _ignore_mode_before_completion = SyncMode::apply(&sync_mode, SyncMode::on_completion)?;
+                    if matches!(scanner.state, ScannerState::Complete) {
+                        check_for_new_blocks |= reopen_or_complete(
+                            consensus_parameters,
+                            pq_scan_rule,
+                            &wallet,
+                            fetch_request_sender.clone(),
+                            &sync_mode,
+                            config.shutdown_on_completion,
+                        )
+                        .await?;
                     }
                 }
 
@@ -810,6 +827,52 @@ where
         total_outputs: sync_status.total_outputs,
         nullifier_retrieval_pending: sync_status.nullifier_retrieval_pending(),
     })
+}
+
+/// - Reopens the blocks whose post-quantum data is unread, and returns `true` where there are any.
+/// - Requests shutdown where there are none and `shutdown_on_completion` is set.
+async fn reopen_or_complete<W>(
+    consensus_parameters: &impl consensus::Parameters,
+    pq_scan_rule: blockchain::PqScanRule,
+    wallet: &RwLock<W>,
+    fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
+    sync_mode: &AtomicU8,
+    shutdown_on_completion: bool,
+) -> Result<bool, SyncError<W::Error>>
+where
+    W: SyncWallet + SyncBlocks + SyncTransactions + SyncNullifiers + SyncOutPoints + SyncShardTrees,
+{
+    let reopened = pq_scan::reopen_unread_blocks(
+        consensus_parameters,
+        pq_scan_rule,
+        wallet,
+        fetch_request_sender,
+    )
+    .await?;
+    if !reopened && shutdown_on_completion {
+        tracing::debug!("Sync stage: the scan is complete, requesting shutdown.");
+        let _ignore_mode_before_completion = SyncMode::apply(sync_mode, SyncMode::on_completion)?;
+    }
+
+    Ok(reopened)
+}
+
+fn confirmed_scan_targets<W>(
+    wallet: &W,
+    from_height: BlockHeight,
+) -> Result<Vec<ScanTarget>, SyncError<W::Error>>
+where
+    W: SyncTransactions,
+{
+    Ok(wallet
+        .get_wallet_transactions()
+        .map_err(SyncError::WalletError)?
+        .values()
+        .filter(|&transaction| transaction.status().is_confirmed_after_or_at(&from_height))
+        .map(|transaction| {
+            ScanTarget::internal(transaction.status().get_height(), transaction.txid())
+        })
+        .collect())
 }
 
 /// This ensures that the wallet height used to calculate the lower bound for scan range creation is valid.
@@ -1718,15 +1781,7 @@ where
     let rescan_from = activation.max_with(birthday);
     // the wallet's records of the pool are wrong, not the chain's: these transactions were served and are
     // targeted as the sync engine's own, so one the server no longer serves is reported as an inconsistency.
-    let rescan_targets = wallet
-        .get_wallet_transactions()
-        .map_err(SyncError::WalletError)?
-        .values()
-        .filter(|&transaction| transaction.status().is_confirmed_after_or_at(&rescan_from))
-        .map(|transaction| {
-            ScanTarget::internal(transaction.status().get_height(), transaction.txid())
-        })
-        .collect::<Vec<_>>();
+    let rescan_targets = confirmed_scan_targets(&*wallet, rescan_from)?;
 
     // the server requests are made before the wallet is updated, so a failed request leaves the wallet as it was
     // and the next sync session finds the same disagreement.
@@ -1818,9 +1873,7 @@ where
     let sync_state = wallet
         .get_sync_state_mut()
         .map_err(SyncError::WalletError)?;
-    for rescan_target in rescan_targets {
-        sync_state.insert_scan_target(rescan_target);
-    }
+    add_scan_targets(sync_state, &rescan_targets);
     wallet.set_save_flag().map_err(SyncError::WalletError)?;
 
     Ok(SyncError::PoolHistoryReopened {
@@ -2257,12 +2310,7 @@ where
             .record_use(*address_id)
             .map_err(SyncError::TransparentAddressBookError)?;
     }
-    for address_id in settled_post_quantum {
-        // searched by the next address discovery (from NU8 on), not here
-        let _searched_by_address_discovery = transparent_book
-            .record_settled(address_id)
-            .map_err(SyncError::TransparentAddressBookError)?;
-    }
+    pq_scan::record_settled(wallet, settled_post_quantum)?;
 
     Ok(())
 }

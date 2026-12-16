@@ -43,6 +43,19 @@ fn pq_window() -> u32 {
     GapLimits::default().pq_external().get()
 }
 
+fn pq_receivers_watched_ahead() -> Option<u32> {
+    PQ_WINDOWS_WATCHED.checked_mul(pq_window())
+}
+
+fn pq_batch_end(settled: u32) -> Option<u32> {
+    let batch = pq_receivers_watched_ahead()?;
+
+    settled
+        .checked_div(batch)?
+        .checked_add(1)?
+        .checked_mul(batch)
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum BookError {
     #[error("no viewing key held for the account")]
@@ -389,19 +402,6 @@ impl TransparentAddressBook {
         self.entries(|hd_keychain| hd_keychain.receivers.len())
     }
 
-    pub fn searched_by_address(&self) -> impl Iterator<Item = Entry> + '_ {
-        self.watched().filter(|(id, _)| match id.scope().scheme() {
-            DerivationScheme::Bip44(_) => true,
-            DerivationScheme::Zip333(_) => self
-                .hd_keychains
-                .get(&(id.account_id(), id.scope()))
-                .is_some_and(|hd_keychain| {
-                    let window_end = hd_keychain.used.saturating_add(pq_window());
-                    id.address_index().index() < window_end.max(hd_keychain.reserved)
-                }),
-        })
-    }
-
     /// Receivers handed out or found in use, in (account, scope, index) order.
     pub fn reserved(&self) -> impl Iterator<Item = Entry> + '_ {
         self.entries(|hd_keychain| usize::try_from(hd_keychain.reserved).unwrap_or(usize::MAX))
@@ -499,23 +499,14 @@ impl TransparentAddressBook {
             return Ok(NewlyWatched::default());
         }
         let settled = count_through(id.address_index())?;
-        let already_searched: BTreeSet<TransparentAddressId> = self
-            .searched_by_address()
-            .map(|(address_id, _)| address_id)
-            .collect();
         self.reserve_through(id)?;
         let hd_keychain = self
             .hd_keychains
             .get_mut(&(id.account_id(), id.scope()))
             .ok_or(BookError::UnknownAccount)?;
         hd_keychain.used = hd_keychain.used.max(settled);
-        let _derived = self.fill_window(id.account_id(), id.scope())?;
 
-        Ok(NewlyWatched(
-            self.searched_by_address()
-                .filter(|(address_id, _)| !already_searched.contains(address_id))
-                .collect(),
-        ))
+        self.fill_window(id.account_id(), id.scope())
     }
 
     pub fn pq_windows_ahead(&self) -> Result<Option<PqWindowsAhead>, BookError> {
@@ -531,8 +522,7 @@ impl TransparentAddressBook {
                 .ok_or(BookError::UnknownAccount)?;
             let derived = u32::try_from(hd_keychain.receivers.len())
                 .map_err(|_| BookError::IndexSpaceExhausted)?;
-            let watched_end = PQ_WINDOWS_WATCHED
-                .checked_mul(pq_window())
+            let watched_end = pq_receivers_watched_ahead()
                 .and_then(|ahead| hd_keychain.used.checked_add(ahead))
                 .ok_or(BookError::IndexSpaceExhausted)?;
             if derived < watched_end {
@@ -555,6 +545,19 @@ impl TransparentAddressBook {
         let _watched_by_the_next_scan_task = self.store_pq_receivers(derived.0)?;
 
         Ok(())
+    }
+
+    #[must_use]
+    pub fn settling_opens_a_pq_batch(&self, id: TransparentAddressId) -> bool {
+        id.scope() == TransparentScope::PQExternal
+            && self
+                .hd_keychains
+                .get(&(id.account_id(), id.scope()))
+                .is_some_and(|hd_keychain| {
+                    count_through(id.address_index()).is_ok_and(|settled| {
+                        pq_batch_end(settled.max(hd_keychain.used)) > pq_batch_end(hd_keychain.used)
+                    })
+                })
     }
 
     /// Replaces the discovery config and widens every searched hd_keychain's lookahead window to it
@@ -1207,7 +1210,17 @@ mod tests {
     }
 
     #[test]
-    fn receivers_watched_ahead_are_not_searched_by_address_or_issued() {
+    fn every_batch_is_watched_whole_while_it_is_open() {
+        let watched_ahead = PQ_WINDOWS_WATCHED * pq_window();
+        for settled in 0..=2 * watched_ahead {
+            let batch_end = pq_batch_end(settled)
+                .expect("a few settled receivers leave room for the batch after them");
+            assert!(settled < batch_end && batch_end <= settled + watched_ahead);
+        }
+    }
+
+    #[test]
+    fn receivers_watched_ahead_are_not_issued() {
         let ufvk = UnifiedSpendingKey::from_seed(&TEST_NETWORK, &[7; 32], ACCOUNT)
             .expect("a 32-byte seed derives the spending key of account zero")
             .to_unified_full_viewing_key();
@@ -1230,7 +1243,6 @@ mod tests {
                 .into_iter()
                 .eq(0..watched_ahead)
         );
-        assert_eq!(child_indexes(book.searched_by_address()), [0]);
         book.reserve_next(ACCOUNT, TransparentScope::PQExternal)
             .expect("index zero is inside the first window");
         assert!(matches!(
@@ -1238,11 +1250,9 @@ mod tests {
             Err(BookError::PostQuantumWindowFull)
         ));
 
-        let newly_searched = book
+        let _already_watched = book
             .record_settled(post_quantum_zero)
             .expect("the book holds the post-quantum receivers of account zero");
-        assert_eq!(child_indexes(newly_searched), [1]);
-        assert_eq!(child_indexes(book.searched_by_address()), [0, 1]);
         watch_pq_windows_ahead(&mut book)
             .expect("the index space holds the windows after index one");
         assert!(

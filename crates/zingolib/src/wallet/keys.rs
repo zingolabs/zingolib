@@ -237,8 +237,7 @@ impl LightWallet {
         let reserved = self
             .transparent_book
             .reserve_next(account_id, TransparentScope::PQExternal)?;
-        // searched by the next address discovery (from NU8 on), not here
-        let _searched_by_address_discovery = reserved.newly_watched;
+        let _watched_by_the_next_scan = reserved.newly_watched;
         let TransparentReceiver::PqP2sh(receiver) = reserved.receiver else {
             return Err(KeyError::TransparentAddressBook(
                 BookError::UnsupportedScope,

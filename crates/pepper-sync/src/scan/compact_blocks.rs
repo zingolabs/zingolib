@@ -8,7 +8,6 @@ use incrementalmerkletree::{Marking, Position, Retention};
 use orchard::tree::MerkleHashOrchard;
 use sapling_crypto::Node;
 use tokio::sync::mpsc;
-use zcash_address::unified::{PqP2shReceiver, PqScheme};
 use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_note_encryption::Domain;
 use zcash_primitives::block::BlockHash;
@@ -17,10 +16,11 @@ use zcash_protocol::{
     value::Zatoshis,
 };
 use zcash_transparent::address::Script;
-use zcash_transparent::bundle::pq;
 use zip32::AccountId;
 
 use zl_common::address_book::TransparentAddressBook;
+
+use crate::keys::transparent::TransparentAddressId;
 
 use crate::protocol;
 
@@ -212,16 +212,25 @@ where
 
     // collect the transparent inputs for spend detection
     let mut outpoints = BTreeMap::new();
+    let mut transparent_used = BTreeSet::new();
     for block in transparent_scan_blocks {
         let block_height = block::get_compact_height(block);
         for transaction in &block.vtx {
             collect_outpoints_compact(&mut outpoints, block_height, transaction);
         }
     }
+    for block in &compact_blocks {
+        collect_pq_transparent(
+            block,
+            &transparent_book,
+            &mut outpoints,
+            &mut decrypted_scan_targets,
+            &mut transparent_used,
+        );
+    }
 
     // use of a watched receiver → `record_use` moves its hd_keychain's lookahead window
     // window moved → another pass (receivers that entered it unchecked in the blocks already passed)
-    let mut transparent_used = BTreeSet::new();
     loop {
         let mut window_moved = false;
 
@@ -267,8 +276,29 @@ where
     })
 }
 
-/// Receivers the transparent outputs of a compact transaction pay: legacy `vout`, then post-quantum `pq_vout`.
-/// Post-quantum output of an unknown format, scheme or commitment size pays no receiver a wallet holds (left out).
+/// - Adds the post-quantum outpoints that `block` spends to `outpoints`.
+/// - Adds each transaction that pays a watched post-quantum receiver to `scan_targets`, and the receiver to `used`.
+fn collect_pq_transparent(
+    block: &protocol::CompactBlock,
+    book: &TransparentAddressBook,
+    outpoints: &mut BTreeMap<OutputId, ScanTarget>,
+    scan_targets: &mut BTreeSet<ScanTarget>,
+    used: &mut BTreeSet<TransparentAddressId>,
+) {
+    let block_height = block::get_compact_height(block);
+    for transaction in &block.vtx {
+        let scan_target =
+            ScanTarget::internal(block_height, transaction::get_compact_txid(transaction));
+        outpoints.extend(transaction::pq_spends(transaction).map(|prevout| (prevout, scan_target)));
+        for address_id in
+            transaction::pq_payments(transaction).filter_map(|receiver| book.id_of(&receiver))
+        {
+            scan_targets.insert(scan_target);
+            used.insert(address_id);
+        }
+    }
+}
+
 fn paid_transparent_receivers(
     transaction: &protocol::CompactTx,
 ) -> Result<Vec<TransparentReceiver>, ScanError> {
@@ -282,22 +312,6 @@ fn paid_transparent_receivers(
         if let Some(address) = output.recipient_address() {
             receivers.push(TransparentReceiver::Legacy(address));
         }
-    }
-    for output in &transaction.pq_vout {
-        if output.format != u32::from(pq::Format::V0.to_byte()) {
-            continue;
-        }
-        let Ok(scheme) = u8::try_from(output.scheme) else {
-            continue;
-        };
-        let Ok(commitment) = <[u8; pq::COMMITMENT_BYTES]>::try_from(output.commitment.as_slice())
-        else {
-            continue;
-        };
-        receivers.push(TransparentReceiver::PqP2sh(PqP2shReceiver::from_parts(
-            PqScheme::from_u8(scheme),
-            commitment,
-        )));
     }
 
     Ok(receivers)
@@ -1244,6 +1258,7 @@ mod tests {
 
     #[test]
     fn a_compact_transaction_names_its_post_quantum_receivers_and_spent_outpoints() {
+        use zcash_address::unified::{PqP2shReceiver, PqScheme};
         use zcash_transparent::address::TransparentAddress;
 
         // one legacy output, then three post-quantum outputs: ZIP 273 format 0, unknown format, short commitment
@@ -1293,27 +1308,24 @@ mod tests {
             ],
         };
 
-        // the legacy address and the format 0 Bonsai receiver are paid
         let receivers = paid_transparent_receivers(&transaction)
             .expect("every output value is in the money range");
-        assert_eq!(
-            receivers,
-            vec![
-                TransparentReceiver::Legacy(legacy_address),
-                TransparentReceiver::PqP2sh(PqP2shReceiver::from_parts(PqScheme::BONSAI, [4; 32])),
-            ]
-        );
+        assert_eq!(receivers, vec![TransparentReceiver::Legacy(legacy_address)]);
 
-        // the legacy input and the post-quantum input are both spent outpoints
         let mut outpoints = BTreeMap::new();
         collect_outpoints_compact(&mut outpoints, BlockHeight::from_u32(100), &transaction);
         let spent: Vec<OutputId> = outpoints.keys().copied().collect();
+        assert_eq!(spent, vec![OutputId::new(TxId::from_bytes([5; 32]), 0)]);
+
+        let pq_payments: Vec<_> = transaction::pq_payments(&transaction).collect();
         assert_eq!(
-            spent,
-            vec![
-                OutputId::new(TxId::from_bytes([5; 32]), 0),
-                OutputId::new(TxId::from_bytes([6; 32]), 3),
-            ]
+            pq_payments,
+            vec![TransparentReceiver::PqP2sh(PqP2shReceiver::from_parts(
+                PqScheme::BONSAI,
+                [4; 32]
+            ))]
         );
+        let pq_spends: Vec<_> = transaction::pq_spends(&transaction).collect();
+        assert_eq!(pq_spends, vec![OutputId::new(TxId::from_bytes([6; 32]), 3)]);
     }
 }

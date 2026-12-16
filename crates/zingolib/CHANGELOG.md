@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `LightWallet::create_new_account` makes the next sync scan every block from
+  NU8 activation or the birthday on again, for the new account.
 - `testutils::test_vectors`, under the `testutils` feature, holds the seeds,
   addresses and txid that tests share.
 - `LightWallet::generate_post_quantum_address` issues the next ZIP 333

@@ -7,14 +7,14 @@ use zcash_protocol::consensus::BlockHeight;
 use zl_netutils::request;
 
 pub(crate) use zl_netutils::lightwallet_protocol::{
-    BlockId, BlockRange, CompactBlock, CompactOrchardAction, CompactSaplingOutput, CompactTx,
-    GetAddressUtxosArg, GetAddressUtxosReply, GetSubtreeRootsArg, LightdInfo, PoolType,
+    BlockId, BlockRange, CompactBlock, CompactOrchardAction, CompactPqTxOut, CompactSaplingOutput,
+    CompactTx, GetAddressUtxosArg, GetAddressUtxosReply, GetSubtreeRootsArg, LightdInfo, PoolType,
     RawTransaction, SubtreeRoot, TransparentAddressBlockFilter, TreeState, TxFilter,
 };
 
 #[cfg(test)]
 pub(crate) use zl_netutils::lightwallet_protocol::{
-    ChainMetadata, CompactPqTxOut, CompactSaplingSpend, CompactTxIn, TxOut,
+    ChainMetadata, CompactSaplingSpend, CompactTxIn, TxOut,
 };
 
 pub(crate) use tonic::{Code, Status, Streaming, TimeoutExpired, transport};
@@ -27,13 +27,6 @@ pub(crate) const UNLIMITED_ENTRIES: u32 = 0;
 
 const SHIELDED_POOL_TYPES: [PoolType; 3] =
     [PoolType::Sapling, PoolType::Orchard, PoolType::Ironwood];
-const ALL_POOL_TYPES: [PoolType; 5] = [
-    PoolType::Transparent,
-    PoolType::PqTransparent,
-    PoolType::Sapling,
-    PoolType::Orchard,
-    PoolType::Ironwood,
-];
 const EVERY_POOL_BY_DEFAULT: [PoolType; 0] = [];
 
 const EXCLUSIVE_END: u32 = 1;
@@ -53,18 +46,20 @@ impl BlockSpan {
     }
 }
 
-/// `server_serves_pq_compact` = `LightdInfo.pq_compact_support` (a server without it refuses `PoolType::PqTransparent`)
-pub(crate) fn pool_types(
-    include_transparent: bool,
-    server_serves_pq_compact: bool,
-) -> Vec<PoolType> {
-    if !include_transparent {
-        return SHIELDED_POOL_TYPES.to_vec();
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScanTaskPools {
+    pub(crate) legacy_transparent: bool,
+    pub(crate) post_quantum: bool,
+}
 
-    ALL_POOL_TYPES
+pub(crate) fn scan_task_pool_types(pools: ScanTaskPools) -> Vec<PoolType> {
+    let legacy_transparent = pools.legacy_transparent.then_some(PoolType::Transparent);
+    let post_quantum = pools.post_quantum.then_some(PoolType::PqTransparent);
+
+    legacy_transparent
         .into_iter()
-        .filter(|pool| server_serves_pq_compact || *pool != PoolType::PqTransparent)
+        .chain(post_quantum)
+        .chain(SHIELDED_POOL_TYPES)
         .collect()
 }
 
@@ -132,8 +127,27 @@ mod tests {
     }
 
     #[test]
+    fn a_scan_task_asks_for_each_transparent_pool_it_reads_and_every_shielded_pool() {
+        for (legacy_transparent, post_quantum) in
+            [(false, false), (true, false), (false, true), (true, true)]
+        {
+            let pool_types = scan_task_pool_types(ScanTaskPools {
+                legacy_transparent,
+                post_quantum,
+            });
+
+            assert_eq!(
+                pool_types.contains(&PoolType::Transparent),
+                legacy_transparent
+            );
+            assert_eq!(pool_types.contains(&PoolType::PqTransparent), post_quantum);
+            assert!(pool_types.ends_with(&SHIELDED_POOL_TYPES));
+        }
+    }
+
+    #[test]
     fn a_block_range_ends_at_the_block_below_its_exclusive_end() {
-        let range = span(FIRST, END).map(|span| block_range(span, &pool_types(false, false)));
+        let range = span(FIRST, END).map(|span| block_range(span, &SHIELDED_POOL_TYPES));
 
         assert_eq!(
             range,

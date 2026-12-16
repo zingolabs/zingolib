@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `blockchain::PqScanRule` states which block heights a wallet must scan for
+  post-quantum transparent receipts: every height from NU8 activation on that
+  is not below the birthday. `PqScanRule::of` takes the consensus parameters
+  and the birthday, and `PqScanRule::required_in` returns the required part of
+  a range of heights.
+- `address_book::TransparentAddressBook::settling_opens_a_pq_batch` states
+  whether a settled post-quantum receiver opens the next batch of ten.
 - The crate holds the types a zingo wallet file stores and a consumer needs
   without the wallet, split out of `zingolib`. `zingolib` re-exports each at
   its old path.
@@ -107,6 +114,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and is not written to the wallet file.
 
 ### Changed
+- **Breaking:** `SyncState` is stored as version 6, which adds the first
+  height whose post-quantum data is unread. A version 5 record that holds a
+  scan range reads with every block unread. An earlier build refuses a wallet
+  file this build has written. `engine::SyncStateOps` gains `pq_unread_from`,
+  `mark_pq_unread_from` and `clear_pq_unread`.
 - **Breaking:** `chain::ChainType::Regtest` holds a `zcash_protocol`
   `local_consensus::LocalNetwork`, where it held the `ActivationHeights` of
   `zingo_common_components`. The crate no longer depends on
@@ -142,10 +154,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gives it none. `pq_windows_ahead` names the receivers of the ten windows past
   the settled ones that the book does not hold yet. `PqWindowsAhead::derive`
   derives them without the book, and `watch_derived` adds them to the watch
-  set, so no lock on the book is needed during the derivation. `searched_by_address`
-  leaves out each receiver that is watched ahead of the window, so a server is
-  never asked about a receiver that the wallet cannot have issued.
-  `record_settled` returns the receivers that enter the window.
+  set, so no lock on the book is needed during the derivation.
 - `UnifiedKeyStore::holds_transparent_key` says whether the key store can
   derive transparent addresses.
 - **Breaking:** a `wallet::TransparentOutput`, the wallet's record of an

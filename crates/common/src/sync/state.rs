@@ -42,6 +42,10 @@ impl SyncStateOps for SyncState {
         self.transparent_scan_floor
     }
 
+    fn pq_unread_from(&self) -> Option<BlockHeight> {
+        self.pq_unread_from
+    }
+
     /// - Replaces the initial sync state of the session.
     fn set_initial_sync_state(&mut self, initial_sync_state: InitialSyncState) {
         self.initial_sync_state = initial_sync_state;
@@ -556,6 +560,19 @@ impl SyncStateOps for SyncState {
         if let Some(floor) = self.transparent_scan_floor.as_mut() {
             *floor = (*floor).min(height);
         }
+    }
+
+    /// - Lowers the first height whose post-quantum data is unread to `height`, where the wallet holds a scan range.
+    fn mark_pq_unread_from(&mut self, height: BlockHeight) {
+        if self.scan_ranges.is_empty() {
+            return;
+        }
+        self.pq_unread_from = Some(self.pq_unread_from.map_or(height, |from| from.min(height)));
+    }
+
+    /// - Clears the first height whose post-quantum data is unread.
+    fn clear_pq_unread(&mut self) {
+        self.pq_unread_from = None;
     }
 
     /// Sets the caught up height to the last known chain height if the block at that height is scanned. Otherwise,

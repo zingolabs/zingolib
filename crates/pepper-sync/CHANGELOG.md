@@ -24,6 +24,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   truncated below it.
 
 ### Changed
+- **Breaking:** a scan task reads the post-quantum transparent data of every
+  block that `zl_common::blockchain::PqScanRule` requires, beside the data of
+  its other pools. `FetchRequest::CompactBlockRange` holds the pools that a
+  scan task asks for, where it held a `bool`. Post-quantum receipts are never
+  looked up by address.
+- The sync engine ignores `LightdInfo.pqTransparentSupport` and
+  `LightdInfo.pqCompactSupport`, and expects every server to serve post-quantum
+  data from NU8 activation on.
+- A completed scan reopens the blocks whose post-quantum data is unread, and
+  scans them again before the session ends. It first truncates the wallet data
+  of the newest `MAX_REORG_ALLOWANCE` blocks, which the rescan finds again.
 - **Breaking:** the sync engine reads and moves the wallet's
   `zl_common::address_book::TransparentAddressBook` where it kept its own
   maps of transparent addresses. `SyncWallet::get_transparent_address_book`
@@ -80,9 +91,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Once NU8 is active at the chain height, each pass of a sync watches the
   post-quantum receivers of the ten ZIP 333 windows past the settled ones. A
   sync that stays running finds a payment to a receiver whose predecessor
-  settled during the same pass. Address discovery still asks the server only
-  about receivers the wallet can have issued. The keys are derived on a
-  blocking task while the wallet is unlocked.
+  settled during the same pass. The keys are derived on a blocking task while
+  the wallet is unlocked.
 - BREAKING: the Zcash stack moves to librustzcash `main` of 2026-12-15, 184
   commits past the `zcash_protocol-0.12.0` tag, pinned by git revision: `zcash_client_backend` 0.25.0, `zcash_keys` 0.18.0, `zcash_primitives` 0.32.0, `zcash_proofs` 0.32.0, `zcash_protocol` 0.12.0, `zcash_address` 0.15.0, `zcash_transparent` 0.13.0, `zcash_encoding` 0.6.0, `orchard` 0.17.0 and `sapling-crypto` 0.10.0.
   `zcash_protocol` 0.12.0 sets the NU8 mainnet activation height, 3,685,000.

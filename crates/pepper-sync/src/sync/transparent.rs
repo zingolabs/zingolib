@@ -6,15 +6,13 @@ use std::sync::atomic::AtomicU8;
 use tokio::sync::{RwLock, mpsc};
 
 use zcash_keys::address::TransparentReceiver;
-use zcash_keys::keys::transparent::window::SETTLEMENT_DEPTH;
 use zcash_protocol::consensus::{self, BlockHeight, NetworkUpgrade};
-use zl_common::wallet::settled_post_quantum_receivers;
 
 use crate::client::{self, FetchRequest};
 use crate::config::TransparentAddressDiscovery;
 use crate::engine::{ScanTargetOps, SyncStateOps};
 use crate::error::SyncError;
-use crate::keys::transparent::{TransparentAddressId, TransparentScope};
+use crate::keys::transparent::TransparentAddressId;
 use crate::wallet::ScanTarget;
 use crate::wallet::traits::{SyncTransactions, SyncWallet};
 
@@ -35,14 +33,9 @@ pub(crate) async fn address_discovery<W: SyncTransactions>(
     last_known_chain_height: BlockHeight,
     chain_height: BlockHeight,
     config: TransparentAddressDiscovery,
-    server_looks_up_pq_addresses: bool,
 ) -> Result<(), SyncError<W::Error>> {
     let legacy_searched = config.scopes.external || config.scopes.internal || config.scopes.refund;
-    // post-quantum receiver searched from NU8 on (no post-quantum output exists before it)
-    // `LightdInfo.pq_transparent_support` = false → UNIMPLEMENTED for a post-quantum lookup address
-    let post_quantum_searched = server_looks_up_pq_addresses
-        && consensus_parameters.is_nu_active(NetworkUpgrade::Nu8, chain_height);
-    if !legacy_searched && !post_quantum_searched {
+    if !legacy_searched {
         return Ok(());
     }
 
@@ -56,14 +49,6 @@ pub(crate) async fn address_discovery<W: SyncTransactions>(
         .get_sync_state()
         .map_err(SyncError::WalletError)?
         .transparent_scan_floor();
-    // payment scanned by an earlier session + settled since → window moves before this search
-    let mut settled: BTreeSet<TransparentAddressId> = settled_post_quantum_receivers(
-        wallet_guard
-            .get_wallet_transactions()
-            .map_err(SyncError::WalletError)?
-            .values(),
-        chain_height,
-    );
     drop(wallet_guard);
     let mut scan_targets: BTreeSet<ScanTarget> = BTreeSet::new();
     let block_range = Range {
@@ -79,23 +64,12 @@ pub(crate) async fn address_discovery<W: SyncTransactions>(
     let _searched_with_the_watch_set = book
         .set_discovery(config.clone())
         .map_err(SyncError::TransparentAddressBookError)?;
-    for address_id in &settled {
-        let _searched_with_the_watch_set = book
-            .record_settled(*address_id)
-            .map_err(SyncError::TransparentAddressBookError)?;
-    }
-    let mut unsearched: VecDeque<(TransparentAddressId, TransparentReceiver)> =
-        book.searched_by_address().collect();
+    let mut unsearched: VecDeque<(TransparentAddressId, TransparentReceiver)> = book
+        .watched()
+        .filter(|(_, receiver)| receiver.legacy().is_some())
+        .collect();
     let mut used: BTreeSet<TransparentAddressId> = BTreeSet::new();
     while let Some((address_id, receiver)) = unsearched.pop_front() {
-        let searched = if receiver.legacy().is_some() {
-            legacy_searched
-        } else {
-            post_quantum_searched
-        };
-        if !searched {
-            continue;
-        }
         let transactions = client::get_transparent_address_transactions(
             fetch_request_sender.clone(),
             consensus_parameters,
@@ -131,28 +105,11 @@ pub(crate) async fn address_discovery<W: SyncTransactions>(
         let newly_watched = book
             .record_use(address_id)
             .map_err(SyncError::TransparentAddressBookError)?;
-        unsearched.extend(newly_watched);
-
-        // ZIP 333 window moves at settlement, not at use (`record_use` watches nothing new)
-        if address_id.scope() != TransparentScope::PQExternal {
-            continue;
-        }
-        // earliest transaction of the receiver = its payment, or a spend of an earlier payment
-        let Some(earliest_height) = transactions.iter().map(|(height, _)| *height).min() else {
-            continue;
-        };
-        if earliest_height > chain_height {
-            continue;
-        }
-        let confirmations = chain_height - earliest_height + 1;
-        if confirmations < SETTLEMENT_DEPTH {
-            continue;
-        }
-        settled.insert(address_id);
-        let newly_watched = book
-            .record_settled(address_id)
-            .map_err(SyncError::TransparentAddressBookError)?;
-        unsearched.extend(newly_watched);
+        unsearched.extend(
+            newly_watched
+                .into_iter()
+                .filter(|(_, receiver)| receiver.legacy().is_some()),
+        );
     }
 
     let mut wallet_guard = wallet.write().await;
@@ -166,11 +123,6 @@ pub(crate) async fn address_discovery<W: SyncTransactions>(
     for address_id in used {
         let _searched_on_the_copy = wallet_book
             .record_use(address_id)
-            .map_err(SyncError::TransparentAddressBookError)?;
-    }
-    for address_id in settled {
-        let _searched_on_the_copy = wallet_book
-            .record_settled(address_id)
             .map_err(SyncError::TransparentAddressBookError)?;
     }
     let sync_state = wallet_guard
