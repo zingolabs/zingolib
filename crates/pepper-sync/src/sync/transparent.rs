@@ -1,6 +1,7 @@
 use std::collections::{BTreeSet, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU8;
 
 use tokio::sync::{RwLock, mpsc};
 
@@ -17,7 +18,7 @@ use crate::keys::transparent::{TransparentAddressId, TransparentScope};
 use crate::wallet::ScanTarget;
 use crate::wallet::traits::{SyncTransactions, SyncWallet};
 
-use super::MAX_REORG_ALLOWANCE;
+use super::{MAX_REORG_ALLOWANCE, unless_shutdown};
 
 /// Discovers all addresses in use by the wallet and stores `scan_targets` for any new relevant transactions to scan
 /// transparent bundles.
@@ -186,11 +187,13 @@ pub(crate) async fn address_discovery<W: SyncTransactions>(
 }
 
 /// - Takes the wallet's read lock, releases it while a blocking task derives the keys, then takes the write lock.
+/// - Watches nothing new if `sync_mode` becomes `Shutdown` during the derivation.
 /// - Watches the post-quantum receivers of the ZIP 333 windows ahead, once NU8 is active at `chain_height`.
 pub(crate) async fn watch_pq_windows_ahead<W: SyncWallet>(
     consensus_parameters: &impl consensus::Parameters,
     wallet: &RwLock<W>,
     chain_height: BlockHeight,
+    sync_mode: &AtomicU8,
 ) -> Result<(), SyncError<W::Error>> {
     if !consensus_parameters.is_nu_active(NetworkUpgrade::Nu8, chain_height) {
         return Ok(());
@@ -206,8 +209,11 @@ pub(crate) async fn watch_pq_windows_ahead<W: SyncWallet>(
     let Some(windows_ahead) = windows_ahead else {
         return Ok(());
     };
-    let derived = tokio::task::spawn_blocking(move || windows_ahead.derive())
-        .await
+    let derivation = tokio::task::spawn_blocking(move || windows_ahead.derive());
+    let Some(derived) = unless_shutdown(sync_mode, derivation).await? else {
+        return Ok(());
+    };
+    let derived = derived
         .expect(
             "the derivation returns each failure as a `BookError`, and its task is never aborted",
         )

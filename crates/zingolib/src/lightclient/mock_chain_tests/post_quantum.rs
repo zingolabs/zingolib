@@ -358,22 +358,30 @@ async fn longest_wait_for_the_wallet_during_a_sync(client: &mut LightClient) -> 
 const PROBE_INTERVAL: Duration = Duration::from_millis(1);
 const SESSIONS_PROBED: usize = 3;
 
-#[tokio::test]
-async fn a_sync_derives_no_post_quantum_key_under_the_wallet_lock() {
+async fn assert_the_best_of_the_sessions_is_shorter_than_one_key(
+    longest_during_a_sync: impl AsyncFn(&mut LightClient) -> Duration,
+) {
     let mut one_key = Duration::MAX;
-    let mut longest_wait = Duration::MAX;
+    let mut longest = Duration::MAX;
     for _session in 0..SESSIONS_PROBED {
         let mut net = nu8_net().await;
         let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
         one_key = one_key.min(time_to_derive_one_key(&client).await);
-        longest_wait =
-            longest_wait.min(longest_wait_for_the_wallet_during_a_sync(&mut client).await);
+        longest = longest.min(longest_during_a_sync(&mut client).await);
     }
 
     assert!(
-        longest_wait < one_key,
-        "each sync held the wallet lock for {longest_wait:?} or longer, and one key takes {one_key:?}"
+        longest < one_key,
+        "each sync made the probe wait for {longest:?} or longer, and one key takes {one_key:?}"
     );
+}
+
+#[tokio::test]
+async fn a_sync_derives_no_post_quantum_key_under_the_wallet_lock() {
+    assert_the_best_of_the_sessions_is_shorter_than_one_key(
+        longest_wait_for_the_wallet_during_a_sync,
+    )
+    .await;
 }
 
 async fn longest_stall_of_the_runtime_during_a_sync(client: &mut LightClient) -> Duration {
@@ -400,18 +408,8 @@ async fn longest_stall_of_the_runtime_during_a_sync(client: &mut LightClient) ->
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_sync_derives_no_post_quantum_key_on_the_async_runtime() {
-    let mut one_key = Duration::MAX;
-    let mut longest_stall = Duration::MAX;
-    for _session in 0..SESSIONS_PROBED {
-        let mut net = nu8_net().await;
-        let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
-        one_key = one_key.min(time_to_derive_one_key(&client).await);
-        longest_stall =
-            longest_stall.min(longest_stall_of_the_runtime_during_a_sync(&mut client).await);
-    }
-
-    assert!(
-        longest_stall < one_key,
-        "each sync stalled the runtime for {longest_stall:?} or longer, and one key takes {one_key:?}"
-    );
+    assert_the_best_of_the_sessions_is_shorter_than_one_key(
+        longest_stall_of_the_runtime_during_a_sync,
+    )
+    .await;
 }
