@@ -10,7 +10,8 @@ use pepper_sync::{
 use unified::{ReceiverSelection, UnifiedAddressId, UnifiedKeyStore};
 use zcash_address::ZcashAddress;
 use zcash_keys::address::{Address, TransparentReceiver, UnifiedAddress};
-use zcash_keys::keys::transparent::{AccountPubKey, NonHardenedChildIndex};
+use zcash_keys::keys::UnifiedFullViewingKey;
+use zcash_keys::keys::transparent::NonHardenedChildIndex;
 use zcash_transparent::address::TransparentAddress;
 use zip32::DiversifierIndex;
 use zl_common::address_book::BookError;
@@ -19,6 +20,19 @@ use super::{LightWallet, error::KeyError};
 
 pub mod ownership;
 pub mod unified;
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static VIEWING_KEY_DERIVATIONS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
+fn full_viewing_key(unified_key: &UnifiedKeyStore) -> Option<UnifiedFullViewingKey> {
+    #[cfg(test)]
+    VIEWING_KEY_DERIVATIONS.with(|derivations| derivations.set(derivations.get() + 1));
+
+    UnifiedFullViewingKey::try_from(unified_key).ok()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 
@@ -385,9 +399,13 @@ impl LightWallet {
         (account_id, diversifier_index): (zip32::AccountId, DiversifierIndex),
     ) -> Option<TransparentAddressId> {
         let address_index = NonHardenedChildIndex::try_from(diversifier_index).ok()?;
-        let account_key = AccountPubKey::try_from(self.unified_key_store.get(&account_id)?).ok()?;
-        let derived =
-            derive_address(&account_key, TransparentScope::External, address_index).ok()?;
+        let viewing_key = full_viewing_key(self.unified_key_store.get(&account_id)?)?;
+        let derived = derive_address(
+            viewing_key.p2pkh()?,
+            TransparentScope::External,
+            address_index,
+        )
+        .ok()?;
 
         (receiver.legacy() == Some(&derived)).then(|| {
             TransparentAddressId::new(account_id, TransparentScope::External, address_index)
@@ -483,10 +501,8 @@ impl LightWallet {
         address: &sapling_crypto::PaymentAddress,
     ) -> Option<(zip32::AccountId, DiversifierIndex)> {
         for (account_id, unified_key) in &self.unified_key_store {
-            if let Some((diversifier_index, _)) =
-                sapling_crypto::zip32::DiversifiableFullViewingKey::try_from(unified_key)
-                    .ok()
-                    .and_then(|fvk| fvk.decrypt_diversifier(address))
+            if let Some((diversifier_index, _)) = full_viewing_key(unified_key)
+                .and_then(|viewing_key| viewing_key.sapling()?.decrypt_diversifier(address))
             {
                 return Some((*account_id, diversifier_index));
             }
@@ -504,7 +520,9 @@ impl LightWallet {
         address: &orchard::Address,
     ) -> Option<(zip32::AccountId, zip32::Scope, DiversifierIndex)> {
         for (account_id, unified_key) in &self.unified_key_store {
-            let Ok(fvk) = orchard::keys::FullViewingKey::try_from(unified_key) else {
+            let Some(fvk) = full_viewing_key(unified_key)
+                .and_then(|viewing_key| viewing_key.orchard().cloned())
+            else {
                 continue;
             };
             for scope in [zip32::Scope::External, zip32::Scope::Internal] {
