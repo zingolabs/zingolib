@@ -140,6 +140,8 @@ pub trait TransactionRecordOps: sealed::Sealed {
     #[must_use]
     fn from_parts(parts: TransactionRecordParts) -> Self;
     fn set_refetch_nullifier_ranges(&mut self, refetch_nullifier_ranges: &[Range<BlockHeight>]);
+    #[must_use]
+    fn with_transparent_outputs_of(self, scanned: Self) -> Self;
 }
 
 pub trait TransparentOutputOps: sealed::Sealed {
