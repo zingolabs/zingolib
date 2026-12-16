@@ -1,4 +1,4 @@
-use pepper_sync::config::{self, TransparentAddressDiscovery};
+use pepper_sync::config::TransparentAddressDiscovery;
 use zcash_address::unified;
 use zcash_keys::address::TransparentReceiver;
 use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
@@ -8,13 +8,11 @@ use zcash_transparent::address::TransparentAddress;
 use zl_common::engine;
 
 use crate::lightclient::LightClient;
-use crate::lightclient::error::PostQuantumAddressError;
 use crate::testutils::default_test_wallet_settings;
 use crate::testutils::mock_indexer::{
     MockChain, MockNet, Rejection, post_quantum_funding_transaction,
 };
 use crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED;
-use crate::wallet::error::KeyError;
 
 #[tokio::test]
 async fn sync_finds_a_post_quantum_payment_and_its_spend_once_the_chain_admits_a_valid_signature() {
@@ -25,11 +23,13 @@ async fn sync_finds_a_post_quantum_payment_and_its_spend_once_the_chain_admits_a
     net.chain.write().await.mine_empty_blocks(10);
     let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
 
-    // the wallet issues its post-quantum address, and a block pays it 1_000_000 zatoshis
+    // the wallet gives its post-quantum address, and a block pays it 1_000_000 zatoshis
     let (_address_id, address) = client
-        .generate_post_quantum_address(zip32::AccountId::ZERO, false)
+        .wallet()
+        .read()
         .await
-        .expect("a seeded wallet on an NU8 chain issues a post-quantum address");
+        .post_quantum_address(zip32::AccountId::ZERO)
+        .expect("a seeded wallet on a regtest chain holds a post-quantum address");
     let receiver = *address
         .pq_p2sh()
         .expect("a post-quantum address holds a post-quantum receiver");
@@ -128,11 +128,13 @@ async fn nu8_net() -> MockNet {
     net
 }
 
-async fn issue_receiver(client: &mut LightClient, enforce_no_gap: bool) -> unified::PqP2shReceiver {
+async fn post_quantum_receiver(client: &LightClient) -> unified::PqP2shReceiver {
     let (_address_id, address) = client
-        .generate_post_quantum_address(zip32::AccountId::ZERO, enforce_no_gap)
+        .wallet()
+        .read()
         .await
-        .expect("a seeded wallet issues an address, and callers that enforce the gap rule paid the latest one");
+        .post_quantum_address(zip32::AccountId::ZERO)
+        .expect("a seeded wallet on a regtest chain holds a post-quantum address");
     *address
         .pq_p2sh()
         .expect("a post-quantum address holds a post-quantum receiver")
@@ -142,18 +144,11 @@ fn payment_at(height: BlockHeight, receiver: &unified::PqP2shReceiver) -> Vec<u8
     post_quantum_funding_transaction(nu8_from_block_1(), height, receiver, PAYMENT)
 }
 
-async fn issue_and_pay(
-    net: &MockNet,
-    client: &mut LightClient,
-    blocks_on_top: u32,
-) -> unified::PqP2shReceiver {
-    let receiver = issue_receiver(client, false).await;
+async fn mine_a_payment(net: &MockNet, receiver: &unified::PqP2shReceiver) {
     let mut chain = net.chain.write().await;
-    let funding = payment_at(chain.next_height(), &receiver);
+    let funding = payment_at(chain.next_height(), receiver);
     chain.mine_block(vec![funding]);
-    chain.mine_empty_blocks(blocks_on_top);
-
-    receiver
+    chain.mine_empty_blocks(1);
 }
 
 async fn transparent_balance(client: &LightClient) -> Option<Zatoshis> {
@@ -172,52 +167,35 @@ async fn synced_transparent_balance(client: &mut LightClient) -> Option<Zatoshis
     transparent_balance(client).await
 }
 
-async fn receivers_of_key_indexes_0_and_1() -> [unified::PqP2shReceiver; 2] {
+#[tokio::test]
+async fn two_payments_to_the_post_quantum_address_mined_during_one_session_are_both_found() {
     let mut net = nu8_net().await;
-    let mut issuer = net.client(HOSPITAL_MUSEUM_SEED, None).await;
-
-    [
-        issue_receiver(&mut issuer, false).await,
-        issue_receiver(&mut issuer, false).await,
-    ]
-}
-
-const KEY_INDEX_INSIDE_THE_RAISED_LIMIT_ONLY: u8 = 5;
-
-async fn receiver_of_key_index(index: u8) -> unified::PqP2shReceiver {
-    let mut net = nu8_net().await;
-    let mut issuer = net.client(HOSPITAL_MUSEUM_SEED, None).await;
-    for _lower_index in 0..index {
-        let _receiver = issue_receiver(&mut issuer, false).await;
-    }
-
-    issue_receiver(&mut issuer, false).await
-}
-
-async fn balance_after_payments_mined_during_a_session(
-    net: &MockNet,
-    client: &mut LightClient,
-    receivers: &[unified::PqP2shReceiver],
-) -> Option<Zatoshis> {
+    let mut client = net
+        .client(
+            HOSPITAL_MUSEUM_SEED,
+            Some(super::continuous_sync_wallet_settings()),
+        )
+        .await;
+    let receiver = post_quantum_receiver(&client).await;
     let initial_tip = net.chain.read().await.tip();
     client
         .sync()
         .await
         .expect("a client that is not syncing launches a session");
-    super::wait_until_scanned_to(client, initial_tip).await;
+    super::wait_until_scanned_to(&client, initial_tip).await;
 
     let tip = {
         let mut chain = net.chain.write().await;
         chain.mine_empty_blocks(engine::VERIFY_BLOCK_RANGE_SIZE);
-        for receiver in receivers {
-            let payment = payment_at(chain.next_height(), receiver);
-            chain.mine_block(vec![payment]);
-        }
+        let first_payment = payment_at(chain.next_height(), &receiver);
+        chain.mine_block(vec![first_payment]);
+        let second_payment = payment_at(chain.next_height(), &receiver);
+        chain.mine_block(vec![second_payment]);
         chain.mine_empty_blocks(1);
         chain.tip()
     };
-    super::wait_until_scanned_to(client, tip).await;
-    let balance = transparent_balance(client).await;
+    super::wait_until_scanned_to(&client, tip).await;
+    let balance = transparent_balance(&client).await;
     client
         .stop_sync()
         .expect("the session launched by the test is running");
@@ -226,60 +204,28 @@ async fn balance_after_payments_mined_during_a_session(
         .await
         .expect("a stopped session returns its result");
 
-    balance
+    assert_eq!(balance, Some(Zatoshis::const_from_u64(2_000_000)));
 }
 
 #[tokio::test]
-async fn payments_to_two_post_quantum_receivers_mined_during_one_session_are_both_found() {
-    let receivers = receivers_of_key_indexes_0_and_1().await;
+async fn a_wallet_restored_from_its_seed_has_the_same_address_and_finds_both_payments_to_it() {
     let mut net = nu8_net().await;
-    let mut client = net
-        .client(
-            HOSPITAL_MUSEUM_SEED,
-            Some(super::continuous_sync_wallet_settings()),
-        )
-        .await;
-
-    let balance =
-        balance_after_payments_mined_during_a_session(&net, &mut client, &receivers).await;
-
-    assert_eq!(balance, Some(Zatoshis::const_from_u64(2 * PAYMENT)));
-}
-
-#[tokio::test]
-async fn a_session_watches_the_raised_gap_limit_with_every_bip_44_discovery_scope_disabled() {
-    let receiver = receiver_of_key_index(KEY_INDEX_INSIDE_THE_RAISED_LIMIT_ONLY).await;
-    let mut net = nu8_net().await;
-    let mut settings = super::continuous_sync_wallet_settings();
-    settings.sync_config.transparent_address_discovery = TransparentAddressDiscovery::disabled();
-    let mut client = net
-        .client(HOSPITAL_MUSEUM_SEED, Some(settings.clone()))
-        .await;
-    settings.sync_config.transparent_address_discovery.gap_limit = config::GapLimit::DEFAULT;
-    client.update_wallet_settings(settings).await;
-
-    let balance =
-        balance_after_payments_mined_during_a_session(&net, &mut client, &[receiver]).await;
-
-    assert_eq!(balance, Some(Zatoshis::const_from_u64(PAYMENT)));
-}
-
-#[tokio::test]
-async fn a_wallet_restored_from_its_seed_finds_the_payments_to_two_post_quantum_receivers() {
-    let mut net = nu8_net().await;
-    let mut issuer = net.client(HOSPITAL_MUSEUM_SEED, None).await;
-    let _receiver = issue_and_pay(&net, &mut issuer, 1).await;
-    let _receiver = issue_and_pay(&net, &mut issuer, 1).await;
+    let mut payee = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+    let receiver = post_quantum_receiver(&payee).await;
+    mine_a_payment(&net, &receiver).await;
+    mine_a_payment(&net, &receiver).await;
     assert_eq!(
-        synced_transparent_balance(&mut issuer).await,
-        Some(Zatoshis::const_from_u64(2 * PAYMENT))
+        synced_transparent_balance(&mut payee).await,
+        Some(Zatoshis::const_from_u64(2_000_000))
     );
+    assert_eq!(post_quantum_receiver(&payee).await, receiver);
 
     let mut restored = net.client(HOSPITAL_MUSEUM_SEED, None).await;
 
+    assert_eq!(post_quantum_receiver(&restored).await, receiver);
     assert_eq!(
         synced_transparent_balance(&mut restored).await,
-        Some(Zatoshis::const_from_u64(2 * PAYMENT))
+        Some(Zatoshis::const_from_u64(2_000_000))
     );
 }
 
@@ -289,168 +235,59 @@ async fn sync_finds_a_post_quantum_payment_with_every_bip_44_discovery_scope_dis
     let mut settings = default_test_wallet_settings();
     settings.sync_config.transparent_address_discovery = TransparentAddressDiscovery::disabled();
     let mut client = net.client(HOSPITAL_MUSEUM_SEED, Some(settings)).await;
+    let receiver = post_quantum_receiver(&client).await;
 
-    let _receiver = issue_and_pay(&net, &mut client, 1).await;
+    mine_a_payment(&net, &receiver).await;
 
     assert_eq!(
         synced_transparent_balance(&mut client).await,
+        Some(Zatoshis::const_from_u64(1_000_000))
+    );
+}
+
+async fn unconfirmed_balance_after_a_payment_enters_the_mempool(
+    net: &MockNet,
+    client: &mut LightClient,
+) -> Option<Zatoshis> {
+    let receiver = post_quantum_receiver(client).await;
+    {
+        let mut chain = net.chain.write().await;
+        let payment = payment_at(chain.next_height(), &receiver);
+        chain.enter_mempool(payment);
+    }
+    let _confirmed_balance = synced_transparent_balance(client).await;
+
+    client
+        .account_balance(zip32::AccountId::ZERO)
+        .await
+        .expect("account zero exists in the wallet")
+        .unconfirmed_transparent_balance
+}
+
+#[tokio::test]
+async fn the_first_post_quantum_payment_is_seen_before_it_is_mined() {
+    let mut net = nu8_net().await;
+    let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+
+    assert_eq!(
+        unconfirmed_balance_after_a_payment_enters_the_mempool(&net, &mut client).await,
         Some(Zatoshis::const_from_u64(PAYMENT))
     );
 }
 
 #[tokio::test]
-async fn a_post_quantum_address_is_issued_after_a_failed_wallet_write() {
+async fn a_later_post_quantum_payment_is_seen_before_it_is_mined() {
     let mut net = nu8_net().await;
     let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
-    let wallet_path = client.wallet_path();
-    let wallet_dir = wallet_path
-        .parent()
-        .expect("the mock net puts the wallet file inside a directory");
-
-    std::fs::remove_dir_all(wallet_dir).expect("the test owns the wallet directory");
-    let refused = client
-        .generate_post_quantum_address(zip32::AccountId::ZERO, false)
-        .await;
-    assert!(
-        matches!(refused, Err(PostQuantumAddressError::Save(_))),
-        "{refused:?}"
+    let receiver = post_quantum_receiver(&client).await;
+    mine_a_payment(&net, &receiver).await;
+    assert_eq!(
+        synced_transparent_balance(&mut client).await,
+        Some(Zatoshis::const_from_u64(PAYMENT))
     );
-
-    std::fs::create_dir_all(wallet_dir).expect("the parent of the wallet directory still exists");
-    let retried = client
-        .generate_post_quantum_address(zip32::AccountId::ZERO, false)
-        .await;
-    assert!(retried.is_ok(), "{retried:?}");
-}
-
-const GAP_LIMIT: u8 = config::GapLimit::DEFAULT.get();
-
-async fn assert_a_restored_wallet_finds_payments_in_order(indexes: [u8; 3]) {
-    let mut net = nu8_net().await;
-    let mut issuer = net.client(HOSPITAL_MUSEUM_SEED, None).await;
-    let mut receivers = Vec::new();
-    for _index in 0..3 * GAP_LIMIT {
-        receivers.push(issue_receiver(&mut issuer, false).await);
-    }
-    for index in indexes {
-        let mut chain = net.chain.write().await;
-        let funding = payment_at(chain.next_height(), &receivers[usize::from(index)]);
-        chain.mine_block(vec![funding]);
-        chain.mine_empty_blocks(1);
-    }
-
-    let mut settings = default_test_wallet_settings();
-    settings.sync_config.transparent_address_discovery.gap_limit = config::GapLimit::DEFAULT;
-    let mut restored = net.client(HOSPITAL_MUSEUM_SEED, Some(settings)).await;
 
     assert_eq!(
-        synced_transparent_balance(&mut restored).await,
-        Some(Zatoshis::const_from_u64(3 * PAYMENT))
+        unconfirmed_balance_after_a_payment_enters_the_mempool(&net, &mut client).await,
+        Some(Zatoshis::const_from_u64(PAYMENT))
     );
-}
-
-#[tokio::test]
-async fn a_restored_wallet_finds_receivers_a_gap_limit_apart() {
-    assert_a_restored_wallet_finds_payments_in_order([9, 19, 29]).await;
-}
-
-#[tokio::test]
-async fn a_restored_wallet_finds_a_later_receiver_that_was_paid_first() {
-    assert_a_restored_wallet_finds_payments_in_order([29, 19, 9]).await;
-}
-
-#[tokio::test]
-async fn the_gap_rule_refuses_a_second_post_quantum_address_until_the_first_is_paid() {
-    let mut net = nu8_net().await;
-    let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
-    let first_receiver = issue_receiver(&mut client, false).await;
-
-    let refused = client
-        .generate_post_quantum_address(zip32::AccountId::ZERO, true)
-        .await;
-    assert!(
-        matches!(
-            refused,
-            Err(PostQuantumAddressError::Key(KeyError::GapError))
-        ),
-        "{refused:?}"
-    );
-
-    {
-        let mut chain = net.chain.write().await;
-        let funding = payment_at(chain.next_height(), &first_receiver);
-        chain.mine_block(vec![funding]);
-        chain.mine_empty_blocks(1);
-    }
-    let _balance = synced_transparent_balance(&mut client).await;
-    let issued = client
-        .generate_post_quantum_address(zip32::AccountId::ZERO, true)
-        .await;
-    assert!(issued.is_ok(), "{issued:?}");
-}
-
-async fn pay_and_let_the_payment_expire(
-    net: &MockNet,
-    client: &mut LightClient,
-    receiver: &unified::PqP2shReceiver,
-) {
-    {
-        let mut chain = net.chain.write().await;
-        let payment = payment_at(chain.next_height(), receiver);
-        chain.enter_mempool(payment);
-    }
-    let _balance = synced_transparent_balance(client).await;
-    {
-        let mut chain = net.chain.write().await;
-        while chain.mempool_len() > 0 {
-            chain.mine_empty_blocks(1);
-        }
-    }
-    let _balance = synced_transparent_balance(client).await;
-}
-
-async fn restored_balance(net: &mut MockNet, gap_limit: u8) -> Option<Zatoshis> {
-    let mut settings = default_test_wallet_settings();
-    settings.sync_config.transparent_address_discovery.gap_limit =
-        config::GapLimit::new(gap_limit).expect("the tests name limits from 1 to 100");
-    let mut restored = net.client(HOSPITAL_MUSEUM_SEED, Some(settings)).await;
-
-    synced_transparent_balance(&mut restored).await
-}
-
-#[tokio::test]
-async fn a_gap_limit_of_failed_payments_hides_the_next_receiver_from_a_restored_wallet() {
-    let mut net = nu8_net().await;
-    let mut issuer = net.client(HOSPITAL_MUSEUM_SEED, None).await;
-
-    for _failed_payment in 0..GAP_LIMIT {
-        let receiver = issue_receiver(&mut issuer, true).await;
-        pay_and_let_the_payment_expire(&net, &mut issuer, &receiver).await;
-    }
-    {
-        let wallet = issuer.wallet().read().await;
-        assert_eq!(wallet.wallet_transactions.len(), usize::from(GAP_LIMIT));
-        assert!(
-            wallet
-                .wallet_transactions
-                .values()
-                .all(|transaction| transaction.status().is_failed())
-        );
-    }
-
-    let receiver = issue_receiver(&mut issuer, true).await;
-    {
-        let mut chain = net.chain.write().await;
-        let payment = payment_at(chain.next_height(), &receiver);
-        chain.mine_block(vec![payment]);
-        chain.mine_empty_blocks(1);
-    }
-
-    let paid = Some(Zatoshis::const_from_u64(PAYMENT));
-    assert_eq!(synced_transparent_balance(&mut issuer).await, paid);
-    assert_eq!(
-        restored_balance(&mut net, GAP_LIMIT).await,
-        Some(Zatoshis::ZERO)
-    );
-    assert_eq!(restored_balance(&mut net, GAP_LIMIT + 1).await, paid);
 }

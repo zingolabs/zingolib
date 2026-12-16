@@ -12,7 +12,7 @@ use zcash_keys::address::{Address, TransparentReceiver, UnifiedAddress};
 use zcash_keys::keys::transparent::NonHardenedChildIndex;
 use zcash_transparent::address::TransparentAddress;
 use zip32::DiversifierIndex;
-use zl_common::address_book::{BookError, TransparentAddressBook};
+use zl_common::address_book::BookError;
 
 use super::{LightWallet, error::KeyError};
 
@@ -190,7 +190,7 @@ impl LightWallet {
             return Err(KeyError::NoAccountKeys);
         }
         if enforce_no_gap {
-            self.require_latest_receiver_paid(account_id, TransparentScope::External)?;
+            self.require_latest_external_receiver_paid(account_id)?;
         }
 
         let reserved = self
@@ -208,11 +208,11 @@ impl LightWallet {
     }
 
     // wallet outputs, not the book's used count (payment in an unconfirmed transaction lifts the gap error)
-    fn require_latest_receiver_paid(
+    fn require_latest_external_receiver_paid(
         &self,
         account_id: zip32::AccountId,
-        scope: TransparentScope,
     ) -> Result<(), KeyError> {
+        let scope = TransparentScope::External;
         let reserved_count = self.transparent_book.reserved_count(account_id, scope)?;
         let Some(latest_index) = reserved_count.checked_sub(1) else {
             return Ok(());
@@ -231,39 +231,25 @@ impl LightWallet {
         latest_is_paid.then_some(()).ok_or(KeyError::GapError)
     }
 
-    /// - Reserves the account's next post-quantum receiver in the address book.
-    /// - Sets `save_required`.
-    pub fn generate_post_quantum_address(
-        &mut self,
+    /// Account's one post-quantum address: unified address holding the receiver of ZIP 333 key index 0 alone.
+    /// Same address on every call (ZIP 333 "Initial restrictions": no key index other than 0).
+    pub fn post_quantum_address(
+        &self,
         account_id: zip32::AccountId,
-        enforce_no_gap: bool,
     ) -> Result<(TransparentAddressId, UnifiedAddress), KeyError> {
         if !self.unified_key_store.contains_key(&account_id) {
             return Err(KeyError::NoAccountKeys);
         }
-        if enforce_no_gap {
-            self.require_latest_receiver_paid(account_id, TransparentScope::PQExternal)?;
-        }
-        let reserved = self
-            .transparent_book
-            .reserve_next(account_id, TransparentScope::PQExternal)?;
-        // searched by the next address discovery (from NU8 on), not here
-        let _searched_by_address_discovery = reserved.newly_watched;
-        let TransparentReceiver::PqP2sh(receiver) = reserved.receiver else {
+        let (address_id, receiver) = self.transparent_book.post_quantum_receiver(account_id)?;
+        let TransparentReceiver::PqP2sh(receiver) = receiver else {
             return Err(KeyError::TransparentAddressBook(
                 BookError::UnsupportedScope,
             ));
         };
         // no Orchard receiver (ZIP 333 allows one only if the wallet showed it in no other address)
         let address = UnifiedAddress::from_pq_p2sh_receiver(None, receiver, None, None);
-        self.save_required = true;
 
-        Ok((reserved.id, address))
-    }
-
-    /// Undoes a `generate_post_quantum_address` whose wallet write failed.
-    pub(crate) fn restore_transparent_address_book(&mut self, book: TransparentAddressBook) {
-        self.transparent_book = book;
+        Ok((address_id, address))
     }
 
     /// Derives, without reserving, the next `n` refund-scope (ephemeral)
@@ -492,6 +478,10 @@ impl LightWallet {
         receiver: &TransparentReceiver,
     ) -> Option<TransparentAddressId> {
         let address_id = self.transparent_book.id_of(receiver)?;
+        // post-quantum receiver = key index 0, the account's address from the start (never reserved first)
+        if address_id.scope() == TransparentScope::PQExternal {
+            return Some(address_id);
+        }
         let reserved_count = self
             .transparent_book
             .reserved_count(address_id.account_id(), address_id.scope())
@@ -936,14 +926,10 @@ tmQuMoTTjU3GFfTjrhPiBYihbTVfYmPk5Gr"
     }
 
     #[test]
-    fn a_post_quantum_address_is_recognised_and_an_unpaid_one_leaves_a_gap() {
-        use crate::wallet::error::KeyError;
+    fn the_post_quantum_address_is_recognised_and_is_the_same_on_every_call() {
+        let wallet = regtest_wallet(seeds::HOSPITAL_MUSEUM_SEED);
 
-        let mut wallet = regtest_wallet(seeds::HOSPITAL_MUSEUM_SEED);
-
-        let (address_id, address) = wallet
-            .generate_post_quantum_address(zip32::AccountId::ZERO, false)
-            .unwrap();
+        let (address_id, address) = wallet.post_quantum_address(zip32::AccountId::ZERO).unwrap();
         assert_eq!(
             address_id,
             TransparentAddressId::new(
@@ -970,13 +956,10 @@ tmQuMoTTjU3GFfTjrhPiBYihbTVfYmPk5Gr"
             })
         );
 
-        assert!(matches!(
-            wallet.generate_post_quantum_address(zip32::AccountId::ZERO, true),
-            Err(KeyError::GapError)
-        ));
-        let (next_id, _next_address) = wallet
-            .generate_post_quantum_address(zip32::AccountId::ZERO, false)
-            .expect("a seeded regtest wallet derives each post-quantum receiver");
-        assert_eq!(next_id.address_index().index(), 1);
+        let (second_id, second_address) = wallet
+            .post_quantum_address(zip32::AccountId::ZERO)
+            .expect("a seeded regtest wallet holds its post-quantum receiver");
+        assert_eq!(second_id, address_id);
+        assert_eq!(second_address, address);
     }
 }

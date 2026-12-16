@@ -571,11 +571,11 @@ mod tests {
     }
 
     #[test]
-    fn a_mainnet_wallet_issues_no_post_quantum_address() {
-        let mut wallet = mainnet_wallet(MAINNET_SAPLING_ACTIVATION);
+    fn a_mainnet_wallet_has_no_post_quantum_address() {
+        let wallet = mainnet_wallet(MAINNET_SAPLING_ACTIVATION);
 
         assert!(matches!(
-            wallet.generate_post_quantum_address(zip32::AccountId::ZERO, false),
+            wallet.post_quantum_address(zip32::AccountId::ZERO),
             Err(KeyError::TransparentAddressBook(
                 BookError::NoPostQuantumKeySource
             ))

@@ -2970,8 +2970,8 @@ pub fn post_quantum_funding_transaction(
             .tip(faucet_tip(height))
             .build();
     let (faucet_address_id, faucet_address) = faucet
-        .generate_post_quantum_address(zip32::AccountId::ZERO, false)
-        .expect("a seeded regtest wallet issues a post-quantum address");
+        .post_quantum_address(zip32::AccountId::ZERO)
+        .expect("a seeded regtest wallet holds a post-quantum address");
     let faucet_receiver = faucet_address
         .pq_p2sh()
         .expect("the address holds its post-quantum receiver");

@@ -328,9 +328,7 @@ mod tests {
         .activation_heights(nu8_from_block_1)
         .tip(20)
         .build();
-        let (address_id, address) = wallet
-            .generate_post_quantum_address(zip32::AccountId::ZERO, false)
-            .unwrap();
+        let (address_id, address) = wallet.post_quantum_address(zip32::AccountId::ZERO).unwrap();
         let receiver = *address.pq_p2sh().unwrap();
         let held = post_quantum_output(&receiver, Zatoshis::const_from_u64(1_000_000));
         let held_txid = TxId::from_bytes([0xC0; 32]);
