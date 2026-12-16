@@ -59,7 +59,8 @@ pub mod transparent;
 mod zcb_traits;
 
 pub use pepper_sync::config::{
-    PerformanceLevel, SyncConfig, TransparentAddressDiscovery, TransparentAddressDiscoveryScopes,
+    GapLimit, InvalidGapLimit, PerformanceLevel, SyncConfig, TransparentAddressDiscovery,
+    TransparentAddressDiscoveryScopes,
 };
 pub use zl_file_format::{RecoveryInfo, WalletSettings};
 

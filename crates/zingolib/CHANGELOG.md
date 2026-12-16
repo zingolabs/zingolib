@@ -136,6 +136,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `{"is_wallet_address": false}`.
 
 ### Changed
+- **Breaking:** The transparent gap limit is a `wallet::GapLimit`, from 1 to
+  100, where it was a `u8`. `GapLimit::new` returns `None` outside those
+  bounds. A wallet file that stores 0 or more than 100 loads with the nearest
+  bound, so a wallet always looks at least one transparent receiver ahead in
+  each scope it searches.
 - The `testutils` feature no longer depends on `zingo_test_vectors` or
   `zaino-proto`. The mock indexer takes `tonic` and `prost` directly.
 - **Breaking:** `config::ChainType::Regtest` holds a `zcash_protocol`

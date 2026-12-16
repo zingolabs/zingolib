@@ -644,7 +644,7 @@ mod tests {
     use orchard::note_encryption as orchard_encryption;
     use sapling_crypto::note_encryption as sapling_encryption;
     use zcash_primitives::transaction::TxId;
-    use zl_common::config::{TransparentAddressDiscovery, TransparentAddressDiscoveryScopes};
+    use zl_common::config::{self, TransparentAddressDiscovery, TransparentAddressDiscoveryScopes};
 
     use crate::keys::transparent::{TransparentAddressId, TransparentScope};
 
@@ -1008,7 +1008,7 @@ mod tests {
         assert!(check_tree_size(&compact_block, &wallet_block).is_ok());
     }
 
-    const GAP_LIMIT: u8 = 3;
+    const GAP_LIMIT: config::GapLimit = config::GapLimit::new(3).expect("3 is within 1 to 100");
 
     fn transparent_test_ufvk() -> UnifiedFullViewingKey {
         zcash_keys::keys::UnifiedSpendingKey::from_seed(

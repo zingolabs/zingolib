@@ -579,9 +579,7 @@ impl TransparentAddressBook {
         if !self.discovery.searches(scope) {
             return Ok(NewlyWatched::default());
         }
-        let Some(limits) = self.discovery.gap_limits() else {
-            return Ok(NewlyWatched::default());
-        };
+        let limits = self.discovery.gap_limits();
         let key_scope = match scope.scheme() {
             DerivationScheme::Bip44(key_scope) => key_scope,
             DerivationScheme::Zip333(_) => {
@@ -699,15 +697,19 @@ mod tests {
     use zcash_protocol::consensus::{MAIN_NETWORK, TEST_NETWORK};
 
     use super::*;
-    use crate::config::TransparentAddressDiscoveryScopes;
+    use crate::config::{self, TransparentAddressDiscoveryScopes};
     use crate::keys::transparent::derive_address;
 
     const ACCOUNT: AccountId = AccountId::ZERO;
 
+    fn bounded(limit: u8) -> config::GapLimit {
+        config::GapLimit::new(limit).expect("the tests name limits from 1 to 100")
+    }
+
     // every test but the first watches the external hd_keychain only, so a list of child indexes names its receivers
     fn external_only(gap_limit: u8) -> TransparentAddressDiscovery {
         TransparentAddressDiscovery {
-            gap_limit,
+            gap_limit: bounded(gap_limit),
             scopes: TransparentAddressDiscoveryScopes {
                 external: true,
                 internal: false,
@@ -730,7 +732,7 @@ mod tests {
             .unwrap()
             .to_unified_full_viewing_key();
         let every_scope_two_ahead = TransparentAddressDiscovery {
-            gap_limit: 2,
+            gap_limit: bounded(2),
             scopes: TransparentAddressDiscoveryScopes::recovery(),
         };
         let book =
@@ -951,7 +953,7 @@ mod tests {
         let key_source = PqKeySource::new(NetworkType::Test, SecretVec::new(vec![7; 32]))
             .expect("a 32-byte seed is a valid key source");
         let discovery = TransparentAddressDiscovery {
-            gap_limit,
+            gap_limit: bounded(gap_limit),
             scopes: TransparentAddressDiscoveryScopes {
                 external: false,
                 internal: false,
@@ -994,9 +996,13 @@ mod tests {
             .to_unified_full_viewing_key();
 
         let mut seedless_book =
-            TransparentAddressBook::new([(ACCOUNT, ufvk)], None, external_only(0), [])
+            TransparentAddressBook::new([(ACCOUNT, ufvk)], None, external_only(1), [])
                 .expect("a viewing key derived from a valid seed derives its receivers");
-        assert_eq!(child_indexes(seedless_book.watched()), [] as [u32; 0]);
+        assert!(
+            seedless_book
+                .watched()
+                .all(|(id, _receiver)| id.scope() == TransparentScope::External)
+        );
         assert!(matches!(
             seedless_book.reserve_next(ACCOUNT, TransparentScope::PQExternal),
             Err(BookError::NoPostQuantumKeySource)

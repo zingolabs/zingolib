@@ -2,7 +2,8 @@
 
 #[cfg(feature = "serialization")]
 use std::io::{Read, Write};
-use std::num::NonZeroU32;
+use std::num::{NonZeroU8, NonZeroU32, ParseIntError};
+use std::str::FromStr;
 
 #[cfg(feature = "serialization")]
 use byteorder::{ReadBytesExt, WriteBytesExt};
@@ -120,7 +121,7 @@ impl SyncConfig {
             Self::serialized_version(),
         )?;
 
-        let gap_limit = reader.read_u8()?;
+        let gap_limit = GapLimit::nearest(reader.read_u8()?);
         let scopes = reader.read_u8()?;
         let performance_level = if version >= 1 {
             PerformanceLevel::read(&mut reader)?
@@ -150,7 +151,7 @@ impl SyncConfig {
     /// Serialize into `writer`
     pub fn write<W: Write>(&mut self, mut writer: W) -> std::io::Result<()> {
         writer.write_u8(Self::serialized_version())?;
-        writer.write_u8(self.transparent_address_discovery.gap_limit)?;
+        writer.write_u8(self.transparent_address_discovery.gap_limit.get())?;
         let mut scopes = 0;
         if self.transparent_address_discovery.scopes.external {
             scopes |= 0b1;
@@ -169,13 +170,70 @@ impl SyncConfig {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum InvalidGapLimit {
+    #[error("gap limit is not a whole number from 0 to 255: {0}")]
+    NotANumber(#[from] ParseIntError),
+    #[error("gap limit {0} is outside {min} to {max}", min = GapLimit::MIN, max = GapLimit::MAX)]
+    OutOfBounds(u8),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct GapLimit(NonZeroU8);
+
+impl GapLimit {
+    pub const MIN: Self = Self(NonZeroU8::MIN);
+    pub const DEFAULT: Self = Self(NonZeroU8::new(10).expect("10 is not zero"));
+    pub const RECOVERY: Self = Self(NonZeroU8::new(20).expect("20 is not zero"));
+    pub const MAX: Self = Self(NonZeroU8::new(100).expect("100 is not zero"));
+
+    #[must_use]
+    pub const fn new(limit: u8) -> Option<Self> {
+        match NonZeroU8::new(limit) {
+            Some(limit) if limit.get() <= Self::MAX.get() => Some(Self(limit)),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn get(self) -> u8 {
+        self.0.get()
+    }
+
+    #[cfg(feature = "serialization")]
+    fn nearest(limit: u8) -> Self {
+        NonZeroU8::new(limit).map_or(Self::MIN, |limit| Self(limit.min(Self::MAX.0)))
+    }
+}
+
+impl Default for GapLimit {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+impl std::fmt::Display for GapLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl FromStr for GapLimit {
+    type Err = InvalidGapLimit;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let limit = text.parse()?;
+
+        Self::new(limit).ok_or(InvalidGapLimit::OutOfBounds(limit))
+    }
+}
+
 /// Transparent address configuration.
 ///
 /// Sets which `scopes` will be searched for addresses in use, scanning relevant transactions, up to a given `gap_limit`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransparentAddressDiscovery {
-    /// Sets the gap limit for transparent address discovery.
-    pub gap_limit: u8,
+    pub gap_limit: GapLimit,
     /// Sets the scopes for transparent address discovery.
     pub scopes: TransparentAddressDiscoveryScopes,
 }
@@ -183,37 +241,33 @@ pub struct TransparentAddressDiscovery {
 impl Default for TransparentAddressDiscovery {
     fn default() -> Self {
         Self {
-            gap_limit: 10,
+            gap_limit: GapLimit::DEFAULT,
             scopes: TransparentAddressDiscoveryScopes::default(),
         }
     }
 }
 
 impl TransparentAddressDiscovery {
-    /// Constructs a transparent address discovery config with a gap limit of 1 and ignoring the internal scope.
     #[must_use]
     pub fn minimal() -> Self {
         Self {
-            gap_limit: 1,
+            gap_limit: GapLimit::MIN,
             scopes: TransparentAddressDiscoveryScopes::default(),
         }
     }
 
-    /// Constructs a transparent address discovery config with a gap limit of 20 for all scopes.
     #[must_use]
     pub fn recovery() -> Self {
         Self {
-            gap_limit: 20,
+            gap_limit: GapLimit::RECOVERY,
             scopes: TransparentAddressDiscoveryScopes::recovery(),
         }
     }
 
-    /// Disables transparent address discovery. Sync will only scan transparent outputs for addresses already in the
-    /// wallet in transactions that also contain shielded inputs or outputs relevant to the wallet.
     #[must_use]
     pub fn disabled() -> Self {
         Self {
-            gap_limit: 0,
+            gap_limit: GapLimit::MIN,
             scopes: TransparentAddressDiscoveryScopes {
                 external: false,
                 internal: false,
@@ -222,12 +276,11 @@ impl TransparentAddressDiscovery {
         }
     }
 
-    /// Lookahead window of every searched scope: `None` if `gap_limit` = 0
     #[must_use]
-    pub fn gap_limits(&self) -> Option<GapLimits> {
-        let limit = NonZeroU32::new(u32::from(self.gap_limit))?;
+    pub fn gap_limits(&self) -> GapLimits {
+        let limit = NonZeroU32::from(self.gap_limit.0);
 
-        Some(GapLimits::new(limit, limit, limit, limit))
+        GapLimits::new(limit, limit, limit, limit)
     }
 
     #[must_use]
@@ -277,6 +330,46 @@ impl TransparentAddressDiscoveryScopes {
 #[cfg(all(test, feature = "serialization"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_gap_limit_is_from_1_to_100() {
+        for limit in [1, 10, 20, 100] {
+            assert_eq!(GapLimit::new(limit).map(GapLimit::get), Some(limit));
+        }
+        for limit in [0, 101, u8::MAX] {
+            assert_eq!(GapLimit::new(limit), None);
+            assert!(matches!(
+                limit.to_string().parse::<GapLimit>(),
+                Err(InvalidGapLimit::OutOfBounds(refused)) if refused == limit
+            ));
+        }
+        assert!(matches!(
+            "ten".parse::<GapLimit>(),
+            Err(InvalidGapLimit::NotANumber(_))
+        ));
+    }
+
+    #[test]
+    fn a_stored_gap_limit_outside_the_bounds_is_read_as_the_nearest_bound() {
+        for (stored, read) in [
+            (0, GapLimit::MIN),
+            (1, GapLimit::MIN),
+            (20, GapLimit::RECOVERY),
+            (100, GapLimit::MAX),
+            (u8::MAX, GapLimit::MAX),
+        ] {
+            let mut bytes = Vec::new();
+            SyncConfig::default()
+                .write(&mut bytes)
+                .expect("a write to memory does not fail");
+            // byte after the version byte
+            bytes[1] = stored;
+
+            let config = SyncConfig::read(bytes.as_slice())
+                .expect("only the gap limit differs from the written config");
+            assert_eq!(config.transparent_address_discovery.gap_limit, read);
+        }
+    }
 
     /// Each reader is given only a serialized version above the one its type writes. A reader that refuses the
     /// version returns invalid data. A reader that read on would report the end of the input.

@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   transparent output.
 
 ### Changed
+- **Breaking.** `settings transparent_gap_limit` takes 1 to 100, where it
+  took 0 to 255, and refuses any other value.
 - **Breaking.** The `coins` command is `transparent_outputs`, and its JSON
   key `transparent_coins` is `transparent_outputs`. `transactions` prints
   `transparent_outputs` and `outgoing_transparent_outputs`, where it printed

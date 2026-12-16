@@ -1,4 +1,4 @@
-use pepper_sync::config::TransparentAddressDiscovery;
+use pepper_sync::config::{self, TransparentAddressDiscovery};
 use zcash_address::unified;
 use zcash_keys::address::TransparentReceiver;
 use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
@@ -281,7 +281,7 @@ async fn a_post_quantum_address_is_issued_after_a_failed_wallet_write() {
     assert!(retried.is_ok(), "{retried:?}");
 }
 
-const GAP_LIMIT: u8 = 10;
+const GAP_LIMIT: u8 = config::GapLimit::DEFAULT.get();
 
 async fn assert_a_restored_wallet_finds_payments_in_order(indexes: [u8; 3]) {
     let mut net = nu8_net().await;
@@ -298,7 +298,7 @@ async fn assert_a_restored_wallet_finds_payments_in_order(indexes: [u8; 3]) {
     }
 
     let mut settings = default_test_wallet_settings();
-    settings.sync_config.transparent_address_discovery.gap_limit = GAP_LIMIT;
+    settings.sync_config.transparent_address_discovery.gap_limit = config::GapLimit::DEFAULT;
     let mut restored = net.client(HOSPITAL_MUSEUM_SEED, Some(settings)).await;
 
     assert_eq!(
@@ -379,7 +379,8 @@ async fn pay_and_let_the_payment_expire(
 
 async fn restored_balance(net: &mut MockNet, gap_limit: u8) -> Option<Zatoshis> {
     let mut settings = default_test_wallet_settings();
-    settings.sync_config.transparent_address_discovery.gap_limit = gap_limit;
+    settings.sync_config.transparent_address_discovery.gap_limit =
+        config::GapLimit::new(gap_limit).expect("the tests name limits from 1 to 100");
     let mut restored = net.client(HOSPITAL_MUSEUM_SEED, Some(settings)).await;
 
     synced_transparent_balance(&mut restored).await

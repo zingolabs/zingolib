@@ -117,9 +117,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `regtest` parses to: every network upgrade through NU6.3 at block 1.
 - **Breaking:** `keys::KeyError` gains `TransparentAddressBook`, which holds a
   `BookError`, and `PostQuantumReceiverUnsupported`.
+- **Breaking:** `config::TransparentAddressDiscovery::gap_limit` is a
+  `config::GapLimit`, from 1 to 100, where it was a `u8`. `GapLimit::new`
+  returns `None` outside those bounds, and parsing one from text fails with
+  `InvalidGapLimit`. `TransparentAddressDiscovery::disabled` has a gap limit
+  of 1, where it had 0, and still searches no BIP 44 scope. A stored config
+  with a gap limit outside the bounds is read with the nearest bound.
 - `config::TransparentAddressDiscovery::gap_limits` gives the lookahead
-  window of the searched scopes as `zcash_keys` `GapLimits`, or `None` when
-  the gap limit is zero. `searches` says whether a scope is searched. A
+  window of the searched scopes as `zcash_keys` `GapLimits`. `searches` says whether a scope is searched. A
   `TransparentAddressBook` is built from a `TransparentAddressDiscovery`,
   which `set_discovery` replaces.
 - **Breaking:** `TransparentScope` names its ephemeral BIP 44 scope `SingleUse`,
