@@ -288,3 +288,16 @@ async fn a_post_quantum_address_is_issued_after_a_failed_wallet_write() {
         .await;
     assert!(retried.is_ok(), "{retried:?}");
 }
+
+#[tokio::test]
+async fn watching_ahead_asks_the_server_about_no_more_addresses() {
+    let mut net = nu8_net().await;
+    let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+
+    let _first_session = synced_transparent_balance(&mut client).await;
+    let first_session_requests = net.chain.read().await.taddr_request_log().len();
+    let _second_session = synced_transparent_balance(&mut client).await;
+    let all_requests = net.chain.read().await.taddr_request_log().len();
+
+    assert_eq!(all_requests, 2 * first_session_requests);
+}

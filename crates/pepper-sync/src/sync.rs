@@ -599,6 +599,12 @@ where
             repin_anchor_checkpoints(consensus_parameters, &mut *wallet.write().await)?;
         }
 
+        transparent::watch_pq_windows_ahead(
+            consensus_parameters,
+            &mut *wallet.write().await,
+            chain_height,
+        )?;
+
         // publish sync status prior to scanning
         publish_sync_status(&*wallet.read().await, &progress).await?;
         tracing::debug!("Sync stage: scanning.");

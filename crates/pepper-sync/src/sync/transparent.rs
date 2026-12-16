@@ -15,7 +15,7 @@ use crate::engine::{ScanTargetOps, SyncStateOps};
 use crate::error::SyncError;
 use crate::keys::transparent::{TransparentAddressId, TransparentScope};
 use crate::wallet::ScanTarget;
-use crate::wallet::traits::SyncTransactions;
+use crate::wallet::traits::{SyncTransactions, SyncWallet};
 
 use super::MAX_REORG_ALLOWANCE;
 
@@ -84,7 +84,7 @@ pub(crate) async fn address_discovery<W: SyncTransactions>(
             .map_err(SyncError::TransparentAddressBookError)?;
     }
     let mut unsearched: VecDeque<(TransparentAddressId, TransparentReceiver)> =
-        book.watched().collect();
+        book.searched_by_address().collect();
     let mut used: BTreeSet<TransparentAddressId> = BTreeSet::new();
     while let Some((address_id, receiver)) = unsearched.pop_front() {
         let searched = if receiver.legacy().is_some() {
@@ -183,6 +183,23 @@ pub(crate) async fn address_discovery<W: SyncTransactions>(
         .map_err(SyncError::WalletError)?;
 
     Ok(())
+}
+
+/// - Watches the post-quantum receivers of the ZIP 333 windows ahead, once NU8 is active at `chain_height`.
+pub(crate) fn watch_pq_windows_ahead<W: SyncWallet>(
+    consensus_parameters: &impl consensus::Parameters,
+    wallet: &mut W,
+    chain_height: BlockHeight,
+) -> Result<(), SyncError<W::Error>> {
+    if !consensus_parameters.is_nu_active(NetworkUpgrade::Nu8, chain_height) {
+        return Ok(());
+    }
+
+    wallet
+        .get_transparent_address_book_mut()
+        .map_err(SyncError::WalletError)?
+        .watch_pq_windows_ahead()
+        .map_err(SyncError::TransparentAddressBookError)
 }
 
 /// Returns the height transparent address discovery searches from.
