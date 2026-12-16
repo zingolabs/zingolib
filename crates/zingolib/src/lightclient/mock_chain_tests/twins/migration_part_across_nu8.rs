@@ -58,6 +58,8 @@ async fn client_with_a_part_in_the_nu8_window() -> (MockNet, LightClient) {
     let bound_value = DENOMINATION + params.part_fee;
 
     let mut client = funded_client(&mut net, &[(PoolType::ORCHARD, bound_value)], 0).await;
+    #[cfg(feature = "nym")]
+    client.set_transmit_policy(crate::mixnet::TransmitPolicy::Nakednet);
     let bound = client
         .wallet()
         .read()
