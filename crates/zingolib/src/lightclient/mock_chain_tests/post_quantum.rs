@@ -128,11 +128,11 @@ async fn nu8_net() -> MockNet {
     net
 }
 
-async fn issue_receiver(client: &mut LightClient) -> unified::PqP2shReceiver {
+async fn issue_receiver(client: &mut LightClient, enforce_no_gap: bool) -> unified::PqP2shReceiver {
     let (_address_id, address) = client
-        .generate_post_quantum_address(zip32::AccountId::ZERO, false)
+        .generate_post_quantum_address(zip32::AccountId::ZERO, enforce_no_gap)
         .await
-        .expect("a seeded wallet on an NU8 chain issues a post-quantum address inside its window");
+        .expect("a seeded wallet issues an address, and callers that enforce the gap rule paid the latest one");
     *address
         .pq_p2sh()
         .expect("a post-quantum address holds a post-quantum receiver")
@@ -147,7 +147,7 @@ async fn issue_and_pay(
     client: &mut LightClient,
     blocks_on_top: u32,
 ) -> unified::PqP2shReceiver {
-    let receiver = issue_receiver(client).await;
+    let receiver = issue_receiver(client, false).await;
     let mut chain = net.chain.write().await;
     let funding = payment_at(chain.next_height(), &receiver);
     chain.mine_block(vec![funding]);
@@ -177,8 +177,8 @@ async fn receivers_of_key_indexes_0_and_1() -> [unified::PqP2shReceiver; 2] {
     let mut issuer = net.client(HOSPITAL_MUSEUM_SEED, None).await;
 
     [
-        issue_receiver(&mut issuer).await,
-        issue_receiver(&mut issuer).await,
+        issue_receiver(&mut issuer, false).await,
+        issue_receiver(&mut issuer, false).await,
     ]
 }
 
@@ -288,7 +288,7 @@ async fn assert_a_restored_wallet_finds_payments_in_order(indexes: [u8; 3]) {
     let mut issuer = net.client(HOSPITAL_MUSEUM_SEED, None).await;
     let mut receivers = Vec::new();
     for _index in 0..3 * GAP_LIMIT {
-        receivers.push(issue_receiver(&mut issuer).await);
+        receivers.push(issue_receiver(&mut issuer, false).await);
     }
     for index in indexes {
         let mut chain = net.chain.write().await;
@@ -321,7 +321,7 @@ async fn a_restored_wallet_finds_a_later_receiver_that_was_paid_first() {
 async fn the_gap_rule_refuses_a_second_post_quantum_address_until_the_first_is_paid() {
     let mut net = nu8_net().await;
     let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
-    let first_receiver = issue_receiver(&mut client).await;
+    let first_receiver = issue_receiver(&mut client, false).await;
 
     let refused = client
         .generate_post_quantum_address(zip32::AccountId::ZERO, true)
@@ -345,16 +345,6 @@ async fn the_gap_rule_refuses_a_second_post_quantum_address_until_the_first_is_p
         .generate_post_quantum_address(zip32::AccountId::ZERO, true)
         .await;
     assert!(issued.is_ok(), "{issued:?}");
-}
-
-async fn issue_under_the_gap_rule(client: &mut LightClient) -> unified::PqP2shReceiver {
-    let (_address_id, address) = client
-        .generate_post_quantum_address(zip32::AccountId::ZERO, true)
-        .await
-        .expect("no receiver is issued yet, or the latest one has a payment on record");
-    *address
-        .pq_p2sh()
-        .expect("a post-quantum address holds a post-quantum receiver")
 }
 
 async fn pay_and_let_the_payment_expire(
@@ -392,7 +382,7 @@ async fn a_gap_limit_of_failed_payments_hides_the_next_receiver_from_a_restored_
     let mut issuer = net.client(HOSPITAL_MUSEUM_SEED, None).await;
 
     for _failed_payment in 0..GAP_LIMIT {
-        let receiver = issue_under_the_gap_rule(&mut issuer).await;
+        let receiver = issue_receiver(&mut issuer, true).await;
         pay_and_let_the_payment_expire(&net, &mut issuer, &receiver).await;
     }
     {
@@ -406,7 +396,7 @@ async fn a_gap_limit_of_failed_payments_hides_the_next_receiver_from_a_restored_
         );
     }
 
-    let receiver = issue_under_the_gap_rule(&mut issuer).await;
+    let receiver = issue_receiver(&mut issuer, true).await;
     {
         let mut chain = net.chain.write().await;
         let payment = payment_at(chain.next_height(), &receiver);

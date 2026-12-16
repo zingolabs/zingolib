@@ -231,20 +231,11 @@ impl FromStr for GapLimit {
 /// Transparent address configuration.
 ///
 /// Sets which `scopes` will be searched for addresses in use, scanning relevant transactions, up to a given `gap_limit`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
 pub struct TransparentAddressDiscovery {
     pub gap_limit: GapLimit,
     /// Sets the scopes for transparent address discovery.
     pub scopes: TransparentAddressDiscoveryScopes,
-}
-
-impl Default for TransparentAddressDiscovery {
-    fn default() -> Self {
-        Self {
-            gap_limit: GapLimit::DEFAULT,
-            scopes: TransparentAddressDiscoveryScopes::default(),
-        }
-    }
 }
 
 impl TransparentAddressDiscovery {
@@ -252,7 +243,7 @@ impl TransparentAddressDiscovery {
     pub fn minimal() -> Self {
         Self {
             gap_limit: GapLimit::MIN,
-            scopes: TransparentAddressDiscoveryScopes::default(),
+            ..Self::default()
         }
     }
 
