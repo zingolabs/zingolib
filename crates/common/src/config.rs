@@ -227,12 +227,7 @@ impl TransparentAddressDiscovery {
     pub fn gap_limits(&self) -> Option<GapLimits> {
         let limit = NonZeroU32::new(u32::from(self.gap_limit))?;
 
-        Some(GapLimits::new(
-            limit,
-            limit,
-            limit,
-            GapLimits::default().pq_external(),
-        ))
+        Some(GapLimits::new(limit, limit, limit, limit))
     }
 
     #[must_use]
@@ -241,7 +236,6 @@ impl TransparentAddressDiscovery {
             TransparentScope::External => self.scopes.external,
             TransparentScope::Internal => self.scopes.internal,
             TransparentScope::SingleUse => self.scopes.refund,
-            // ZIP 333 window always watched (no setting leaves it out)
             TransparentScope::PQExternal => true,
         }
     }

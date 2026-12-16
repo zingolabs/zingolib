@@ -1,9 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
-    convert::Infallible,
-    fmt::Debug,
-    marker::PhantomData,
-    ops::Range,
+    collections::BTreeMap, convert::Infallible, fmt::Debug, marker::PhantomData, ops::Range,
 };
 
 use incrementalmerkletree::Position;
@@ -32,10 +28,7 @@ use crate::{
         TransactionRecordOps, TransactionRecordParts, TransparentOutputOps, WalletBlockOps,
         WalletBlockParts, WalletNoteOps, empty_shard_tree,
     },
-    keys::{
-        KeyId,
-        transparent::{DerivationScheme, TransparentAddressId},
-    },
+    keys::{KeyId, transparent::TransparentAddressId},
     memo::ParsedMemo,
     witness,
 };
@@ -992,38 +985,6 @@ pub trait NoteInterface: OutputInterface {
     /// scanned, meaning the nullifiers were discarded due to memory constraints and will be re-fetched later in the
     /// sync process.
     fn refetch_nullifier_ranges(&self) -> &[Range<BlockHeight>];
-}
-
-/// Post-quantum receivers paid by a settled transaction (what moves a ZIP 333 window).
-/// confirmations = blocks from the paying block to `chain_height`, both counted
-#[must_use]
-pub fn settled_post_quantum_receivers<'a>(
-    transactions: impl IntoIterator<Item = &'a TransactionRecord>,
-    chain_height: BlockHeight,
-) -> BTreeSet<TransparentAddressId> {
-    let mut settled = BTreeSet::new();
-    for transaction in transactions {
-        let Some(confirmed_height) = transaction.status().get_confirmed_height() else {
-            continue;
-        };
-        if confirmed_height > chain_height {
-            continue;
-        }
-        let confirmations = chain_height - confirmed_height + 1;
-        if confirmations < zcash_keys::keys::transparent::window::SETTLEMENT_DEPTH {
-            continue;
-        }
-        for output in transaction.transparent_outputs() {
-            if matches!(
-                output.key_id().scope().scheme(),
-                DerivationScheme::Zip333(_)
-            ) {
-                settled.insert(output.key_id());
-            }
-        }
-    }
-
-    settled
 }
 
 /// Transparent output as a transaction carries it: value + legacy script or ZIP 273 post-quantum commitment.
@@ -1998,51 +1959,5 @@ mod test {
             transaction.status(),
             ConfirmationStatus::Failed(_)
         ));
-    }
-
-    /// Payment mined at height 1000 has 99 confirmations at chain height 1098 and 100 at 1099.
-    /// Post-quantum receiver it pays is settled from 100 confirmations on (ZIP 333 `SettlementDepth`).
-    #[test]
-    fn post_quantum_payment_settles_at_100_confirmations() {
-        use zcash_keys::keys::transparent::NonHardenedChildIndex;
-        use zcash_protocol::value::Zatoshis;
-        use zcash_transparent::bundle::pq;
-
-        use super::{
-            OnChainTransparentOutput, OutputId, TransparentOutput, settled_post_quantum_receivers,
-        };
-        use crate::engine::TransparentOutputOps;
-        use crate::keys::transparent::{TransparentAddressId, TransparentScope};
-
-        let paid_receiver = TransparentAddressId::new(
-            zip32::AccountId::ZERO,
-            TransparentScope::PQExternal,
-            NonHardenedChildIndex::ZERO,
-        );
-        let payment = TransparentOutput::from_parts(
-            OutputId::new(TxId::from_bytes([1; 32]), 0),
-            paid_receiver,
-            OnChainTransparentOutput::PostQuantum(pq::Output::new(
-                Zatoshis::const_from_u64(10_000),
-                pq::Scheme::BONSAI,
-                pq::Commitment::from_bytes([4; 32]),
-            )),
-        );
-        let mined_at_1000 = TransactionRecord::new_for_test(
-            TxId::from_bytes([1; 32]),
-            ConfirmationStatus::Confirmed(BlockHeight::from_u32(1000)),
-        )
-        .with_transparent_outputs_for_test(vec![payment]);
-
-        let settled_at_1098 =
-            settled_post_quantum_receivers([&mined_at_1000], BlockHeight::from_u32(1098));
-        assert_eq!(settled_at_1098.into_iter().collect::<Vec<_>>(), []);
-
-        let settled_at_1099 =
-            settled_post_quantum_receivers([&mined_at_1000], BlockHeight::from_u32(1099));
-        assert_eq!(
-            settled_at_1099.into_iter().collect::<Vec<_>>(),
-            [paid_receiver]
-        );
     }
 }

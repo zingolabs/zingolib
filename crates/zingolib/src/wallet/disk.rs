@@ -6,7 +6,7 @@ use zcash_protocol::consensus;
 
 use zl_file_format::{MigrationSection, WalletFile, WalletFileParts, WalletFileRef};
 
-use pepper_sync::wallet::{OutputInterface, settled_post_quantum_receivers};
+use pepper_sync::wallet::OutputInterface;
 use zl_common::address_book::BookError;
 
 use super::{LightWallet, transparent_book_of};
@@ -124,14 +124,6 @@ impl LightWallet {
             for transparent_output in transaction.transparent_outputs() {
                 let _searched_by_next_discovery =
                     transparent_book.record_use(transparent_output.key_id())?;
-            }
-        }
-        // ZIP 333 windows = not on file, rebuilt from the settled payments the wallet holds
-        if let Some(chain_height) = sync_state.last_known_chain_height() {
-            let settled_post_quantum =
-                settled_post_quantum_receivers(wallet_transactions.values(), chain_height);
-            for address_id in settled_post_quantum {
-                let _searched_by_address_discovery = transparent_book.record_settled(address_id)?;
             }
         }
 

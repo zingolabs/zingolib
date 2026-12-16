@@ -574,7 +574,7 @@ mod tests {
         let mut wallet = mainnet_wallet(MAINNET_SAPLING_ACTIVATION);
 
         assert!(matches!(
-            wallet.generate_post_quantum_address(zip32::AccountId::ZERO),
+            wallet.generate_post_quantum_address(zip32::AccountId::ZERO, false),
             Err(KeyError::TransparentAddressBook(
                 BookError::NoPostQuantumKeySource
             ))

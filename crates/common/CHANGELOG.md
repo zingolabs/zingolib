@@ -132,20 +132,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `TransparentAddressBook::new` takes an optional `PqKeySource`,
   which derives the ZIP 333 keys of each account from the wallet seed. The
   book holds the post-quantum receivers in the `PQExternal` hd_keychain, in the
-  external scope, with the Bonsai scheme and the regular mode. It follows the
-  ZIP 333 window of size 1: it watches one key index past the settled ones,
-  `reserve_next` fails with `BookError::PostQuantumWindowFull` at the window
-  end, `record_settled` moves the window, and `release_from` fails with
-  `BookError::PostQuantumIssued`. `pq_signing_key` gives the key origin and
-  public key of a receiver. A book without a key source holds no
-  post-quantum receiver. The book accepts a Mainnet key source, and zingolib
-  gives it none. `pq_windows_ahead` names the receivers of the ten windows past
-  the settled ones that the book does not hold yet. `PqWindowsAhead::derive`
-  derives them without the book, and `watch_derived` adds them to the watch
-  set, so no lock on the book is needed during the derivation. `searched_by_address`
-  leaves out each receiver that is watched ahead of the window, so a server is
-  never asked about a receiver that the wallet cannot have issued.
-  `record_settled` returns the receivers that enter the window.
+  external scope, with the Bonsai scheme and the regular mode. The gap limit
+  of the discovery config applies to them as it does to the BIP 44 scopes: the
+  book watches that many receivers past the last reserved one, and use of a
+  receiver moves the window. The design decision is zingolib issue #3387.
+  `release_from` fails with `BookError::PostQuantumIssued`. `pq_signing_key`
+  gives the key origin and public key of a receiver. A book without a key
+  source holds no post-quantum receiver, and `reserve_next` fails with
+  `BookError::NoPostQuantumKeySource`. The book accepts a Mainnet key source,
+  and zingolib gives it none.
 - `UnifiedKeyStore::holds_transparent_key` says whether the key store can
   derive transparent addresses.
 - **Breaking:** a `wallet::TransparentOutput`, the wallet's record of an
@@ -160,9 +155,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   format. Versions 1 and 2 still read, and an earlier release refuses a
   version 3 record.
 - `address_book::ReceiverIds` looks up the id of a receiver in a
-  set of book entries, and `wallet::settled_post_quantum_receivers` lists the
-  post-quantum receivers paid with the `zcash_keys` `SETTLEMENT_DEPTH`
-  confirmations.
+  set of book entries.
 - `TransparentAddressBook::add_account` adds an account's viewing key, and
   `reserved_count` gives how many receivers of an hd_keychain are handed out or
   found in use. `BookError` gains `AccountExists`.

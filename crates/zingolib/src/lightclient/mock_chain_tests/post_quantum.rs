@@ -1,18 +1,11 @@
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
-
 use pepper_sync::config::TransparentAddressDiscovery;
-use pepper_sync::wallet::traits::SyncWallet as _;
 use zcash_address::unified;
 use zcash_keys::address::TransparentReceiver;
-use zcash_keys::keys::transparent::{NonHardenedChildIndex, window};
 use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
 use zcash_protocol::local_consensus::LocalNetwork;
 use zcash_protocol::value::Zatoshis;
 use zcash_transparent::address::TransparentAddress;
 use zl_common::engine;
-use zl_common::keys::transparent::{TransparentAddressId, TransparentScope};
 
 use crate::lightclient::LightClient;
 use crate::lightclient::error::PostQuantumAddressError;
@@ -21,6 +14,7 @@ use crate::testutils::mock_indexer::{
     MockChain, MockNet, Rejection, post_quantum_funding_transaction,
 };
 use crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED;
+use crate::wallet::error::KeyError;
 
 #[tokio::test]
 async fn sync_finds_a_post_quantum_payment_and_its_spend_once_the_chain_admits_a_valid_signature() {
@@ -33,7 +27,7 @@ async fn sync_finds_a_post_quantum_payment_and_its_spend_once_the_chain_admits_a
 
     // the wallet issues its post-quantum address, and a block pays it 1_000_000 zatoshis
     let (_address_id, address) = client
-        .generate_post_quantum_address(zip32::AccountId::ZERO)
+        .generate_post_quantum_address(zip32::AccountId::ZERO, false)
         .await
         .expect("a seeded wallet on an NU8 chain issues a post-quantum address");
     let receiver = *address
@@ -122,8 +116,6 @@ async fn sync_finds_a_post_quantum_payment_and_its_spend_once_the_chain_admits_a
 }
 
 const PAYMENT: u64 = 1_000_000;
-// blocks mined on top of a payment's block to give it `SETTLEMENT_DEPTH` confirmations
-const BLOCKS_TO_SETTLE: u32 = window::SETTLEMENT_DEPTH - 1;
 
 fn nu8_from_block_1() -> LocalNetwork {
     LocalNetwork::new(&[(NetworkUpgrade::Nu8, BlockHeight::from_u32(1))])
@@ -138,7 +130,7 @@ async fn nu8_net() -> MockNet {
 
 async fn issue_receiver(client: &mut LightClient) -> unified::PqP2shReceiver {
     let (_address_id, address) = client
-        .generate_post_quantum_address(zip32::AccountId::ZERO)
+        .generate_post_quantum_address(zip32::AccountId::ZERO, false)
         .await
         .expect("a seeded wallet on an NU8 chain issues a post-quantum address inside its window");
     *address
@@ -183,10 +175,11 @@ async fn synced_transparent_balance(client: &mut LightClient) -> Option<Zatoshis
 async fn receivers_of_key_indexes_0_and_1() -> [unified::PqP2shReceiver; 2] {
     let mut net = nu8_net().await;
     let mut issuer = net.client(HOSPITAL_MUSEUM_SEED, None).await;
-    let key_index_0 = issue_and_pay(&net, &mut issuer, BLOCKS_TO_SETTLE).await;
-    let _settles_key_index_0 = synced_transparent_balance(&mut issuer).await;
 
-    [key_index_0, issue_receiver(&mut issuer).await]
+    [
+        issue_receiver(&mut issuer).await,
+        issue_receiver(&mut issuer).await,
+    ]
 }
 
 #[tokio::test]
@@ -211,7 +204,6 @@ async fn payments_to_two_post_quantum_receivers_mined_during_one_session_are_bot
         chain.mine_empty_blocks(engine::VERIFY_BLOCK_RANGE_SIZE);
         let first_payment = payment_at(chain.next_height(), &key_index_0);
         chain.mine_block(vec![first_payment]);
-        chain.mine_empty_blocks(BLOCKS_TO_SETTLE);
         let second_payment = payment_at(chain.next_height(), &key_index_1);
         chain.mine_block(vec![second_payment]);
         chain.mine_empty_blocks(1);
@@ -234,20 +226,14 @@ async fn payments_to_two_post_quantum_receivers_mined_during_one_session_are_bot
 async fn a_wallet_restored_from_its_seed_finds_the_payments_to_two_post_quantum_receivers() {
     let mut net = nu8_net().await;
     let mut issuer = net.client(HOSPITAL_MUSEUM_SEED, None).await;
-    // key index 1 is issued only after the payment to key index 0 settles
-    let _receiver = issue_and_pay(&net, &mut issuer, BLOCKS_TO_SETTLE).await;
-    assert_eq!(
-        synced_transparent_balance(&mut issuer).await,
-        Some(Zatoshis::const_from_u64(PAYMENT))
-    );
-    let _receiver = issue_and_pay(&net, &mut issuer, BLOCKS_TO_SETTLE).await;
+    let _receiver = issue_and_pay(&net, &mut issuer, 1).await;
+    let _receiver = issue_and_pay(&net, &mut issuer, 1).await;
     assert_eq!(
         synced_transparent_balance(&mut issuer).await,
         Some(Zatoshis::const_from_u64(2 * PAYMENT))
     );
 
     let mut restored = net.client(HOSPITAL_MUSEUM_SEED, None).await;
-    let _after_first_session = synced_transparent_balance(&mut restored).await;
 
     assert_eq!(
         synced_transparent_balance(&mut restored).await,
@@ -281,7 +267,7 @@ async fn a_post_quantum_address_is_issued_after_a_failed_wallet_write() {
 
     std::fs::remove_dir_all(wallet_dir).expect("the test owns the wallet directory");
     let refused = client
-        .generate_post_quantum_address(zip32::AccountId::ZERO)
+        .generate_post_quantum_address(zip32::AccountId::ZERO, false)
         .await;
     assert!(
         matches!(refused, Err(PostQuantumAddressError::Save(_))),
@@ -290,126 +276,73 @@ async fn a_post_quantum_address_is_issued_after_a_failed_wallet_write() {
 
     std::fs::create_dir_all(wallet_dir).expect("the parent of the wallet directory still exists");
     let retried = client
-        .generate_post_quantum_address(zip32::AccountId::ZERO)
+        .generate_post_quantum_address(zip32::AccountId::ZERO, false)
         .await;
     assert!(retried.is_ok(), "{retried:?}");
 }
 
-#[tokio::test]
-async fn watching_ahead_asks_the_server_about_no_more_addresses() {
+const GAP_LIMIT: u8 = 10;
+
+async fn assert_a_restored_wallet_finds_payments_in_order(indexes: [u8; 3]) {
     let mut net = nu8_net().await;
-    let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
-
-    let _first_session = synced_transparent_balance(&mut client).await;
-    let first_session_requests = net.chain.read().await.taddr_request_log().len();
-    let _second_session = synced_transparent_balance(&mut client).await;
-    let all_requests = net.chain.read().await.taddr_request_log().len();
-
-    assert_eq!(all_requests, 2 * first_session_requests);
-}
-
-async fn time_to_derive_one_key(client: &LightClient) -> Duration {
-    let mut book = client
-        .wallet()
-        .read()
-        .await
-        .get_transparent_address_book()
-        .expect("a wallet always holds its transparent address book")
-        .clone();
-    let key_index_0 = TransparentAddressId::new(
-        zip32::AccountId::ZERO,
-        TransparentScope::PQExternal,
-        NonHardenedChildIndex::ZERO,
-    );
-    let started = Instant::now();
-    let newly_watched = book
-        .record_settled(key_index_0)
-        .expect("a seeded wallet derives the receiver of key index 1");
-    let elapsed = started.elapsed();
-    assert_eq!(newly_watched.into_iter().count(), 1);
-
-    elapsed
-}
-
-async fn longest_wait_for_the_wallet_during_a_sync(client: &mut LightClient) -> Duration {
-    let wallet = client.wallet().clone();
-    let sync_is_over = Arc::new(AtomicBool::new(false));
-    let probe = std::thread::spawn({
-        let sync_is_over = sync_is_over.clone();
-        move || {
-            let mut longest_wait = Duration::ZERO;
-            while !sync_is_over.load(Ordering::Acquire) {
-                let asked = Instant::now();
-                drop(wallet.blocking_write());
-                longest_wait = longest_wait.max(asked.elapsed());
-                std::thread::sleep(PROBE_INTERVAL);
-            }
-            longest_wait
-        }
-    });
-    let _balance = synced_transparent_balance(client).await;
-    sync_is_over.store(true, Ordering::Release);
-
-    probe
-        .join()
-        .expect("the probe runs on its own thread, where a blocking lock request cannot panic")
-}
-
-const PROBE_INTERVAL: Duration = Duration::from_millis(1);
-const SESSIONS_PROBED: usize = 3;
-
-async fn assert_the_best_of_the_sessions_is_shorter_than_one_key(
-    longest_during_a_sync: impl AsyncFn(&mut LightClient) -> Duration,
-) {
-    let mut one_key = Duration::MAX;
-    let mut longest = Duration::MAX;
-    for _session in 0..SESSIONS_PROBED {
-        let mut net = nu8_net().await;
-        let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
-        one_key = one_key.min(time_to_derive_one_key(&client).await);
-        longest = longest.min(longest_during_a_sync(&mut client).await);
+    let mut issuer = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+    let mut receivers = Vec::new();
+    for _index in 0..3 * GAP_LIMIT {
+        receivers.push(issue_receiver(&mut issuer).await);
+    }
+    for index in indexes {
+        let mut chain = net.chain.write().await;
+        let funding = payment_at(chain.next_height(), &receivers[usize::from(index)]);
+        chain.mine_block(vec![funding]);
+        chain.mine_empty_blocks(1);
     }
 
-    assert!(
-        longest < one_key,
-        "each sync made the probe wait for {longest:?} or longer, and one key takes {one_key:?}"
+    let mut settings = default_test_wallet_settings();
+    settings.sync_config.transparent_address_discovery.gap_limit = GAP_LIMIT;
+    let mut restored = net.client(HOSPITAL_MUSEUM_SEED, Some(settings)).await;
+
+    assert_eq!(
+        synced_transparent_balance(&mut restored).await,
+        Some(Zatoshis::const_from_u64(3 * PAYMENT))
     );
 }
 
 #[tokio::test]
-async fn a_sync_derives_no_post_quantum_key_under_the_wallet_lock() {
-    assert_the_best_of_the_sessions_is_shorter_than_one_key(
-        longest_wait_for_the_wallet_during_a_sync,
-    )
-    .await;
+async fn a_restored_wallet_finds_receivers_a_gap_limit_apart() {
+    assert_a_restored_wallet_finds_payments_in_order([9, 19, 29]).await;
 }
 
-async fn longest_stall_of_the_runtime_during_a_sync(client: &mut LightClient) -> Duration {
-    let sync_is_over = Arc::new(AtomicBool::new(false));
-    let probe = tokio::spawn({
-        let sync_is_over = sync_is_over.clone();
-        async move {
-            let mut longest_stall = Duration::ZERO;
-            while !sync_is_over.load(Ordering::Acquire) {
-                let asleep = Instant::now();
-                tokio::time::sleep(PROBE_INTERVAL).await;
-                longest_stall = longest_stall.max(asleep.elapsed());
-            }
-            longest_stall
-        }
-    });
-    let _balance = synced_transparent_balance(client).await;
-    sync_is_over.store(true, Ordering::Release);
-
-    probe
-        .await
-        .expect("the probe makes no fallible call, and its task is never aborted")
+#[tokio::test]
+async fn a_restored_wallet_finds_a_later_receiver_that_was_paid_first() {
+    assert_a_restored_wallet_finds_payments_in_order([29, 19, 9]).await;
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn a_sync_derives_no_post_quantum_key_on_the_async_runtime() {
-    assert_the_best_of_the_sessions_is_shorter_than_one_key(
-        longest_stall_of_the_runtime_during_a_sync,
-    )
-    .await;
+#[tokio::test]
+async fn the_gap_rule_refuses_a_second_post_quantum_address_until_the_first_is_paid() {
+    let mut net = nu8_net().await;
+    let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+    let first_receiver = issue_receiver(&mut client).await;
+
+    let refused = client
+        .generate_post_quantum_address(zip32::AccountId::ZERO, true)
+        .await;
+    assert!(
+        matches!(
+            refused,
+            Err(PostQuantumAddressError::Key(KeyError::GapError))
+        ),
+        "{refused:?}"
+    );
+
+    {
+        let mut chain = net.chain.write().await;
+        let funding = payment_at(chain.next_height(), &first_receiver);
+        chain.mine_block(vec![funding]);
+        chain.mine_empty_blocks(1);
+    }
+    let _balance = synced_transparent_balance(&mut client).await;
+    let issued = client
+        .generate_post_quantum_address(zip32::AccountId::ZERO, true)
+        .await;
+    assert!(issued.is_ok(), "{issued:?}");
 }
