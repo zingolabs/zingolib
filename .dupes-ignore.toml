@@ -63,10 +63,6 @@ fingerprint = "38e72174f2977654"
 reason = "baseline at 639986655: exact group of 2, first member zingolib/src/wallet/propose.rs:378"
 
 [[ignore]]
-fingerprint = "3bbfb700abee883b"
-reason = "baseline at 639986655: exact group of 2, first member zingolib/src/wallet/keys.rs:457"
-
-[[ignore]]
 fingerprint = "4062d60357e0f982"
 reason = "baseline at 639986655: exact group of 2, first member zingolib/src/lightclient/migrate.rs:1789"
 
