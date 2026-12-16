@@ -347,9 +347,7 @@ impl TransparentAddressBook {
             TransparentScope::PQExternal,
             NonHardenedChildIndex::ZERO,
         );
-        let receiver = self
-            .receiver(id)
-            .ok_or(BookError::NoPostQuantumKeySource)?;
+        let receiver = self.receiver(id).ok_or(BookError::NoPostQuantumKeySource)?;
 
         Ok((id, receiver))
     }
