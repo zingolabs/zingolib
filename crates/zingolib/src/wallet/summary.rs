@@ -614,6 +614,68 @@ mod tests {
             100_000
         );
     }
+
+    #[tokio::test]
+    async fn a_payment_to_my_unstored_address_is_a_send_to_self() {
+        use pepper_sync::wallet::OutgoingSaplingNote;
+
+        use super::data::{SendType, TransactionKind};
+        use crate::mocks::SaplingCryptoNoteBuilder;
+        use crate::wallet::keys::unified::ReceiverSelection;
+
+        let kind_of_a_payment_to = async |recipient_seed: &str| {
+            let mut wallet = regtest_wallet(seeds::HOSPITAL_MUSEUM_SEED);
+            let (_, recipient) = regtest_wallet(recipient_seed)
+                .generate_unified_address(ReceiverSelection::sapling_only(), zip32::AccountId::ZERO)
+                .expect("a full viewing key derives a sapling address");
+            let recipient = *recipient
+                .sapling()
+                .expect("a sapling-only selection holds a sapling receiver");
+            assert!(
+                wallet
+                    .unified_addresses()
+                    .values()
+                    .all(|stored| stored.sapling() != Some(&recipient))
+            );
+
+            let txid = TxId::from_bytes([1; 32]);
+            let mut paid_note = SaplingCryptoNoteBuilder::default();
+            paid_note.recipient(recipient);
+            let outgoing_note = OutgoingSaplingNote::new_for_test(
+                OutputId::new(txid, 0),
+                zip32::AccountId::ZERO,
+                zip32::Scope::External,
+                paid_note.build(),
+                Memo::Empty,
+                None,
+            );
+            wallet.wallet_transactions.insert(
+                txid,
+                TransactionRecord::new_for_test(txid, ConfirmationStatus::Confirmed(5.into()))
+                    .with_outgoing_sapling_notes_for_test(vec![outgoing_note]),
+            );
+            wallet
+                .transaction_summaries(false)
+                .await
+                .expect("every recorded transaction has a summary")
+                .0
+                .into_iter()
+                .map(|summary| summary.kind)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            [
+                kind_of_a_payment_to(seeds::HOSPITAL_MUSEUM_SEED).await,
+                kind_of_a_payment_to(seeds::ABANDON_ART_SEED).await,
+            ],
+            [
+                vec![TransactionKind::Sent(SendType::SendToSelf)],
+                vec![TransactionKind::Sent(SendType::Send)],
+            ]
+        );
+    }
+
     /// Migrated from libtonode `slow::sapling_to_sapling_scan_together`:
     /// transaction summaries order a sapling funding receive and its
     /// subsequent spend by height, with correct txids and values, and the
