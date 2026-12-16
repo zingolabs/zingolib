@@ -1,10 +1,18 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
 use pepper_sync::config::TransparentAddressDiscovery;
+use pepper_sync::wallet::traits::SyncWallet as _;
+use zcash_address::unified;
 use zcash_keys::address::TransparentReceiver;
-use zcash_keys::keys::transparent::window;
+use zcash_keys::keys::transparent::{NonHardenedChildIndex, window};
 use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
 use zcash_protocol::local_consensus::LocalNetwork;
 use zcash_protocol::value::Zatoshis;
 use zcash_transparent::address::TransparentAddress;
+use zl_common::engine;
+use zl_common::keys::transparent::{TransparentAddressId, TransparentScope};
 
 use crate::lightclient::LightClient;
 use crate::lightclient::error::PostQuantumAddressError;
@@ -128,30 +136,35 @@ async fn nu8_net() -> MockNet {
     net
 }
 
-async fn issue_and_pay(net: &MockNet, client: &mut LightClient, blocks_on_top: u32) {
+async fn issue_receiver(client: &mut LightClient) -> unified::PqP2shReceiver {
     let (_address_id, address) = client
         .generate_post_quantum_address(zip32::AccountId::ZERO)
         .await
         .expect("a seeded wallet on an NU8 chain issues a post-quantum address inside its window");
-    let receiver = *address
+    *address
         .pq_p2sh()
-        .expect("a post-quantum address holds a post-quantum receiver");
-    let mut chain = net.chain.write().await;
-    let funding = post_quantum_funding_transaction(
-        nu8_from_block_1(),
-        chain.next_height(),
-        &receiver,
-        PAYMENT,
-    );
-    chain.mine_block(vec![funding]);
-    chain.mine_empty_blocks(blocks_on_top);
+        .expect("a post-quantum address holds a post-quantum receiver")
 }
 
-async fn synced_transparent_balance(client: &mut LightClient) -> Option<Zatoshis> {
-    client
-        .sync_and_await()
-        .await
-        .expect("the mock indexer serves every request of a sync");
+fn payment_at(height: BlockHeight, receiver: &unified::PqP2shReceiver) -> Vec<u8> {
+    post_quantum_funding_transaction(nu8_from_block_1(), height, receiver, PAYMENT)
+}
+
+async fn issue_and_pay(
+    net: &MockNet,
+    client: &mut LightClient,
+    blocks_on_top: u32,
+) -> unified::PqP2shReceiver {
+    let receiver = issue_receiver(client).await;
+    let mut chain = net.chain.write().await;
+    let funding = payment_at(chain.next_height(), &receiver);
+    chain.mine_block(vec![funding]);
+    chain.mine_empty_blocks(blocks_on_top);
+
+    receiver
+}
+
+async fn transparent_balance(client: &LightClient) -> Option<Zatoshis> {
     client
         .account_balance(zip32::AccountId::ZERO)
         .await
@@ -159,17 +172,75 @@ async fn synced_transparent_balance(client: &mut LightClient) -> Option<Zatoshis
         .confirmed_transparent_balance
 }
 
+async fn synced_transparent_balance(client: &mut LightClient) -> Option<Zatoshis> {
+    client
+        .sync_and_await()
+        .await
+        .expect("the mock indexer serves every request of a sync");
+    transparent_balance(client).await
+}
+
+async fn receivers_of_key_indexes_0_and_1() -> [unified::PqP2shReceiver; 2] {
+    let mut net = nu8_net().await;
+    let mut issuer = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+    let key_index_0 = issue_and_pay(&net, &mut issuer, BLOCKS_TO_SETTLE).await;
+    let _settles_key_index_0 = synced_transparent_balance(&mut issuer).await;
+
+    [key_index_0, issue_receiver(&mut issuer).await]
+}
+
+#[tokio::test]
+async fn payments_to_two_post_quantum_receivers_mined_during_one_session_are_both_found() {
+    let [key_index_0, key_index_1] = receivers_of_key_indexes_0_and_1().await;
+    let mut net = nu8_net().await;
+    let mut client = net
+        .client(
+            HOSPITAL_MUSEUM_SEED,
+            Some(super::continuous_sync_wallet_settings()),
+        )
+        .await;
+    let initial_tip = net.chain.read().await.tip();
+    client
+        .sync()
+        .await
+        .expect("a client that is not syncing launches a session");
+    super::wait_until_scanned_to(&client, initial_tip).await;
+
+    let tip = {
+        let mut chain = net.chain.write().await;
+        chain.mine_empty_blocks(engine::VERIFY_BLOCK_RANGE_SIZE);
+        let first_payment = payment_at(chain.next_height(), &key_index_0);
+        chain.mine_block(vec![first_payment]);
+        chain.mine_empty_blocks(BLOCKS_TO_SETTLE);
+        let second_payment = payment_at(chain.next_height(), &key_index_1);
+        chain.mine_block(vec![second_payment]);
+        chain.mine_empty_blocks(1);
+        chain.tip()
+    };
+    super::wait_until_scanned_to(&client, tip).await;
+    let balance = transparent_balance(&client).await;
+    client
+        .stop_sync()
+        .expect("the session launched by the test is running");
+    client
+        .await_sync()
+        .await
+        .expect("a stopped session returns its result");
+
+    assert_eq!(balance, Some(Zatoshis::const_from_u64(2 * PAYMENT)));
+}
+
 #[tokio::test]
 async fn a_wallet_restored_from_its_seed_finds_the_payments_to_two_post_quantum_receivers() {
     let mut net = nu8_net().await;
     let mut issuer = net.client(HOSPITAL_MUSEUM_SEED, None).await;
     // key index 1 is issued only after the payment to key index 0 settles
-    issue_and_pay(&net, &mut issuer, BLOCKS_TO_SETTLE).await;
+    let _receiver = issue_and_pay(&net, &mut issuer, BLOCKS_TO_SETTLE).await;
     assert_eq!(
         synced_transparent_balance(&mut issuer).await,
         Some(Zatoshis::const_from_u64(PAYMENT))
     );
-    issue_and_pay(&net, &mut issuer, BLOCKS_TO_SETTLE).await;
+    let _receiver = issue_and_pay(&net, &mut issuer, BLOCKS_TO_SETTLE).await;
     assert_eq!(
         synced_transparent_balance(&mut issuer).await,
         Some(Zatoshis::const_from_u64(2 * PAYMENT))
@@ -191,7 +262,7 @@ async fn sync_finds_a_post_quantum_payment_with_every_bip_44_discovery_scope_dis
     settings.sync_config.transparent_address_discovery = TransparentAddressDiscovery::disabled();
     let mut client = net.client(HOSPITAL_MUSEUM_SEED, Some(settings)).await;
 
-    issue_and_pay(&net, &mut client, 1).await;
+    let _receiver = issue_and_pay(&net, &mut client, 1).await;
 
     assert_eq!(
         synced_transparent_balance(&mut client).await,
@@ -222,4 +293,123 @@ async fn a_post_quantum_address_is_issued_after_a_failed_wallet_write() {
         .generate_post_quantum_address(zip32::AccountId::ZERO)
         .await;
     assert!(retried.is_ok(), "{retried:?}");
+}
+
+#[tokio::test]
+async fn watching_ahead_asks_the_server_about_no_more_addresses() {
+    let mut net = nu8_net().await;
+    let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+
+    let _first_session = synced_transparent_balance(&mut client).await;
+    let first_session_requests = net.chain.read().await.taddr_request_log().len();
+    let _second_session = synced_transparent_balance(&mut client).await;
+    let all_requests = net.chain.read().await.taddr_request_log().len();
+
+    assert_eq!(all_requests, 2 * first_session_requests);
+}
+
+async fn time_to_derive_one_key(client: &LightClient) -> Duration {
+    let mut book = client
+        .wallet()
+        .read()
+        .await
+        .get_transparent_address_book()
+        .expect("a wallet always holds its transparent address book")
+        .clone();
+    let key_index_0 = TransparentAddressId::new(
+        zip32::AccountId::ZERO,
+        TransparentScope::PQExternal,
+        NonHardenedChildIndex::ZERO,
+    );
+    let started = Instant::now();
+    let newly_watched = book
+        .record_settled(key_index_0)
+        .expect("a seeded wallet derives the receiver of key index 1");
+    let elapsed = started.elapsed();
+    assert_eq!(newly_watched.into_iter().count(), 1);
+
+    elapsed
+}
+
+async fn longest_wait_for_the_wallet_during_a_sync(client: &mut LightClient) -> Duration {
+    let wallet = client.wallet().clone();
+    let sync_is_over = Arc::new(AtomicBool::new(false));
+    let probe = std::thread::spawn({
+        let sync_is_over = sync_is_over.clone();
+        move || {
+            let mut longest_wait = Duration::ZERO;
+            while !sync_is_over.load(Ordering::Acquire) {
+                let asked = Instant::now();
+                drop(wallet.blocking_write());
+                longest_wait = longest_wait.max(asked.elapsed());
+                std::thread::sleep(PROBE_INTERVAL);
+            }
+            longest_wait
+        }
+    });
+    let _balance = synced_transparent_balance(client).await;
+    sync_is_over.store(true, Ordering::Release);
+
+    probe
+        .join()
+        .expect("the probe runs on its own thread, where a blocking lock request cannot panic")
+}
+
+const PROBE_INTERVAL: Duration = Duration::from_millis(1);
+const SESSIONS_PROBED: usize = 3;
+
+async fn assert_the_best_of_the_sessions_is_shorter_than_one_key(
+    longest_during_a_sync: impl AsyncFn(&mut LightClient) -> Duration,
+) {
+    let mut one_key = Duration::MAX;
+    let mut longest = Duration::MAX;
+    for _session in 0..SESSIONS_PROBED {
+        let mut net = nu8_net().await;
+        let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+        one_key = one_key.min(time_to_derive_one_key(&client).await);
+        longest = longest.min(longest_during_a_sync(&mut client).await);
+    }
+
+    assert!(
+        longest < one_key,
+        "each sync made the probe wait for {longest:?} or longer, and one key takes {one_key:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_sync_derives_no_post_quantum_key_under_the_wallet_lock() {
+    assert_the_best_of_the_sessions_is_shorter_than_one_key(
+        longest_wait_for_the_wallet_during_a_sync,
+    )
+    .await;
+}
+
+async fn longest_stall_of_the_runtime_during_a_sync(client: &mut LightClient) -> Duration {
+    let sync_is_over = Arc::new(AtomicBool::new(false));
+    let probe = tokio::spawn({
+        let sync_is_over = sync_is_over.clone();
+        async move {
+            let mut longest_stall = Duration::ZERO;
+            while !sync_is_over.load(Ordering::Acquire) {
+                let asleep = Instant::now();
+                tokio::time::sleep(PROBE_INTERVAL).await;
+                longest_stall = longest_stall.max(asleep.elapsed());
+            }
+            longest_stall
+        }
+    });
+    let _balance = synced_transparent_balance(client).await;
+    sync_is_over.store(true, Ordering::Release);
+
+    probe
+        .await
+        .expect("the probe makes no fallible call, and its task is never aborted")
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_sync_derives_no_post_quantum_key_on_the_async_runtime() {
+    assert_the_best_of_the_sessions_is_shorter_than_one_key(
+        longest_stall_of_the_runtime_during_a_sync,
+    )
+    .await;
 }
