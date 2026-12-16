@@ -808,8 +808,8 @@ impl crate::wallet::LightWallet {
         // and is legal at any retained boundary above the part's own note.
         // Deriving the target from the anchor was what made a pre-activation
         // anchor look like a consensus problem (ADR 0014, ADR 0018). A window
-        // that straddles the NU7 activation targets the activation once the
-        // chain has crossed it (`transmission_target`).
+        // that straddles a network upgrade targets the activation once the
+        // next block is on the new branch (`transmission_target`).
         let now_height = self
             .sync_state
             .last_known_chain_height()

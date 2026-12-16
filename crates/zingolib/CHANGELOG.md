@@ -291,6 +291,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   names it through `zingolib` or `zl-common`.
 
 ### Fixed
+- A scheduled migration part sent after a network upgrade activates inside
+  its window commits to the new consensus branch. At NU8 it committed to the
+  NU7 branch, so the network refused it, and its note stayed out of the
+  balance until the part expired, one to two months later. A part that
+  release 8.0.0 left in that state is rebuilt once the wallet has synced
+  past the activation and reconciles.
+- **Breaking:** `wallet::migration::ChainView` requires
+  `transaction_last_mineable_height`.
 - **Breaking:** `ProposeSendError::SaplingPoolClosed` is a new variant. From
   NU8 activation on, a send or a send-all that would move funds into the
   Sapling pool fails with it when it is proposed, previewed or measured by

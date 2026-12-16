@@ -2947,9 +2947,9 @@ mod tests {
         }
 
         /// A part whose window straddles the NU7 activation is built against
-        /// the activation once the chain has crossed it, so its transaction
-        /// commits to the branch the network validates; built below the
-        /// activation it targets the window's boundary.
+        /// the activation once the next block activates it, so its transaction
+        /// commits to the branch the network validates; built below that it
+        /// targets the window's boundary.
         #[test]
         fn a_straddling_window_builds_against_the_activation_once_crossed() {
             use shardtree::store::ShardStore as _;
@@ -2964,8 +2964,7 @@ mod tests {
                 ])
                 .expect("activation steps ascend")
             };
-            for (tip, expected_target) in
-                [(999u32, 865u32), (1_000, ACTIVATION), (1_200, ACTIVATION)]
+            for (tip, expected_target) in [(998u32, 865u32), (999, ACTIVATION), (1_200, ACTIVATION)]
             {
                 let (mut wallet, bound_note) = wallet_with_migration_note_on(tip, heights());
                 let params = MigrationParams::provisional(wallet.chain_type());
