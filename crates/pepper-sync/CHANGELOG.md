@@ -62,27 +62,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   transaction spends.
 - Transparent address discovery asks the server for the history of each
   post-quantum receiver the wallet watches, once NU8 is active at the chain
-  height, when the server sets `LightdInfo.pqTransparentSupport`. The request
-  carries the post-quantum lookup address of the lightwallet protocol: the
-  unified address that holds the receiver alone. A discovery config with
-  every BIP 44 scope off still searches the post-quantum receivers.
+  height. The request carries the post-quantum lookup address of the
+  lightwallet protocol: the unified address that holds the receiver alone. A
+  discovery config with every BIP 44 scope off still searches the
+  post-quantum receivers.
 - A scan of compact blocks requests `PoolType::PQ_TRANSPARENT` beside the
-  transparent pool when the server sets `LightdInfo.pqCompactSupport`. It
-  matches each `CompactTx.pqVout` of ZIP 273 format 0 against the wallet's
-  post-quantum receivers, and reads `CompactTx.pqVin` for spend detection.
-  A server without that flag is never asked for the pool.
-- After each scan result, a sync moves the ZIP 333 window of a post-quantum
-  receiver whose payment has 100 confirmations at the chain height.
-  Transparent address discovery moves it too, for a payment that the wallet
-  holds or that the server returns with 100 confirmations, and searches the
-  receiver that enters the window in the same pass. A wallet restored from
-  its seed finds each settled post-quantum payment in one sync.
-- Once NU8 is active at the chain height, each pass of a sync watches the
-  post-quantum receivers of the ten ZIP 333 windows past the settled ones. A
-  sync that stays running finds a payment to a receiver whose predecessor
-  settled during the same pass. Address discovery still asks the server only
-  about receivers the wallet can have issued. The keys are derived on a
-  blocking task while the wallet is unlocked.
+  transparent pool when the last requested block is at or above NU8
+  activation. It matches each `CompactTx.pqVout` of ZIP 273 format 0 against
+  the wallet's post-quantum receivers, and reads `CompactTx.pqVin` for spend
+  detection.
+- From NU8 activation on, a sync with a server that refuses a request for
+  post-quantum data fails with the error of the server.
+- Post-quantum receivers use the gap limit of the transparent address
+  discovery config. A payment to a watched receiver moves the window, and
+  address discovery searches each receiver that enters the window in the same
+  pass. The design decision is zingolib issue #3387.
 - BREAKING: the Zcash stack moves to librustzcash `main` of 2026-12-15, 184
   commits past the `zcash_protocol-0.12.0` tag, pinned by git revision: `zcash_client_backend` 0.25.0, `zcash_keys` 0.18.0, `zcash_primitives` 0.32.0, `zcash_proofs` 0.32.0, `zcash_protocol` 0.12.0, `zcash_address` 0.15.0, `zcash_transparent` 0.13.0, `zcash_encoding` 0.6.0, `orchard` 0.17.0 and `sapling-crypto` 0.10.0.
   `zcash_protocol` 0.12.0 sets the NU8 mainnet activation height, 3,685,000.

@@ -161,11 +161,12 @@ impl LightClient {
     pub async fn generate_post_quantum_address(
         &mut self,
         account_id: zip32::AccountId,
+        enforce_no_gap: bool,
     ) -> Result<(TransparentAddressId, UnifiedAddress), PostQuantumAddressError> {
         let wallet_path = self.wallet_path();
         let mut wallet = self.wallet().write().await;
         let book_before_issue = wallet.transparent_address_book().clone();
-        let issued = wallet.generate_post_quantum_address(account_id)?;
+        let issued = wallet.generate_post_quantum_address(account_id, enforce_no_gap)?;
         // ZIP 333: record of an issued key index stored before its receiver is shown
         let stored = match wallet.save() {
             Ok(Some(bytes)) => write_to_path(&wallet_path, &bytes).await,

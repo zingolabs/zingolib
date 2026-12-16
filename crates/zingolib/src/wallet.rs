@@ -59,7 +59,8 @@ pub mod transparent;
 mod zcb_traits;
 
 pub use pepper_sync::config::{
-    PerformanceLevel, SyncConfig, TransparentAddressDiscovery, TransparentAddressDiscoveryScopes,
+    GapLimit, InvalidGapLimit, PerformanceLevel, SyncConfig, TransparentAddressDiscovery,
+    TransparentAddressDiscoveryScopes,
 };
 pub use zl_file_format::{RecoveryInfo, WalletSettings};
 
@@ -574,7 +575,7 @@ mod tests {
         let mut wallet = mainnet_wallet(MAINNET_SAPLING_ACTIVATION);
 
         assert!(matches!(
-            wallet.generate_post_quantum_address(zip32::AccountId::ZERO),
+            wallet.generate_post_quantum_address(zip32::AccountId::ZERO, false),
             Err(KeyError::TransparentAddressBook(
                 BookError::NoPostQuantumKeySource
             ))

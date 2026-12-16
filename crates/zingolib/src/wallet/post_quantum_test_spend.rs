@@ -329,7 +329,7 @@ mod tests {
         .tip(20)
         .build();
         let (address_id, address) = wallet
-            .generate_post_quantum_address(zip32::AccountId::ZERO)
+            .generate_post_quantum_address(zip32::AccountId::ZERO, false)
             .unwrap();
         let receiver = *address.pq_p2sh().unwrap();
         let held = post_quantum_output(&receiver, Zatoshis::const_from_u64(1_000_000));

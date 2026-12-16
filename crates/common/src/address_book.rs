@@ -2,7 +2,7 @@
 //!
 //! - Every transparent receiver the wallet watches, per (account, scope) hd_keychain: reserved prefix + lookahead window
 //! - BIP 44 scopes: derivation + window placement = upstream `gap_limits` (hd_keychain cursors = only arithmetic here)
-//! - `TransparentScope::PQExternal`: ZIP 333 key per index from the seed, ZIP 333 window in place of a gap limit
+//! - `TransparentScope::PQExternal`: ZIP 333 key per index from the seed, gap limit of the BIP 44 scopes
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
@@ -13,7 +13,7 @@ use std::sync::Arc;
 use secrecy::SecretVec;
 use zcash_keys::address::{Address, TransparentReceiver};
 use zcash_keys::keys::transparent::gap_limits::{
-    AddressStore, GapAddressesError, GapLimits, ReconcileOutcome, generate_address_list,
+    AddressStore, GapAddressesError, ReconcileOutcome, generate_address_list,
     generate_gap_addresses,
 };
 use zcash_keys::keys::transparent::pq::{
@@ -36,13 +36,6 @@ use crate::wallet::KeyIdInterface;
 
 type Entry = (TransparentAddressId, TransparentReceiver);
 
-const PQ_WINDOWS_WATCHED: u32 = 10;
-
-/// ZIP 333 window size of the external post-quantum scope (upstream default)
-fn pq_window() -> u32 {
-    GapLimits::default().pq_external().get()
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum BookError {
     #[error("no viewing key held for the account")]
@@ -61,8 +54,6 @@ pub enum BookError {
     NoPostQuantumKeySource,
     #[error("post-quantum key derivation failed. {0}")]
     PostQuantumDerivation(PqDerivationError),
-    #[error("no new post-quantum receiver until a payment to an issued one settles")]
-    PostQuantumWindowFull,
     #[error("issued post-quantum key index cannot be released")]
     PostQuantumIssued,
 }
@@ -142,29 +133,6 @@ struct DerivedPqReceiver {
     receiver: TransparentReceiver,
     public_key: PublicKey,
 }
-
-#[must_use = "the receivers ahead are not watched until they are derived and stored"]
-#[derive(Debug)]
-pub struct PqWindowsAhead {
-    source: PqKeySource,
-    scope: TransparentScope,
-    missing: Vec<(AccountId, Range<u32>)>,
-}
-
-impl PqWindowsAhead {
-    pub fn derive(self) -> Result<DerivedPqReceivers, BookError> {
-        let mut derived = Vec::new();
-        for (account, indexes) in self.missing {
-            derived.append(&mut self.source.derive(account, self.scope, indexes)?);
-        }
-
-        Ok(DerivedPqReceivers(derived))
-    }
-}
-
-#[must_use = "derived receivers are not watched until the address book stores them"]
-#[derive(Debug)]
-pub struct DerivedPqReceivers(Vec<DerivedPqReceiver>);
 
 impl From<UnsupportedTransparentKeyScope> for BookError {
     fn from(_: UnsupportedTransparentKeyScope) -> Self {
@@ -389,19 +357,6 @@ impl TransparentAddressBook {
         self.entries(|hd_keychain| hd_keychain.receivers.len())
     }
 
-    pub fn searched_by_address(&self) -> impl Iterator<Item = Entry> + '_ {
-        self.watched().filter(|(id, _)| match id.scope().scheme() {
-            DerivationScheme::Bip44(_) => true,
-            DerivationScheme::Zip333(_) => self
-                .hd_keychains
-                .get(&(id.account_id(), id.scope()))
-                .is_some_and(|hd_keychain| {
-                    let window_end = hd_keychain.used.saturating_add(pq_window());
-                    id.address_index().index() < window_end.max(hd_keychain.reserved)
-                }),
-        })
-    }
-
     /// Receivers handed out or found in use, in (account, scope, index) order.
     pub fn reserved(&self) -> impl Iterator<Item = Entry> + '_ {
         self.entries(|hd_keychain| usize::try_from(hd_keychain.reserved).unwrap_or(usize::MAX))
@@ -422,7 +377,6 @@ impl TransparentAddressBook {
     }
 
     /// Reserves the hd_keychain's next receiver and moves its lookahead window.
-    /// Post-quantum hd_keychain: refused at the ZIP 333 window end (`PostQuantumWindowFull`).
     pub fn reserve_next(
         &mut self,
         account: AccountId,
@@ -433,18 +387,6 @@ impl TransparentAddressBook {
             .get(&(account, scope))
             .ok_or(BookError::UnknownAccount)?;
         let next = hd_keychain.reserved;
-        if matches!(scope.scheme(), DerivationScheme::Zip333(_)) {
-            if self.pq_key_source.is_none() {
-                return Err(BookError::NoPostQuantumKeySource);
-            }
-            let window_end = hd_keychain
-                .used
-                .checked_add(pq_window())
-                .ok_or(BookError::IndexSpaceExhausted)?;
-            if next >= window_end {
-                return Err(BookError::PostQuantumWindowFull);
-            }
-        }
         let id = TransparentAddressId::new(account, scope, child_index(next)?);
         self.reserve_through(id)?;
         let receiver = self.receiver(id).ok_or(BookError::NonContiguous)?;
@@ -476,13 +418,9 @@ impl TransparentAddressBook {
     }
 
     /// Marks `id` and every receiver below it in its hd_keychain used, and moves the hd_keychain's lookahead window.
-    /// Post-quantum hd_keychain: marks `id` issued only (its window moves at `record_settled`).
     pub fn record_use(&mut self, id: TransparentAddressId) -> Result<NewlyWatched, BookError> {
         let used = count_through(id.address_index())?;
         self.reserve_through(id)?;
-        if matches!(id.scope().scheme(), DerivationScheme::Zip333(_)) {
-            return Ok(NewlyWatched::default());
-        }
         let hd_keychain = self
             .hd_keychains
             .get_mut(&(id.account_id(), id.scope()))
@@ -490,71 +428,6 @@ impl TransparentAddressBook {
         hd_keychain.used = hd_keychain.used.max(used);
 
         self.fill_window(id.account_id(), id.scope())
-    }
-
-    /// Moves a post-quantum hd_keychain's ZIP 333 window past `id`, paid with `SETTLEMENT_DEPTH` confirmations.
-    /// BIP 44 hd_keychains: nothing to do (their window moved at `record_use`).
-    pub fn record_settled(&mut self, id: TransparentAddressId) -> Result<NewlyWatched, BookError> {
-        if matches!(id.scope().scheme(), DerivationScheme::Bip44(_)) {
-            return Ok(NewlyWatched::default());
-        }
-        let settled = count_through(id.address_index())?;
-        let already_searched: BTreeSet<TransparentAddressId> = self
-            .searched_by_address()
-            .map(|(address_id, _)| address_id)
-            .collect();
-        self.reserve_through(id)?;
-        let hd_keychain = self
-            .hd_keychains
-            .get_mut(&(id.account_id(), id.scope()))
-            .ok_or(BookError::UnknownAccount)?;
-        hd_keychain.used = hd_keychain.used.max(settled);
-        let _derived = self.fill_window(id.account_id(), id.scope())?;
-
-        Ok(NewlyWatched(
-            self.searched_by_address()
-                .filter(|(address_id, _)| !already_searched.contains(address_id))
-                .collect(),
-        ))
-    }
-
-    pub fn pq_windows_ahead(&self) -> Result<Option<PqWindowsAhead>, BookError> {
-        let Some(source) = &self.pq_key_source else {
-            return Ok(None);
-        };
-        let scope = TransparentScope::PQExternal;
-        let mut missing = Vec::new();
-        for account in self.keys.keys().copied() {
-            let hd_keychain = self
-                .hd_keychains
-                .get(&(account, scope))
-                .ok_or(BookError::UnknownAccount)?;
-            let derived = u32::try_from(hd_keychain.receivers.len())
-                .map_err(|_| BookError::IndexSpaceExhausted)?;
-            let watched_end = PQ_WINDOWS_WATCHED
-                .checked_mul(pq_window())
-                .and_then(|ahead| hd_keychain.used.checked_add(ahead))
-                .ok_or(BookError::IndexSpaceExhausted)?;
-            if derived < watched_end {
-                missing.push((account, derived..watched_end));
-            }
-        }
-        if missing.is_empty() {
-            return Ok(None);
-        }
-
-        Ok(Some(PqWindowsAhead {
-            source: source.clone(),
-            scope,
-            missing,
-        }))
-    }
-
-    /// - Adds each derived receiver that extends its hd_keychain to the watch set.
-    pub fn watch_derived(&mut self, derived: DerivedPqReceivers) -> Result<(), BookError> {
-        let _watched_by_the_next_scan_task = self.store_pq_receivers(derived.0)?;
-
-        Ok(())
     }
 
     /// Replaces the discovery config and widens every searched hd_keychain's lookahead window to it
@@ -646,14 +519,10 @@ impl TransparentAddressBook {
             .as_ref()
             .ok_or(BookError::NoPostQuantumKeySource)?
             .derive(account, scope, indexes)?;
-
-        self.store_pq_receivers(derived)
-    }
-
-    fn store_pq_receivers(
-        &mut self,
-        derived: Vec<DerivedPqReceiver>,
-    ) -> Result<Vec<Entry>, BookError> {
+        let hd_keychain = self
+            .hd_keychains
+            .get_mut(&(account, scope))
+            .ok_or(BookError::UnknownAccount)?;
         let mut stored = Vec::new();
         for DerivedPqReceiver {
             id,
@@ -661,16 +530,7 @@ impl TransparentAddressBook {
             public_key,
         } in derived
         {
-            let position = usize::try_from(id.address_index().index())
-                .map_err(|_| BookError::IndexSpaceExhausted)?;
-            let hd_keychain = self
-                .hd_keychains
-                .get_mut(&(id.account_id(), id.scope()))
-                .ok_or(BookError::UnknownAccount)?;
-            if position < hd_keychain.receivers.len() {
-                continue;
-            }
-            if position > hd_keychain.receivers.len() {
+            if usize::try_from(id.address_index().index()) != Ok(hd_keychain.receivers.len()) {
                 return Err(BookError::NonContiguous);
             }
             hd_keychain.receivers.push(receiver);
@@ -682,12 +542,11 @@ impl TransparentAddressBook {
         Ok(stored)
     }
 
-    /// Derives the post-quantum hd_keychain of `account` up to its ZIP 333 window end.
-    /// start = one past the highest settled index (wallet finds no payment at or past its window end)
     fn fill_pq_window(
         &mut self,
         account: AccountId,
         scope: TransparentScope,
+        gap_limit: NonZeroU32,
     ) -> Result<NewlyWatched, BookError> {
         if self.pq_key_source.is_none() {
             return Ok(NewlyWatched::default());
@@ -699,8 +558,8 @@ impl TransparentAddressBook {
         let derived = u32::try_from(hd_keychain.receivers.len())
             .map_err(|_| BookError::IndexSpaceExhausted)?;
         let window_end = hd_keychain
-            .used
-            .checked_add(pq_window())
+            .reserved
+            .checked_add(gap_limit.get())
             .ok_or(BookError::IndexSpaceExhausted)?;
         let newly_watched = self.derive_pq_receivers(account, scope, derived..window_end)?;
 
@@ -712,15 +571,6 @@ impl TransparentAddressBook {
         account: AccountId,
         scope: TransparentScope,
     ) -> Result<NewlyWatched, BookError> {
-        let key_scope = match scope.scheme() {
-            DerivationScheme::Bip44(key_scope) => key_scope,
-            DerivationScheme::Zip333(zip32::Scope::External) => {
-                return self.fill_pq_window(account, scope);
-            }
-            DerivationScheme::Zip333(zip32::Scope::Internal) => {
-                return Ok(NewlyWatched::default());
-            }
-        };
         let ufvk = self
             .keys
             .get(&account)
@@ -729,8 +579,12 @@ impl TransparentAddressBook {
         if !self.discovery.searches(scope) {
             return Ok(NewlyWatched::default());
         }
-        let Some(limits) = self.discovery.gap_limits() else {
-            return Ok(NewlyWatched::default());
+        let limits = self.discovery.gap_limits();
+        let key_scope = match scope.scheme() {
+            DerivationScheme::Bip44(key_scope) => key_scope,
+            DerivationScheme::Zip333(_) => {
+                return self.fill_pq_window(account, scope, limits.pq_external());
+            }
         };
         let mut window = WindowStore {
             book: self,
@@ -843,15 +697,19 @@ mod tests {
     use zcash_protocol::consensus::{MAIN_NETWORK, TEST_NETWORK};
 
     use super::*;
-    use crate::config::TransparentAddressDiscoveryScopes;
+    use crate::config::{self, TransparentAddressDiscoveryScopes};
     use crate::keys::transparent::derive_address;
 
     const ACCOUNT: AccountId = AccountId::ZERO;
 
+    fn bounded(limit: u8) -> config::GapLimit {
+        config::GapLimit::new(limit).expect("the tests name limits from 1 to 100")
+    }
+
     // every test but the first watches the external hd_keychain only, so a list of child indexes names its receivers
     fn external_only(gap_limit: u8) -> TransparentAddressDiscovery {
         TransparentAddressDiscovery {
-            gap_limit,
+            gap_limit: bounded(gap_limit),
             scopes: TransparentAddressDiscoveryScopes {
                 external: true,
                 internal: false,
@@ -874,7 +732,7 @@ mod tests {
             .unwrap()
             .to_unified_full_viewing_key();
         let every_scope_two_ahead = TransparentAddressDiscovery {
-            gap_limit: 2,
+            gap_limit: bounded(2),
             scopes: TransparentAddressDiscoveryScopes::recovery(),
         };
         let book =
@@ -1043,18 +901,8 @@ mod tests {
     /// (Testnet, account 0, external scope, key index 0, Bonsai, regular mode).
     #[test]
     fn post_quantum_receiver_is_the_zip_333_receiver_of_its_key_index() {
-        let ufvk = UnifiedSpendingKey::from_seed(&TEST_NETWORK, &[7; 32], ACCOUNT)
-            .unwrap()
-            .to_unified_full_viewing_key();
-        let key_source = PqKeySource::new(NetworkType::Test, SecretVec::new(vec![7; 32])).unwrap();
-        let book =
-            TransparentAddressBook::new([(ACCOUNT, ufvk)], Some(key_source), external_only(0), [])
-                .unwrap();
-        let post_quantum_zero = TransparentAddressId::new(
-            ACCOUNT,
-            TransparentScope::PQExternal,
-            NonHardenedChildIndex::ZERO,
-        );
+        let book = post_quantum_book(1);
+        let post_quantum_zero = pq_id(0);
 
         // public key = upstream's known answer for that origin and the seed [7; 32]
         let (origin, public_key) = book.pq_signing_key(post_quantum_zero).unwrap();
@@ -1092,164 +940,53 @@ mod tests {
         assert_eq!(book.id_of(&zip_333_receiver), Some(post_quantum_zero));
     }
 
-    /// ZIP 333 window (W = 1): one key index past the settled ones is watched and may be issued.
-    /// Payment that has not settled moves nothing.
-    #[test]
-    fn post_quantum_window_moves_only_when_a_payment_settles() {
-        let ufvk = UnifiedSpendingKey::from_seed(&TEST_NETWORK, &[7; 32], ACCOUNT)
-            .unwrap()
-            .to_unified_full_viewing_key();
-        let key_source = PqKeySource::new(NetworkType::Test, SecretVec::new(vec![7; 32])).unwrap();
-        let mut book =
-            TransparentAddressBook::new([(ACCOUNT, ufvk)], Some(key_source), external_only(0), [])
-                .unwrap();
-        let post_quantum_zero = TransparentAddressId::new(
-            ACCOUNT,
-            TransparentScope::PQExternal,
-            NonHardenedChildIndex::ZERO,
-        );
-        assert_eq!(child_indexes(book.reserved()), [] as [u32; 0]);
-        assert_eq!(child_indexes(book.watched()), [0]);
-
-        // wallet issues the only key index in the window
-        let issued = book
-            .reserve_next(ACCOUNT, TransparentScope::PQExternal)
-            .unwrap();
-        assert_eq!(issued.id, post_quantum_zero);
-        assert_eq!(child_indexes(book.reserved()), [0]);
-        assert_eq!(child_indexes(book.watched()), [0]);
-        assert!(matches!(
-            book.reserve_next(ACCOUNT, TransparentScope::PQExternal),
-            Err(BookError::PostQuantumWindowFull)
-        ));
-
-        // payment to index 0 is mined, not yet settled
-        let newly_watched = book.record_use(post_quantum_zero).unwrap();
-        assert_eq!(child_indexes(newly_watched), [] as [u32; 0]);
-        assert_eq!(child_indexes(book.watched()), [0]);
-        assert!(matches!(
-            book.reserve_next(ACCOUNT, TransparentScope::PQExternal),
-            Err(BookError::PostQuantumWindowFull)
-        ));
-
-        // payment to index 0 settles
-        let newly_watched = book.record_settled(post_quantum_zero).unwrap();
-        assert_eq!(child_indexes(newly_watched), [1]);
-        assert_eq!(child_indexes(book.reserved()), [0]);
-        assert_eq!(child_indexes(book.watched()), [0, 1]);
-        let issued = book
-            .reserve_next(ACCOUNT, TransparentScope::PQExternal)
-            .unwrap();
-        assert_eq!(issued.id.address_index().index(), 1);
-
-        // issued key index is never given back
-        assert!(matches!(
-            book.release_from(post_quantum_zero),
-            Err(BookError::PostQuantumIssued)
-        ));
-        assert_eq!(child_indexes(book.reserved()), [0, 1]);
+    fn pq_id(index: u32) -> TransparentAddressId {
+        let index = NonHardenedChildIndex::from_index(index)
+            .expect("the tests name indexes far below the hardened range");
+        TransparentAddressId::new(ACCOUNT, TransparentScope::PQExternal, index)
     }
 
-    fn watch_pq_windows_ahead(book: &mut TransparentAddressBook) -> Result<(), BookError> {
-        let Some(windows_ahead) = book.pq_windows_ahead()? else {
-            return Ok(());
+    fn post_quantum_book(gap_limit: u8) -> TransparentAddressBook {
+        let ufvk = UnifiedSpendingKey::from_seed(&TEST_NETWORK, &[7; 32], ACCOUNT)
+            .expect("a 32-byte seed derives the spending key of account zero")
+            .to_unified_full_viewing_key();
+        let key_source = PqKeySource::new(NetworkType::Test, SecretVec::new(vec![7; 32]))
+            .expect("a 32-byte seed is a valid key source");
+        let discovery = TransparentAddressDiscovery {
+            gap_limit: bounded(gap_limit),
+            scopes: TransparentAddressDiscoveryScopes {
+                external: false,
+                internal: false,
+                refund: false,
+            },
         };
 
-        book.watch_derived(windows_ahead.derive()?)
+        TransparentAddressBook::new([(ACCOUNT, ufvk)], Some(key_source), discovery, [])
+            .expect("a viewing key derived from a valid seed derives its receivers")
     }
 
     #[test]
-    fn receivers_derived_apart_from_the_book_extend_a_book_that_grew_meanwhile() {
-        let ufvk = UnifiedSpendingKey::from_seed(&TEST_NETWORK, &[7; 32], ACCOUNT)
-            .expect("a 32-byte seed derives the spending key of account zero")
-            .to_unified_full_viewing_key();
-        let key_source = PqKeySource::new(NetworkType::Test, SecretVec::new(vec![7; 32]))
-            .expect("a 32-byte seed is a valid key source");
-        let mut book =
-            TransparentAddressBook::new([(ACCOUNT, ufvk)], Some(key_source), external_only(0), [])
-                .expect("a viewing key derived from a valid seed derives its receivers");
-        let watched_ahead = PQ_WINDOWS_WATCHED * pq_window();
+    fn the_post_quantum_window_is_the_gap_limit_past_the_reserved_receivers() {
+        let mut book = post_quantum_book(2);
+        assert_eq!(child_indexes(book.watched()), [0, 1]);
 
-        let derived = book
-            .pq_windows_ahead()
-            .expect("the index space holds the windows after index zero")
-            .expect("a new book watches one window")
-            .derive()
-            .expect("the key source derives each index of the plan");
-        let settled_meanwhile = book
-            .record_settled(TransparentAddressId::new(
-                ACCOUNT,
-                TransparentScope::PQExternal,
-                NonHardenedChildIndex::ZERO,
-            ))
-            .expect("the book holds the post-quantum receivers of account zero");
-        assert_eq!(child_indexes(settled_meanwhile), [1]);
-        book.watch_derived(derived)
-            .expect("the derived receivers start at or below the end of the hd_keychain");
+        for index in 0..2 {
+            let issued = book
+                .reserve_next(ACCOUNT, TransparentScope::PQExternal)
+                .expect("a seeded book derives its next post-quantum receiver");
+            assert_eq!(issued.id, pq_id(index));
+            assert_eq!(child_indexes(issued.newly_watched), [index + 2]);
+        }
 
-        assert!(
-            child_indexes(book.watched())
-                .into_iter()
-                .eq(0..watched_ahead)
-        );
-        watch_pq_windows_ahead(&mut book)
-            .expect("the index space holds the windows after index one");
-        assert!(
-            child_indexes(book.watched())
-                .into_iter()
-                .eq(0..=watched_ahead)
-        );
-        assert!(
-            book.pq_windows_ahead()
-                .expect("the index space holds the windows after index one")
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn receivers_watched_ahead_are_not_searched_by_address_or_issued() {
-        let ufvk = UnifiedSpendingKey::from_seed(&TEST_NETWORK, &[7; 32], ACCOUNT)
-            .expect("a 32-byte seed derives the spending key of account zero")
-            .to_unified_full_viewing_key();
-        let key_source = PqKeySource::new(NetworkType::Test, SecretVec::new(vec![7; 32]))
-            .expect("a 32-byte seed is a valid key source");
-        let mut book =
-            TransparentAddressBook::new([(ACCOUNT, ufvk)], Some(key_source), external_only(0), [])
-                .expect("a viewing key derived from a valid seed derives its receivers");
-        let post_quantum_zero = TransparentAddressId::new(
-            ACCOUNT,
-            TransparentScope::PQExternal,
-            NonHardenedChildIndex::ZERO,
-        );
-        let watched_ahead = PQ_WINDOWS_WATCHED * pq_window();
-
-        watch_pq_windows_ahead(&mut book)
-            .expect("the index space holds the windows after index zero");
-        assert!(
-            child_indexes(book.watched())
-                .into_iter()
-                .eq(0..watched_ahead)
-        );
-        assert_eq!(child_indexes(book.searched_by_address()), [0]);
-        book.reserve_next(ACCOUNT, TransparentScope::PQExternal)
-            .expect("index zero is inside the first window");
+        let newly_watched = book
+            .record_use(pq_id(3))
+            .expect("the book holds account zero");
+        assert_eq!(child_indexes(newly_watched), [4, 5]);
+        assert_eq!(child_indexes(book.reserved()), [0, 1, 2, 3]);
         assert!(matches!(
-            book.reserve_next(ACCOUNT, TransparentScope::PQExternal),
-            Err(BookError::PostQuantumWindowFull)
+            book.release_from(pq_id(0)),
+            Err(BookError::PostQuantumIssued)
         ));
-
-        let newly_searched = book
-            .record_settled(post_quantum_zero)
-            .expect("the book holds the post-quantum receivers of account zero");
-        assert_eq!(child_indexes(newly_searched), [1]);
-        assert_eq!(child_indexes(book.searched_by_address()), [0, 1]);
-        watch_pq_windows_ahead(&mut book)
-            .expect("the index space holds the windows after index one");
-        assert!(
-            child_indexes(book.watched())
-                .into_iter()
-                .eq(0..=watched_ahead)
-        );
     }
 
     #[test]
@@ -1259,9 +996,13 @@ mod tests {
             .to_unified_full_viewing_key();
 
         let mut seedless_book =
-            TransparentAddressBook::new([(ACCOUNT, ufvk)], None, external_only(0), [])
+            TransparentAddressBook::new([(ACCOUNT, ufvk)], None, external_only(1), [])
                 .expect("a viewing key derived from a valid seed derives its receivers");
-        assert_eq!(child_indexes(seedless_book.watched()), [] as [u32; 0]);
+        assert!(
+            seedless_book
+                .watched()
+                .all(|(id, _receiver)| id.scope() == TransparentScope::External)
+        );
         assert!(matches!(
             seedless_book.reserve_next(ACCOUNT, TransparentScope::PQExternal),
             Err(BookError::NoPostQuantumKeySource)

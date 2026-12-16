@@ -1,24 +1,21 @@
 use std::collections::{BTreeSet, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
-use std::sync::atomic::AtomicU8;
 
 use tokio::sync::{RwLock, mpsc};
 
 use zcash_keys::address::TransparentReceiver;
-use zcash_keys::keys::transparent::window::SETTLEMENT_DEPTH;
 use zcash_protocol::consensus::{self, BlockHeight, NetworkUpgrade};
-use zl_common::wallet::settled_post_quantum_receivers;
 
 use crate::client::{self, FetchRequest};
 use crate::config::TransparentAddressDiscovery;
 use crate::engine::{ScanTargetOps, SyncStateOps};
 use crate::error::SyncError;
-use crate::keys::transparent::{TransparentAddressId, TransparentScope};
+use crate::keys::transparent::TransparentAddressId;
 use crate::wallet::ScanTarget;
-use crate::wallet::traits::{SyncTransactions, SyncWallet};
+use crate::wallet::traits::SyncWallet;
 
-use super::{MAX_REORG_ALLOWANCE, unless_shutdown};
+use super::MAX_REORG_ALLOWANCE;
 
 /// Discovers all addresses in use by the wallet and stores `scan_targets` for any new relevant transactions to scan
 /// transparent bundles.
@@ -28,20 +25,18 @@ use super::{MAX_REORG_ALLOWANCE, unless_shutdown};
 /// - Searches every receiver the wallet's address book watches
 /// - Receiver found in use → `record_use` (lookahead window moves), newly watched receivers searched in turn
 // TODO: improve this to not make all the calls at once
-pub(crate) async fn address_discovery<W: SyncTransactions>(
+pub(crate) async fn address_discovery<W: SyncWallet>(
     consensus_parameters: &impl consensus::Parameters,
     wallet: Arc<RwLock<W>>,
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
     last_known_chain_height: BlockHeight,
     chain_height: BlockHeight,
     config: TransparentAddressDiscovery,
-    server_looks_up_pq_addresses: bool,
 ) -> Result<(), SyncError<W::Error>> {
     let legacy_searched = config.scopes.external || config.scopes.internal || config.scopes.refund;
     // post-quantum receiver searched from NU8 on (no post-quantum output exists before it)
-    // `LightdInfo.pq_transparent_support` = false → UNIMPLEMENTED for a post-quantum lookup address
-    let post_quantum_searched = server_looks_up_pq_addresses
-        && consensus_parameters.is_nu_active(NetworkUpgrade::Nu8, chain_height);
+    let post_quantum_searched =
+        consensus_parameters.is_nu_active(NetworkUpgrade::Nu8, chain_height);
     if !legacy_searched && !post_quantum_searched {
         return Ok(());
     }
@@ -56,14 +51,6 @@ pub(crate) async fn address_discovery<W: SyncTransactions>(
         .get_sync_state()
         .map_err(SyncError::WalletError)?
         .transparent_scan_floor();
-    // payment scanned by an earlier session + settled since → window moves before this search
-    let mut settled: BTreeSet<TransparentAddressId> = settled_post_quantum_receivers(
-        wallet_guard
-            .get_wallet_transactions()
-            .map_err(SyncError::WalletError)?
-            .values(),
-        chain_height,
-    );
     drop(wallet_guard);
     let mut scan_targets: BTreeSet<ScanTarget> = BTreeSet::new();
     let block_range = Range {
@@ -79,13 +66,8 @@ pub(crate) async fn address_discovery<W: SyncTransactions>(
     let _searched_with_the_watch_set = book
         .set_discovery(config.clone())
         .map_err(SyncError::TransparentAddressBookError)?;
-    for address_id in &settled {
-        let _searched_with_the_watch_set = book
-            .record_settled(*address_id)
-            .map_err(SyncError::TransparentAddressBookError)?;
-    }
     let mut unsearched: VecDeque<(TransparentAddressId, TransparentReceiver)> =
-        book.searched_by_address().collect();
+        book.watched().collect();
     let mut used: BTreeSet<TransparentAddressId> = BTreeSet::new();
     while let Some((address_id, receiver)) = unsearched.pop_front() {
         let searched = if receiver.legacy().is_some() {
@@ -132,27 +114,6 @@ pub(crate) async fn address_discovery<W: SyncTransactions>(
             .record_use(address_id)
             .map_err(SyncError::TransparentAddressBookError)?;
         unsearched.extend(newly_watched);
-
-        // ZIP 333 window moves at settlement, not at use (`record_use` watches nothing new)
-        if address_id.scope() != TransparentScope::PQExternal {
-            continue;
-        }
-        // earliest transaction of the receiver = its payment, or a spend of an earlier payment
-        let Some(earliest_height) = transactions.iter().map(|(height, _)| *height).min() else {
-            continue;
-        };
-        if earliest_height > chain_height {
-            continue;
-        }
-        let confirmations = chain_height - earliest_height + 1;
-        if confirmations < SETTLEMENT_DEPTH {
-            continue;
-        }
-        settled.insert(address_id);
-        let newly_watched = book
-            .record_settled(address_id)
-            .map_err(SyncError::TransparentAddressBookError)?;
-        unsearched.extend(newly_watched);
     }
 
     let mut wallet_guard = wallet.write().await;
@@ -168,11 +129,6 @@ pub(crate) async fn address_discovery<W: SyncTransactions>(
             .record_use(address_id)
             .map_err(SyncError::TransparentAddressBookError)?;
     }
-    for address_id in settled {
-        let _searched_on_the_copy = wallet_book
-            .record_settled(address_id)
-            .map_err(SyncError::TransparentAddressBookError)?;
-    }
     let sync_state = wallet_guard
         .get_sync_state_mut()
         .map_err(SyncError::WalletError)?;
@@ -184,48 +140,6 @@ pub(crate) async fn address_discovery<W: SyncTransactions>(
         .map_err(SyncError::WalletError)?;
 
     Ok(())
-}
-
-/// - Takes the wallet's read lock, releases it while a blocking task derives the keys, then takes the write lock.
-/// - Watches nothing new if `sync_mode` becomes `Shutdown` during the derivation.
-/// - Watches the post-quantum receivers of the ZIP 333 windows ahead, once NU8 is active at `chain_height`.
-pub(crate) async fn watch_pq_windows_ahead<W: SyncWallet>(
-    consensus_parameters: &impl consensus::Parameters,
-    wallet: &RwLock<W>,
-    chain_height: BlockHeight,
-    sync_mode: &AtomicU8,
-) -> Result<(), SyncError<W::Error>> {
-    if !consensus_parameters.is_nu_active(NetworkUpgrade::Nu8, chain_height) {
-        return Ok(());
-    }
-
-    let windows_ahead = wallet
-        .read()
-        .await
-        .get_transparent_address_book()
-        .map_err(SyncError::WalletError)?
-        .pq_windows_ahead()
-        .map_err(SyncError::TransparentAddressBookError)?;
-    let Some(windows_ahead) = windows_ahead else {
-        return Ok(());
-    };
-    let derivation = tokio::task::spawn_blocking(move || windows_ahead.derive());
-    let Some(derived) = unless_shutdown(sync_mode, derivation).await? else {
-        return Ok(());
-    };
-    let derived = derived
-        .expect(
-            "the derivation returns each failure as a `BookError`, and its task is never aborted",
-        )
-        .map_err(SyncError::TransparentAddressBookError)?;
-
-    wallet
-        .write()
-        .await
-        .get_transparent_address_book_mut()
-        .map_err(SyncError::WalletError)?
-        .watch_derived(derived)
-        .map_err(SyncError::TransparentAddressBookError)
 }
 
 /// Returns the height transparent address discovery searches from.

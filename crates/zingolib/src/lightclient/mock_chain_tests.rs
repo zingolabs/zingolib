@@ -1542,7 +1542,8 @@ async fn first_sync_discovers_payments_past_the_first_lookahead_window() {
     let mut net = MockNet::launch().await;
     net.chain.write().await.mine_empty_blocks(10);
     let mut settings = crate::testutils::default_test_wallet_settings();
-    settings.sync_config.transparent_address_discovery.gap_limit = 3;
+    settings.sync_config.transparent_address_discovery.gap_limit =
+        pepper_sync::config::GapLimit::new(3).expect("3 is within 1 to 100");
     let mut client = net.client(HOSPITAL_MUSEUM, Some(settings.clone())).await;
 
     // second wallet of the same seed: hands out the addresses `client` has not
@@ -1601,7 +1602,8 @@ async fn wallet_read_from_file_rebuilds_the_same_transparent_address_book() {
     let mut net = MockNet::launch().await;
     net.chain.write().await.mine_empty_blocks(10);
     let mut settings = crate::testutils::default_test_wallet_settings();
-    settings.sync_config.transparent_address_discovery.gap_limit = 3;
+    settings.sync_config.transparent_address_discovery.gap_limit =
+        pepper_sync::config::GapLimit::new(3).expect("3 is within 1 to 100");
     let mut client = net.client(HOSPITAL_MUSEUM, Some(settings.clone())).await;
 
     // second wallet of the same seed: hands out the addresses `client` has not
@@ -2803,7 +2805,7 @@ mod perspective {
     use std::time::{Duration, Instant};
 
     use pepper_sync::config::{
-        PerformanceLevel, SyncConfig, TransparentAddressDiscovery,
+        self, PerformanceLevel, SyncConfig, TransparentAddressDiscovery,
         TransparentAddressDiscoveryScopes,
     };
     use tracing_subscriber::EnvFilter;
@@ -2999,7 +3001,7 @@ mod perspective {
                 Some(WalletSettings {
                     sync_config: SyncConfig {
                         transparent_address_discovery: TransparentAddressDiscovery {
-                            gap_limit: 3,
+                            gap_limit: config::GapLimit::new(3).expect("3 is within 1 to 100"),
                             scopes: TransparentAddressDiscoveryScopes::default(),
                         },
                         performance_level: PerformanceLevel::High,
@@ -3029,7 +3031,7 @@ mod perspective {
                 Some(WalletSettings {
                     sync_config: SyncConfig {
                         transparent_address_discovery: TransparentAddressDiscovery {
-                            gap_limit: 3,
+                            gap_limit: config::GapLimit::new(3).expect("3 is within 1 to 100"),
                             scopes: TransparentAddressDiscoveryScopes::default(),
                         },
                         performance_level: PerformanceLevel::High,
