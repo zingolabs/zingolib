@@ -929,9 +929,7 @@ tmQuMoTTjU3GFfTjrhPiBYihbTVfYmPk5Gr"
     fn the_post_quantum_address_is_recognised_and_is_the_same_on_every_call() {
         let wallet = regtest_wallet(seeds::HOSPITAL_MUSEUM_SEED);
 
-        let (address_id, address) = wallet
-            .post_quantum_address(zip32::AccountId::ZERO)
-            .unwrap();
+        let (address_id, address) = wallet.post_quantum_address(zip32::AccountId::ZERO).unwrap();
         assert_eq!(
             address_id,
             TransparentAddressId::new(
