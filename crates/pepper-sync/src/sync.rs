@@ -599,11 +599,15 @@ where
             repin_anchor_checkpoints(consensus_parameters, &mut *wallet.write().await)?;
         }
 
-        transparent::watch_pq_windows_ahead(
-            consensus_parameters,
-            &mut *wallet.write().await,
-            chain_height,
-        )?;
+        let Some(watched_ahead) = unless_shutdown(
+            &sync_mode,
+            transparent::watch_pq_windows_ahead(consensus_parameters, &wallet, chain_height),
+        )
+        .await?
+        else {
+            break 'continuous_sync;
+        };
+        watched_ahead?;
 
         // publish sync status prior to scanning
         publish_sync_status(&*wallet.read().await, &progress).await?;

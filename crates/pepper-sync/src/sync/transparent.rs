@@ -185,20 +185,40 @@ pub(crate) async fn address_discovery<W: SyncTransactions>(
     Ok(())
 }
 
+/// - Takes the wallet's read lock, releases it while a blocking task derives the keys, then takes the write lock.
 /// - Watches the post-quantum receivers of the ZIP 333 windows ahead, once NU8 is active at `chain_height`.
-pub(crate) fn watch_pq_windows_ahead<W: SyncWallet>(
+pub(crate) async fn watch_pq_windows_ahead<W: SyncWallet>(
     consensus_parameters: &impl consensus::Parameters,
-    wallet: &mut W,
+    wallet: &RwLock<W>,
     chain_height: BlockHeight,
 ) -> Result<(), SyncError<W::Error>> {
     if !consensus_parameters.is_nu_active(NetworkUpgrade::Nu8, chain_height) {
         return Ok(());
     }
 
+    let windows_ahead = wallet
+        .read()
+        .await
+        .get_transparent_address_book()
+        .map_err(SyncError::WalletError)?
+        .pq_windows_ahead()
+        .map_err(SyncError::TransparentAddressBookError)?;
+    let Some(windows_ahead) = windows_ahead else {
+        return Ok(());
+    };
+    let derived = tokio::task::spawn_blocking(move || windows_ahead.derive())
+        .await
+        .expect(
+            "the derivation returns each failure as a `BookError`, and its task is never aborted",
+        )
+        .map_err(SyncError::TransparentAddressBookError)?;
+
     wallet
+        .write()
+        .await
         .get_transparent_address_book_mut()
         .map_err(SyncError::WalletError)?
-        .watch_pq_windows_ahead()
+        .watch_derived(derived)
         .map_err(SyncError::TransparentAddressBookError)
 }
 
