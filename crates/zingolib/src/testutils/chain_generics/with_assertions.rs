@@ -1,5 +1,7 @@
 //! lightclient functions with added assertions. used for tests.
 
+use std::time::{Duration, Instant};
+
 use nonempty::NonEmpty;
 
 use zcash_client_backend::proposal::Proposal;
@@ -10,9 +12,7 @@ use zcash_protocol::consensus::BlockHeight;
 use zcash_protocol::value::Zatoshis;
 
 use zl_common::status::ConfirmationStatus;
-use zl_netutils::Indexer as _;
 
-use crate::lightclient::DEFAULT_REQUEST_TIMEOUT;
 use crate::lightclient::LightClient;
 use crate::testutils::assertions::compare_fee;
 use crate::testutils::assertions::for_each_proposed_transaction;
@@ -22,6 +22,69 @@ use crate::testutils::lightclient::get_base_address;
 use crate::testutils::timed;
 use crate::testutils::timestamped_test_log;
 use crate::wallet::output::OutputRef;
+
+const MEMPOOL_PATIENCE: Duration = Duration::from_secs(30);
+
+async fn chain_height(client: &LightClient) -> BlockHeight {
+    client
+        .wallet()
+        .read()
+        .await
+        .sync_state
+        .last_known_chain_height()
+        .expect("a synced client knows the chain height")
+}
+
+/// - Syncs `client` until it sees every one of `txids` in the mempool or in a block.
+/// - Panics when the mempool patience runs out first.
+async fn sync_until_observed(client: &mut LightClient, txids: &NonEmpty<TxId>) {
+    let started = Instant::now();
+    loop {
+        // A sync reads the mempool for under a second, and nothing updates
+        // the wallet between two syncs.
+        client.sync_and_await().await.unwrap();
+        let all_observed = {
+            let wallet = client.wallet().read().await;
+            txids.iter().all(|txid| {
+                wallet
+                    .wallet_transactions
+                    .get(txid)
+                    .is_some_and(|transaction| {
+                        matches!(
+                            transaction.status(),
+                            ConfirmationStatus::Mempool(_) | ConfirmationStatus::Confirmed(_)
+                        )
+                    })
+            })
+        };
+        if all_observed {
+            return;
+        }
+        assert!(
+            started.elapsed() < MEMPOOL_PATIENCE,
+            "the wallet did not see the transmitted transactions within {MEMPOOL_PATIENCE:?}"
+        );
+    }
+}
+
+/// - Panics unless `client` saw a transaction in this state after `height_at_send`.
+async fn assert_observed_after_send(
+    client: &LightClient,
+    status: ConfirmationStatus,
+    height_at_send: BlockHeight,
+) {
+    let chain_height = chain_height(client).await;
+    // A live chain mines blocks between the send and the sync.
+    let (height, highest) = match status {
+        ConfirmationStatus::Mempool(height) => (height, chain_height + 1),
+        ConfirmationStatus::Confirmed(height) => (height, chain_height),
+        unobserved => panic!("{unobserved}"),
+    };
+    assert!(
+        height > height_at_send && height <= highest,
+        "{status}, sent at {height_at_send}, chain height {chain_height}"
+    );
+}
 
 /// this function handles inputs and their lifetimes to create a proposal
 pub async fn to_clients_proposal(
@@ -173,36 +236,8 @@ where
 
     timestamped_test_log("following proposal, preparing to unwind if an assertion fails.");
 
-    let mut indexer = timed(
-        "follow_proposal::grpc_indexer_connect",
-        zl_netutils::GrpcIndexer::new(
-            environment
-                .lightserver_uri()
-                .ok_or("the chain conductor serves no lightserver URI")?,
-        ),
-    )
-    .await
-    .unwrap();
-    let server_height_at_send = BlockHeight::from(
-        timed(
-            "follow_proposal::get_latest_block",
-            indexer.get_latest_block(DEFAULT_REQUEST_TIMEOUT),
-        )
-        .await
-        .unwrap()
-        .height as u32,
-    );
-    let last_known_chain_height = timed("follow_proposal::read_wallet_height", async {
-        sender
-            .wallet()
-            .read()
-            .await
-            .sync_state
-            .last_known_chain_height()
-            .unwrap()
-    })
-    .await;
-    timestamped_test_log(format!("wallet height at send {last_known_chain_height}").as_str());
+    let height_at_send = chain_height(sender).await;
+    timestamped_test_log(format!("wallet height at send {height_at_send}").as_str());
 
     // check that each record has the expected fee and status, returning the fee
     let (sender_recorded_fees, (sender_recorded_outputs, sender_recorded_statuses)): (
@@ -235,10 +270,10 @@ where
     for status in sender_recorded_statuses {
         if !matches!(
             status,
-            ConfirmationStatus::Transmitted(transmitted_status_height) if transmitted_status_height == last_known_chain_height + 1
+            ConfirmationStatus::Transmitted(transmitted_status_height) if transmitted_status_height == height_at_send + 1
         ) {
             tracing::debug!("{status:?}");
-            tracing::debug!("{last_known_chain_height:?}");
+            tracing::debug!("{height_at_send:?}");
             panic!();
         }
     }
@@ -248,36 +283,10 @@ where
         // mempool scan shows the same
         timed(
             "follow_proposal::mempool_sender_sync",
-            sender.sync_and_await(),
+            sync_until_observed(sender, &txids),
         )
-        .await
-        .unwrap();
+        .await;
         timestamped_test_log("cross-checking mempool records.");
-
-        // Wait for the mempool monitor to observe every transaction, polling
-        // for the exact condition the assertions below check instead of
-        // sleeping a fixed interval. The 6-second ceiling matches the old
-        // fixed sleep, so the worst case is unchanged while the typical
-        // wait drops to the monitor's actual latency.
-        let poll_start = std::time::Instant::now();
-        loop {
-            let all_observed = {
-                let wallet = sender.wallet();
-                let wallet = wallet.read().await;
-                txids.iter().all(|txid| {
-                    wallet
-                        .wallet_transactions
-                        .get(txid)
-                        .is_some_and(|transaction| {
-                            matches!(transaction.status(), ConfirmationStatus::Mempool(_))
-                        })
-                })
-            };
-            if all_observed || poll_start.elapsed() > std::time::Duration::from_secs(6) {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
 
         // check that each record has the expected fee and status, returning the fee and outputs
         let (sender_mempool_fees, (sender_mempool_outputs, sender_mempool_statuses)): (
@@ -307,20 +316,16 @@ where
         assert_eq!(sender_mempool_fees, sender_recorded_fees);
         assert_eq!(sender_mempool_outputs, sender_recorded_outputs);
         for status in sender_mempool_statuses {
-            assert_eq!(
-                status,
-                ConfirmationStatus::Mempool(server_height_at_send + 1)
-            );
+            assert_observed_after_send(sender, status, height_at_send).await;
         }
 
         let mut recipients_mempool_outputs: Vec<Vec<Zatoshis>> = vec![];
         for (recipient_index, recipient) in recipients.iter_mut().enumerate() {
             timed(
                 format!("follow_proposal::mempool_recipient[{recipient_index}]_sync").as_str(),
-                recipient.sync_and_await(),
+                sync_until_observed(recipient, &txids),
             )
-            .await
-            .unwrap();
+            .await;
 
             // check that each record has the status, returning the output value
             let (recipient_mempool_outputs, recipient_mempool_statuses): (
@@ -342,10 +347,7 @@ where
             .map(|stepwise_result| stepwise_result.unwrap())
             .unzip();
             for status in recipient_mempool_statuses {
-                assert_eq!(
-                    status,
-                    ConfirmationStatus::Mempool(server_height_at_send + 1)
-                );
+                assert_observed_after_send(recipient, status, height_at_send).await;
             }
             recipients_mempool_outputs.push(recipient_mempool_outputs);
         }
@@ -357,7 +359,7 @@ where
     timestamped_test_log("cross-checked mempool records.");
 
     let mut attempts = 0;
-    loop {
+    let sender_confirmed_statuses = loop {
         timed(
             format!("follow_proposal::confirm[{attempts}]::increase_chain_height").as_str(),
             environment.increase_chain_height(),
@@ -370,14 +372,7 @@ where
             environment.sync_client_to_tip(sender),
         )
         .await;
-        let last_known_chain_height = sender
-            .wallet()
-            .read()
-            .await
-            .sync_state
-            .last_known_chain_height()
-            .unwrap();
-        timestamped_test_log(format!("wallet height now {last_known_chain_height}").as_str());
+        timestamped_test_log(format!("wallet height now {}", chain_height(sender).await).as_str());
         timestamped_test_log("cross-checking confirmed records.");
 
         // check that each record has the expected fee and status, returning the fee and outputs
@@ -412,7 +407,7 @@ where
         assert_eq!(sender_confirmed_outputs, sender_recorded_outputs);
 
         let mut any_transaction_not_yet_confirmed = false;
-        for status in sender_confirmed_statuses {
+        for status in sender_confirmed_statuses.iter().copied() {
             timestamped_test_log(format!("matching on transaction status {status}.").as_str());
             match status {
                 ConfirmationStatus::Calculated(_block_height) => {
@@ -428,8 +423,8 @@ where
                 ConfirmationStatus::Mempool(_block_height) => {
                     any_transaction_not_yet_confirmed = true;
                 }
-                ConfirmationStatus::Confirmed(confirmed_height) => {
-                    assert!(last_known_chain_height >= confirmed_height);
+                ConfirmationStatus::Confirmed(_confirmed_height) => {
+                    assert_observed_after_send(sender, status, height_at_send).await;
                 }
                 ConfirmationStatus::Failed(_block_height) => {
                     panic!("transaction failed")
@@ -440,9 +435,9 @@ where
             attempts += 1;
             assert!((attempts <= patience), "ran out of patience");
         } else {
-            break;
+            break sender_confirmed_statuses;
         }
-    }
+    };
 
     let mut recipients_confirmed_outputs = vec![];
     for (recipient_index, recipient) in recipients.iter_mut().enumerate() {
@@ -470,12 +465,7 @@ where
         .map(|stepwise_result| stepwise_result.unwrap())
         .map(|(value, status)| (Zatoshis::from_u64(value).unwrap(), status))
         .collect();
-        for status in recipient_confirmed_statuses {
-            assert_eq!(
-                status,
-                ConfirmationStatus::Confirmed(server_height_at_send + 1)
-            );
-        }
+        assert_eq!(recipient_confirmed_statuses, sender_confirmed_statuses);
         recipients_confirmed_outputs.push(recipient_confirmed_outputs);
     }
     timestamped_test_log("cross-checked confirmed records.");
