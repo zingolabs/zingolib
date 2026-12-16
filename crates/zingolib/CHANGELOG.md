@@ -19,9 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   key index that another wallet issued from the same seed.
   `LightWallet::address_ownership` reports such an address as
   `AddressOwnership::Transparent` with the scope
-  `TransparentScope::PQExternal`, and
-  `LightWallet::transparent_wallet_receiver_id` gives the id of a legacy or
-  post-quantum receiver the wallet has issued. The wallet finds payments to
+  `TransparentScope::PQExternal`. The wallet finds payments to
   the address and counts them in its transparent balance. It cannot spend
   or shield them yet: that arrives with post-quantum spending in
   `zcash_client_backend` (zcash/librustzcash#3540). The ZIP 333 key
@@ -129,6 +127,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   owned address as the JSON object `check_address` prints, and
   `AddressOwnership::json` renders an `Option` of one, where `None` is
   `{"is_wallet_address": false}`.
+- `LightWallet::unified_address_ownership` returns the
+  `wallet::keys::ownership::UnifiedAddressOwnership` of a unified address:
+  `Mine` when the wallet owns every receiver, `Mixed` when it owns some, and
+  `NotMine` when it owns none. A receiver with an unknown typecode counts as a
+  receiver that the wallet does not own.
 
 ### Changed
 - **Breaking:** The transparent gap limit is a `wallet::GapLimit`, from 1 to
@@ -322,6 +325,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `LightClient::max_send_value`. The consensus rules of NU8 allow no
   transaction to add value to that pool. A Sapling balance that covers the
   payment and its fee can still pay a Sapling address.
+- A payment to a post-quantum transparent address appears in the transaction
+  summaries and value transfers with its recipient and value. The recipient is
+  a unified address that holds the post-quantum receiver alone.
 - The spendable balance no longer drops to zero, and a proposal no longer
   fails for lack of funds, each time a block is mined while the wallet is
   syncing. A newly mined block made every note and coin unspendable until it
@@ -752,6 +758,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- **Breaking:** `LightWallet::is_orchard_address_in_unified_addresses`,
+  `LightWallet::is_sapling_address_in_unified_addresses`,
+  `LightWallet::is_orchard_address_derived_from_fvks`,
+  `LightWallet::is_sapling_address_derived_from_fvks` and
+  `LightWallet::is_transparent_wallet_address`. Each checked one receiver
+  alone. Use `LightWallet::address_ownership`.
 - **Breaking:** remove `LightWallet::get_filtered_balance_mut`, which no code called with a mutating filter. Use `LightWallet::get_filtered_balance`, which keeps its `Fn` bound.
 - **Breaking:** remove the `zennies_for_zingo` parameter from `LightClient::propose_send_all` and `LightClient::max_send_value`, since upstream send-max cannot carry a second payment.
 - **Breaking:** remove `mixnet::resolve_route` and `LightClient::mixnet_route`, replaced by the two resolvers above.
@@ -760,6 +772,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `LightWallet::address_ownership` reports a unified address as the wallet's
+  own only when the wallet owns every receiver in it. One owned shielded
+  receiver was enough before. A wallet that lacks the viewing key of one
+  receiver reports the address as not its own.
+- `LightWallet::address_ownership` reports a unified address that holds only a
+  transparent receiver of the wallet as `AddressOwnership::Transparent`.
+- A payment to an address that the wallet's keys derive, but that the wallet
+  does not store, is a send to self.
 - `LightWallet::spendable_balance` and note selection require the anchor's
   shard to be scanned as well as the note's. The witness path's right-hand
   siblings are computed from the anchor's shard up to the anchor, so a note in

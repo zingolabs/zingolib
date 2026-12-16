@@ -193,7 +193,7 @@ impl LightWallet {
                 .outgoing_sapling_notes()
                 .iter()
                 .all(|outgoing_note| {
-                    self.is_sapling_address_in_unified_addresses(&outgoing_note.note().recipient())
+                    self.is_sapling_address_derived_from_fvks(&outgoing_note.note().recipient())
                         .is_some()
                         || outgoing_note.key_id().scope == zip32::Scope::Internal
                         || outgoing_note
@@ -204,7 +204,7 @@ impl LightWallet {
                 .outgoing_orchard_notes()
                 .iter()
                 .all(|outgoing_note| {
-                    self.is_orchard_address_in_unified_addresses(&outgoing_note.note().recipient())
+                    self.is_orchard_address_derived_from_fvks(&outgoing_note.note().recipient())
                         .is_some()
                         || outgoing_note.key_id().scope == zip32::Scope::Internal
                         || outgoing_note
@@ -215,7 +215,7 @@ impl LightWallet {
                 .outgoing_ironwood_notes()
                 .iter()
                 .all(|outgoing_note| {
-                    self.is_orchard_address_in_unified_addresses(&outgoing_note.note().recipient())
+                    self.is_orchard_address_derived_from_fvks(&outgoing_note.note().recipient())
                         .is_some()
                         || outgoing_note.key_id().scope == zip32::Scope::Internal
                         || outgoing_note
