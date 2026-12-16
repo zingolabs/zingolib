@@ -81,7 +81,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   post-quantum receivers of the ten ZIP 333 windows past the settled ones. A
   sync that stays running finds a payment to a receiver whose predecessor
   settled during the same pass. Address discovery still asks the server only
-  about receivers the wallet can have issued.
+  about receivers the wallet can have issued. The keys are derived on a
+  blocking task while the wallet is unlocked.
 - BREAKING: the Zcash stack moves to librustzcash `main` of 2026-12-15, 184
   commits past the `zcash_protocol-0.12.0` tag, pinned by git revision: `zcash_client_backend` 0.25.0, `zcash_keys` 0.18.0, `zcash_primitives` 0.32.0, `zcash_proofs` 0.32.0, `zcash_protocol` 0.12.0, `zcash_address` 0.15.0, `zcash_transparent` 0.13.0, `zcash_encoding` 0.6.0, `orchard` 0.17.0 and `sapling-crypto` 0.10.0.
   `zcash_protocol` 0.12.0 sets the NU8 mainnet activation height, 3,685,000.

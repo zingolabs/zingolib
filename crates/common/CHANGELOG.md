@@ -139,8 +139,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `BookError::PostQuantumIssued`. `pq_signing_key` gives the key origin and
   public key of a receiver. A book without a key source holds no
   post-quantum receiver. The book accepts a Mainnet key source, and zingolib
-  gives it none. `watch_pq_windows_ahead` also derives and watches the
-  receivers of the ten windows past the settled ones. `searched_by_address`
+  gives it none. `pq_windows_ahead` names the receivers of the ten windows past
+  the settled ones that the book does not hold yet. `PqWindowsAhead::derive`
+  derives them without the book, and `watch_derived` adds them to the watch
+  set, so no lock on the book is needed during the derivation. `searched_by_address`
   leaves out each receiver that is watched ahead of the window, so a server is
   never asked about a receiver that the wallet cannot have issued.
   `record_settled` returns the receivers that enter the window.
