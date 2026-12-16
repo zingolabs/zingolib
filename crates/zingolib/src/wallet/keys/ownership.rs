@@ -1,3 +1,43 @@
+use pepper_sync::keys::transparent::TransparentAddressId;
+use zip32::{AccountId, DiversifierIndex, Scope};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OwnedReceivers {
+    pub orchard: Option<(AccountId, Scope, DiversifierIndex)>,
+    pub sapling: Option<(AccountId, DiversifierIndex)>,
+    pub transparent: Option<TransparentAddressId>,
+}
+
+impl OwnedReceivers {
+    fn count(&self) -> usize {
+        [
+            self.orchard.is_some(),
+            self.sapling.is_some(),
+            self.transparent.is_some(),
+        ]
+        .into_iter()
+        .filter(|&owned| owned)
+        .count()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnifiedAddressOwnership {
+    Mine(OwnedReceivers),
+    Mixed(OwnedReceivers),
+    NotMine,
+}
+
+impl UnifiedAddressOwnership {
+    pub(super) fn of(receivers_held: usize, owned: OwnedReceivers) -> Self {
+        match owned.count() {
+            0 => Self::NotMine,
+            owned_count if owned_count == receivers_held => Self::Mine(owned),
+            _ => Self::Mixed(owned),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use zcash_address::ZcashAddress;
