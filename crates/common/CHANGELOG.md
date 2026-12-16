@@ -137,13 +137,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `TransparentAddressBook::new` takes an optional `PqKeySource`,
   which derives the ZIP 333 keys of each account from the wallet seed. The
   book holds the post-quantum receivers in the `PQExternal` hd_keychain, in the
-  external scope, with the Bonsai scheme and the regular mode. The gap limit
-  of the discovery config applies to them as it does to the BIP 44 scopes: the
-  book watches that many receivers past the last reserved one, and use of a
-  receiver moves the window. The design decision is zingolib issue #3387.
-  `release_from` fails with `BookError::PostQuantumIssued`. `pq_signing_key`
+  external scope, with the Bonsai scheme and the regular mode. The book holds
+  the receiver of key index 0 of each account and no other, as the "Initial
+  restrictions" of ZIP 333 recommend. No gap limit applies to it, and use of
+  the receiver moves no window. `post_quantum_receiver` gives that receiver
+  and its id. `reserve_next` fails with `BookError::UnsupportedScope` for the
+  scope, and an id with another key index fails with
+  `BookError::PostQuantumIndexNotZero`. `pq_signing_key`
   gives the key origin and public key of a receiver. A book without a key
-  source holds no post-quantum receiver, and `reserve_next` fails with
+  source holds no post-quantum receiver, and `post_quantum_receiver` fails with
   `BookError::NoPostQuantumKeySource`. The book accepts a Mainnet key source,
   and zingolib gives it none.
 - `UnifiedKeyStore::holds_transparent_key` says whether the key store can

@@ -10,18 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `testutils::test_vectors`, under the `testutils` feature, holds the seeds,
   addresses and txid that tests share.
-- `LightWallet::generate_post_quantum_address` issues the next ZIP 333
-  post-quantum receiver of an account as a unified address that holds that
-  receiver alone. With `enforce_no_gap` set, the call fails with
-  `KeyError::GapError` while the latest post-quantum receiver is unpaid, as
-  `generate_transparent_address` does. A wallet restored from its seed can
-  miss a payment that follows a long run of unpaid addresses or expired
-  payments. This is NOT a regression: `generate_transparent_address` already
-  had both limitations. A fix is not in scope for NU8. Issue #3389 is the
-  single source of truth for accepted limitations.
-  `LightClient::generate_post_quantum_address` writes the wallet file before
-  it returns the address, and fails with `PostQuantumAddressError`. A call
-  whose wallet write fails issues no key index, so the next call can succeed.
+- `LightWallet::post_quantum_address` gives the one post-quantum address of
+  an account: a unified address that
+  holds the receiver of ZIP 333 key index 0 alone. Each call returns the same
+  address and changes no wallet state. zingolib uses no other key index, as
+  the "Initial restrictions" of ZIP 333 recommend, so a wallet restored from
+  its seed watches the same receiver. It does not find a payment to a higher
+  key index that another wallet issued from the same seed.
   `LightWallet::address_ownership` reports such an address as
   `AddressOwnership::Transparent` with the scope
   `TransparentScope::PQExternal`, and
@@ -174,9 +169,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `LightClient::propose_send_with_op_return` and
   `quick_send_with_op_return` take the recipient as a
   `zcash_address::ZcashAddress`, where they took a string.
-- A wallet that holds its seed derives the ZIP 333 post-quantum receivers of
-  each account on testnet and regtest, as many as the gap limit past the last
-  issued one, and keeps them in its transparent address book. It derives none
+- A wallet that holds its seed derives the ZIP 333 post-quantum receiver of
+  key index 0 of each account on testnet and regtest, and keeps it in its
+  transparent address book. It derives none
   on mainnet, where zingolib keeps post-quantum receiving disabled.
 - **Breaking:** `ProposeSendError::Proposal`, `ProposeShieldError::Component`
   and `CalculateTransactionError::Calculation` hold the

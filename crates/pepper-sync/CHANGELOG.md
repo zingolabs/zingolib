@@ -73,10 +73,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   detection.
 - From NU8 activation on, a sync with a server that refuses a request for
   post-quantum data fails with the error of the server.
-- Post-quantum receivers use the gap limit of the transparent address
-  discovery config. A payment to a watched receiver moves the window, and
-  address discovery searches each receiver that enters the window in the same
-  pass. The design decision is zingolib issue #3387.
+- The wallet watches one post-quantum receiver per account, that of ZIP 333
+  key index 0. No gap limit applies to it, and a payment to it adds no
+  receiver to the search.
 - BREAKING: the Zcash stack moves to librustzcash `main` of 2026-12-15, 184
   commits past the `zcash_protocol-0.12.0` tag, pinned by git revision: `zcash_client_backend` 0.25.0, `zcash_keys` 0.18.0, `zcash_primitives` 0.32.0, `zcash_proofs` 0.32.0, `zcash_protocol` 0.12.0, `zcash_address` 0.15.0, `zcash_transparent` 0.13.0, `zcash_encoding` 0.6.0, `orchard` 0.17.0 and `sapling-crypto` 0.10.0.
   `zcash_protocol` 0.12.0 sets the NU8 mainnet activation height, 3,685,000.

@@ -271,7 +271,8 @@ impl TransparentAddressDiscovery {
     pub fn gap_limits(&self) -> GapLimits {
         let limit = NonZeroU32::from(self.gap_limit.0);
 
-        GapLimits::new(limit, limit, limit, limit)
+        // post-quantum scope: key index 0 alone, outside every gap limit (upstream's value for it stays unread)
+        GapLimits::new(limit, limit, limit, NonZeroU32::MIN)
     }
 
     #[must_use]
