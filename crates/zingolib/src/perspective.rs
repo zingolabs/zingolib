@@ -15,6 +15,7 @@ use zcash_protocol::PoolType;
 use crate::lightclient::LightClient;
 use crate::wallet::LightWallet;
 use crate::wallet::error::{KeyError, SummaryError};
+use crate::wallet::keys::viewing::ViewingKeys;
 use crate::wallet::summary::data::{
     BasicNoteSummary, OutgoingNoteSummary, OutgoingTransparentOutputSummary, Scope, SendType,
     TransactionKind, TransactionSummary, pools_present,
@@ -158,6 +159,7 @@ fn tag_pool(
 /// The value transfer list is sorted by the output index of the notes.
 fn create_send_value_transfers(
     wallet: &LightWallet,
+    viewing_keys: &ViewingKeys<'_>,
     transaction: &TransactionSummary,
 ) -> Result<Vec<ValueTransfer>, KeyError> {
     let mut value_transfers: Vec<ValueTransfer> = Vec::new();
@@ -175,7 +177,8 @@ fn create_send_value_transfers(
     let mut addresses = HashSet::new();
 
     let holds_recipient = |recipient: &str| {
-        let ownership = wallet.address_ownership(&ZcashAddress::try_from_encoded(recipient)?)?;
+        let recipient = ZcashAddress::try_from_encoded(recipient)?;
+        let ownership = wallet.address_ownership_by(viewing_keys, &recipient)?;
         Ok::<bool, KeyError>(ownership.is_some())
     };
     outgoing_notes.iter().try_for_each(|&(note, _)| {
@@ -289,13 +292,18 @@ impl LightWallet {
     ) -> Result<ValueTransfers, SummaryError> {
         let mut value_transfers: Vec<ValueTransfer> = Vec::new();
         let transaction_summaries = self.transaction_summaries(sort_highest_to_lowest).await?.0;
+        let viewing_keys = self.viewing_keys();
 
         for transaction in transaction_summaries {
             match transaction.kind {
                 TransactionKind::Sent(SendType::Send) => {
                     // create 1 sent value transfer for each non-self recipient address
                     // if recipient_ua is available it overrides recipient_address
-                    value_transfers.append(&mut create_send_value_transfers(self, &transaction)?);
+                    value_transfers.append(&mut create_send_value_transfers(
+                        self,
+                        &viewing_keys,
+                        &transaction,
+                    )?);
 
                     // create 1 memo-to-self if any number of memos are received in the sending transaction
                     let memos = transaction.received_memos();
@@ -359,7 +367,11 @@ impl LightWallet {
                     ));
 
                     // in the case Zennies For Zingo! is active
-                    value_transfers.append(&mut create_send_value_transfers(self, &transaction)?);
+                    value_transfers.append(&mut create_send_value_transfers(
+                        self,
+                        &viewing_keys,
+                        &transaction,
+                    )?);
                 }
                 TransactionKind::Received => {
                     // create 1 received value transfer for each pool received to

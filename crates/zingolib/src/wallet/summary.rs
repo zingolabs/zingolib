@@ -39,12 +39,13 @@ impl LightWallet {
         reverse_sort: bool,
     ) -> Result<TransactionSummaries, SummaryError> {
         let pending_spends = pepper_sync::pending_spends(&self.wallet_transactions);
+        let viewing_keys = self.viewing_keys();
         let mut transaction_summaries = self
             .wallet_transactions
             .values()
             .map(|transaction| {
                 let spends = self.find_spends_by_pool(transaction)?;
-                let kind = self.transaction_kind(transaction, &spends);
+                let kind = self.transaction_kind(&viewing_keys, transaction, &spends);
                 let value = match kind {
                     TransactionKind::Received | TransactionKind::Sent(SendType::Shield) => {
                         transaction.total_value_received()
@@ -660,11 +661,11 @@ mod tests {
     const MANY_PAYMENTS: u8 = 20;
 
     async fn viewing_key_derivations(listing: impl Future<Output = usize>, listed: u8) -> usize {
-        use crate::wallet::keys::VIEWING_KEY_DERIVATIONS;
+        use crate::wallet::keys::viewing;
 
-        let before = VIEWING_KEY_DERIVATIONS.get();
+        let before = viewing::DERIVATIONS.get();
         assert_eq!(listing.await, usize::from(listed));
-        VIEWING_KEY_DERIVATIONS.get() - before
+        viewing::DERIVATIONS.get() - before
     }
 
     async fn derivations_to_summarize(scope: zip32::Scope, payments: u8) -> usize {
