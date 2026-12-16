@@ -16,6 +16,7 @@ use zl_common::address_book::BookError;
 
 use super::{LightWallet, error::KeyError};
 
+pub mod ownership;
 pub mod unified;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
