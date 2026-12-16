@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Required updates for post-quantum receiving
+- **Indexer operators** must run zingod 1.3.0 or later, with the
+  transparent-address index and the compact-block index enabled. A wallet
+  finds older post-quantum payments through the transparent-address index. An
+  indexer without it cannot return them.
+- **Wallet users** must update to this release and then complete one sync. The
+  wallet needs no rescan and no restore from seed. The sync searches each
+  post-quantum receiver from NU8 activation, and it finds payments in blocks
+  that an earlier release scanned. An account that is added to a synced wallet
+  is searched in the same way by the next sync.
+- **Application developers** change no call for this fix, and the wallet file
+  format does not change. Post-quantum receiving stays disabled on Mainnet, so
+  a Mainnet wallet gets this search only in a later release that enables it.
+
 ### Added
 - `testutils::test_vectors`, under the `testutils` feature, holds the seeds,
   addresses and txid that tests share.

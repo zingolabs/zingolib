@@ -161,6 +161,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   version 3 record.
 - `address_book::ReceiverIds` looks up the id of a receiver in a
   set of book entries.
+- `engine::TransactionRecordOps` gains `with_transparent_outputs_of`, which
+  gives a transaction record the transparent outputs that only a second scan
+  of the same transaction found.
 - `TransparentAddressBook::add_account` adds an account's viewing key, and
   `reserved_count` gives how many receivers of an hd_keychain are handed out or
   found in use. `BookError` gains `AccountExists`.
