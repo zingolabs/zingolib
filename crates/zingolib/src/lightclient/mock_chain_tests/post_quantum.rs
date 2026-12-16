@@ -188,10 +188,10 @@ async fn receiver_of_key_index(index: u8) -> unified::PqP2shReceiver {
     let mut net = nu8_net().await;
     let mut issuer = net.client(HOSPITAL_MUSEUM_SEED, None).await;
     for _lower_index in 0..index {
-        let _receiver = issue_receiver(&mut issuer).await;
+        let _receiver = issue_receiver(&mut issuer, false).await;
     }
 
-    issue_receiver(&mut issuer).await
+    issue_receiver(&mut issuer, false).await
 }
 
 async fn balance_after_payments_mined_during_a_session(
