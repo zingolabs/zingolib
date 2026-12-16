@@ -75,6 +75,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `read_wallet_chain` returns the chain a wallet file was written for
   (`main`, `test` or `regtest`), so a consumer can compare it with the
   server's before opening the wallet.
+- `FailureKind::SaplingPoolClosed`: from NU8 activation on, `send`,
+  `send_all`, their previews and `get_spendable_balance_with_address` return a
+  failure of this kind, in place of `Send`, for a recipient that would be paid
+  in the Sapling pool.
 - `FailureKind::WalletChainMismatch`: `init_from_bytes` returns a failure of
   this kind, in place of `Initialization`, when the wallet bytes were written
   for another chain.

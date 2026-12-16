@@ -43,7 +43,9 @@ use zingolib::config::{
 };
 use zingolib::data;
 use zingolib::data::PollReport;
-use zingolib::data::proposal::{ProportionalFeeProposal, ProportionalFeeShieldProposal, total_fee};
+use zingolib::data::proposal::{
+    self, ProportionalFeeProposal, ProportionalFeeShieldProposal, total_fee,
+};
 use zingolib::data::receivers::Receivers;
 use zingolib::data::receivers::transaction_request_from_receivers;
 use zingolib::lightclient;
@@ -94,6 +96,7 @@ pub enum FailureKind {
     Migration,
     Mixnet,
     WalletChainMismatch,
+    SaplingPoolClosed,
 }
 
 impl FailureKind {
@@ -126,6 +129,7 @@ impl std::fmt::Display for FailureKind {
             Self::Migration => "migration",
             Self::Mixnet => "mixnet",
             Self::WalletChainMismatch => "wallet chain mismatch",
+            Self::SaplingPoolClosed => "sapling pool closed",
         })
     }
 }
@@ -319,7 +323,12 @@ fn ffi_error(e: LightClientError) -> ZingolibError {
             | SendError::OpReturn(WalletError::OpReturnRecipientNotTransparent) => {
                 FailureKind::InvalidInput.with(detail)
             }
-            SendError::ProposeSendError(_)
+            SendError::ProposeSendError(ProposeSendError::SaplingPoolClosed) => {
+                FailureKind::SaplingPoolClosed.with(detail)
+            }
+            SendError::ProposeSendError(
+                ProposeSendError::Proposal(_) | ProposeSendError::TransactionRequestFailed(_),
+            )
             | SendError::CalculateSendError(_)
             | SendError::RetargetError(_)
             | SendError::NoStoredProposal
@@ -3639,39 +3648,13 @@ fn pool_name(pool: PoolType) -> &'static str {
     }
 }
 
-fn push_pool(pools: &mut Vec<&'static str>, pool: &'static str) {
-    if !pools.contains(&pool) {
-        pools.push(pool);
-    }
-}
-
-fn proposal_source_pools<FeeRuleT, NoteRef>(
-    proposal: &Proposal<FeeRuleT, NoteRef>,
-) -> Vec<&'static str> {
-    let mut pools = Vec::new();
-    for step in proposal.steps() {
-        if !step.transparent_inputs().is_empty() {
-            push_pool(&mut pools, "transparent");
+fn distinct_pool_names(pools: impl Iterator<Item = PoolType>) -> Vec<&'static str> {
+    pools.map(pool_name).fold(Vec::new(), |mut names, name| {
+        if !names.contains(&name) {
+            names.push(name);
         }
-        if let Some(inputs) = step.shielded_inputs() {
-            for note in inputs.notes() {
-                push_pool(&mut pools, shielded_pool_name(note.note().pool()));
-            }
-        }
-    }
-    pools
-}
-
-fn proposal_destination_pools<FeeRuleT, NoteRef>(
-    proposal: &Proposal<FeeRuleT, NoteRef>,
-) -> Vec<&'static str> {
-    let mut pools = Vec::new();
-    for step in proposal.steps() {
-        for pool in step.payment_pools().values() {
-            push_pool(&mut pools, pool_name(*pool));
-        }
-    }
-    pools
+        names
+    })
 }
 
 /// The request `send` and `preview_send` take: a JSON list of
@@ -3747,8 +3730,8 @@ fn send_answer(
     let fee = total_fee(&proposal).map_err(chained(FailureKind::Send))?;
     Ok(object! {
         "fee" => fee.into_u64(),
-        "source_pools" => proposal_source_pools(&proposal),
-        "destination_pools" => proposal_destination_pools(&proposal),
+        "source_pools" => distinct_pool_names(proposal::source_pools(&proposal)),
+        "destination_pools" => distinct_pool_names(proposal::destination_pools(&proposal)),
     }
     .pretty(2))
 }
@@ -3764,8 +3747,8 @@ fn send_all_answer(
     Ok(object! {
         "amount" => amount.into_u64(),
         "fee" => fee.into_u64(),
-        "source_pools" => proposal_source_pools(&proposal),
-        "destination_pools" => proposal_destination_pools(&proposal),
+        "source_pools" => distinct_pool_names(proposal::source_pools(&proposal)),
+        "destination_pools" => distinct_pool_names(proposal::destination_pools(&proposal)),
     }
     .pretty(2))
 }
@@ -4451,4 +4434,56 @@ pub fn mixnet_bootstrap_detail() -> Result<String, ZingolibError> {
         let detail = lightclient.mixnet_bootstrap_detail().unwrap_or_default();
         Ok(object! { "detail" => detail }.pretty(2))
     })
+}
+
+#[cfg(test)]
+mod closed_sapling_pool_tests {
+    use super::*;
+    use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
+    use zcash_protocol::local_consensus::LocalNetwork;
+    use zingolib::testutils::synthetic_wallet::SyntheticWalletBuilder;
+    use zingolib::testutils::test_vectors::seeds;
+    use zingolib::wallet::keys::unified::ReceiverSelection;
+
+    const TIP: u32 = 20;
+    const IRONWOOD_ACTIVATION: u32 = 1;
+    const NU7_ACTIVATION: u32 = 2;
+    const NU8_ACTIVE_BEFORE_THE_TIP: u32 = 12;
+    const NU8_PENDING_AFTER_THE_TIP: u32 = 100;
+    const FUNDS: u64 = 1_000_000;
+
+    fn spendable_to_sapling(nu8_activation: u32) -> Result<String, ZingolibError> {
+        let heights = LocalNetwork::new(&[
+            (
+                NetworkUpgrade::Nu6_3,
+                BlockHeight::from_u32(IRONWOOD_ACTIVATION),
+            ),
+            (NetworkUpgrade::Nu7, BlockHeight::from_u32(NU7_ACTIVATION)),
+            (NetworkUpgrade::Nu8, BlockHeight::from_u32(nu8_activation)),
+        ])
+        .expect("the steps activate the upgrades in order");
+        let mut wallet = SyntheticWalletBuilder::new(seeds::HOSPITAL_MUSEUM_SEED)
+            .tip(TIP)
+            .activation_heights(heights)
+            .ironwood_note(FUNDS)
+            .build();
+        let (_, sapling) = wallet
+            .generate_unified_address(ReceiverSelection::sapling_only(), AccountId::ZERO)
+            .expect("a wallet built from a seed derives a Sapling receiver");
+        let recipient = sapling.encode(&wallet.chain_type());
+        store_client(RT.block_on(LightClient::new_for_test(wallet)))?;
+        get_spendable_balance_with_address(recipient)
+    }
+
+    #[test]
+    fn the_spendable_balance_to_a_sapling_address_names_the_closed_pool_from_nu8() {
+        let open = spendable_to_sapling(NU8_PENDING_AFTER_THE_TIP);
+        assert!(open.is_ok(), "{open:?}");
+
+        let closed = spendable_to_sapling(NU8_ACTIVE_BEFORE_THE_TIP);
+        assert!(
+            matches!(&closed, Err(error) if failed_as(error, FailureKind::SaplingPoolClosed)),
+            "{closed:?}"
+        );
+    }
 }

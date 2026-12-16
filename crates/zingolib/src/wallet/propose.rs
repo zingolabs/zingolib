@@ -11,21 +11,22 @@ use zcash_client_backend::{
         },
     },
     fees::{DustAction, DustOutputPolicy},
-    proposal::Step,
     zip321::TransactionRequest,
 };
 use zcash_protocol::{
-    PoolType, ShieldedPool,
-    consensus::{BlockHeight, NetworkUpgrade, Parameters},
+    ShieldedPool,
+    consensus::{BlockHeight, Parameters},
     memo::{Memo, MemoBytes},
     value::Zatoshis,
 };
-use zl_common::memo::{Recipient, TexHash};
+use zl_common::{
+    memo::{Recipient, TexHash},
+    wallet,
+};
 
 use super::{
     LightWallet,
     error::{ProposeSendError, ProposeShieldError, WalletError},
-    output::OutputRef,
 };
 use crate::{
     config::ChainType,
@@ -35,6 +36,10 @@ use crate::{
     },
 };
 use zcash_transparent::address::TransparentAddress;
+
+mod payable;
+
+use payable::{PayableRequest, Recipients, SendMaxRequest};
 
 /// How many times [`LightWallet::create_send_all_proposal`] proposes a
 /// send-all request, the first attempt included. Each retry can surface
@@ -59,61 +64,29 @@ const SEND_ALL_PROPOSAL_ATTEMPTS: u32 = 4;
 /// assert_eq!(payment_pool(&ChainType::Testnet, activation - 1), ShieldedPool::Orchard);
 /// ```
 pub fn payment_pool(chain: &ChainType, chain_height: BlockHeight) -> ShieldedPool {
-    if chain
-        .activation_height(NetworkUpgrade::Nu6_3)
-        .is_some_and(|ironwood_height| chain_height >= ironwood_height)
-    {
-        ShieldedPool::Ironwood
-    } else {
+    if wallet::takes_payments(chain, chain_height, ShieldedPool::Orchard) {
         ShieldedPool::Orchard
-    }
-}
-
-fn refuse_sapling_deposit(
-    chain: &ChainType,
-    proposal: ProportionalFeeProposal,
-) -> Result<ProportionalFeeProposal, ProposeSendError> {
-    let sapling_is_closed = chain.is_nu_active(
-        NetworkUpgrade::Nu8,
-        BlockHeight::from(proposal.min_target_height()),
-    );
-    if sapling_is_closed && proposal.steps().iter().any(deposits_into_sapling) {
-        Err(ProposeSendError::SaplingPoolClosed)
     } else {
-        Ok(proposal)
+        ShieldedPool::Ironwood
     }
-}
-
-// same sum as the transaction builder's: Sapling outputs, change included, against Sapling spends
-fn deposits_into_sapling(step: &Step<OutputRef>) -> bool {
-    let spent = step
-        .shielded_inputs()
-        .into_iter()
-        .flat_map(|inputs| inputs.notes())
-        .map(|received| received.note())
-        .filter(|note| note.pool() == ShieldedPool::Sapling)
-        .map(|note| note.value().into_u64())
-        .sum::<u64>();
-    let payments = step.transaction_request().payments();
-    let paid = step
-        .payment_pools()
-        .iter()
-        .filter(|(_, pool)| **pool == PoolType::SAPLING)
-        .filter_map(|(index, _)| payments.get(index)?.amount())
-        .map(Zatoshis::into_u64)
-        .sum::<u64>();
-    let change = step
-        .balance()
-        .proposed_change()
-        .iter()
-        .filter(|change| change.output_pool() == PoolType::SAPLING)
-        .map(|change| change.value().into_u64())
-        .sum::<u64>();
-
-    paid + change > spent
 }
 
 impl LightWallet {
+    fn known_chain_height(&self) -> Result<BlockHeight, ProposeSendError> {
+        self.sync_state.last_known_chain_height().ok_or_else(|| {
+            ProposeSendError::Proposal(Box::new(
+                zcash_client_backend::data_api::error::Error::ScanRequired,
+            ))
+        })
+    }
+
+    fn check_payable<R: Recipients>(
+        &self,
+        request: R,
+    ) -> Result<PayableRequest<R>, ProposeSendError> {
+        PayableRequest::check(request, &self.chain_type, self.known_chain_height()? + 1)
+    }
+
     /// Creates a proposal from a transaction request.
     pub(crate) fn create_send_proposal(
         &mut self,
@@ -133,12 +106,18 @@ impl LightWallet {
         later_tex_recipients: Vec<TexHash>,
     ) -> Result<ProportionalFeeProposal, ProposeSendError> {
         let memo = self.change_memo_from_transaction_request(&request, later_tex_recipients);
+        let payable = self.check_payable(request)?;
+        self.propose_payable(payable, account_id, memo)
+    }
+
+    fn propose_payable(
+        &mut self,
+        payable: PayableRequest<TransactionRequest>,
+        account_id: zip32::AccountId,
+        memo: MemoBytes,
+    ) -> Result<ProportionalFeeProposal, ProposeSendError> {
         let input_selector = GreedyInputSelector::new();
-        let chain_height = self.sync_state.last_known_chain_height().ok_or_else(|| {
-            ProposeSendError::Proposal(Box::new(
-                zcash_client_backend::data_api::error::Error::ScanRequired,
-            ))
-        })?;
+        let chain_height = self.known_chain_height()?;
         let change_strategy = zcash_client_backend::fees::zip317::SingleOutputChangeStrategy::new(
             self.effective_fee_rule(),
             Some(memo),
@@ -162,7 +141,7 @@ impl LightWallet {
             account_id,
             &input_selector,
             &change_strategy,
-            request,
+            payable.into_request(),
             // TODO: replace wallet min_confirmations field with confirmation policy to unify for all proposals
             ConfirmationsPolicy::new_symmetrical(self.wallet_settings.min_confirmations, false),
             &SpendPolicy::default(),
@@ -170,7 +149,6 @@ impl LightWallet {
             None,
         )
         .map_err(|error| ProposeSendError::Proposal(Box::new(error)))
-        .and_then(|proposal| refuse_sapling_deposit(&chain_type, proposal))
     }
 
     /// Creates a proposal that sends the whole shielded spendable balance,
@@ -194,7 +172,11 @@ impl LightWallet {
         memo: Option<MemoBytes>,
         account_id: zip32::AccountId,
     ) -> Result<ProportionalFeeProposal, ProposeSendError> {
-        let sizing = self.propose_send_max(address.clone(), memo.clone(), account_id)?;
+        let payable = self.check_payable(SendMaxRequest {
+            address: address.clone(),
+            memo: memo.clone(),
+        })?;
+        let sizing = self.propose_send_max(payable, account_id)?;
         let mut amount = recipient_amount(&sizing);
 
         let request = |amount: Zatoshis| {
@@ -228,10 +210,10 @@ impl LightWallet {
 
     fn propose_send_max(
         &mut self,
-        address: ZcashAddress,
-        memo: Option<MemoBytes>,
+        payable: PayableRequest<SendMaxRequest>,
         account_id: zip32::AccountId,
     ) -> Result<ProportionalFeeProposal, ProposeSendError> {
+        let SendMaxRequest { address, memo } = payable.into_request();
         let chain_type = self.chain_type;
         let confirmations_policy =
             ConfirmationsPolicy::new_symmetrical(self.wallet_settings.min_confirmations, false);
@@ -259,7 +241,6 @@ impl LightWallet {
             None,
         )
         .map_err(|error| ProposeSendError::Proposal(Box::new(error)))
-        .and_then(|proposal| refuse_sapling_deposit(&chain_type, proposal))
     }
 
     /// The shield operation consumes a proposal that transfers value
