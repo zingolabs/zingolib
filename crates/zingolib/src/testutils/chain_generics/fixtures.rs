@@ -4,6 +4,7 @@
 use zcash_protocol::value::Zatoshis;
 use zcash_protocol::{PoolType, ShieldedPool};
 
+use crate::lightclient::LightClient;
 use crate::perspective::value_transfer::{
     SelfSendValueTransfer, SentValueTransfer, ValueTransferKind,
 };
@@ -15,10 +16,27 @@ use crate::testutils::timed;
 use crate::testutils::timestamped_test_log;
 
 const DESHIELD_PAYMENTS: [u64; 2] = [100_000, 4_000];
-const SHIELDABLE_TRANSPARENT_OUTPUTS: usize = 1;
 
 fn zatoshis(value: u64) -> Zatoshis {
     Zatoshis::from_u64(value).expect("fee-table values stay within the money range")
+}
+
+async fn marginal_fee_at_tip(client: &LightClient) -> Zatoshis {
+    let wallet = client.wallet().read().await;
+    let chain_height = wallet
+        .sync_state
+        .last_known_chain_height()
+        .expect("a synced client knows the chain height");
+    wallet
+        .effective_fee_rule()
+        .marginal_fee(&client.chain_type(), chain_height)
+}
+
+// The fee tables price in Revision 1 of ZIP 317. A chain past the fee
+// reduction charges the same actions at a lower marginal fee.
+fn repriced(table_fee: u64, marginal_fee: Zatoshis) -> Zatoshis {
+    (marginal_fee * fee_tables::paid_actions(zatoshis(table_fee)))
+        .expect("a fee-table action count keeps its fee within the money range")
 }
 
 /// Fixture for testing various vt transactions
@@ -154,6 +172,15 @@ where
     )
     .await;
 
+    let marginal_fee = marginal_fee_at_tip(&primary).await;
+    // The wallet leaves a transparent output behind when spending it costs
+    // at least its value.
+    let shieldable: Vec<u64> = DESHIELD_PAYMENTS
+        .into_iter()
+        .filter(|value| zatoshis(*value) > marginal_fee)
+        .collect();
+    let shieldable_value = zatoshis(shieldable.iter().sum());
+
     for cycle in 0..n {
         timed(
             format!("send_shield_cycle::cycle[{cycle}]").as_str(),
@@ -176,7 +203,7 @@ where
                 assert_eq!(
                     (recorded_fee, recorded_value, recorded_change),
                     (
-                        zatoshis(fee_tables::deshield(DESHIELD_PAYMENTS.len())),
+                        repriced(fee_tables::deshield(DESHIELD_PAYMENTS.len()), marginal_fee),
                         recorded_value,
                         recorded_change
                     )
@@ -195,8 +222,9 @@ where
                 assert_eq!(
                     (recorded_fee, recorded_value),
                     (
-                        zatoshis(fee_tables::shield(SHIELDABLE_TRANSPARENT_OUTPUTS)),
-                        Option::unwrap(Zatoshis::from_u64(100_000).unwrap() - recorded_fee)
+                        repriced(fee_tables::shield(shieldable.len()), marginal_fee),
+                        (shieldable_value - recorded_fee)
+                            .expect("the shielded outputs are worth more than the fee")
                     )
                 );
 
@@ -220,11 +248,14 @@ where
                 assert_eq!(
                     (recorded_fee, recorded_value, recorded_change),
                     (
-                        zatoshis(fee_tables::one_to_one(
-                            Some(ShieldedPool::Ironwood),
-                            PoolType::ORCHARD,
-                            true
-                        )),
+                        repriced(
+                            fee_tables::one_to_one(
+                                Some(ShieldedPool::Ironwood),
+                                PoolType::ORCHARD,
+                                true
+                            ),
+                            marginal_fee
+                        ),
                         Zatoshis::from_u64(50_000).unwrap(),
                         recorded_change
                     )
