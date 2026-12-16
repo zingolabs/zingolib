@@ -127,6 +127,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `testutils::mock_activation_heights_with` is removed. A test
   builds its regtest heights with `LocalNetwork::new` from activation steps
   in order, which refuses heights out of activation order.
+- **Breaking:** `testutils::chain_generics::fixtures::create_various_value_transfers`
+  takes the pool of the address that the sender pays itself with a memo. A
+  chain with NU8 active passes `ShieldedPool::Orchard`, because it accepts no
+  payment into Sapling from the funds the fixture gives the sender.
 - **Breaking:** the wallet keeps its transparent receivers in a
   `TransparentAddressBook`, which `LightWallet::transparent_address_book`
   returns. `LightWallet::transparent_addresses` returns an owned map of the
@@ -159,8 +163,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The dust line and the fee tables read the ZIP 317 Revision 1 marginal fee
   from `wallet::fees`, in place of `zip317::MARGINAL_FEE`, which the cohort
   deprecates. The value, 5,000 zatoshi, is unchanged.
-- **Breaking:** the Zcash stack moves to librustzcash `main` of 2026-12-14,
-  nine commits past the `zcash_protocol-0.12.0` tag, pinned by git revision: `zcash_client_backend` 0.25.0, `zcash_keys` 0.18.0-pre.1, `zcash_primitives` 0.32.0-pre.1, `zcash_proofs` 0.32.0, `zcash_protocol` 0.12.0, `zcash_address` 0.15.0-pre.1, `zcash_transparent` 0.13.0-pre.1, `zcash_encoding` 0.6.0, `zcash_pool_migration` 0.2.0, `orchard` 0.17.0-pre.0 and `sapling-crypto` 0.10.0.
+- **Breaking:** the Zcash stack moves to librustzcash `main` of 2026-12-15,
+  184 commits past the `zcash_protocol-0.12.0` tag, pinned by git revision: `zcash_client_backend` 0.25.0, `zcash_keys` 0.18.0, `zcash_primitives` 0.32.0, `zcash_proofs` 0.32.0, `zcash_protocol` 0.12.0, `zcash_address` 0.15.0, `zcash_transparent` 0.13.0, `zcash_encoding` 0.6.0, `zcash_pool_migration` 0.2.0, `zip321` 0.11.0, `orchard` 0.17.0 and `sapling-crypto` 0.10.0.
   `zcash_protocol` 0.12.0 sets the NU8 mainnet activation height, 3,685,000,
   so a mainnet session crosses NU8 on the network's schedule and commits to
   the NU8 branch id `0x42E13092` above it. Every type these crates export
@@ -295,6 +299,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `LightClient::max_send_value`. The consensus rules of NU8 allow no
   transaction to add value to that pool. A Sapling balance that covers the
   payment and its fee can still pay a Sapling address.
+- A payment to a post-quantum transparent address appears in the transaction
+  summaries and value transfers with its recipient and value. The recipient is
+  a unified address that holds the post-quantum receiver alone.
 - The spendable balance no longer drops to zero, and a proposal no longer
   fails for lack of funds, each time a block is mined while the wallet is
   syncing. A newly mined block made every note and coin unspendable until it

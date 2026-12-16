@@ -4,6 +4,8 @@
 use std::cmp::Ordering;
 
 use zcash_keys::encoding::AddressCodec;
+use zcash_keys::keys::transparent::pq::output_receiver;
+use zcash_protocol::consensus::Parameters;
 use zcash_protocol::memo::Memo;
 
 use pepper_sync::keys::transparent::TransparentScope;
@@ -11,8 +13,9 @@ use pepper_sync::wallet::{
     KeyIdInterface, NoteInterface, OutgoingNoteInterface, OutputInterface, TransactionRecord,
     TransparentOutput,
 };
-use zcash_keys::address::Address;
+use zcash_keys::address::{Address, Receiver};
 use zcash_transparent::address::TransparentAddress;
+use zcash_transparent::bundle::OutputRef;
 use zl_common::memo::{ParsedMemo, TexHash};
 
 use super::LightWallet;
@@ -287,25 +290,28 @@ impl LightWallet {
             .transparent_bundle()
             .map_or(Vec::new(), |bundle| {
                 bundle
-                    .vout()
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(output_index, transparent_output)| {
-                        transparent_output.recipient_address().map(|address| {
-                            OutgoingTransparentOutputSummary {
-                                value: transparent_output.value().into_u64(),
-                                recipient: match address {
-                                    TransparentAddress::PublicKeyHash(hash)
-                                        if tex_recipients.contains(&hash) =>
-                                    {
-                                        Address::Tex(hash).encode(&self.chain_type)
-                                    }
-                                    _ => address.encode(&self.chain_type),
-                                },
-                                output_index: output_index
-                                    .try_into()
-                                    .expect("a transaction holds fewer than 2^32 outputs"),
+                    .outputs_with_index()
+                    .filter_map(|(output_index, output)| {
+                        let recipient = match output {
+                            OutputRef::Legacy(legacy) => match legacy.recipient_address()? {
+                                TransparentAddress::PublicKeyHash(hash)
+                                    if tex_recipients.contains(&hash) =>
+                                {
+                                    Address::Tex(hash).encode(&self.chain_type)
+                                }
+                                address => address.encode(&self.chain_type),
+                            },
+                            OutputRef::Pq(post_quantum) => {
+                                Receiver::PqP2sh(output_receiver(post_quantum))
+                                    .to_zcash_address(self.chain_type.network_type())
+                                    .encode()
                             }
+                        };
+
+                        Some(OutgoingTransparentOutputSummary {
+                            value: output.value().into_u64(),
+                            recipient,
+                            output_index,
                         })
                     })
                     .collect()

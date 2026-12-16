@@ -9,7 +9,8 @@ use zl_netutils::{GrpcIndexer, Indexer, request};
 use super::TESTNET_INDEXER;
 
 const BLOCKS_BEFORE_ACTIVATION: u64 = 2;
-const BLOCKS_FROM_ACTIVATION: u64 = 200;
+// testnet holds its first Ironwood note 683 blocks past the activation
+const BLOCKS_FROM_ACTIVATION: u64 = 700;
 const POOLS: [ShieldedPool; 3] = [
     ShieldedPool::Sapling,
     ShieldedPool::Orchard,
