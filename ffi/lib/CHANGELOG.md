@@ -91,6 +91,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   three proposing calls now say so.
 
 ### Changed
+- `send` and `confirm` spend the post-quantum transparent outputs of the
+  account for the part of a payment and its fee that the shielded notes
+  cannot pay. No export changes its signature. Each post-quantum input adds
+  11 logical actions to the fee under ZIP 317 Revision 3.
 - The schedule of a `regtest:<schedule>` chain hint accepts the key `nu8`.
   A schedule out of activation order now fails when it is parsed: an upgrade
   below an earlier one, or an upgrade scheduled above one that is `off`.
