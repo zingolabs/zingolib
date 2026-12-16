@@ -34,7 +34,7 @@ use crate::{
         receivers::{Receiver, transaction_request_from_receivers},
     },
 };
-use zcash_transparent::address::TransparentAddress;
+use zcash_keys::address::TransparentReceiver;
 
 /// How many times [`LightWallet::create_send_all_proposal`] proposes a
 /// send-all request, the first attempt included. Each retry can surface
@@ -283,8 +283,11 @@ impl LightWallet {
         );
         let chain_type = self.chain_type;
 
-        let transparent_addresses: Vec<TransparentAddress> =
-            self.transparent_addresses().into_values().collect();
+        let transparent_addresses: Vec<TransparentReceiver> = self
+            .transparent_addresses()
+            .into_values()
+            .map(TransparentReceiver::from)
+            .collect();
 
         let proposed_shield = zcash_client_backend::data_api::wallet::propose_shielding::<
             LightWallet,

@@ -29,7 +29,10 @@ use zcash_keys::{
     address::{TransparentReceiver, UnifiedAddress},
     keys::{
         UnifiedFullViewingKey,
-        transparent::{TransparentKeyScope, pq::PqKeyIndex},
+        transparent::{
+            TransparentKeyScope,
+            pq::{PqKeyIndex, PqKeyOrigin},
+        },
     },
 };
 use zcash_primitives::{
@@ -42,7 +45,7 @@ use zcash_protocol::{
     memo::Memo,
 };
 use zcash_transparent::address::TransparentAddress;
-use zcash_transparent::bundle::OutPoint;
+use zcash_transparent::bundle::{OutPoint, pq::bonsai};
 
 use super::note_selection::{self, Selection};
 use super::{LightWallet, error::WalletError, migration, output::OutputRef};
@@ -377,6 +380,21 @@ impl WalletRead for LightWallet {
         _account_id: Self::AccountId,
     ) -> Result<Option<PqReceiverRequest<Self::AccountId>>, Self::Error> {
         Ok(None)
+    }
+
+    fn get_pq_receiver_for_index(
+        &self,
+        _account_id: Self::AccountId,
+        _index: PqKeyIndex,
+    ) -> Result<Option<PqP2shReceiver>, Self::Error> {
+        Ok(None)
+    }
+
+    fn get_pq_spending_key_origins(
+        &self,
+        _account_id: Self::AccountId,
+    ) -> Result<Vec<(bonsai::PublicKey, PqKeyOrigin)>, Self::Error> {
+        Ok(Vec::new())
     }
 
     fn utxo_query_height(
@@ -715,6 +733,16 @@ impl WalletWrite for LightWallet {
         _account_id: <Self as WalletRead>::AccountId,
         _start: PqKeyIndex,
         _receivers: &[PqP2shReceiver],
+    ) -> Result<(), <Self as WalletRead>::Error> {
+        unimplemented!()
+    }
+
+    fn register_pq_spending_key(
+        &mut self,
+        _account_id: <Self as WalletRead>::AccountId,
+        _index: PqKeyIndex,
+        _public_key: bonsai::PublicKey,
+        _mode: bonsai::KeyMode,
     ) -> Result<(), <Self as WalletRead>::Error> {
         unimplemented!()
     }
