@@ -387,14 +387,14 @@ impl WalletRead for LightWallet {
         _account_id: Self::AccountId,
         _index: PqKeyIndex,
     ) -> Result<Option<PqP2shReceiver>, Self::Error> {
-        Ok(None)
+        unimplemented!()
     }
 
     fn get_pq_spending_key_origins(
         &self,
         _account_id: Self::AccountId,
     ) -> Result<Vec<(bonsai::PublicKey, PqKeyOrigin)>, Self::Error> {
-        Ok(Vec::new())
+        unimplemented!()
     }
 
     fn utxo_query_height(
