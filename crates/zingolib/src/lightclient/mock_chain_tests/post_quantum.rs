@@ -244,3 +244,50 @@ async fn sync_finds_a_post_quantum_payment_with_every_bip_44_discovery_scope_dis
         Some(Zatoshis::const_from_u64(1_000_000))
     );
 }
+
+async fn unconfirmed_balance_after_a_payment_enters_the_mempool(
+    net: &MockNet,
+    client: &mut LightClient,
+) -> Option<Zatoshis> {
+    let receiver = post_quantum_receiver(client).await;
+    {
+        let mut chain = net.chain.write().await;
+        let payment = payment_at(chain.next_height(), &receiver);
+        chain.enter_mempool(payment);
+    }
+    let _confirmed_balance = synced_transparent_balance(client).await;
+
+    client
+        .account_balance(zip32::AccountId::ZERO)
+        .await
+        .expect("account zero exists in the wallet")
+        .unconfirmed_transparent_balance
+}
+
+#[tokio::test]
+async fn the_first_post_quantum_payment_is_seen_before_it_is_mined() {
+    let mut net = nu8_net().await;
+    let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+
+    assert_eq!(
+        unconfirmed_balance_after_a_payment_enters_the_mempool(&net, &mut client).await,
+        Some(Zatoshis::const_from_u64(PAYMENT))
+    );
+}
+
+#[tokio::test]
+async fn a_later_post_quantum_payment_is_seen_before_it_is_mined() {
+    let mut net = nu8_net().await;
+    let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+    let receiver = post_quantum_receiver(&client).await;
+    mine_a_payment(&net, &receiver).await;
+    assert_eq!(
+        synced_transparent_balance(&mut client).await,
+        Some(Zatoshis::const_from_u64(PAYMENT))
+    );
+
+    assert_eq!(
+        unconfirmed_balance_after_a_payment_enters_the_mempool(&net, &mut client).await,
+        Some(Zatoshis::const_from_u64(PAYMENT))
+    );
+}
