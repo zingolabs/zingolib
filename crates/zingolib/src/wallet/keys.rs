@@ -706,6 +706,7 @@ mod tests {
     use crate::wallet::LightWallet;
     use crate::wallet::keys::AddressOwnership;
     use crate::wallet::keys::unified::{ReceiverSelection, UnifiedAddressId};
+    use zcash_keys::address::UnifiedAddress;
     use zip32::DiversifierIndex;
 
     fn regtest_wallet(mnemonic_phrase: &str) -> LightWallet {
@@ -961,5 +962,103 @@ tmQuMoTTjU3GFfTjrhPiBYihbTVfYmPk5Gr"
             .expect("a seeded regtest wallet holds its post-quantum receiver");
         assert_eq!(second_id, address_id);
         assert_eq!(second_address, address);
+    }
+
+    fn shielded_address(wallet: &mut LightWallet, receivers: ReceiverSelection) -> UnifiedAddress {
+        let (_address_id, address) = wallet
+            .generate_unified_address(receivers, zip32::AccountId::ZERO)
+            .expect("a seeded wallet derives shielded receivers for account zero");
+        address
+    }
+
+    fn reported_owners(
+        mine: &LightWallet,
+        shielded: &mut LightWallet,
+    ) -> [(&'static str, Option<AddressOwnership>); 3] {
+        let orchard = shielded_address(shielded, ReceiverSelection::orchard_only());
+        let sapling = shielded_address(shielded, ReceiverSelection::sapling_only());
+        let my_legacy_address = mine.transparent_addresses().into_values().next();
+        let (_address_id, my_post_quantum_address) = mine
+            .post_quantum_address(zip32::AccountId::ZERO)
+            .expect("a seeded regtest wallet holds its post-quantum receiver");
+        let my_post_quantum_receiver = *my_post_quantum_address
+            .pq_p2sh()
+            .expect("a post-quantum address holds a post-quantum receiver");
+
+        [
+            (
+                "orchard + my legacy receiver",
+                UnifiedAddress::from_receivers(
+                    orchard.orchard().copied(),
+                    None,
+                    my_legacy_address,
+                    None,
+                    None,
+                )
+                .expect("an address with an orchard receiver is valid"),
+            ),
+            (
+                "sapling + my legacy receiver",
+                UnifiedAddress::from_receivers(
+                    None,
+                    sapling.sapling().copied(),
+                    my_legacy_address,
+                    None,
+                    None,
+                )
+                .expect("an address with a sapling receiver is valid"),
+            ),
+            (
+                "orchard + my post-quantum receiver",
+                UnifiedAddress::from_pq_p2sh_receiver(
+                    orchard.orchard().copied(),
+                    my_post_quantum_receiver,
+                    None,
+                    None,
+                ),
+            ),
+        ]
+        .map(|(receivers, address)| {
+            let address = address
+                .encode(&mine.chain_type)
+                .parse()
+                .expect("an encoded unified address parses");
+            let ownership = mine
+                .address_ownership(&address)
+                .expect("the wallet decodes an address of its own chain");
+            (receivers, ownership)
+        })
+    }
+
+    #[test]
+    fn an_address_with_a_strangers_shielded_receiver_is_not_mine() {
+        let mine = regtest_wallet(seeds::HOSPITAL_MUSEUM_SEED);
+        let mut stranger = regtest_wallet(seeds::ABANDON_ART_SEED);
+
+        let reported_as_mine: Vec<_> = reported_owners(&mine, &mut stranger)
+            .into_iter()
+            .filter(|(_receivers, ownership)| ownership.is_some())
+            .collect();
+
+        assert_eq!(reported_as_mine, []);
+    }
+
+    #[test]
+    fn an_address_with_my_shielded_receiver_is_mine() {
+        let mine = regtest_wallet(seeds::HOSPITAL_MUSEUM_SEED);
+        let mut mine_again = regtest_wallet(seeds::HOSPITAL_MUSEUM_SEED);
+
+        for (receivers, ownership) in reported_owners(&mine, &mut mine_again) {
+            assert!(
+                matches!(
+                    ownership,
+                    Some(AddressOwnership::Unified {
+                        has_transparent: true,
+                        ..
+                    })
+                ),
+                "{receivers}: {ownership:?}"
+            );
+        }
     }
 }
