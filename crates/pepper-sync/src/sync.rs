@@ -277,12 +277,13 @@ where
     // transparent and ironwood data is required in compact blocks so the server must be checked before any tasks are
     // launched.
     let mut client_clone = client.clone();
-    let pq_support = client::check_lightwallet_protocol_version(&mut client_clone).await?;
+    client::check_lightwallet_protocol_version(&mut client_clone).await?;
 
     // create channel for sending fetch requests and launch fetcher task
     let (fetch_request_sender, fetch_request_receiver) = mpsc::unbounded_channel();
+    let nu8_activation = consensus_parameters.activation_height(consensus::NetworkUpgrade::Nu8);
     let fetcher_handle = tokio::spawn(async move {
-        client::fetch::fetch(fetch_request_receiver, client_clone, pq_support.compact).await
+        client::fetch::fetch(fetch_request_receiver, client_clone, nu8_activation).await
     });
 
     // create channel for receiving mempool transactions and launch mempool monitor
@@ -518,7 +519,6 @@ where
                 last_known_chain_height,
                 chain_height,
                 config.transparent_address_discovery.clone(),
-                pq_support.address_lookups,
             )
             .await?;
 

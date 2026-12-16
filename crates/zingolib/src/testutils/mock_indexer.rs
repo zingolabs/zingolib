@@ -2565,8 +2565,6 @@ impl CompactTxStreamer for MockIndexerService {
             block_height: u64::from(tip),
             estimated_height: u64::from(tip),
             lightwallet_protocol_version: chain.lightwallet_protocol_version.clone(),
-            pq_transparent_support: true,
-            pq_compact_support: true,
             ..Default::default()
         }))
     }

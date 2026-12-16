@@ -53,18 +53,21 @@ impl BlockSpan {
     }
 }
 
-/// `server_serves_pq_compact` = `LightdInfo.pq_compact_support` (a server without it refuses `PoolType::PqTransparent`)
 pub(crate) fn pool_types(
+    span: BlockSpan,
     include_transparent: bool,
-    server_serves_pq_compact: bool,
+    nu8_activation: Option<BlockHeight>,
 ) -> Vec<PoolType> {
     if !include_transparent {
         return SHIELDED_POOL_TYPES.to_vec();
     }
 
+    let holds_nu8_blocks =
+        nu8_activation.is_some_and(|activation_height| activation_height <= span.last);
+
     ALL_POOL_TYPES
         .into_iter()
-        .filter(|pool| server_serves_pq_compact || *pool != PoolType::PqTransparent)
+        .filter(|pool| holds_nu8_blocks || *pool != PoolType::PqTransparent)
         .collect()
 }
 
@@ -133,7 +136,7 @@ mod tests {
 
     #[test]
     fn a_block_range_ends_at_the_block_below_its_exclusive_end() {
-        let range = span(FIRST, END).map(|span| block_range(span, &pool_types(false, false)));
+        let range = span(FIRST, END).map(|span| block_range(span, &SHIELDED_POOL_TYPES));
 
         assert_eq!(
             range,
@@ -143,6 +146,40 @@ mod tests {
                 &SHIELDED_POOL_TYPES
             ))
         );
+    }
+
+    fn requested_pools(include_transparent: bool, nu8_activation: Option<u32>) -> Vec<PoolType> {
+        let span = span(FIRST, END).expect("the first block is below the end");
+
+        pool_types(
+            span,
+            include_transparent,
+            nu8_activation.map(BlockHeight::from_u32),
+        )
+    }
+
+    #[test]
+    fn a_request_names_the_post_quantum_pool_once_its_last_block_is_at_nu8_activation() {
+        for (nu8_activation, named) in [
+            (Some(GENESIS), true),
+            (Some(FIRST), true),
+            (Some(LAST), true),
+            (Some(END), false),
+            (None, false),
+        ] {
+            let pools = requested_pools(true, nu8_activation);
+
+            assert_eq!(pools.contains(&PoolType::PqTransparent), named);
+            assert!(pools.contains(&PoolType::Transparent));
+            assert!(pools.ends_with(&SHIELDED_POOL_TYPES));
+        }
+    }
+
+    #[test]
+    fn a_request_without_transparent_data_names_the_shielded_pools_only() {
+        for nu8_activation in [Some(GENESIS), None] {
+            assert_eq!(requested_pools(false, nu8_activation), SHIELDED_POOL_TYPES);
+        }
     }
 
     #[test]

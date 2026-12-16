@@ -62,15 +62,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   transaction spends.
 - Transparent address discovery asks the server for the history of each
   post-quantum receiver the wallet watches, once NU8 is active at the chain
-  height, when the server sets `LightdInfo.pqTransparentSupport`. The request
-  carries the post-quantum lookup address of the lightwallet protocol: the
-  unified address that holds the receiver alone. A discovery config with
-  every BIP 44 scope off still searches the post-quantum receivers.
+  height. The request carries the post-quantum lookup address of the
+  lightwallet protocol: the unified address that holds the receiver alone. A
+  discovery config with every BIP 44 scope off still searches the
+  post-quantum receivers.
 - A scan of compact blocks requests `PoolType::PQ_TRANSPARENT` beside the
-  transparent pool when the server sets `LightdInfo.pqCompactSupport`. It
-  matches each `CompactTx.pqVout` of ZIP 273 format 0 against the wallet's
-  post-quantum receivers, and reads `CompactTx.pqVin` for spend detection.
-  A server without that flag is never asked for the pool.
+  transparent pool when the last requested block is at or above NU8
+  activation. It matches each `CompactTx.pqVout` of ZIP 273 format 0 against
+  the wallet's post-quantum receivers, and reads `CompactTx.pqVin` for spend
+  detection.
+- From NU8 activation on, a sync with a server that refuses a request for
+  post-quantum data fails with the error of the server.
 - Post-quantum receivers use the gap limit of the transparent address
   discovery config. A payment to a watched receiver moves the window, and
   address discovery searches each receiver that enters the window in the same

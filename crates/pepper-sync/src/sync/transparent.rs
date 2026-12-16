@@ -32,13 +32,11 @@ pub(crate) async fn address_discovery<W: SyncWallet>(
     last_known_chain_height: BlockHeight,
     chain_height: BlockHeight,
     config: TransparentAddressDiscovery,
-    server_looks_up_pq_addresses: bool,
 ) -> Result<(), SyncError<W::Error>> {
     let legacy_searched = config.scopes.external || config.scopes.internal || config.scopes.refund;
     // post-quantum receiver searched from NU8 on (no post-quantum output exists before it)
-    // `LightdInfo.pq_transparent_support` = false → UNIMPLEMENTED for a post-quantum lookup address
-    let post_quantum_searched = server_looks_up_pq_addresses
-        && consensus_parameters.is_nu_active(NetworkUpgrade::Nu8, chain_height);
+    let post_quantum_searched =
+        consensus_parameters.is_nu_active(NetworkUpgrade::Nu8, chain_height);
     if !legacy_searched && !post_quantum_searched {
         return Ok(());
     }
