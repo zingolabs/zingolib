@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Known issues
+- A wallet can miss payments to its post-quantum receivers, and reports no
+  error (#3385). All three of these conditions must hold:
+  1. The payments to one account reach past its first ten post-quantum
+     receivers.
+  2. A sync, such as a restore from seed, scans blocks that pay a later batch
+     of ten receivers before the wallet watches that batch. It then ends
+     before it finds the payment to the last receiver of the earlier batch.
+  3. A later sync finds a payment with 100 confirmations in the later batch
+     before it finds the payment to the last receiver of the earlier batch.
+
+  The funds stay on the chain and belong to the wallet's seed. A full rescan
+  that runs to its end is expected to find them. Mainnet wallets derive no
+  post-quantum receivers yet, so this affects test networks only.
+
 ### Added
 - `pending_spends` reports the wallet's outputs that its pending transactions
   spend, derived from each pending transaction's inputs every time it is
