@@ -3717,7 +3717,7 @@ mod strict_chain {
 
     #[tokio::test]
     async fn generate_a_range_of_value_transfers_on_the_mock_chain() {
-        fixtures::create_various_value_transfers::<MockNet>().await;
+        fixtures::create_various_value_transfers::<MockNet>(ShieldedPool::Sapling).await;
     }
 
     #[tokio::test]

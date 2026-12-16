@@ -74,7 +74,7 @@ pub(crate) fn transparent_book_of(
 ) -> Result<TransparentAddressBook, BookError> {
     let network = chain_type.network_type();
     let pq_key_source = match mnemonic {
-        // ZIP 333 "Provisional constants": no Mainnet key while its context string is provisional
+        // sole Mainnet refusal: librustzcash derives a Mainnet key when asked
         Some(_) if network == NetworkType::Main => None,
         Some(mnemonic) => {
             // same ZIP 32 seed the account spending keys derive from
@@ -547,7 +547,10 @@ mod tests {
     use orchard::tree::MerkleHashOrchard;
     use zcash_protocol::consensus::BlockHeight;
 
+    use zl_common::address_book::BookError;
+
     use super::LightWallet;
+    use super::error::KeyError;
     use crate::config::{ChainType, WalletConfig};
     use crate::testutils::default_test_wallet_settings;
 
@@ -564,6 +567,18 @@ mod tests {
             },
         )
         .expect("a known seed on mainnet constructs a wallet")
+    }
+
+    #[test]
+    fn a_mainnet_wallet_issues_no_post_quantum_address() {
+        let mut wallet = mainnet_wallet(MAINNET_SAPLING_ACTIVATION);
+
+        assert!(matches!(
+            wallet.generate_post_quantum_address(zip32::AccountId::ZERO),
+            Err(KeyError::TransparentAddressBook(
+                BookError::NoPostQuantumKeySource
+            ))
+        ));
     }
 
     #[test]

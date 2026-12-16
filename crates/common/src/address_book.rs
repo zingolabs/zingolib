@@ -92,7 +92,7 @@ impl PqKeySource {
     ) -> Option<PqKeyOrigin> {
         let key_index = PqKeyIndex::from_u32(index.index())?;
 
-        Some(PqKeyOrigin::new(
+        Some(PqKeyOrigin::zip333(
             self.network,
             account,
             scope,
@@ -930,7 +930,7 @@ mod tests {
             hex::encode(public_key.as_bytes()),
             "ef3e3559baaf7d7f467a4d469b909641e26581520fd3c34698adb77e588eead54f7ebba53fcbe063"
         );
-        let zip_333_origin = PqKeyOrigin::new(
+        let zip_333_origin = PqKeyOrigin::zip333(
             NetworkType::Test,
             ACCOUNT,
             zip32::Scope::External,
@@ -1018,36 +1018,19 @@ mod tests {
         assert_eq!(child_indexes(book.reserved()), [0, 1]);
     }
 
-    /// Book without a seed watches and issues no post-quantum receiver.
-    /// Book with a Mainnet seed is refused (ZIP 333 derives no Mainnet key yet).
     #[test]
-    fn post_quantum_keys_need_a_seed_and_a_test_network() {
+    fn post_quantum_keys_need_a_seed() {
         let ufvk = UnifiedSpendingKey::from_seed(&TEST_NETWORK, &[7; 32], ACCOUNT)
             .unwrap()
             .to_unified_full_viewing_key();
 
         let mut seedless_book =
-            TransparentAddressBook::new([(ACCOUNT, ufvk.clone())], None, external_only(0), [])
-                .unwrap();
+            TransparentAddressBook::new([(ACCOUNT, ufvk)], None, external_only(0), [])
+                .expect("a viewing key derived from a valid seed derives its receivers");
         assert_eq!(child_indexes(seedless_book.watched()), [] as [u32; 0]);
         assert!(matches!(
             seedless_book.reserve_next(ACCOUNT, TransparentScope::PQExternal),
             Err(BookError::NoPostQuantumKeySource)
-        ));
-
-        let mainnet_source =
-            PqKeySource::new(NetworkType::Main, SecretVec::new(vec![7; 32])).unwrap();
-        let mainnet_book = TransparentAddressBook::new(
-            [(ACCOUNT, ufvk)],
-            Some(mainnet_source),
-            external_only(0),
-            [],
-        );
-        assert!(matches!(
-            mainnet_book,
-            Err(BookError::PostQuantumDerivation(
-                PqDerivationError::ProvisionalMainnet
-            ))
         ));
     }
 }
