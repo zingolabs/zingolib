@@ -1,12 +1,18 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
 use pepper_sync::config::TransparentAddressDiscovery;
+use pepper_sync::wallet::traits::SyncWallet as _;
 use zcash_address::unified;
 use zcash_keys::address::TransparentReceiver;
-use zcash_keys::keys::transparent::window;
+use zcash_keys::keys::transparent::{NonHardenedChildIndex, window};
 use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
 use zcash_protocol::local_consensus::LocalNetwork;
 use zcash_protocol::value::Zatoshis;
 use zcash_transparent::address::TransparentAddress;
 use zl_common::engine;
+use zl_common::keys::transparent::{TransparentAddressId, TransparentScope};
 
 use crate::lightclient::LightClient;
 use crate::lightclient::error::PostQuantumAddressError;
@@ -300,4 +306,112 @@ async fn watching_ahead_asks_the_server_about_no_more_addresses() {
     let all_requests = net.chain.read().await.taddr_request_log().len();
 
     assert_eq!(all_requests, 2 * first_session_requests);
+}
+
+async fn time_to_derive_one_key(client: &LightClient) -> Duration {
+    let mut book = client
+        .wallet()
+        .read()
+        .await
+        .get_transparent_address_book()
+        .expect("a wallet always holds its transparent address book")
+        .clone();
+    let key_index_0 = TransparentAddressId::new(
+        zip32::AccountId::ZERO,
+        TransparentScope::PQExternal,
+        NonHardenedChildIndex::ZERO,
+    );
+    let started = Instant::now();
+    let newly_watched = book
+        .record_settled(key_index_0)
+        .expect("a seeded wallet derives the receiver of key index 1");
+    let elapsed = started.elapsed();
+    assert_eq!(newly_watched.into_iter().count(), 1);
+
+    elapsed
+}
+
+async fn longest_wait_for_the_wallet_during_a_sync(client: &mut LightClient) -> Duration {
+    let wallet = client.wallet().clone();
+    let sync_is_over = Arc::new(AtomicBool::new(false));
+    let probe = std::thread::spawn({
+        let sync_is_over = sync_is_over.clone();
+        move || {
+            let mut longest_wait = Duration::ZERO;
+            while !sync_is_over.load(Ordering::Acquire) {
+                let asked = Instant::now();
+                drop(wallet.blocking_write());
+                longest_wait = longest_wait.max(asked.elapsed());
+                std::thread::sleep(PROBE_INTERVAL);
+            }
+            longest_wait
+        }
+    });
+    let _balance = synced_transparent_balance(client).await;
+    sync_is_over.store(true, Ordering::Release);
+
+    probe
+        .join()
+        .expect("the probe runs on its own thread, where a blocking lock request cannot panic")
+}
+
+const PROBE_INTERVAL: Duration = Duration::from_millis(1);
+const SESSIONS_PROBED: usize = 3;
+
+#[tokio::test]
+async fn a_sync_derives_no_post_quantum_key_under_the_wallet_lock() {
+    let mut one_key = Duration::MAX;
+    let mut longest_wait = Duration::MAX;
+    for _session in 0..SESSIONS_PROBED {
+        let mut net = nu8_net().await;
+        let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+        one_key = one_key.min(time_to_derive_one_key(&client).await);
+        longest_wait =
+            longest_wait.min(longest_wait_for_the_wallet_during_a_sync(&mut client).await);
+    }
+
+    assert!(
+        longest_wait < one_key,
+        "each sync held the wallet lock for {longest_wait:?} or longer, and one key takes {one_key:?}"
+    );
+}
+
+async fn longest_stall_of_the_runtime_during_a_sync(client: &mut LightClient) -> Duration {
+    let sync_is_over = Arc::new(AtomicBool::new(false));
+    let probe = tokio::spawn({
+        let sync_is_over = sync_is_over.clone();
+        async move {
+            let mut longest_stall = Duration::ZERO;
+            while !sync_is_over.load(Ordering::Acquire) {
+                let asleep = Instant::now();
+                tokio::time::sleep(PROBE_INTERVAL).await;
+                longest_stall = longest_stall.max(asleep.elapsed());
+            }
+            longest_stall
+        }
+    });
+    let _balance = synced_transparent_balance(client).await;
+    sync_is_over.store(true, Ordering::Release);
+
+    probe
+        .await
+        .expect("the probe makes no fallible call, and its task is never aborted")
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_sync_derives_no_post_quantum_key_on_the_async_runtime() {
+    let mut one_key = Duration::MAX;
+    let mut longest_stall = Duration::MAX;
+    for _session in 0..SESSIONS_PROBED {
+        let mut net = nu8_net().await;
+        let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+        one_key = one_key.min(time_to_derive_one_key(&client).await);
+        longest_stall =
+            longest_stall.min(longest_stall_of_the_runtime_during_a_sync(&mut client).await);
+    }
+
+    assert!(
+        longest_stall < one_key,
+        "each sync stalled the runtime for {longest_stall:?} or longer, and one key takes {one_key:?}"
+    );
 }
