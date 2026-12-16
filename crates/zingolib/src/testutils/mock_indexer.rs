@@ -1301,17 +1301,25 @@ impl MockChain {
         let verifies_orchard = self.rules.orchard_bundles
             && (transaction.orchard_bundle().is_some() || transaction.ironwood_bundle().is_some());
         if verifies_sapling || verifies_orchard {
-            let inputs = self.spent_outputs(&transaction, next_height, &mempool)?;
-            let sighash = shielded_sighash(self.parse_transaction(bytes, next_height), inputs);
+            let sighashes = if transaction.version() == TxVersion::V7 {
+                let spent = self.v7_spent_outputs(&transaction, next_height, &mempool)?;
+                let data = V7SighashData::from_transaction(&transaction, &(), &spent)
+                    .map_err(|error| Rejection::Unparseable(error.to_string()))?;
+                ShieldedSighashes::PerSignature(Box::new(data))
+            } else {
+                let inputs = self.spent_outputs(&transaction, next_height, &mempool)?;
+                let sighash = shielded_sighash(self.parse_transaction(bytes, next_height), inputs);
+                ShieldedSighashes::Whole(sighash)
+            };
             if verifies_sapling {
-                verify_sapling_bundle(&transaction, sighash)?;
+                verify_sapling_bundle(&transaction, &sighashes)?;
             }
             if verifies_orchard {
                 if let Some(bundle) = transaction.orchard_bundle() {
-                    verify_orchard_bundle(bundle, sighash, ShieldedPool::Orchard)?;
+                    verify_orchard_bundle(bundle, &sighashes, ShieldedPool::Orchard)?;
                 }
                 if let Some(bundle) = transaction.ironwood_bundle() {
-                    verify_orchard_bundle(bundle, sighash, ShieldedPool::Ironwood)?;
+                    verify_orchard_bundle(bundle, &sighashes, ShieldedPool::Ironwood)?;
                 }
             }
         }
@@ -1344,6 +1352,44 @@ impl MockChain {
             .collect()
     }
 
+    fn post_quantum_spent_outputs(
+        &self,
+        transaction: &Transaction,
+        next_height: BlockHeight,
+        mempool: &MempoolState,
+    ) -> Result<Vec<(OutPoint, pq::Output<Zatoshis>)>, Rejection> {
+        let Some(bundle) = transaction.transparent_bundle() else {
+            return Ok(Vec::new());
+        };
+        bundle
+            .pq_inputs()
+            .iter()
+            .map(|input| {
+                let outpoint = input.prevout();
+                let output = self
+                    .previous_output(outpoint, next_height, mempool)?
+                    .ok_or_else(|| Rejection::UnknownInput(outpoint.clone()))?;
+                let OnChainTransparentOutput::PostQuantum(output) = output else {
+                    return Err(Rejection::WrongInputFormat(outpoint.clone()));
+                };
+                Ok((outpoint.clone(), output))
+            })
+            .collect()
+    }
+
+    /// Outputs the inputs spend, legacy and post-quantum apart (what every V7 signature hash commits to).
+    fn v7_spent_outputs(
+        &self,
+        transaction: &Transaction,
+        next_height: BlockHeight,
+        mempool: &MempoolState,
+    ) -> Result<TransparentSigningContext<Zatoshis>, Rejection> {
+        Ok(TransparentSigningContext::new(
+            self.spent_outputs(transaction, next_height, mempool)?,
+            self.post_quantum_spent_outputs(transaction, next_height, mempool)?,
+        ))
+    }
+
     /// ZIP 273 spend check of each post-quantum input against the output it names.
     fn verify_post_quantum_spends(
         &self,
@@ -1358,26 +1404,11 @@ impl MockChain {
             return Ok(());
         };
 
-        // outputs the inputs spend, legacy and post-quantum apart (shape the V7 signature hash commits to)
-        let legacy_spent = self.spent_outputs(transaction, next_height, mempool)?;
-        let mut post_quantum_spent = Vec::new();
-        for input in bundle.pq_inputs() {
-            let outpoint = input.prevout();
-            let output = self
-                .previous_output(outpoint, next_height, mempool)?
-                .ok_or_else(|| Rejection::UnknownInput(outpoint.clone()))?;
-            let OnChainTransparentOutput::PostQuantum(output) = output else {
-                return Err(Rejection::WrongInputFormat(outpoint.clone()));
-            };
-            post_quantum_spent.push((outpoint.clone(), output));
-        }
-
-        let sighashes = V7SighashData::from_transaction(
-            transaction,
-            &(),
-            &TransparentSigningContext::new(legacy_spent, post_quantum_spent.clone()),
-        )
-        .map_err(|_| Rejection::InvalidPostQuantumSpend(first_input.prevout().clone()))?;
+        let post_quantum_spent =
+            self.post_quantum_spent_outputs(transaction, next_height, mempool)?;
+        let spent = self.v7_spent_outputs(transaction, next_height, mempool)?;
+        let sighashes = V7SighashData::from_transaction(transaction, &(), &spent)
+            .map_err(|_| Rejection::InvalidPostQuantumSpend(first_input.prevout().clone()))?;
 
         for (index, input) in bundle.pq_inputs().iter().enumerate() {
             let (outpoint, output) = &post_quantum_spent[index];
@@ -1937,12 +1968,61 @@ fn orchard_verifying_key(version: OrchardCircuitVersion) -> &'static OrchardVeri
     key.get_or_init(|| OrchardVerifyingKey::build(version))
 }
 
-fn verify_sapling_bundle(transaction: &Transaction, sighash: [u8; 32]) -> Result<(), Rejection> {
+/// Signature messages of one shielded bundle: one per spend or action, and that of the binding signature.
+struct BundleSighashes {
+    items: Vec<[u8; 32]>,
+    binding: [u8; 32],
+}
+
+/// - `Whole` = one digest signs everything (transaction before V7)
+/// - `PerSignature` = ZIP 248 digest of each spend, action and binding signature (V7)
+enum ShieldedSighashes {
+    Whole([u8; 32]),
+    PerSignature(Box<V7SighashData>),
+}
+
+impl ShieldedSighashes {
+    /// `None` = `PerSignature` holds no digest for a signature of the bundle
+    fn of_bundle(
+        &self,
+        item_count: usize,
+        item: fn(usize) -> V7SignatureContext,
+        binding: V7SignatureContext,
+    ) -> Option<BundleSighashes> {
+        match self {
+            Self::Whole(sighash) => Some(BundleSighashes {
+                items: vec![*sighash; item_count],
+                binding: *sighash,
+            }),
+            Self::PerSignature(data) => {
+                let mut items = Vec::with_capacity(item_count);
+                for index in 0..item_count {
+                    items.push(*data.signature_hash(&item(index)).ok()?.as_ref());
+                }
+                let binding = *data.signature_hash(&binding).ok()?.as_ref();
+
+                Some(BundleSighashes { items, binding })
+            }
+        }
+    }
+}
+
+fn verify_sapling_bundle(
+    transaction: &Transaction,
+    sighashes: &ShieldedSighashes,
+) -> Result<(), Rejection> {
     let Some(bundle) = transaction.sapling_bundle() else {
         return Ok(());
     };
+    let sighashes = sighashes
+        .of_bundle(
+            bundle.shielded_spends().len(),
+            |index| V7SignatureContext::SaplingSpend { index },
+            V7SignatureContext::SaplingBinding,
+        )
+        .ok_or(Rejection::InvalidSaplingBundle)?;
     let mut validator = sapling_crypto::BatchValidator::new();
-    if !validator.check_bundle(bundle.clone(), sighash) {
+    if !validator.check_bundle_with_sighashes(bundle.clone(), &sighashes.items, sighashes.binding) {
         return Err(Rejection::InvalidSaplingBundle);
     }
     let (spend_key, output_key) = sapling_verifying_keys();
@@ -1955,12 +2035,25 @@ fn verify_sapling_bundle(transaction: &Transaction, sighash: [u8; 32]) -> Result
 
 fn verify_orchard_bundle(
     bundle: &OrchardBundle,
-    sighash: [u8; 32],
+    sighashes: &ShieldedSighashes,
     pool: ShieldedPool,
 ) -> Result<(), Rejection> {
+    let item: fn(usize) -> V7SignatureContext = match pool {
+        ShieldedPool::Ironwood => |index| V7SignatureContext::IronwoodAction { index },
+        _ => |index| V7SignatureContext::OrchardAction { index },
+    };
+    let binding = match pool {
+        ShieldedPool::Ironwood => V7SignatureContext::IronwoodBinding,
+        _ => V7SignatureContext::OrchardBinding,
+    };
+    let sighashes = sighashes
+        .of_bundle(bundle.actions().len(), item, binding)
+        .ok_or(Rejection::InvalidOrchardBundle(pool))?;
     let key = orchard_verifying_key(bundle.bundle_version().circuit_version());
     let mut validator = orchard::bundle::BatchValidator::new(key);
-    let valid = validator.add_bundle(bundle, sighash).is_ok()
+    let valid = validator
+        .add_bundle_with_sighashes(bundle, &sighashes.items, sighashes.binding)
+        .is_ok()
         && validator.validate(crate::utils::system_rng());
     if valid {
         Ok(())
