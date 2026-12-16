@@ -48,6 +48,15 @@ pub enum AddressOwnership {
 }
 
 impl AddressOwnership {
+    fn transparent(address_id: TransparentAddressId, address: &ZcashAddress) -> Self {
+        Self::Transparent {
+            account_id: address_id.account_id(),
+            scope: address_id.scope(),
+            address_index: address_id.address_index(),
+            encoded_address: address.to_string(),
+        }
+    }
+
     #[must_use]
     pub fn to_json(&self) -> json::JsonValue {
         Self::json(Some(self))
@@ -366,20 +375,10 @@ impl LightWallet {
             ),
             Address::Transparent(transparent) => self
                 .is_transparent_wallet_address(&transparent)
-                .map(|address_id| AddressOwnership::Transparent {
-                    account_id: address_id.account_id(),
-                    scope: address_id.scope(),
-                    address_index: address_id.address_index(),
-                    encoded_address: address.to_string(),
-                }),
+                .map(|address_id| AddressOwnership::transparent(address_id, address)),
             Address::Tex(hash) => self
                 .is_transparent_wallet_address(&TransparentAddress::PublicKeyHash(hash))
-                .map(|address_id| AddressOwnership::Transparent {
-                    account_id: address_id.account_id(),
-                    scope: address_id.scope(),
-                    address_index: address_id.address_index(),
-                    encoded_address: address.to_string(),
-                }),
+                .map(|address_id| AddressOwnership::transparent(address_id, address)),
         })
     }
 
@@ -394,6 +393,9 @@ impl LightWallet {
         let sapling = unified
             .sapling()
             .and_then(|sapling| self.is_sapling_address_derived_from_fvks(sapling));
+        let transparent = unified
+            .transparent()
+            .and_then(|receiver| self.transparent_wallet_receiver_id(receiver));
         let (account_id, derived_index) = match (orchard, sapling) {
             (Some((account_id, zip32::Scope::Internal, diversifier_index)), _) => {
                 return Ok(Some(AddressOwnership::OrchardInternal {
@@ -409,21 +411,12 @@ impl LightWallet {
                 account_id,
                 Some(self.sapling_unified_address_index(account_id, diversifier_index)?),
             ),
-            // no shielded receiver: address of a post-quantum receiver alone (ZIP 273 allows no legacy one here)
             (None, None) => {
-                let Some(receiver) = unified.transparent() else {
-                    return Ok(None);
-                };
-                let Some(address_id) = self.transparent_wallet_receiver_id(receiver) else {
-                    return Ok(None);
-                };
+                let holds_one_receiver = matches!(unified.receiver_types().as_slice(), [_]);
 
-                return Ok(Some(AddressOwnership::Transparent {
-                    account_id: address_id.account_id(),
-                    scope: address_id.scope(),
-                    address_index: address_id.address_index(),
-                    encoded_address: address.to_string(),
-                }));
+                return Ok(transparent
+                    .filter(|_address_id| holds_one_receiver)
+                    .map(|address_id| AddressOwnership::transparent(address_id, address)));
             }
         };
         Ok(Some(AddressOwnership::Unified {
@@ -437,12 +430,9 @@ impl LightWallet {
             }),
             has_orchard: orchard.is_some(),
             has_sapling: sapling.is_some(),
-            has_transparent: unified
-                .transparent()
-                .and_then(|receiver| self.transparent_wallet_receiver_id(receiver))
-                .is_some_and(|address_id| {
-                    address_id.scope().purpose() == transparent::Purpose::External
-                }),
+            has_transparent: transparent.is_some_and(|address_id| {
+                address_id.scope().purpose() == transparent::Purpose::External
+            }),
             encoded_address: address.to_string(),
         }))
     }
