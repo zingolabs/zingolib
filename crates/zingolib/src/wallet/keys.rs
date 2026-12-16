@@ -18,6 +18,11 @@ use super::{LightWallet, error::KeyError};
 
 pub mod unified;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PublicLinking {
+    UserAgreed,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 
 pub enum AddressOwnership {
@@ -240,11 +245,10 @@ impl LightWallet {
         latest_is_paid.then_some(()).ok_or(KeyError::GapError)
     }
 
-    /// Account's one post-quantum address: unified address holding the receiver of ZIP 333 key index 0 alone.
-    /// Same address on every call (ZIP 333 "Initial restrictions": no key index other than 0).
     pub fn post_quantum_address(
         &self,
         account_id: zip32::AccountId,
+        PublicLinking::UserAgreed: PublicLinking,
     ) -> Result<(TransparentAddressId, UnifiedAddress), KeyError> {
         if !self.unified_key_store.contains_key(&account_id) {
             return Err(KeyError::NoAccountKeys);
@@ -687,6 +691,7 @@ mod test {
 #[cfg(test)]
 mod tests {
     use crate::testutils::test_vectors::seeds;
+    use crate::wallet::keys::PublicLinking;
     use bip0039::Mnemonic;
     use pepper_sync::keys::transparent::{TransparentAddressId, TransparentScope};
     use zcash_keys::encoding::AddressCodec;
@@ -920,7 +925,9 @@ tmQuMoTTjU3GFfTjrhPiBYihbTVfYmPk5Gr"
     fn the_post_quantum_address_is_recognised_and_is_the_same_on_every_call() {
         let wallet = regtest_wallet(seeds::HOSPITAL_MUSEUM_SEED);
 
-        let (address_id, address) = wallet.post_quantum_address(zip32::AccountId::ZERO).unwrap();
+        let (address_id, address) = wallet
+            .post_quantum_address(zip32::AccountId::ZERO, PublicLinking::UserAgreed)
+            .expect("a seeded regtest wallet holds its post-quantum receiver");
         assert_eq!(
             address_id,
             TransparentAddressId::new(
@@ -948,7 +955,7 @@ tmQuMoTTjU3GFfTjrhPiBYihbTVfYmPk5Gr"
         );
 
         let (second_id, second_address) = wallet
-            .post_quantum_address(zip32::AccountId::ZERO)
+            .post_quantum_address(zip32::AccountId::ZERO, PublicLinking::UserAgreed)
             .expect("a seeded regtest wallet holds its post-quantum receiver");
         assert_eq!(second_id, address_id);
         assert_eq!(second_address, address);
@@ -969,7 +976,7 @@ tmQuMoTTjU3GFfTjrhPiBYihbTVfYmPk5Gr"
         let sapling = shielded_address(shielded, ReceiverSelection::sapling_only());
         let my_legacy_address = mine.transparent_addresses().into_values().next();
         let (_address_id, my_post_quantum_address) = mine
-            .post_quantum_address(zip32::AccountId::ZERO)
+            .post_quantum_address(zip32::AccountId::ZERO, PublicLinking::UserAgreed)
             .expect("a seeded regtest wallet holds its post-quantum receiver");
         let my_post_quantum_receiver = *my_post_quantum_address
             .pq_p2sh()

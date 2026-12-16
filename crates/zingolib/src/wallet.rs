@@ -552,6 +552,7 @@ mod tests {
 
     use super::LightWallet;
     use super::error::KeyError;
+    use super::keys::PublicLinking;
     use crate::config::{ChainType, WalletConfig};
     use crate::testutils::default_test_wallet_settings;
 
@@ -575,7 +576,7 @@ mod tests {
         let wallet = mainnet_wallet(MAINNET_SAPLING_ACTIVATION);
 
         assert!(matches!(
-            wallet.post_quantum_address(zip32::AccountId::ZERO),
+            wallet.post_quantum_address(zip32::AccountId::ZERO, PublicLinking::UserAgreed),
             Err(KeyError::TransparentAddressBook(
                 BookError::NoPostQuantumKeySource
             ))

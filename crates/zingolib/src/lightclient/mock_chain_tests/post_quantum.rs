@@ -13,6 +13,7 @@ use crate::testutils::mock_indexer::{
     MockChain, MockNet, Rejection, post_quantum_funding_transaction,
 };
 use crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED;
+use crate::wallet::keys::PublicLinking;
 
 #[tokio::test]
 async fn sync_finds_a_post_quantum_payment_and_its_spend_once_the_chain_admits_a_valid_signature() {
@@ -28,7 +29,7 @@ async fn sync_finds_a_post_quantum_payment_and_its_spend_once_the_chain_admits_a
         .wallet()
         .read()
         .await
-        .post_quantum_address(zip32::AccountId::ZERO)
+        .post_quantum_address(zip32::AccountId::ZERO, PublicLinking::UserAgreed)
         .expect("a seeded wallet on a regtest chain holds a post-quantum address");
     let receiver = *address
         .pq_p2sh()
@@ -133,7 +134,7 @@ async fn post_quantum_receiver(client: &LightClient) -> unified::PqP2shReceiver 
         .wallet()
         .read()
         .await
-        .post_quantum_address(zip32::AccountId::ZERO)
+        .post_quantum_address(zip32::AccountId::ZERO, PublicLinking::UserAgreed)
         .expect("a seeded wallet on a regtest chain holds a post-quantum address");
     *address
         .pq_p2sh()

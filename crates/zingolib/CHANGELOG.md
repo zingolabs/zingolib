@@ -13,7 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `LightWallet::post_quantum_address` gives the one post-quantum address of
   an account: a unified address that
   holds the receiver of ZIP 333 key index 0 alone. Each call returns the same
-  address and changes no wallet state. zingolib uses no other key index, as
+  address and changes no wallet state. The caller passes
+  `wallet::keys::PublicLinking::UserAgreed` to state that it told the user
+  that payments to the address are publicly linked, and that the user agreed.
+  The wallet counts the address as issued from the time it derives it.
+  ZIP 333 requires that the wallet store this record before it shows the
+  address. `post_quantum_address` does not enforce that: it returns the
+  address without a save (zingolabs/zingolib#3389). zingolib uses no other key index, as
   the "Initial restrictions" of ZIP 333 recommend, so a wallet restored from
   its seed watches the same receiver. It does not find a payment to a higher
   key index that another wallet issued from the same seed.

@@ -96,6 +96,7 @@ use crate::wallet::WalletSettings;
 #[cfg(test)]
 use crate::wallet::fees::REVISION_1_MARGINAL_FEE;
 use crate::wallet::fees::StandardFeeReport;
+use crate::wallet::keys::PublicLinking;
 use crate::wallet::transparent::{MAX_OP_RETURN_BYTES, null_data_payload};
 
 type SaplingTree =
@@ -2970,7 +2971,7 @@ pub fn post_quantum_funding_transaction(
             .tip(faucet_tip(height))
             .build();
     let (faucet_address_id, faucet_address) = faucet
-        .post_quantum_address(zip32::AccountId::ZERO)
+        .post_quantum_address(zip32::AccountId::ZERO, PublicLinking::UserAgreed)
         .expect("a seeded regtest wallet holds a post-quantum address");
     let faucet_receiver = faucet_address
         .pq_p2sh()
