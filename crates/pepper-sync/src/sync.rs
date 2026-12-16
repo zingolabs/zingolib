@@ -28,7 +28,7 @@ use crate::protocol;
 use zl_common::{blockchain, status::ConfirmationStatus};
 
 use crate::client::{self, FetchRequest};
-use crate::config::{PerformanceLevel, SyncConfig, UnrecognizedBundles};
+use crate::config::{PerformanceLevel, SyncConfig};
 use crate::engine::{
     InitialSyncStateOps, ScanTargetOps, ShardTreesOps, SyncStateOps, TransactionRecordOps,
 };
@@ -318,7 +318,6 @@ where
         scan_results_sender,
         fetch_request_sender.clone(),
         ufvks.clone(),
-        config.unrecognized_bundles,
     );
     scanner.launch(config.performance_level);
 
@@ -520,7 +519,6 @@ where
                 last_known_chain_height,
                 chain_height,
                 config.transparent_address_discovery.clone(),
-                config.unrecognized_bundles,
             )
             .await?;
 
@@ -622,7 +620,6 @@ where
                             scan_results,
                             last_known_chain_height,
                             config.performance_level,
-                            config.unrecognized_bundles,
                             &mut nullifier_map_limit_exceeded,
                         )
                         .await?;
@@ -1280,7 +1277,6 @@ async fn process_scan_results<W>(
     scan_results: Result<ScanResults, ScanError>,
     previous_chain_height: BlockHeight,
     performance_level: PerformanceLevel,
-    unrecognized_bundles: UnrecognizedBundles,
     nullifier_map_limit_exceeded: &mut bool,
 ) -> Result<ProcessedScanResults, SyncError<W::Error>>
 where
@@ -1421,7 +1417,6 @@ where
                     &missing_block_bounds,
                     &mut wallet_transactions,
                     &nullifiers,
-                    unrecognized_bundles,
                 )
                 .await?;
 
@@ -1504,7 +1499,6 @@ where
                     &scanned_blocks,
                     &mut wallet_transactions,
                     &outpoints,
-                    unrecognized_bundles,
                 )
                 .await?;
                 let shielded_spend_scan_targets = spend::locate_shielded_spends(
@@ -1515,7 +1509,6 @@ where
                     &scanned_blocks,
                     &mut wallet_transactions,
                     &nullifiers,
-                    unrecognized_bundles,
                 )
                 .await?;
 
@@ -1976,16 +1969,20 @@ where
         .expect("wallet height must exist after sync is initialised")
         + 1;
 
-    // the mempool holds every pending transaction, the wallet's or not, so one this build cannot read is skipped. once
-    // mined, a transaction of the wallet is scanned and follows `SyncConfig::unrecognized_bundles`.
-    let Some(transaction) = client::read_transaction(
+    let transaction = match client::read_transaction(
         consensus_parameters,
         mempool_height,
         &raw_transaction.data,
-        UnrecognizedBundles::Skip,
-    )?
-    else {
-        return Ok(());
+    ) {
+        Ok(transaction) => transaction,
+        // mostly a stranger's. one of this wallet stops the sync once it is mined
+        Err(ServerError::UnrecognizedBundles { bundles, .. }) => {
+            tracing::warn!(
+                "skipped a mempool transaction with bundles this version cannot read: {bundles:?}"
+            );
+            return Ok(());
+        }
+        Err(error) => return Err(error.into()),
     };
 
     tracing::debug!(
@@ -4232,7 +4229,6 @@ mod test {
                 &scanned_blocks(),
                 &mut scanned_transactions,
                 &BTreeMap::new(),
-                crate::config::UnrecognizedBundles::Fail,
             )
             .await?;
             wallet
@@ -4778,7 +4774,7 @@ mod test {
         use zcash_protocol::consensus::BlockHeight;
 
         use crate::{
-            config::{PerformanceLevel, UnrecognizedBundles},
+            config::PerformanceLevel,
             error::{ContinuityError, ScanError},
             keys::transparent::{TransparentAddressId, TransparentScope},
             mocks::{MockWallet, MockWalletBuilder},
@@ -4826,7 +4822,6 @@ mod test {
                 scan_results,
                 previous_chain_height,
                 PerformanceLevel::High,
-                UnrecognizedBundles::Fail,
                 &mut false,
             )
             .await
@@ -5199,7 +5194,7 @@ mod test {
         };
         use crate::{
             client::FetchRequest,
-            config::{PerformanceLevel, UnrecognizedBundles},
+            config::PerformanceLevel,
             error::SyncError,
             mocks::{self, MockWallet, MockWalletBuilder, MockWalletError},
             scan::{
@@ -5465,7 +5460,6 @@ mod test {
                 Ok(scan_results),
                 block_height,
                 PerformanceLevel::High,
-                UnrecognizedBundles::Fail,
                 &mut false,
             )
             .await
@@ -5734,7 +5728,7 @@ mod test {
         use zcash_protocol::consensus::BlockHeight;
 
         use crate::{
-            config::{PerformanceLevel, UnrecognizedBundles},
+            config::PerformanceLevel,
             error::{ContinuityError, ScanError, SyncError},
             mocks::{self, MockWallet, MockWalletBuilder, MockWalletError},
             scan::task::{ScanLoad, TaskId},
@@ -5816,7 +5810,6 @@ mod test {
                 )),
                 previous_chain_height,
                 PerformanceLevel::High,
-                UnrecognizedBundles::Fail,
                 &mut false,
             )
             .await
@@ -6356,6 +6349,44 @@ mod test {
     }
 
     /// A session-start request is abandoned when shutdown is requested while it is pending.
+    mod mempool_transaction {
+        use std::collections::HashMap;
+
+        use zcash_protocol::consensus::{BlockHeight, TEST_NETWORK};
+
+        use crate::mocks::MockWalletBuilder;
+        use crate::protocol::RawTransaction;
+        use crate::sync::{ScanPriority, ScanRange, process_mempool_transaction};
+        use crate::wallet::SyncState;
+
+        const V7_UNKNOWN_BUNDLE_HEX: &str = include_str!("client/test_data/v7_unknown_bundle.hex");
+        const CHAIN_TIP: u32 = 4_732_143;
+
+        #[tokio::test]
+        async fn an_unrecognized_bundle_does_not_stop_the_sync() {
+            let mut wallet = MockWalletBuilder::new()
+                .sync_state(SyncState::new_for_test(vec![ScanRange::from_parts(
+                    BlockHeight::from_u32(CHAIN_TIP)..BlockHeight::from_u32(CHAIN_TIP + 1),
+                    ScanPriority::Scanned,
+                )]))
+                .create_mock_wallet();
+            let raw_transaction = RawTransaction {
+                data: hex::decode(V7_UNKNOWN_BUNDLE_HEX.trim()).expect("the test data is hex"),
+                height: 0,
+            };
+
+            let processed = process_mempool_transaction(
+                &TEST_NETWORK,
+                &HashMap::new(),
+                &mut wallet,
+                raw_transaction,
+            )
+            .await;
+
+            assert!(processed.is_ok(), "{processed:?}");
+        }
+    }
+
     mod unless_shutdown {
         use std::sync::atomic::{AtomicU8, Ordering};
         use std::time::Duration;

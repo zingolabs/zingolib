@@ -484,7 +484,6 @@ impl Default for ClientConfigBuilder {
                         transparent_address_discovery: TransparentAddressDiscovery::default(),
                         performance_level: pepper_sync::config::PerformanceLevel::High,
                         shutdown_on_completion: false,
-                        unrecognized_bundles: pepper_sync::config::UnrecognizedBundles::Fail,
                     },
                     min_confirmations: NonZeroU32::try_from(3)
                         .expect("hard coded non-zero integer"),

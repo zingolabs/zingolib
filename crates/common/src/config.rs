@@ -87,41 +87,6 @@ impl std::fmt::Display for PerformanceLevel {
     }
 }
 
-// a transaction that holds a v7 bundle this build does not recognize comes after a network upgrade this build does
-// not know. sync cannot read it. `Fail` stops sync with `ServerError::UnrecognizedBundles`, so the consumer can ask
-// the user to update. `Skip` passes over the transaction with a warning, and the wallet then misses the notes the
-// transaction holds for it, a change note included.
-#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UnrecognizedBundles {
-    #[default]
-    Fail,
-    Skip,
-}
-
-#[cfg(feature = "serialization")]
-impl UnrecognizedBundles {
-    const FAIL: u8 = 0;
-    const SKIP: u8 = 1;
-
-    fn read<R: Read>(mut reader: R) -> std::io::Result<Self> {
-        match reader.read_u8()? {
-            Self::FAIL => Ok(Self::Fail),
-            Self::SKIP => Ok(Self::Skip),
-            _ => Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "failed to read valid unrecognized bundles setting",
-            )),
-        }
-    }
-
-    fn write<W: Write>(self, mut writer: W) -> std::io::Result<()> {
-        writer.write_u8(match self {
-            Self::Fail => Self::FAIL,
-            Self::Skip => Self::SKIP,
-        })
-    }
-}
-
 /// Sync configuration.
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
 pub struct SyncConfig {
@@ -139,13 +104,12 @@ pub struct SyncConfig {
     /// up-to-date with the latest chain, a running sync will shutdown. A sync the consumer has paused stays paused,
     /// and shuts down once it is resumed and completes again.
     pub shutdown_on_completion: bool,
-    pub unrecognized_bundles: UnrecognizedBundles,
 }
 
 #[cfg(feature = "serialization")]
 impl SyncConfig {
     fn serialized_version() -> u8 {
-        3
+        2
     }
 
     /// Deserialize into `reader`
@@ -168,11 +132,6 @@ impl SyncConfig {
         } else {
             false
         };
-        let unrecognized_bundles = if version >= 3 {
-            UnrecognizedBundles::read(&mut reader)?
-        } else {
-            UnrecognizedBundles::Fail
-        };
 
         Ok(Self {
             transparent_address_discovery: TransparentAddressDiscovery {
@@ -185,7 +144,6 @@ impl SyncConfig {
             },
             performance_level,
             shutdown_on_completion,
-            unrecognized_bundles,
         })
     }
 
@@ -206,7 +164,6 @@ impl SyncConfig {
         writer.write_u8(scopes)?;
         self.performance_level.write(&mut writer)?;
         writer.write_u8(self.shutdown_on_completion as u8)?;
-        self.unrecognized_bundles.write(&mut writer)?;
 
         Ok(())
     }
@@ -348,52 +305,5 @@ mod tests {
                 "{type_name}"
             );
         }
-    }
-    // Both settings read back as written.
-    #[test]
-    fn the_unrecognized_bundles_setting_round_trips() {
-        for unrecognized_bundles in [UnrecognizedBundles::Fail, UnrecognizedBundles::Skip] {
-            let mut config = SyncConfig {
-                unrecognized_bundles,
-                ..SyncConfig::default()
-            };
-            let mut bytes = Vec::new();
-            config.write(&mut bytes).expect("writes to a vec");
-            assert_eq!(
-                SyncConfig::read(bytes.as_slice()).expect("reads what it wrote"),
-                config
-            );
-        }
-    }
-
-    // A config written before the setting existed reads as `Fail`, the behaviour of that build.
-    #[test]
-    fn an_older_config_fails_on_unrecognized_bundles() {
-        let mut bytes = Vec::new();
-        SyncConfig::default()
-            .write(&mut bytes)
-            .expect("writes to a vec");
-        bytes[0] = SyncConfig::serialized_version() - 1;
-        bytes.pop();
-        let config = SyncConfig::read(bytes.as_slice()).expect("reads the older version");
-        assert_eq!(config.unrecognized_bundles, UnrecognizedBundles::Fail);
-    }
-
-    // A setting byte this build does not know is invalid data.
-    #[test]
-    fn an_unknown_unrecognized_bundles_setting_is_refused() {
-        let mut bytes = Vec::new();
-        SyncConfig::default()
-            .write(&mut bytes)
-            .expect("writes to a vec");
-        if let Some(setting) = bytes.last_mut() {
-            *setting = UnrecognizedBundles::SKIP + 1;
-        }
-        assert_eq!(
-            SyncConfig::read(bytes.as_slice())
-                .expect_err("an unknown setting")
-                .kind(),
-            std::io::ErrorKind::InvalidData
-        );
     }
 }

@@ -8,8 +8,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- `UnrecognizedBundles`, re-exported from `pepper_sync::config` for the new
-  `SyncConfig::unrecognized_bundles`.
 - `testutils::test_vectors`, under the `testutils` feature, holds the seeds,
   addresses and txid that tests share.
 - `BasicNoteSummary::key_id` and `BasicTransparentOutputSummary::key_id` identify the key

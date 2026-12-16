@@ -22,7 +22,7 @@ use crate::{
 };
 use zl_common::{
     blockchain::ChainType,
-    config::{PerformanceLevel, SyncConfig, TransparentAddressDiscovery, UnrecognizedBundles},
+    config::{PerformanceLevel, SyncConfig, TransparentAddressDiscovery},
     keys::{
         KeyError, ReceiverSelection, UnifiedAddressId, UnifiedKeyStore,
         transparent::{TransparentAddressId, TransparentScope},
@@ -675,7 +675,6 @@ impl<M: MigrationSection> WalletFile<M> {
                     transparent_address_discovery: TransparentAddressDiscovery::default(),
                     performance_level: PerformanceLevel::High,
                     shutdown_on_completion: false,
-                    unrecognized_bundles: UnrecognizedBundles::Fail,
                 },
                 min_confirmations: NonZeroU32::try_from(3).expect("hard-coded non-zero integer"),
             },
@@ -898,7 +897,6 @@ impl<M: MigrationSection> WalletFile<M> {
                     transparent_address_discovery: TransparentAddressDiscovery::default(),
                     performance_level: PerformanceLevel::High,
                     shutdown_on_completion: false,
-                    unrecognized_bundles: UnrecognizedBundles::Fail,
                 },
                 min_confirmations: NonZeroU32::try_from(3).expect("hard-coded non-zero integer"),
             }

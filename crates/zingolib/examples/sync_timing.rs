@@ -69,7 +69,6 @@ fn main() {
                                 _ => PerformanceLevel::High,
                             },
                             shutdown_on_completion: true,
-                            unrecognized_bundles: pepper_sync::config::UnrecognizedBundles::Fail,
                         },
                         min_confirmations: NonZeroU32::new(3).unwrap(),
                     },
