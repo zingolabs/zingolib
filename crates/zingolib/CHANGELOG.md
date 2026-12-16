@@ -14,14 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   post-quantum receiver of an account as a unified address that holds that
   receiver alone. With `enforce_no_gap` set, the call fails with
   `KeyError::GapError` while the latest post-quantum receiver is unpaid, as
-  `generate_transparent_address` does. Both functions count a payment that
-  has not confirmed, and they still count it after it expires. A run of
-  expired payments as long as the gap limit can therefore put the next
-  receiver past the window of a wallet restored from the same seed. That
-  wallet does not show payments to the receiver. A restore with a higher
-  gap limit finds them. This is NOT a regression:
-  `generate_transparent_address` already counted expired payments before
-  post-quantum receivers existed. A fix is not in scope for NU8.
+  `generate_transparent_address` does. A wallet restored from its seed can
+  miss a payment that follows a long run of unpaid addresses or expired
+  payments. This is NOT a regression: `generate_transparent_address` already
+  had both limitations. A fix is not in scope for NU8. Issue #3389 is the
+  single source of truth for accepted limitations.
   `LightClient::generate_post_quantum_address` writes the wallet file before
   it returns the address, and fails with `PostQuantumAddressError`. A call
   whose wallet write fails issues no key index, so the next call can succeed.
