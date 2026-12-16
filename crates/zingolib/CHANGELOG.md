@@ -297,6 +297,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `LightClient::max_send_value`. The consensus rules of NU8 allow no
   transaction to add value to that pool. A Sapling balance that covers the
   payment and its fee can still pay a Sapling address.
+- A payment to a post-quantum transparent address appears in the transaction
+  summaries and value transfers with its recipient and value. The recipient is
+  a unified address that holds the post-quantum receiver alone.
 - The spendable balance no longer drops to zero, and a proposal no longer
   fails for lack of funds, each time a block is mined while the wallet is
   syncing. A newly mined block made every note and coin unspendable until it
