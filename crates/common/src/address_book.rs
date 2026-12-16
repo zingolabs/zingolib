@@ -282,7 +282,7 @@ impl TransparentAddressBook {
         Ok(book)
     }
 
-    /// Starts every hd_keychain of `account` with nothing reserved and derives its lookahead windows.
+    /// Starts every BIP 44 hd_keychain of `account` with nothing reserved and derives its lookahead windows.
     pub fn add_account(
         &mut self,
         account: AccountId,
@@ -539,6 +539,7 @@ impl TransparentAddressBook {
             return Err(BookError::NonContiguous);
         }
         hd_keychain.receivers.push(receiver);
+        hd_keychain.reserved = count_through(id.address_index())?;
         self.ids.insert(receiver, id);
         self.pq_public_keys.insert(id, public_key);
 
