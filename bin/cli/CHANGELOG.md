@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   transparent output.
 
 ### Changed
+- `shield` and `quickshield` include the post-quantum transparent outputs of the
+  wallet, in one transaction with the legacy ones. That transaction links the
+  post-quantum address to the legacy addresses on chain. The help of both
+  commands says so.
 - **Breaking.** `settings transparent_gap_limit` takes 1 to 100, where it
   took 0 to 255, and refuses any other value.
 - **Breaking.** The `coins` command is `transparent_outputs`, and its JSON

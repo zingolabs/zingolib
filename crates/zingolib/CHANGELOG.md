@@ -21,8 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `AddressOwnership::Transparent` with the scope
   `TransparentScope::PQExternal`. The wallet finds payments to
   the address and counts them in its transparent balance. A send spends
-  them, as the entry on post-quantum spending below describes. The shield
-  operation does not read them. The ZIP 333 key
+  them, and a shield moves them into the shielded pool, as the entries on
+  post-quantum spending and shielding below describe. The ZIP 333 key
   derivation is provisional, so an address may change when the ZIP is final.
 - `BasicNoteSummary::key_id` and `BasicTransparentOutputSummary::key_id` identify the key
   each wallet-received output of a `TransactionSummary` belongs to: account
@@ -186,6 +186,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   transparent output. `CalculateTransactionError` has the new variant
   `PostQuantumSigner`, which holds the new `PostQuantumSignerError`, and
   `WalletError` has the new variant `PostQuantumInputFee`.
+- `LightClient::propose_shield`, `preview_shield` and `quick_shield` move the
+  post-quantum transparent outputs of the account into the shielded pool beside
+  its legacy ones, in one version 7 transaction. That transaction links the
+  post-quantum address to the legacy addresses on chain. Each post-quantum input
+  costs 11 logical actions under ZIP 317 Revision 3, and an output worth less
+  than that fee stays in the wallet. A shield takes the most valuable outputs
+  that fit, so a wallet with many post-quantum outputs needs more than one. A
+  post-quantum output needs the confirmations the wallet asks of a note.
 - **Breaking:** `ProposeSendError::Proposal`, `ProposeShieldError::Component`
   and `CalculateTransactionError::Calculation` hold the
   `zcash_client_backend` error in a `Box`. The alignment of that error rose

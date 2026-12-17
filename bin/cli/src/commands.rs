@@ -2470,6 +2470,9 @@ pub(crate) enum CliCommand {
             Shield transparent funds into the ironwood pool, fusing `shield` and
             `confirm`. The fee comes out of your balance and you never see it before
             the transaction goes out.
+
+            Legacy and post-quantum funds go in one transaction, which links their
+            addresses on chain.
         "}
     )]
     Quickshield,
@@ -2601,6 +2604,10 @@ pub(crate) enum CliCommand {
         long_about = indoc! {r"
             Propose a shield of transparent funds into the ironwood pool. Shows the
             fee, then 'confirm' transmits it.
+
+            Legacy and post-quantum funds go in one transaction, which links their
+            addresses on chain. One transaction holds a limited number of outputs: run
+            the command again after the shield confirms to move the rest.
 
             The proposal holds sync paused until it is settled: 'confirm' or 'calculate'
             to go ahead, 'decline' to drop it.
