@@ -12,6 +12,16 @@ use tonic::transport::{Channel, Error};
 
 use super::{ServerRecorder, ServerStatus};
 
+/// ```compile_fail
+/// # use zl_netutils::lightwallet_protocol::{CompactTxStreamerClient, RawTransaction};
+/// # use zl_netutils::{GetClientError, NetworkAccess};
+/// # async fn send(access: NetworkAccess, uri: http::Uri) -> Result<(), GetClientError> {
+/// let mut raw_client = CompactTxStreamerClient::new(access.grpc(uri)?);
+/// let transaction = RawTransaction { data: vec![], height: 0 };
+/// let _ = raw_client.send_transaction(transaction).await;
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Debug, Clone)]
 pub struct IndexerChannel {
     channel: Channel,

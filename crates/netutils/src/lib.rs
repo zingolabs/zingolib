@@ -496,6 +496,16 @@ pub trait Indexer {
     ) -> impl Future<Output = Result<PingResponse, tonic::Status>> + Send;
 }
 
+/// ```compile_fail
+/// # use zl_netutils::lightwallet_protocol::RawTransaction;
+/// # use zl_netutils::{GetClientError, GrpcIndexer, Indexer as _, NetworkAccess};
+/// # async fn send(access: NetworkAccess, uri: http::Uri) -> Result<(), GetClientError> {
+/// let nakednet = GrpcIndexer::over_channel(access.grpc(uri)?);
+/// let transaction = RawTransaction { data: vec![], height: 0 };
+/// let _ = nakednet.clone().send_transaction(transaction, std::time::Duration::ZERO).await;
+/// # Ok(())
+/// # }
+/// ```
 pub struct GrpcIndexer<V = wire::Generated> {
     nakednet_client: CompactTxStreamerClient<IndexerChannel>,
     vocabulary: PhantomData<fn() -> V>,
