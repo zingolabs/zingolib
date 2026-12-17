@@ -125,13 +125,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `TransparentAddressBook::add_account` adds an account's viewing key, and
   `reserved_count` gives how many receivers of a chain are handed out or
   found in use. `BookError` gains `AccountExists`.
-- **Breaking:** the Zcash stack moves to the librustzcash NU8 cohort:
-  `zcash_keys` 0.18.0, `zcash_primitives` 0.32.0, `zcash_protocol` 0.12.0,
-  `zcash_address` 0.15.0, `zcash_transparent` 0.13.0, `zcash_encoding`
-  0.6.0, `orchard` 0.17.0, `sapling-crypto` 0.10.0, and the unreleased
-  `zcash_client_backend` built beside them, all from upstream main of
-  2026-12-16. Every type these crates export through this crate's API is the
-  type of that cohort.
+- **Breaking:** the Zcash stack moves to the librustzcash NU8 release
+  cohort on crates.io: `zcash_client_backend` 0.26.0, `zcash_keys` 0.18.1,
+  `zcash_primitives` 0.32.1, `zcash_protocol` 0.12.1, `zcash_address` 0.15.1,
+  `zcash_transparent` 0.13.1, `zcash_encoding` 0.6.0, `orchard` 0.17.0 and
+  `sapling-crypto` 0.10.0. Every type these crates export through this
+  crate's API is the type of that cohort.
 - `ChainType` answers `None` for the activation height of
   `NetworkUpgrade::Nu8` on every chain. Mainnet and testnet name no NU8
   height, and a regtest chain cannot set one, because

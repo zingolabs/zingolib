@@ -177,13 +177,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The dust line and the fee tables read the ZIP 317 Revision 1 marginal fee
   from `wallet::fees`, in place of `zip317::MARGINAL_FEE`, which the cohort
   deprecates. The value, 5,000 zatoshi, is unchanged.
-- **Breaking:** the Zcash stack moves to librustzcash `main` of 2026-12-16,
-  287 commits past the `zcash_protocol-0.12.0` tag, pinned by git revision: `zcash_client_backend` 0.25.0, `zcash_keys` 0.18.0, `zcash_primitives` 0.32.0, `zcash_proofs` 0.32.0, `zcash_protocol` 0.12.0, `zcash_address` 0.15.0, `zcash_transparent` 0.13.0, `zcash_encoding` 0.6.0, `zcash_pool_migration` 0.2.0, `zip321` 0.11.0, `orchard` 0.17.0 and `sapling-crypto` 0.10.0.
-  `zcash_protocol` 0.12.0 sets the NU8 mainnet activation height, 3,685,000,
+- **Breaking:** the Zcash stack moves to the librustzcash NU8 release
+  cohort on crates.io: `zcash_client_backend` 0.26.0, `zcash_keys` 0.18.1,
+  `zcash_primitives` 0.32.1, `zcash_proofs` 0.32.0, `zcash_protocol` 0.12.1,
+  `zcash_address` 0.15.1, `zcash_transparent` 0.13.1, `zcash_encoding` 0.6.0,
+  `zcash_pool_migration` 0.3.0, `zip321` 0.11.0, `orchard` 0.17.0 and
+  `sapling-crypto` 0.10.0.
+  `zcash_protocol` 0.12.1 sets the NU8 mainnet activation height, 3,685,000,
   so a mainnet session crosses NU8 on the network's schedule and commits to
   the NU8 branch id `0x42E13092` above it. Every type these crates export
-  through zingolib's public API moves with them, so a consumer pins the same
-  revision. The transparent key types (`AccountPrivKey`, `AccountPubKey`,
+  through zingolib's public API moves with them, so a consumer depends on
+  the same cohort. The transparent key types (`AccountPrivKey`, `AccountPubKey`,
   `NonHardenedChildIndex`, `TransparentKeyScope`) are now those of
   `zcash_keys::keys::transparent`, where 8.0.0 used `zcash_transparent::keys`.
   A regtest chain has no NU8 activation height unless its `LocalNetwork` names
