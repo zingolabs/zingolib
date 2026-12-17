@@ -310,18 +310,27 @@ async fn reload_wallet_from_file() {
     // NOTE: removed balance check as need to sync to restore transaction data.
 }
 
+fn populated_migration_state() -> zcash_pool_migration::engine::MigrationState {
+    use proptest::strategy::{Strategy as _, ValueTree as _};
+    use proptest::test_runner::TestRunner;
+    use zcash_pool_migration::testing as generators;
+
+    generators::arb_migration_state()
+        .prop_filter("the state holds a transaction", |state| {
+            !state.transactions().is_empty()
+        })
+        .new_tree(&mut TestRunner::deterministic())
+        .expect("the generator yields a populated state within the filter's budget")
+        .current()
+}
+
 /// A pre-42 wallet loads with no migration section, and a populated
-/// [`crate::wallet::migration::MigrationState`] survives a full wallet
+/// [`crate::wallet::migration::Migration`] survives a full wallet
 /// write/read round trip at the current serialized version.
 #[tokio::test]
 async fn wallet_round_trips_migration_state_at_current_version() {
     use crate::wallet::LightWallet;
-    use crate::wallet::migration::{
-        BoundNote, ConsentBinding, MigrationParams, MigrationPhase, MigrationState, PartId,
-        PartRecord, SigningStrategy,
-    };
-    use pepper_sync::wallet::OutputId;
-    use zcash_primitives::transaction::TxId;
+    use crate::wallet::migration::Migration;
 
     let client = NetworkSeedVersion::Regtest(RegtestSeedVersion::AbandonAbandon(
         AbandonAbandonVersion::V26,
@@ -331,31 +340,11 @@ async fn wallet_round_trips_migration_state_at_current_version() {
     let mut wallet = client.wallet().write().await;
     assert!(wallet.migration.is_none(), "pre-42 wallet has no migration");
 
-    let params = MigrationParams::provisional(wallet.chain_type());
-    let mut part = PartRecord::new(
-        PartId(0),
-        100_000_000,
-        BoundNote {
-            output_id: OutputId::new(TxId::from_bytes([3; 32]), 1),
-            nullifier: [4; 32],
-            commitment: [5; 32],
-        },
-    );
-    part.assign(12).unwrap();
-    let state = MigrationState {
-        consent: ConsentBinding {
-            params_hash: params.params_hash(),
-            plan_hash: [6; 32],
-            consented_at: 1_782_000_000,
-        },
-        params,
-        strategy: SigningStrategy::LazyAtBoundary,
-        mode: crate::wallet::migration::MigrationMode::Scheduled,
+    let migration = Migration {
         account: zip32::AccountId::ZERO,
-        phase: MigrationPhase::PartsScheduled,
-        parts: vec![part],
+        state: populated_migration_state(),
     };
-    wallet.migration = Some(state.clone());
+    wallet.migration = Some(migration.clone());
     wallet.save_required = true;
 
     let bytes = wallet.save().unwrap().expect("save required");
@@ -364,7 +353,7 @@ async fn wallet_round_trips_migration_state_at_current_version() {
         recovered.current_version(),
         LightWallet::serialized_version()
     );
-    assert_eq!(recovered.migration, Some(state));
+    assert_eq!(recovered.migration, Some(migration));
 }
 
 /// What the orphaned-layout tests below assert against: the wallet's chain
@@ -416,13 +405,7 @@ impl CurrentVersionWallet {
 /// zeroes would be misparsed into an identical all-`None` value, so it could
 /// not detect a reader that picked the wrong layout.
 async fn current_version_wallet_bytes() -> CurrentVersionWallet {
-    use crate::wallet::migration::{
-        BoundNote, ConsentBinding, MigrationParams, MigrationPhase, MigrationState, PartId,
-        PartRecord, SigningStrategy,
-    };
-    use pepper_sync::wallet::OutputId;
     use zcash_encoding::Optional;
-    use zcash_primitives::transaction::TxId;
 
     let client = NetworkSeedVersion::Regtest(RegtestSeedVersion::AbandonAbandon(
         AbandonAbandonVersion::V26,
@@ -433,29 +416,9 @@ async fn current_version_wallet_bytes() -> CurrentVersionWallet {
 
     wallet.price_list.set_start_time(1_782_000_000);
 
-    let params = MigrationParams::provisional(wallet.chain_type());
-    let mut part = PartRecord::new(
-        PartId(0),
-        100_000_000,
-        BoundNote {
-            output_id: OutputId::new(TxId::from_bytes([3; 32]), 1),
-            nullifier: [4; 32],
-            commitment: [5; 32],
-        },
-    );
-    part.assign(12).unwrap();
-    wallet.migration = Some(MigrationState {
-        consent: ConsentBinding {
-            params_hash: params.params_hash(),
-            plan_hash: [6; 32],
-            consented_at: 1_782_000_000,
-        },
-        params,
-        strategy: SigningStrategy::LazyAtBoundary,
-        mode: crate::wallet::migration::MigrationMode::Scheduled,
+    wallet.migration = Some(crate::wallet::migration::Migration {
         account: zip32::AccountId::ZERO,
-        phase: MigrationPhase::PartsScheduled,
-        parts: vec![part],
+        state: populated_migration_state(),
     });
 
     wallet.save_required = true;

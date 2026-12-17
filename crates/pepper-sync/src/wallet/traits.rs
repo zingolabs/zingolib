@@ -83,6 +83,10 @@ pub trait SyncWallet {
     fn set_save_flag(&mut self) -> Result<(), Self::Error> {
         Ok(())
     }
+
+    fn wallet_data_truncated(&mut self, _truncate_height: BlockHeight) -> Result<(), Self::Error> {
+        Ok(())
+    }
 }
 
 /// Trait for interfacing [`crate::wallet::WalletBlock`]s with wallet data

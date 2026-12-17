@@ -120,6 +120,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   receiver that the wallet does not own.
 
 ### Changed
+- **Breaking:** the scheduled Orchard to Ironwood migration runs on the engine
+  of `zcash_pool_migration`, librustzcash's ZIP 318 implementation, which plans,
+  signs, schedules, proves and re-plans it. `LightClient::plan_ironwood_migration`
+  returns the engine's `MigrationPlan`, `start_ironwood_migration(account,
+  plan_hash)` signs and schedules it, and the new `advance_ironwood_migration`
+  proves and submits whatever is due and reports an `AdvanceOutcome`. A consumer
+  syncs and advances until the outcome is `Outlook::Complete`, in place of
+  driving the splitting rounds and the parts itself. `migration_status` returns a
+  `MigrationStatus` of transfers, and it no longer returns a `Result`.
+- **Breaking:** `LightWallet::migration` holds a `wallet::migration::Migration`,
+  the account and the engine's `MigrationState`. The wallet file's migration
+  section moves to version 6. A section an earlier release wrote is read past and
+  dropped, so a migration in flight is cancelled: its confirmed transactions
+  stand, and the consumer plans the remaining Orchard balance again.
+- **Breaking:** an ordinary send no longer avoids the notes of a pending
+  migration. A send that spends one makes the engine ask for a new plan.
+- **Breaking:** `lightclient::error::MigrationError` carries `NoMigration`,
+  `AlreadyInProgress`, `ConsentStale` and `Engine`, which boxes a
+  `wallet::migration::EngineError`.
 - `LightClient::propose_send_all_shielded_funds`, its preview and `max_send_value`
   no longer fail for a wallet whose notes do not fit one transaction. The proposal
   spends the most valuable notes that fit the 320,000-byte relay limit of ZIP 273
@@ -267,10 +286,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `mixnet::speed::WAVE_WIDTH` is
   `mixnet::speed::MAX_CONCURRENT_REQUESTS`. The value is unchanged: four
   requests in flight through one Nym client.
-- **Breaking:** `wallet::migration::MigrationState::reserved_output_ids`
-  returns a `HashSet<OutputId>` in place of a `Vec<OutputId>`, so note
-  selection checks a reservation in constant time. A consumer that indexed
-  or sorted the vector collects the set first.
 - `InputSource::select_spendable_notes` on `LightWallet` returns each pool's
   notes in the order note selection takes them, which depends only on the
   notes' values and output ids. It followed the iteration order of the
@@ -375,6 +390,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 
 ### Removed
+- **Breaking:** the wallet's own ZIP 318 implementation: the `params`, `parts`,
+  `quantize`, `reconcile`, `schedule` and `split` modules of `wallet::migration`,
+  and the `LightClient` methods that drove it, `migrate_to_ironwood`,
+  `plan_note_split`, `quick_split`, `continue_note_splitting`, `reschedule_parts`,
+  `execute_due_parts`, `transmit_due_parts`, `auto_transmit_if_due`,
+  `catch_up_migration`, `window_timeline`, `reconcile_migration`,
+  `capture_migration_witnesses`, `split_progress_handle` and
+  `batch_progress_handle`. `advance_ironwood_migration` replaces them.
+- **Breaking:** the `WalletError` variants `MigrationBoundNoteMissing`,
+  `MigrationInvalidTransition` and `MigrationNoLegalAnchor`.
 - **Breaking:** `utils::conversion::address_from_str` and
   `wallet::keys::transparent_address_from_encoded`. Parse with
   `zcash_address::ZcashAddress::try_from_encoded`.

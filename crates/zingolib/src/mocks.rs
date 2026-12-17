@@ -750,6 +750,17 @@ pub(crate) mod transmission {
         }
     }
 
+    impl TransmissionClient for &MockTransmissionClient {
+        async fn submit(
+            &self,
+            raw_tx: Vec<u8>,
+            expiry_height: BlockHeight,
+        ) -> Result<TransmissionReceipt, PartTransmissionError> {
+            <MockTransmissionClient as TransmissionClient>::submit(*self, raw_tx, expiry_height)
+                .await
+        }
+    }
+
     impl TransmissionClient for MockTransmissionClient {
         async fn submit(
             &self,

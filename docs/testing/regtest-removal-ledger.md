@@ -94,9 +94,8 @@ deleted in the same commit.
 **12. two_phase_migration_end_to_end.** Asserts part count, `Complete`
 phase, parts confirmed, migrated value, Ironwood balance, and the
 value-transfer sum, with NU6.3 deferred past funding. Mock: activation
-heights, pre-activation funding, mining while `migrate_to_ironwood`
-awaits; the twin `migrate_to_ironwood_returns_under_continuous_sync`
-holds the scaffold. Not mockable: validator acceptance of the parts.
+heights, pre-activation funding, mining between calls of
+`advance_ironwood_migration`. Not mockable: validator acceptance of the parts.
 
 **13. migrate_all_orchard_to_ironwood** and **14.
 immediate_migration_chunks_a_fragmented_wallet.** Assert plan accounting,

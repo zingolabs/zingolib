@@ -212,10 +212,6 @@ pub const CONDUIT_DRAIN_BUDGET: Duration = MIGRATION_SUBMIT_TIMEOUT;
 /// rotation pays past its predecessor's last use.
 pub const CONDUIT_DRAIN_POLL: Duration = Duration::from_millis(250);
 
-/// How long to wait between sync polls while a note-splitting migration
-/// round confirms.
-pub const CONFIRMATION_POLL_INTERVAL: Duration = Duration::from_secs(5);
-
 /// Every dispatched CLI command narrates its latest progress line at this
 /// interval while it runs, so no command is silent past one interval and a
 /// command that completes before the first tick stays silent.

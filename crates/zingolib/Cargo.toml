@@ -87,7 +87,8 @@ tonic = { workspace = true, optional = true }
 prost = { workspace = true, optional = true }
 tokio-stream = { workspace = true, optional = true }
 # Source = workspace [patch.crates-io] (whole librustzcash stack → one upstream rev)
-zcash_pool_migration = { version = "=0.2.0", default-features = false }
+zcash_pool_migration = { version = "=0.2.0", default-features = false, features = ["wallet"] }
+pczt = { version = "=0.10.0", default-features = false, features = ["orchard", "spend-finalizer", "tx-extractor"] }
 
 [build-dependencies]
 zcash_proofs = { workspace = true, features = ["download-params"] }
@@ -122,6 +123,7 @@ tracing-subscriber = { workspace = true }
 tonic.workspace = true
 prost.workspace = true
 serde_json.workspace = true
+zcash_pool_migration = { version = "=0.2.0", features = ["test-dependencies"] }
 
 [badges]
 maintenance = { status = "actively-developed" }

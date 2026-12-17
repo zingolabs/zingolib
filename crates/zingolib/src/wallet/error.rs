@@ -78,41 +78,13 @@ pub enum WalletError {
     /// Failed to build a migration transaction.
     #[error("Migration transaction build failed: {0}")]
     MigrationBuild(String),
-    /// A migration part's bound note is not in the wallet.
-    #[error("Migration: bound note {0:?} not found in the wallet.")]
-    MigrationBoundNoteMissing(pepper_sync::wallet::OutputId),
-    /// A built part deviated from the canonical migration-transaction
-    /// predicate of ZIP 318. Deviating parts are never sent: they would
-    /// fingerprint the wallet.
-    #[error("Migration part deviates from the canonical predicate: {0}")]
-    MigrationDeviation(String),
-    /// A part was asked to make a transition its state does not permit.
-    #[error("Migration part cannot transition from {from} to {to}.")]
-    MigrationInvalidTransition {
-        /// The part's current state.
-        from: &'static str,
-        /// The requested state.
-        to: &'static str,
-    },
     /// Persisted migration state failed an integrity check.
     #[error("Migration state corrupt: {0}")]
     MigrationStateCorrupt(String),
-    /// A placement asked for a transmission window whose candidate anchor set is
-    /// empty: every bucket below it is ruled out by the Ironwood era floor or
-    /// by the part's own bound note, leaving no boundary at age one or more to
-    /// prove against. A caller that derives its window from
-    /// `crate::wallet::migration::schedule::first_permitted_bucket` or from
-    /// `plan_schedule` cannot reach this; a hand-computed window can.
-    #[error(
-        "Migration part cannot anchor in window {window}: no legal anchor bucket \
-         at or above {lowest_anchor} sits below it."
-    )]
-    MigrationNoLegalAnchor {
-        /// The transmission window the part was being placed in.
-        window: u64,
-        /// The lowest bucket the part's floors permit as an anchor.
-        lowest_anchor: u64,
-    },
+    #[error("Migration transaction outputs exceed its inputs: {0}")]
+    MigrationDeviation(String),
+    #[error("Selecting notes that another lock owner holds is not supported.")]
+    LockOverrideUnsupported,
     /// An immediate migration was requested but the account holds no spendable Orchard note
     /// worth more than it would cost to spend.
     #[error("No spendable Orchard notes to migrate.")]

@@ -6,9 +6,7 @@ use zcash_primitives::transaction::fees::zip317::GRACE_ACTIONS;
 use zcash_protocol::value::Zatoshis;
 use zcash_protocol::{PoolType, ShieldedPool};
 
-use crate::wallet::migration::split;
-
-const PADDED_BUNDLE_ACTIONS: usize = split::MIN_BUNDLE_ACTIONS as usize;
+const PADDED_BUNDLE_ACTIONS: usize = 2;
 
 /// Estimates the fee the proposer charges for a one-input send on an
 /// NU6.3-active chain (the default test era, ADR 0009), per ZIP 317

@@ -91,6 +91,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   three proposing calls now say so.
 
 ### Changed
+- A private migration that an earlier release left in flight is cancelled when
+  the wallet is read: `migration_status` answers a `null` phase, and the Orchard
+  balance can be migrated again. `migration_status` keeps its JSON keys, with
+  `per_bucket` always `null` and each upcoming window opening at a transfer's own
+  scheduled height. `reconcile_migration` answers only the actions
+  `replan_remainder` and `mark_complete`. `FailureKind::MigrationCadenceFixed` and
+  `FailureKind::MigrationSplit` stay in the enum and are no longer produced.
 - `send_all_shielded_funds`, `preview_send_all_shielded_funds` and
   `get_spendable_balance_with_address` no longer fail for a wallet with more
   notes than one transaction holds. They cover the most valuable notes that fit,
@@ -156,12 +163,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BREAKING** The private migration's driving functions `plan_ironwood_migration`,
   `start_ironwood_migration`, `continue_note_splitting`, `quick_split`,
   `split_status`, `reschedule_parts`, `window_timeline`, `execute_due_parts` and
-  `execute_due_parts_status` are now the methods `plan`, `start`,
-  `continue_splitting`, `quick_split`, `reschedule_parts`, `window_timeline`,
-  `execute_due_parts` and `progress` of the object `PrivateMigrationDriver`,
-  which the module `private_migration_drivers` exports only under the
-  non-default feature `unstable`. `progress` answers `{ split, batch }`, the
-  two polls in one, since the write lock lets only one of them run at a time. The published Binding Sets are
+  `execute_due_parts_status` are replaced by the methods `plan`, `start` and
+  `advance` of the object `PrivateMigrationDriver`, which the module
+  `private_migration_drivers` exports only under the non-default feature
+  `unstable`. `advance` proves and broadcasts whatever librustzcash's ZIP 318
+  engine reports due. The published Binding Sets are
   built without that feature and no longer carry them; zingo-mobile offers only
   the drain. `migration_status`, `reconcile_migration` and
   `cancel_ironwood_migration` stay, since the mobile client cancels a private

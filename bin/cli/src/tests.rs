@@ -1327,9 +1327,7 @@ mod offline_mode_pin {
     //! Indexerless capability. The command-surface half lives in
     //! `commands::offline_contract`.
 
-    use crate::commands::{
-        CliCommand, DrainSubCommand, MigrationSubCommand, SplitSubCommand, SyncSubCommand,
-    };
+    use crate::commands::{CliCommand, DrainSubCommand, MigrationSubCommand, SyncSubCommand};
     use crate::{Communications, offline_mode_refusal};
 
     /// One sample per network-requiring shape the gate must refuse.
@@ -1341,7 +1339,6 @@ mod offline_mode_pin {
             CliCommand::Confirm,
             CliCommand::CurrentPrice,
             CliCommand::Info,
-            CliCommand::Migrate,
             CliCommand::Quicksend { args: Vec::new() },
             CliCommand::Quickshield,
             CliCommand::Rescan,
@@ -1352,11 +1349,8 @@ mod offline_mode_pin {
             CliCommand::Drain {
                 sub: DrainSubCommand::Now,
             },
-            CliCommand::Split {
-                sub: SplitSubCommand::Now,
-            },
             CliCommand::Migration {
-                sub: MigrationSubCommand::Continue,
+                sub: MigrationSubCommand::Advance,
             },
         ]
     }
@@ -1376,17 +1370,11 @@ mod offline_mode_pin {
             CliCommand::Drain {
                 sub: DrainSubCommand::Plan,
             },
-            CliCommand::Split {
-                sub: SplitSubCommand::Plan,
-            },
             CliCommand::Migration {
                 sub: MigrationSubCommand::Plan,
             },
             CliCommand::Migration {
                 sub: MigrationSubCommand::Status,
-            },
-            CliCommand::Migration {
-                sub: MigrationSubCommand::Windows,
             },
             CliCommand::Version,
         ]

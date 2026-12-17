@@ -5,7 +5,7 @@ use super::{DEFERRED_NU6_3, confirmed_balance, funded_client, migrated_value};
 use crate::lightclient::LightClient;
 use crate::testutils::mock_activation_heights_deferring_nu6_3;
 use crate::testutils::mock_indexer::{MockChain, MockNet};
-use crate::wallet::migration::MigrationParams;
+use zcash_pool_migration::preparation::PREP_TX_ACTIONS;
 
 const UNEQUAL_NOTES: [u64; 3] = [317_000, 1_250_000, 88_000];
 const FRAGMENT_BASE: u64 = 100_000;
@@ -39,14 +39,12 @@ fn a_tip_at_or_past_the_activation_has_no_runway() {
 
 /// - Launches a chain whose NU6.3 activation still lies ahead and mines one funding block carrying
 ///   one pre-Ironwood Orchard note per value, then syncs the recipient below the activation.
-async fn pre_ironwood_funded_recipient(
-    values: impl FnOnce(&MigrationParams) -> Vec<u64>,
-) -> (MockNet, LightClient) {
+async fn pre_ironwood_funded_recipient(values: Vec<u64>) -> (MockNet, LightClient) {
     let mut net = MockNet::launch_with(MockChain::with_activation_heights(
         mock_activation_heights_deferring_nu6_3(DEFERRED_NU6_3),
     ))
     .await;
-    let receivers: Vec<(PoolType, u64)> = values(&MigrationParams::provisional(net.chain_type()))
+    let receivers: Vec<(PoolType, u64)> = values
         .into_iter()
         .map(|value| (PoolType::ORCHARD, value))
         .collect();
@@ -79,7 +77,7 @@ async fn migrate_all_orchard_to_ironwood() {
     // Ironwood pool. That second half is what proves the funds actually crossed.
     // Several notes of unequal value: an immediate migration must sweep all of them, and
     // nothing here is a canonical denomination.
-    let (net, mut recipient) = pre_ironwood_funded_recipient(|_| UNEQUAL_NOTES.to_vec()).await;
+    let (net, mut recipient) = pre_ironwood_funded_recipient(UNEQUAL_NOTES.to_vec()).await;
     cross_ironwood_activation(&net, &mut recipient).await;
 
     let orchard_before = confirmed_balance(&recipient, ShieldedPool::Orchard).await;
@@ -142,11 +140,11 @@ async fn immediate_migration_chunks_a_fragmented_wallet() {
     // More notes than fit one transaction's action budget, funded in one
     // transaction. Distinct values keep every payment in the ZIP-321
     // request unique.
-    let (net, mut recipient) = pre_ironwood_funded_recipient(|params| {
-        (0..params.max_actions_per_split_tx as u64 + FRAGMENTS_BEYOND_ONE_TRANSACTION)
+    let (net, mut recipient) = pre_ironwood_funded_recipient(
+        (0..PREP_TX_ACTIONS as u64 + FRAGMENTS_BEYOND_ONE_TRANSACTION)
             .map(|index| FRAGMENT_BASE + index)
-            .collect()
-    })
+            .collect(),
+    )
     .await;
     cross_ironwood_activation(&net, &mut recipient).await;
 

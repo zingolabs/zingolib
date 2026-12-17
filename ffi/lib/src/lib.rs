@@ -49,6 +49,7 @@ use zingolib::data::receivers::transaction_request_from_receivers;
 use zingolib::lightclient;
 use zingolib::lightclient::LightClient;
 use zingolib::lightclient::error::{LightClientError, SendError, TransmissionError};
+use zingolib::lightclient::migrate::{MigrationPhase, MigrationStatus, TransferBatch};
 use zingolib::netutils::{self, GrpcIndexer, Indexer, time};
 use zingolib::perspective::sync_progress;
 use zingolib::utils;
@@ -58,9 +59,6 @@ use zingolib::wallet::WalletSettings;
 use zingolib::wallet::error::{ProposeSendError, ProposeShieldError, WalletError};
 use zingolib::wallet::keys;
 use zingolib::wallet::keys::{AddressOwnership, unified::ReceiverSelection};
-use zingolib::wallet::migration::{
-    MigrationParams, MigrationPhase, RecommendedAction, parts::PartState,
-};
 use zingolib::{
     KeyIdInterface, PerformanceLevel, SyncConfig, SyncMode, SyncModeError,
     TransparentAddressDiscovery, transparent,
@@ -367,15 +365,7 @@ fn ffi_error(e: LightClientError) -> ZingolibError {
             MigrationError::NoMigration => ZingolibError::MigrationNotInProgress,
             MigrationError::AlreadyInProgress => ZingolibError::MigrationAlreadyInProgress,
             MigrationError::ConsentStale => FailureKind::MigrationConsentStale.with(detail),
-            MigrationError::CadenceFixed => FailureKind::MigrationCadenceFixed.with(detail),
-            MigrationError::ScheduledMigrationExists => ZingolibError::MigrationAlreadyInProgress,
-            MigrationError::PreSignedUnavailable
-            | MigrationError::NoteSplittingRequired
-            | MigrationError::DifferentAccount
-            | MigrationError::IronwoodEraTooYoung { .. } => FailureKind::Migration.with(detail),
-            MigrationError::SplitDidNotConverge(_)
-            | MigrationError::SplitTransactionFailed(_)
-            | MigrationError::SplitConfirmationTimeout => FailureKind::MigrationSplit.with(detail),
+            MigrationError::Engine(_) => FailureKind::Migration.with(detail),
         },
     }
 }
@@ -1867,31 +1857,11 @@ mod error_funnel_tests {
                 "MigrationConsentStale",
             ),
             (
-                LightClientError::MigrationError(MigrationError::CadenceFixed),
-                |e| failed_as(e, FailureKind::MigrationCadenceFixed),
-                "MigrationCadenceFixed",
-            ),
-            (
-                LightClientError::MigrationError(MigrationError::PreSignedUnavailable),
+                LightClientError::MigrationError(MigrationError::from(
+                    zingolib::wallet::migration::EngineError::NotProved(0),
+                )),
                 |e| failed_as(e, FailureKind::Migration),
                 "Migration",
-            ),
-            (
-                LightClientError::MigrationError(MigrationError::SplitDidNotConverge(3)),
-                |e| failed_as(e, FailureKind::MigrationSplit),
-                "MigrationSplit",
-            ),
-            (
-                LightClientError::MigrationError(MigrationError::SplitTransactionFailed(
-                    TxId::from_bytes([0u8; 32]),
-                )),
-                |e| failed_as(e, FailureKind::MigrationSplit),
-                "MigrationSplit",
-            ),
-            (
-                LightClientError::MigrationError(MigrationError::SplitConfirmationTimeout),
-                |e| failed_as(e, FailureKind::MigrationSplit),
-                "MigrationSplit",
             ),
         ];
         for (input, is_expected, expected_name) in cases {
@@ -2441,19 +2411,13 @@ pub fn get_value_transfers() -> Result<String, ZingolibError> {
 
 #[uniffi::export]
 pub fn poll_sync() -> Result<String, ZingolibError> {
-    with_initialized_lightclient(|lightclient| match lightclient.poll_sync() {
+    with_initialized_lightclient(|lightclient| {
+        match lightclient.poll_sync() {
         PollReport::NoHandle => Ok("Sync task has not been launched.".to_string()),
         PollReport::NotReady => Ok("Sync task is not complete.".to_string()),
         PollReport::Panicked(text) => Err(FailureKind::Panic.with(text)),
         PollReport::Ready(result) => match result {
             Ok(sync_result) => {
-                // A bucket boundary's tree state is witnessable only while its
-                // checkpoint is retained, so the witness has to be taken on the
-                // sync that crosses it. `await_sync` does this for its own
-                // callers; we drive sync through the poll, so it falls here.
-                // No-op without a scheduled migration.
-                RT.block_on(lightclient.capture_migration_witnesses())
-                    .map_err(ffi_error)?;
                 Ok(json::object! {
                     "sync_complete" => json::JsonValue::from(sync_progress::SessionReport::from(sync_result))
                 }
@@ -2461,6 +2425,7 @@ pub fn poll_sync() -> Result<String, ZingolibError> {
             }
             Err(e) => Err(FailureKind::Sync.with(chain_text(&e))),
         },
+    }
     })
 }
 
@@ -4098,7 +4063,7 @@ pub fn drain_status() -> Result<String, ZingolibError> {
     })
 }
 
-// ----- ZIP 318 private migration: what an older client left in flight -----
+// ----- ZIP 318 private migration -----
 
 fn migration_phase_json(phase: &MigrationPhase) -> json::JsonValue {
     match phase {
@@ -4114,7 +4079,7 @@ fn migration_phase_json(phase: &MigrationPhase) -> json::JsonValue {
                 .map(|txid| txid.to_string())
                 .collect::<Vec<_>>(),
         },
-        MigrationPhase::PartsScheduled => object! { "kind" => "parts_scheduled" },
+        MigrationPhase::TransfersScheduled => object! { "kind" => "parts_scheduled" },
         MigrationPhase::Complete { residual } => object! {
             "kind" => "complete",
             "residual" => *residual,
@@ -4122,182 +4087,168 @@ fn migration_phase_json(phase: &MigrationPhase) -> json::JsonValue {
     }
 }
 
-/// The migration's progress, arranged for direct rendering. ZIP 318 requires
-/// showing `orchard_confirmed_spendable` (the Orchard-pool figure
-/// specifically) while a migration is in flight.
-///
-/// Returns `{ orchard_confirmed_spendable, phase, parts_total,
-/// parts_confirmed, parts_broadcast, value_total, value_migrated,
-/// per_bucket, bucket_modulus,
-/// upcoming_windows: [{ bucket_index, boundary, part_ids, denominations,
-/// window_opens_unix_time, latest_target_unix_time }], due_now }`.
-/// `parts_broadcast` counts parts submitted but not yet mined (the sent,
-/// in-flight batch); they sit outside `upcoming_windows` and `due_now` and
-/// clear into the confirmed figures as parts mine. `phase` is `null`
-/// when no migration is in progress, else `{ kind }` with per-kind fields
-/// (`round`/`pending_txids` while note splitting, `residual` when complete).
-/// `denominations` (zatoshis) mirror `part_ids` element-for-element, so a
-/// schedule screen renders each window's batch without a second call.
-/// `due_now` is the batch the client can broadcast this instant (`{ boundary,
-/// part_ids, denominations }`) or `null` when a send would build nothing; it
-/// carries the current window, which `upcoming_windows` (future windows only)
-/// omits.
+fn part_ids(batch: &TransferBatch) -> Vec<u32> {
+    batch.transfers.iter().map(|transfer| transfer.id).collect()
+}
+
+fn denominations(batch: &TransferBatch) -> Vec<u64> {
+    batch
+        .transfers
+        .iter()
+        .map(|transfer| transfer.value)
+        .collect()
+}
+
+fn migration_status_json(status: &MigrationStatus) -> json::JsonValue {
+    let upcoming_windows = status
+        .upcoming
+        .iter()
+        .map(|batch| {
+            let boundary = u32::from(batch.opens_at);
+            object! {
+                "bucket_index" => boundary / status.anchor_bucket_interval,
+                "boundary" => boundary,
+                "part_ids" => part_ids(batch),
+                "denominations" => denominations(batch),
+                "window_opens_unix_time" => batch.opens_unix_time,
+                "latest_target_unix_time" => batch.opens_unix_time,
+            }
+        })
+        .collect::<Vec<_>>();
+    let due_now = status.due_now.as_ref().map(|batch| {
+        object! {
+            "boundary" => u32::from(batch.opens_at),
+            "part_ids" => part_ids(batch),
+            "denominations" => denominations(batch),
+        }
+    });
+    object! {
+        "orchard_confirmed_spendable" => status.orchard_confirmed_spendable,
+        "phase" => status.phase.as_ref().map(migration_phase_json),
+        "parts_total" => status.transfers_total,
+        "parts_confirmed" => status.transfers_confirmed,
+        "parts_broadcast" => status.transfers_broadcast,
+        "value_total" => status.value_total,
+        "value_migrated" => status.value_migrated,
+        "per_bucket" => json::JsonValue::Null,
+        "bucket_modulus" => status.anchor_bucket_interval,
+        "upcoming_windows" => upcoming_windows,
+        "due_now" => due_now,
+    }
+}
+
+fn migration_actions(status: &MigrationStatus) -> Vec<json::JsonValue> {
+    if status.replan_required {
+        return vec![object! { "action" => "replan_remainder" }];
+    }
+    match status.phase {
+        Some(MigrationPhase::Complete { residual }) => vec![object! {
+            "action" => "mark_complete",
+            "residual" => residual,
+        }],
+        _ => Vec::new(),
+    }
+}
+
 #[uniffi::export]
 pub fn migration_status() -> Result<String, ZingolibError> {
     with_initialized_lightclient_read(|lightclient| {
-        RT.block_on(async move {
-            let status = lightclient.migration_status().await.map_err(ffi_error)?;
-            // Join each window's part ids to their denominations (and
-            // pick up the effective cadence) from the persisted
-            // migration state; BroadcastWindow alone carries only ids.
-            let (denoms_by_id, per_bucket, bucket_modulus, parts_broadcast) = {
-                let wallet = lightclient.wallet().read().await;
-                match &wallet.migration {
-                    Some(state) => {
-                        // Parts submitted to the network but not yet mined: the
-                        // sent, in-flight batch. The confirmed figures gate on
-                        // mining, so without this a client cannot tell "batch
-                        // sent, confirming" from "batch never sent" (both leave
-                        // due_now null and parts_confirmed unchanged).
-                        let parts_broadcast = state
-                            .parts
-                            .iter()
-                            .filter(|part| matches!(part.state, PartState::Broadcast))
-                            .count() as u32;
-                        (
-                            state
-                                .parts
-                                .iter()
-                                .map(|part| (part.id.0, part.denomination))
-                                .collect::<std::collections::HashMap<_, _>>(),
-                            Some(state.params.k_max),
-                            state.params.bucket_modulus,
-                            parts_broadcast,
-                        )
-                    }
-                    None => (
-                        std::collections::HashMap::new(),
-                        None,
-                        MigrationParams::provisional(wallet.chain_type()).bucket_modulus,
-                        0,
-                    ),
-                }
-            };
-            let upcoming_windows = status
-                .upcoming_windows
-                .iter()
-                .map(|window| {
-                    object! {
-                        "bucket_index" => window.bucket_index,
-                        "boundary" => u32::from(window.boundary),
-                        "part_ids" => window
-                            .part_ids
-                            .iter()
-                            .map(|id| id.0)
-                            .collect::<Vec<_>>(),
-                        "denominations" => window
-                            .part_ids
-                            .iter()
-                            .map(|id| denoms_by_id.get(&id.0).copied().unwrap_or(0))
-                            .collect::<Vec<_>>(),
-                        "window_opens_unix_time" => window.window_opens_unix_time,
-                        "latest_target_unix_time" => window.latest_target_unix_time,
-                    }
-                })
-                .collect::<Vec<_>>();
-            // The window the chain is currently inside, which upcoming_windows
-            // structurally omits (it lists future windows only). `null` when a
-            // send this instant would build nothing, so the client's Send
-            // action gates on it being present.
-            let due_now = match &status.due_now {
-                Some(batch) => object! {
-                    "boundary" => u32::from(batch.boundary),
-                    "part_ids" => batch
-                        .part_ids
-                        .iter()
-                        .map(|id| id.0)
-                        .collect::<Vec<_>>(),
-                    "denominations" => batch.denominations.clone(),
-                },
-                None => json::JsonValue::Null,
-            };
-            Ok(object! {
-                "orchard_confirmed_spendable" => status.orchard_confirmed_spendable,
-                "phase" => match &status.phase {
-                    Some(phase) => migration_phase_json(phase),
-                    None => json::JsonValue::Null,
-                },
-                "parts_total" => status.parts_total,
-                "parts_confirmed" => status.parts_confirmed,
-                "parts_broadcast" => parts_broadcast,
-                "value_total" => status.value_total,
-                "value_migrated" => status.value_migrated,
-                "per_bucket" => per_bucket,
-                "bucket_modulus" => bucket_modulus,
-                "upcoming_windows" => upcoming_windows,
-                "due_now" => due_now,
-            }
-            .pretty(2))
-        })
+        let status = RT.block_on(lightclient.migration_status());
+        Ok(migration_status_json(&status).pretty(2))
     })
 }
 
-/// Classifies every part against the local chain view, applies what is safe
-/// unattended (promotions, expiries, rebuilds, completion) and returns what
-/// needs the app. Call on every launch; never syncs, offline-safe.
-///
-/// Returns `{ actions: [{ action, ... }] }`. The app-facing ones:
-/// `continue_note_splitting` / `retry_split { txid }` (drive the splitting
-/// loop), `await_split_confirmation` (sync first), `prompt_catch_up { parts }`
-/// (folded into the next execute tap in manual mode), `replan_remainder`
-/// (fresh consent required). The rest report what was applied unattended.
 #[uniffi::export]
 pub fn reconcile_migration() -> Result<String, ZingolibError> {
-    with_initialized_lightclient(|lightclient| {
-        RT.block_on(async move {
-            let report = lightclient.reconcile_migration().await.map_err(ffi_error)?;
-            let actions = report
-                .actions
-                .iter()
-                .map(|action| match action {
-                    RecommendedAction::AwaitSplitConfirmation => {
-                        object! { "action" => "await_split_confirmation" }
-                    }
-                    RecommendedAction::RetrySplit { txid } => object! {
-                        "action" => "retry_split",
-                        "txid" => txid.to_string(),
-                    },
-                    RecommendedAction::ContinueNoteSplitting => {
-                        object! { "action" => "continue_note_splitting" }
-                    }
-                    RecommendedAction::PromoteConfirmed { part, .. } => object! {
-                        "action" => "promote_confirmed",
-                        "part" => part.0,
-                    },
-                    RecommendedAction::Rebuild { part } => object! {
-                        "action" => "rebuild",
-                        "part" => part.0,
-                    },
-                    RecommendedAction::MarkInvalidated { part } => object! {
-                        "action" => "mark_invalidated",
-                        "part" => part.0,
-                    },
-                    RecommendedAction::ReplanRemainder => {
-                        object! { "action" => "replan_remainder" }
-                    }
-                    RecommendedAction::PromptCatchUp { parts, .. } => object! {
-                        "action" => "prompt_catch_up",
-                        "parts" => parts.iter().map(|id| id.0).collect::<Vec<_>>(),
-                    },
-                    RecommendedAction::MarkComplete { residual } => object! {
-                        "action" => "mark_complete",
-                        "residual" => *residual,
-                    },
-                })
-                .collect::<Vec<_>>();
-            Ok(object! { "actions" => actions }.pretty(2))
-        })
+    with_initialized_lightclient_read(|lightclient| {
+        let status = RT.block_on(lightclient.migration_status());
+        Ok(object! { "actions" => migration_actions(&status) }.pretty(2))
     })
+}
+
+#[cfg(test)]
+mod migration_json_tests {
+    use zingolib::lightclient::migrate::PendingTransfer;
+
+    use super::*;
+
+    const INTERVAL: u32 = 144;
+
+    fn scheduled() -> MigrationStatus {
+        let batch = |opens_at: u32, id: u32| TransferBatch {
+            opens_at: BlockHeight::from_u32(opens_at),
+            opens_unix_time: 1_782_000_000,
+            transfers: vec![PendingTransfer {
+                id,
+                value: 100_000_000,
+            }],
+        };
+        MigrationStatus {
+            orchard_confirmed_spendable: 5,
+            phase: Some(MigrationPhase::TransfersScheduled),
+            replan_required: false,
+            transfers_total: 2,
+            transfers_confirmed: 0,
+            transfers_broadcast: 0,
+            value_total: 200_000_000,
+            value_migrated: 0,
+            anchor_bucket_interval: INTERVAL,
+            upcoming: vec![batch(3 * INTERVAL + 7, 4)],
+            due_now: Some(batch(2 * INTERVAL, 3)),
+        }
+    }
+
+    #[test]
+    fn a_status_keeps_the_shape_the_app_reads() {
+        assert_eq!(
+            migration_status_json(&scheduled()),
+            object! {
+                "orchard_confirmed_spendable" => 5,
+                "phase" => object! { "kind" => "parts_scheduled" },
+                "parts_total" => 2,
+                "parts_confirmed" => 0,
+                "parts_broadcast" => 0,
+                "value_total" => 200_000_000,
+                "value_migrated" => 0,
+                "per_bucket" => json::JsonValue::Null,
+                "bucket_modulus" => INTERVAL,
+                "upcoming_windows" => vec![object! {
+                    "bucket_index" => 3,
+                    "boundary" => 3 * INTERVAL + 7,
+                    "part_ids" => vec![4],
+                    "denominations" => vec![100_000_000],
+                    "window_opens_unix_time" => 1_782_000_000,
+                    "latest_target_unix_time" => 1_782_000_000,
+                }],
+                "due_now" => object! {
+                    "boundary" => 2 * INTERVAL,
+                    "part_ids" => vec![3],
+                    "denominations" => vec![100_000_000],
+                },
+            }
+        );
+    }
+
+    #[test]
+    fn only_a_superseded_or_complete_migration_needs_the_app() {
+        assert!(migration_actions(&scheduled()).is_empty());
+        let superseded = MigrationStatus {
+            replan_required: true,
+            ..scheduled()
+        };
+        assert_eq!(
+            migration_actions(&superseded),
+            [object! { "action" => "replan_remainder" }]
+        );
+        let complete = MigrationStatus {
+            phase: Some(MigrationPhase::Complete { residual: 9 }),
+            ..scheduled()
+        };
+        assert_eq!(
+            migration_actions(&complete),
+            [object! { "action" => "mark_complete", "residual" => 9 }]
+        );
+    }
 }
 
 /// Abandons the in-progress migration: confirmed parts stand, pending ones

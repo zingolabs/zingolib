@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `SyncWallet::wallet_data_truncated`, a provided method the engine calls after
+  it truncates the wallet to a height, so a wallet can rewind data the engine
+  does not hold. The default does nothing.
 - `pending_spends` reports the wallet's outputs that its pending transactions
   spend, derived from each pending transaction's inputs every time it is
   called.

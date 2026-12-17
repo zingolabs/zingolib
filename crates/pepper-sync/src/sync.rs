@@ -2093,6 +2093,9 @@ where
         .get_sync_state_mut()
         .map_err(SyncError::WalletError)?
         .retain_scan_targets(|scan_target| scan_target.block_height() <= truncate_height);
+    wallet
+        .wallet_data_truncated(truncate_height)
+        .map_err(SyncError::WalletError)?;
 
     Ok(())
 }

@@ -159,6 +159,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 
 ### Removed
+- **Breaking:** `time::CONFIRMATION_POLL_INTERVAL`, which had no caller left.
 - BREAKING: every `NymProxy` constructor but `NymProxy::bind`:
   `start`, `start_observed`, `start_over`, `start_over_observed`,
   `start_with_exit_node` and `start_with_config`. A proxy binds one Exit

@@ -11,13 +11,13 @@ use zl_common::address_book::BookError;
 
 use super::{LightWallet, transparent_book_of};
 use crate::config::ChainType;
-use crate::wallet::migration::{MigrationState, store};
+use crate::wallet::migration::{Migration, store};
 
 pub use zl_file_format::ChainMismatch;
 
-impl MigrationSection for MigrationState {
-    fn read<R: Read>(reader: R, chain: ChainType) -> io::Result<Self> {
-        store::read(reader, chain)
+impl MigrationSection for Migration {
+    fn read<R: Read>(reader: R, _chain: ChainType) -> io::Result<Option<Self>> {
+        store::read(reader)
     }
 
     fn write<W: Write>(&self, writer: W) -> io::Result<()> {
@@ -70,7 +70,7 @@ impl LightWallet {
     /// running the full [`WalletFile::read`] deserialization and discarding the
     /// result; on failure the error names the byte offset reached.
     pub fn validate<R: Read>(reader: R, chain_type: ChainType) -> io::Result<()> {
-        WalletFile::<MigrationState>::validate(reader, chain_type)
+        WalletFile::<Migration>::validate(reader, chain_type)
     }
 
     /// Recovers the seed phrase, birthday, and account count from the stable
@@ -90,7 +90,7 @@ impl LightWallet {
         zl_file_format::read_recovery_info(reader)
     }
 
-    fn from_file(file: WalletFile<MigrationState>) -> Result<Self, BookError> {
+    fn from_file(file: WalletFile<Migration>) -> Result<Self, BookError> {
         let WalletFileParts {
             read_version,
             chain_type,
@@ -151,7 +151,7 @@ impl LightWallet {
         })
     }
 
-    fn file_ref(&mut self) -> WalletFileRef<'_, MigrationState> {
+    fn file_ref(&mut self) -> WalletFileRef<'_, Migration> {
         WalletFileRef {
             chain_type: self.chain_type,
             mnemonic: self.mnemonic.as_ref(),

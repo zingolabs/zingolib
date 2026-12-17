@@ -431,7 +431,6 @@ impl LightWallet {
         anchor_height: BlockHeight,
         account: zip32::AccountId,
         exclude: &[OutputRef],
-        reserved_for_migration: &HashSet<OutputId>,
     ) -> Result<Vec<note_selection::Candidate<N>>, WalletError> {
         let forbidden_ids = output_ids_of_pool(exclude, N::POOL_TYPE);
         Ok(self
@@ -444,7 +443,6 @@ impl LightWallet {
                     .certainty()
                     .map(|certain| note_selection::Candidate {
                         certain,
-                        reserved_for_migration: is_in(judged_note.note, reserved_for_migration),
                         note: judged_note.note.clone(),
                     })
             })
@@ -746,7 +744,7 @@ mod tests {
 
     fn candidates(wallet: &LightWallet) -> Vec<note_selection::Candidate<OrchardNote>> {
         wallet
-            .note_candidates(ANCHOR, ACCOUNT, &[], &HashSet::new())
+            .note_candidates(ANCHOR, ACCOUNT, &[])
             .expect("the synthetic wallet is synced")
     }
 

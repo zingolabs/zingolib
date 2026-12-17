@@ -919,7 +919,7 @@ impl<M: MigrationSection> WalletFile<M> {
             };
 
             let migration = if version >= 42 {
-                Optional::read(&mut reader, |r| M::read(r, chain_type))?
+                Optional::read(&mut reader, |r| M::read(r, chain_type))?.flatten()
             } else {
                 None
             };
@@ -989,7 +989,7 @@ impl<M: MigrationSection> WalletFile<M> {
         chain_type: ChainType,
     ) -> io::Result<WalletTail<M>> {
         let price_list = PriceList::read(&mut tail)?;
-        let migration = Optional::read(&mut tail, |r| M::read(r, chain_type))?;
+        let migration = Optional::read(&mut tail, |r| M::read(r, chain_type))?.flatten();
         if !tail.is_empty() {
             return Err(Error::new(
                 ErrorKind::InvalidData,

@@ -126,7 +126,7 @@ Census: 37 tests after #2990. 29 default, 5 `#[ignore]`, 3 behind
 | chain-bound test | guarantees |
 | --- | --- |
 | faucet_recipient_default_in_one_chain (20, 42, 48, 49, 52, 54, 60) | The six phases as one twin, phase functions keeping their names: faucet setup-height state and back-and-forth balances with minted rewards; the two-Sapling-input spend with Orchard change; the transparent shield's coin status, balances, two new value transfers and rescan equality; the unified address saved by txid across a rescan; the OP_RETURN proposal fees, two txids, one input, two outputs, script and payload; the Ironwood untracked-history recovery. |
-| two_phase_migration_end_to_end (12) | Part count, `Complete`, confirmed parts, migrated value, Ironwood balance, value-transfer sum, with NU6.3 deferred past funding. Extends `migrate_to_ironwood_returns_under_continuous_sync`. |
+| two_phase_migration_end_to_end (12) | `Complete`, confirmed transfers, migrated value, Ironwood balance, value-transfer sum, with NU6.3 deferred past funding. |
 
 ### Testnet cells (batch 5)
 

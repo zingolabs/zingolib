@@ -1,44 +1,59 @@
-//! The immediate, non-private migration path: move the Orchard pool into
-//! Ironwood in one round of transactions.
-//!
-//! ZIP 318 offers the user two options at the migration entry point:
-//! *migrate with privacy*, the scheduled two-phase flow implemented in
-//! [`super::split`] and [`super::parts`], and *migrate immediately*, a single
-//! transfer with no delay and minimal privacy. This module is the second.
-//!
-//! A **immediate migration transaction** spends pre-Ironwood (V2) Orchard notes and creates
-//! exactly one Ironwood output, wallet-internal, with no change. A ZIP 318 part
-//! looks the same, except that an immediate migration takes many inputs rather than one and
-//! its output carries the notes' real value rather than a canonical
-//! denomination. That value is precisely what makes it non-private: the amount
-//! crossing the pool boundary is visible on-chain and does not collide with
-//! anyone else's.
-//!
-//! Immediate migration transactions do not depend on one another. There is no change output and no
-//! conditioning round, so when an account holds more notes than fit in one
-//! transaction the plan simply chunks them, and every chunk is built and
-//! transmitted in the same pass. There are no rounds to drive and nothing to
-//! wait for.
-
 use orchard::bundle::BundleVersion;
+use zcash_pool_migration::preparation::PREP_TX_ACTIONS;
 use zcash_primitives::transaction::TxId;
+use zcash_primitives::transaction::fees::FeeRule as _;
+use zcash_primitives::transaction::fees::zip317::FeeRule;
 use zcash_protocol::consensus::BlockHeight;
+use zcash_protocol::value::Zatoshis;
 
-use super::params::MigrationParams;
-use super::split::{MigrationOutputs, bundle_actions, side_budget, zip317_fee};
 use crate::config::ChainType;
 use crate::wallet::error::WalletError;
 
-/// The ZIP-317 conventional fee of a immediate migration transaction with `n_in` Orchard
-/// spends.
-///
-/// An immediate migration carries two bundles: an Orchard bundle (`n_in` spends, no outputs)
-/// and an Ironwood bundle (one output, no spends). Both the padding and the
-/// fee come from the crates.
-///
-/// Unlike [`super::split::note_split_fee`] this is era-independent: the Orchard
-/// bundle has no outputs, so whether `orchard_v3` permits a spend and an output
-/// to share an action makes no difference to the count (pinned by test).
+pub(crate) const MARGINAL_FEE: u64 = 5_000;
+
+pub(crate) const SWEEP_MIN: u64 = 2 * MARGINAL_FEE;
+
+const MAX_INPUTS: usize = PREP_TX_ACTIONS - 1;
+
+fn bundle_actions(version: orchard::bundle::BundleVersion, n_in: usize, n_out: usize) -> usize {
+    orchard::builder::BundleType::DEFAULT
+        .num_actions(version.default_flags(), n_in, n_out)
+        .expect("the default bundle type permits both spends and outputs")
+}
+
+fn zip317_fee(
+    chain_type: &ChainType,
+    target_height: BlockHeight,
+    orchard_actions: usize,
+    ironwood_actions: usize,
+) -> u64 {
+    use zcash_primitives::transaction::fees::transparent;
+
+    FeeRule::standard()
+        .fee_required(
+            chain_type,
+            target_height,
+            std::iter::empty::<transparent::InputSize>(),
+            std::iter::empty::<usize>(),
+            0,
+            0,
+            orchard_actions,
+            ironwood_actions,
+        )
+        .expect("a shielded action count cannot overflow the fee")
+        .into_u64()
+}
+
+fn v2_values(notes: Vec<&pepper_sync::wallet::OrchardNote>) -> Vec<u64> {
+    use pepper_sync::wallet::{NoteInterface as _, OutputInterface as _};
+
+    notes
+        .into_iter()
+        .filter(|note| note.note().version() == orchard::note::NoteVersion::V2)
+        .map(|note| note.value())
+        .collect()
+}
+
 fn immediate_migration_fee(chain_type: &ChainType, target_height: BlockHeight, n_in: usize) -> u64 {
     zip317_fee(
         chain_type,
@@ -48,83 +63,48 @@ fn immediate_migration_fee(chain_type: &ChainType, target_height: BlockHeight, n
     )
 }
 
-/// One planned immediate migration transaction. All values are zatoshis. The fee is implied:
-/// `sum(inputs) − output`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImmediateMigrationTx {
-    /// Values of the Orchard notes this transaction spends.
     pub inputs: Vec<u64>,
-    /// Value of the single Ironwood output.
     pub output: u64,
 }
 
 impl ImmediateMigrationTx {
-    /// The implied fee: `sum(inputs) − output`.
     pub fn fee(&self) -> u64 {
         self.inputs.iter().sum::<u64>() - self.output
     }
 }
 
-/// A complete immediate migration plan: every transaction needed to move the account's
-/// spendable Orchard balance into Ironwood. Pure data, nothing is signed or
-/// sent.
-///
-/// `migrated + fee + residual` always equals the account's spendable Orchard
-/// balance: a plan never loses value silently.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ImmediateMigrationPlan {
-    /// The transactions to build, each independent of the others.
     pub transactions: Vec<ImmediateMigrationTx>,
-    /// Total value that will land in the Ironwood pool, in zatoshis.
     pub migrated: u64,
-    /// Total fees across every transaction, in zatoshis.
     pub fee: u64,
-    /// Value left behind in the Orchard pool because moving it is not
-    /// worthwhile, in zatoshis: notes worth at most the sweep minimum, plus
-    /// chunks whose output would not exceed it.
     pub residual: u64,
 }
 
 impl ImmediateMigrationPlan {
-    /// True when there is nothing to send.
     pub fn is_empty(&self) -> bool {
         self.transactions.is_empty()
     }
 }
 
-/// Plans an immediate migration of the Orchard notes with the given values (zatoshis): spend
-/// every note worth more than the [`MigrationParams::sweep_min`] Sweep Minimum
-/// into one Ironwood output, chunked so each transaction's spends beside its
-/// single output fit the [`MigrationParams::max_actions_per_split_tx`] total
-/// budget — the same 16-action shape the preparation transactions carry, via
-/// the same [`side_budget`] law. The wallet thereby emits one transaction
-/// shape family across both migration paths; the fee a larger chunk would
-/// save is small even on a very fragmented wallet (the divergence ledger's
-/// "retained local" section records the choice). Deterministic and pure.
-///
-/// Notes worth at most the Sweep Minimum are left as residual rather than selected (see the
-/// Sweep Minimum's safety-factor policy). The same floor applies to what a
-/// migration creates: a chunk whose output would not exceed the Sweep Minimum is
-/// left whole as residual, so an immediate migration never manufactures a note the policy refuses to
-/// spend.
 pub(crate) fn plan_immediate_migration(
     chain_type: &ChainType,
     target_height: BlockHeight,
     note_values: &[u64],
-    params: &MigrationParams,
 ) -> ImmediateMigrationPlan {
     let mut plan = ImmediateMigrationPlan::default();
-    let sweep_min = params.sweep_min;
 
     let (spendable, dust): (Vec<u64>, Vec<u64>) =
-        note_values.iter().partition(|&&value| value > sweep_min);
+        note_values.iter().partition(|&&value| value > SWEEP_MIN);
     plan.residual = dust.iter().sum();
 
-    for chunk in spendable.chunks(side_budget(params)) {
+    for chunk in spendable.chunks(MAX_INPUTS) {
         let total: u64 = chunk.iter().sum();
         let fee = immediate_migration_fee(chain_type, target_height, chunk.len());
         match total.checked_sub(fee) {
-            Some(output) if output > sweep_min => {
+            Some(output) if output > SWEEP_MIN => {
                 plan.migrated += output;
                 plan.fee += fee;
                 plan.transactions.push(ImmediateMigrationTx {
@@ -146,13 +126,6 @@ pub(crate) fn plan_immediate_migration(
 }
 
 impl crate::wallet::LightWallet {
-    /// Plans an immediate migration from the account's spendable pre-Ironwood (V2) Orchard
-    /// notes. Pure and deterministic: nothing is signed or sent, so the plan
-    /// can be shown to the user for consent first.
-    ///
-    /// Plans under the provisional [`MigrationParams`] for the wallet's chain:
-    /// an immediate migration is planned fresh on every call and records no
-    /// consent hash, so no stored parameter set can bind it.
     #[allow(clippy::result_large_err)]
     pub(crate) fn plan_immediate_migration(
         &self,
@@ -162,49 +135,254 @@ impl crate::wallet::LightWallet {
             &self.chain_type,
             self.next_block_height(),
             &self.migration_note_values(account)?,
-            &MigrationParams::provisional(self.chain_type()),
         ))
     }
 
-    /// Builds, proves, signs and records one planned immediate migration transaction
-    /// (Orchard→Ironwood). Returns its txid. Transmission is the caller's step.
-    ///
-    /// Errors below the NU6.3 activation height: there is no Ironwood pool to
-    /// send to.
     #[allow(clippy::result_large_err)]
     pub(crate) fn build_immediate_migration_transaction(
         &mut self,
         account: zip32::AccountId,
         planned: &ImmediateMigrationTx,
     ) -> Result<TxId, WalletError> {
-        self.build_migration_transaction_inner(
-            account,
-            &planned.inputs,
-            MigrationOutputs::Ironwood(planned.output),
+        self.build_migration_transaction(account, &planned.inputs, planned.output)
+    }
+
+    #[allow(clippy::result_large_err)]
+    pub(crate) fn migration_note_values(
+        &self,
+        account: zip32::AccountId,
+    ) -> Result<Vec<u64>, crate::wallet::error::WalletError> {
+        let (_, anchor_height) = self
+            .get_migration_heights()?
+            .ok_or(crate::wallet::error::WalletError::NoSyncData)?;
+        let spendable = v2_values(self.spendable_notes(anchor_height, account)?);
+        let potentially_spendable =
+            v2_values(self.potentially_spendable_notes(anchor_height, account)?);
+        // The two sets differ only in the spend-confirmation filter, so
+        // an empty first with a non-empty second means spend detection
+        // is incomplete below the recorded tip for every note.
+        if spendable.is_empty() && !potentially_spendable.is_empty() {
+            return Err(crate::wallet::error::WalletError::SyncIncomplete);
+        }
+        Ok(spendable)
+    }
+
+    pub(crate) fn get_migration_heights(
+        &self,
+    ) -> Result<
+        Option<(
+            zcash_protocol::consensus::BlockHeight,
+            zcash_protocol::consensus::BlockHeight,
+        )>,
+        crate::wallet::error::WalletError,
+    > {
+        use zcash_client_backend::data_api::WalletRead as _;
+        Ok(self
+            .get_target_and_anchor_heights(self.wallet_settings.min_confirmations)
+            .expect("infallible")
+            .map(|(target, anchor)| (target.into(), anchor)))
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn build_migration_transaction(
+        &mut self,
+        account: zip32::AccountId,
+        input_values: &[u64],
+        output_value: u64,
+    ) -> Result<zcash_primitives::transaction::TxId, crate::wallet::error::WalletError> {
+        use pepper_sync::wallet::{NoteInterface as _, OutputInterface as _};
+        use zcash_primitives::transaction::builder::{BuildConfig, Builder, BundlePadding};
+        use zcash_protocol::memo::MemoBytes;
+
+        use crate::wallet::error::WalletError;
+
+        let (target_height, anchor_height) = self
+            .get_migration_heights()?
+            .ok_or(WalletError::NoSyncData)?;
+
+        // Pick one spendable V2 note per planned input value (distinct notes
+        // for repeated values), copying out what the builder needs so the
+        // wallet borrow ends before witnessing.
+        let (notes, positions): (Vec<orchard::Note>, Vec<incrementalmerkletree::Position>) = {
+            let mut candidates: Vec<&pepper_sync::wallet::OrchardNote> = self
+                .spendable_notes::<pepper_sync::wallet::OrchardNote>(anchor_height, account)?
+                .into_iter()
+                .filter(|note| note.note().version() == orchard::note::NoteVersion::V2)
+                .collect();
+
+            let mut notes = Vec::with_capacity(input_values.len());
+            let mut positions = Vec::with_capacity(input_values.len());
+            for &value in input_values {
+                let index = candidates
+                    .iter()
+                    .position(|note| note.value() == value)
+                    .ok_or(WalletError::MigrationNoteNotFound(value))?;
+                let selected = candidates.swap_remove(index);
+                notes.push(*selected.note());
+                positions.push(selected.position().expect("spendable notes have positions"));
+            }
+            (notes, positions)
+        };
+
+        // Anchor and witnesses from the wallet's Orchard shard tree.
+        let orchard_anchor: orchard::Anchor = self
+            .shard_trees
+            .orchard
+            .root_at_checkpoint_id(&anchor_height)?
+            .ok_or(WalletError::CheckpointNotFound {
+                shielded_protocol: zcash_protocol::ShieldedPool::Orchard,
+                height: anchor_height,
+            })?
+            .into();
+        let merkle_paths = positions
+            .into_iter()
+            .map(|position| {
+                self.shard_trees
+                    .orchard
+                    .witness_at_checkpoint_id_caching(position, &anchor_height)?
+                    .ok_or(WalletError::CheckpointNotFound {
+                        shielded_protocol: zcash_protocol::ShieldedPool::Orchard,
+                        height: anchor_height,
+                    })
+                    .map(orchard::tree::MerklePath::from)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        // Keys: everything is wallet-internal.
+        let usk: zcash_keys::keys::UnifiedSpendingKey = self
+            .unified_key_store
+            .get(&account)
+            .ok_or(crate::wallet::error::KeyError::NoAccountKeys)?
+            .try_into()?;
+        let no_spend_capability = || crate::wallet::error::KeyError::NoSpendCapability;
+        let orchard_sk = usk.orchard().ok_or_else(no_spend_capability)?;
+        let sapling_extsk = usk.sapling().ok_or_else(no_spend_capability)?;
+        let orchard_fvk = orchard::keys::FullViewingKey::from(orchard_sk);
+        let recipient = orchard_fvk.address_at(0u32, zip32::Scope::Internal);
+        let internal_ovk = orchard_fvk.to_ovk(zip32::Scope::Internal);
+
+        // The plan fixes the exact fee (inputs − outputs), which is always at
+        // least the ZIP-317 conventional fee and may exceed it where residue
+        // was folded in. A non-standard fixed fee rule pins the builder to it.
+        let input_sum: u64 = input_values.iter().sum();
+        let fee_rule = zcash_primitives::transaction::fees::fixed::FeeRule::non_standard(
+            Zatoshis::from_u64(input_sum.checked_sub(output_value).ok_or(
+                WalletError::MigrationDeviation(format!(
+                    "planned output {output_value} exceeds planned inputs {input_sum}"
+                )),
+            )?)?,
+        );
+
+        let build_config = BuildConfig::Standard {
+            sapling_anchor: None,
+            orchard_anchor: Some(orchard_anchor),
+            // The Ironwood bundle holds outputs only, never spends, so its
+            // anchor is the empty tree. `None` would leave no bundle to put
+            // the output in.
+            ironwood_anchor: Some(orchard::Anchor::empty_tree()),
+            orchard_padding: BundlePadding::DEFAULT,
+            ironwood_padding: BundlePadding::DEFAULT,
+        };
+        let mut builder =
+            Builder::new(self.chain_type, target_height, build_config).with_expiry_height(
+                crate::wallet::expiry::tx_expiry_height(&self.chain_type, target_height),
+            );
+        for (note, merkle_path) in notes.into_iter().zip(merkle_paths) {
+            builder
+                .add_orchard_spend::<std::convert::Infallible>(
+                    orchard_fvk.clone(),
+                    note,
+                    merkle_path,
+                )
+                .map_err(|e| WalletError::MigrationBuild(format!("{e}")))?;
+        }
+        // Below NU6.3 the builder has no Ironwood bundle to put this
+        // in, and says so with `Error::IronwoodBuilderNotAvailable`.
+        // The output is never silently dropped.
+        builder
+            .add_ironwood_output::<std::convert::Infallible>(
+                Some(internal_ovk.clone()),
+                recipient,
+                Zatoshis::from_u64(output_value)?,
+                MemoBytes::empty(),
+            )
+            .map_err(|e| WalletError::MigrationBuild(format!("{e}")))?;
+
+        let sapling_prover = crate::wallet::utils::LazySaplingProver::default();
+        let build_result = builder
+            .build(
+                &zcash_transparent::builder::TransparentSigningSet::new(),
+                &zcash_transparent::builder::NoPqKeys,
+                std::slice::from_ref(sapling_extsk),
+                &[orchard_sk.into()],
+                crate::utils::system_rng(),
+                &sapling_prover,
+                &sapling_prover,
+                &fee_rule,
+            )
+            .map_err(|e| WalletError::MigrationBuild(format!("{e:?}")))?;
+
+        let mut raw_tx = Vec::new();
+        build_result
+            .transaction()
+            .write(&mut raw_tx)
+            .map_err(WalletError::TransactionWrite)?;
+        self.record_migration_transaction(&raw_tx, target_height)
+    }
+
+    #[allow(clippy::result_large_err)]
+    pub(in crate::wallet::migration) fn record_migration_transaction(
+        &mut self,
+        raw_tx: &[u8],
+        target_height: zcash_protocol::consensus::BlockHeight,
+    ) -> Result<zcash_primitives::transaction::TxId, crate::wallet::error::WalletError> {
+        use crate::wallet::error::WalletError;
+
+        let transaction = zcash_primitives::transaction::Transaction::read(
+            raw_tx,
+            zcash_protocol::consensus::BranchId::for_height(&self.chain_type, target_height),
         )
+        .map_err(WalletError::TransactionRead)?;
+        let txid = transaction.txid();
+
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock after unix epoch")
+            .as_secs() as u32;
+        let chain_type = self.chain_type;
+        let ufvks = pepper_sync::wallet::traits::SyncWallet::get_unified_full_viewing_keys(self)?;
+        match pepper_sync::scan_pending_transaction(
+            &chain_type,
+            &ufvks,
+            self,
+            transaction,
+            zl_common::status::ConfirmationStatus::Calculated(target_height),
+            timestamp,
+        ) {
+            Ok(()) => (),
+            Err(pepper_sync::error::SyncError::ScanError(e)) => return Err(e.into()),
+            Err(pepper_sync::error::SyncError::WalletError(e)) => return Err(e),
+            Err(_) => {
+                panic!("`scan_pending_transaction` should only return scan or wallet errors")
+            }
+        }
+        self.save_required = true;
+
+        Ok(txid)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wallet::migration::split::{CANONICAL_PART_FEE, MARGINAL_FEE, SWEEP_MIN};
 
-    /// The provisional parameter set every test plans under, the same set
-    /// [`crate::wallet::LightWallet::plan_immediate_migration`] resolves.
-    fn params() -> MigrationParams {
-        MigrationParams::provisional(ChainType::Mainnet)
-    }
+    const SINGLE_INPUT_FEE: u64 = 4 * MARGINAL_FEE;
 
     const REVISION_1_HEIGHT: BlockHeight = BlockHeight::from_u32(1);
 
-    /// An immediate migration's Orchard bundle has no outputs, so `orchard_v3`'s ban on
-    /// cross-address transfers cannot change its action count. That is what
-    /// lets `immediate_migration_fee` ignore the activation era that `note_split_fee` has to
-    /// take as an argument.
     #[test]
     fn immediate_migration_fee_is_era_independent() {
-        for n_in in [1usize, 2, 3, 5, side_budget(&params())] {
+        for n_in in [1usize, 2, 3, 5, MAX_INPUTS] {
             assert_eq!(
                 bundle_actions(BundleVersion::orchard_v2(), n_in, 0),
                 bundle_actions(BundleVersion::orchard_v3(), n_in, 0),
@@ -213,22 +391,20 @@ mod tests {
         }
     }
 
-    /// A one-input immediate migration transaction is exactly a ZIP 318 part: same two bundles, same
-    /// padding. The two fee models must agree, or one of them is wrong.
     #[test]
-    fn single_input_immediate_tx_costs_a_canonical_part_fee() {
+    fn single_input_immediate_tx_pays_for_two_padded_bundles() {
         assert_eq!(
             immediate_migration_fee(&ChainType::Mainnet, REVISION_1_HEIGHT, 1),
-            CANONICAL_PART_FEE
+            SINGLE_INPUT_FEE
         );
         assert_eq!(
             immediate_migration_fee(&ChainType::Mainnet, REVISION_1_HEIGHT, 2),
-            CANONICAL_PART_FEE
+            SINGLE_INPUT_FEE
         );
         // Beyond the bundle minimum each extra spend costs one marginal fee.
         assert_eq!(
             immediate_migration_fee(&ChainType::Mainnet, REVISION_1_HEIGHT, 3),
-            CANONICAL_PART_FEE + MARGINAL_FEE
+            SINGLE_INPUT_FEE + MARGINAL_FEE
         );
     }
 
@@ -244,12 +420,8 @@ mod tests {
             &[1, 2, 3],
         ];
         for note_values in cases {
-            let plan = plan_immediate_migration(
-                &ChainType::Mainnet,
-                REVISION_1_HEIGHT,
-                note_values,
-                &params(),
-            );
+            let plan =
+                plan_immediate_migration(&ChainType::Mainnet, REVISION_1_HEIGHT, note_values);
             let total: u64 = note_values.iter().sum();
             assert_eq!(
                 plan.migrated + plan.fee + plan.residual,
@@ -271,8 +443,7 @@ mod tests {
 
     #[test]
     fn chunks_at_the_action_bound() {
-        let params = params();
-        let max = side_budget(&params);
+        let max = MAX_INPUTS;
         for (note_count, expected_txs) in [
             (0, 0),
             (1, 1),
@@ -282,12 +453,8 @@ mod tests {
             (max * 2 + 1, 3),
         ] {
             let note_values = vec![1_000_000u64; note_count];
-            let plan = plan_immediate_migration(
-                &ChainType::Mainnet,
-                REVISION_1_HEIGHT,
-                &note_values,
-                &params,
-            );
+            let plan =
+                plan_immediate_migration(&ChainType::Mainnet, REVISION_1_HEIGHT, &note_values);
             assert_eq!(
                 plan.transactions.len(),
                 expected_txs,
@@ -296,7 +463,7 @@ mod tests {
             assert!(
                 plan.transactions.iter().all(|transaction| {
                     let actions = transaction.inputs.len() + 1;
-                    actions <= params.max_actions_per_split_tx
+                    actions <= PREP_TX_ACTIONS
                 }),
                 "a chunk's spends and single output together exceeded the total action budget"
             );
@@ -306,12 +473,7 @@ mod tests {
     #[test]
     fn all_dust_leaves_everything_residual() {
         let note_values = vec![SWEEP_MIN, SWEEP_MIN - 1, 1];
-        let plan = plan_immediate_migration(
-            &ChainType::Mainnet,
-            REVISION_1_HEIGHT,
-            &note_values,
-            &params(),
-        );
+        let plan = plan_immediate_migration(&ChainType::Mainnet, REVISION_1_HEIGHT, &note_values);
 
         assert!(plan.is_empty());
         assert_eq!(plan.migrated, 0);
@@ -319,21 +481,13 @@ mod tests {
         assert_eq!(plan.residual, note_values.iter().sum::<u64>());
     }
 
-    /// The selection boundary is strict: a note worth exactly `sweep_min` is
-    /// residual, one zatoshi more is migrated. Fails whenever the migration's
-    /// residual filter admits a note at or below the threshold.
     #[test]
     fn notes_at_or_below_sweep_min_are_never_migrated() {
         let dust = [1, SWEEP_MIN - 1, SWEEP_MIN];
         let mut note_values = dust.to_vec();
         note_values.extend([SWEEP_MIN + 1, 1_000_000]);
 
-        let plan = plan_immediate_migration(
-            &ChainType::Mainnet,
-            REVISION_1_HEIGHT,
-            &note_values,
-            &params(),
-        );
+        let plan = plan_immediate_migration(&ChainType::Mainnet, REVISION_1_HEIGHT, &note_values);
         assert_eq!(plan.residual, dust.iter().sum::<u64>());
         for transaction in &plan.transactions {
             for &input in &transaction.inputs {
@@ -352,20 +506,11 @@ mod tests {
         );
     }
 
-    /// The floor applies to what an immediate migration creates as well as what it spends: a
-    /// chunk whose output would land at or below `sweep_min` is residual
-    /// whole, because the immediate migration would pay its fee to manufacture an Ironwood
-    /// note the residual policy itself refuses to spend. The boundary is
-    /// strict: an output of exactly `sweep_min` leaves its chunk as residual, one
-    /// zatoshi more migrates. The window only opens for chunks of at most
-    /// three near-`sweep_min` notes. From four notes up, a chunk's value
-    /// outruns its fee by more than the floor.
     #[test]
     fn output_at_or_below_sweep_min_leaves_the_chunk_residual() {
         // One 25_000-zatoshi note: the fee is 20_000, so the output would be
         // 5_000, at most the sweep minimum.
-        let plan =
-            plan_immediate_migration(&ChainType::Mainnet, REVISION_1_HEIGHT, &[25_000], &params());
+        let plan = plan_immediate_migration(&ChainType::Mainnet, REVISION_1_HEIGHT, &[25_000]);
         assert!(plan.is_empty());
         assert_eq!(plan.residual, 25_000);
         assert_eq!(plan.fee, 0);
@@ -373,35 +518,23 @@ mod tests {
         // An output of exactly `sweep_min` still leaves its chunk as residual.
         let boundary =
             immediate_migration_fee(&ChainType::Mainnet, REVISION_1_HEIGHT, 1) + SWEEP_MIN;
-        let plan = plan_immediate_migration(
-            &ChainType::Mainnet,
-            REVISION_1_HEIGHT,
-            &[boundary],
-            &params(),
-        );
+        let plan = plan_immediate_migration(&ChainType::Mainnet, REVISION_1_HEIGHT, &[boundary]);
         assert!(plan.is_empty());
         assert_eq!(plan.residual, boundary);
 
         // One zatoshi above the boundary migrates.
-        let plan = plan_immediate_migration(
-            &ChainType::Mainnet,
-            REVISION_1_HEIGHT,
-            &[boundary + 1],
-            &params(),
-        );
+        let plan =
+            plan_immediate_migration(&ChainType::Mainnet, REVISION_1_HEIGHT, &[boundary + 1]);
         assert_eq!(plan.transactions.len(), 1);
         assert_eq!(plan.transactions[0].output, SWEEP_MIN + 1);
         assert_eq!(plan.residual, 0);
     }
 
     proptest::proptest! {
-        /// An immediate migration has no intermediates (every planned input is a wallet
-        /// note), so the selection invariant is exact: whatever the wallet
-        /// shape, no migrated input is worth at most `sweep_min`.
         #[test]
         fn immediate_migration_inputs_always_exceed_sweep_min(
             note_values in proptest::collection::vec(1u64..=10_000_000_000, 0..300)
-        ) {            let plan = plan_immediate_migration(&ChainType::Mainnet, REVISION_1_HEIGHT, &note_values, &params());
+        ) {            let plan = plan_immediate_migration(&ChainType::Mainnet, REVISION_1_HEIGHT, &note_values);
             for transaction in &plan.transactions {
                 for &input in &transaction.inputs {
                     proptest::prop_assert!(input > SWEEP_MIN);
@@ -409,32 +542,24 @@ mod tests {
             }
         }
 
-        /// The creation-side counterpart: whatever the wallet shape, every
-        /// planned Ironwood output exceeds `sweep_min`, so an immediate migration never
-        /// manufactures a note the policy refuses to spend.
         #[test]
         fn immediate_migration_outputs_always_exceed_sweep_min(
             note_values in proptest::collection::vec(1u64..=10_000_000_000, 0..300)
-        ) {            let plan = plan_immediate_migration(&ChainType::Mainnet, REVISION_1_HEIGHT, &note_values, &params());
+        ) {            let plan = plan_immediate_migration(&ChainType::Mainnet, REVISION_1_HEIGHT, &note_values);
             for transaction in &plan.transactions {
                 proptest::prop_assert!(transaction.output > SWEEP_MIN);
             }
         }
     }
 
-    /// An immediate migration re-planned after some of its notes were spent covers exactly
-    /// the notes that are still free. This is what makes re-calling the immediate migration
-    /// the recovery path after a partial transmission.
     #[test]
     fn replanning_covers_only_the_remaining_notes() {
         let all = vec![1_000_000u64, 2_000_000, 3_000_000, 4_000_000];
-        let full =
-            plan_immediate_migration(&ChainType::Mainnet, REVISION_1_HEIGHT, &all, &params());
+        let full = plan_immediate_migration(&ChainType::Mainnet, REVISION_1_HEIGHT, &all);
 
         // The first two notes were spent by an immediate migration that did transmit.
         let remaining = &all[2..];
-        let replan =
-            plan_immediate_migration(&ChainType::Mainnet, REVISION_1_HEIGHT, remaining, &params());
+        let replan = plan_immediate_migration(&ChainType::Mainnet, REVISION_1_HEIGHT, remaining);
 
         assert_eq!(replan.transactions.len(), 1);
         assert_eq!(replan.transactions[0].inputs, remaining.to_vec());
