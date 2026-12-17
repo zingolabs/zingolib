@@ -51,6 +51,7 @@ use orchard::tree::MerkleHashOrchard;
 use sapling_crypto::circuit::{OutputVerifyingKey, SpendVerifyingKey};
 use zcash_primitives::merkle_tree::{HashSer, read_commitment_tree, write_commitment_tree};
 use zcash_primitives::transaction::components::transparent::read_script;
+use zcash_primitives::transaction::fees::zip317;
 use zcash_primitives::transaction::sighash::{PrecomputedSighashData, SignableInput};
 use zcash_primitives::transaction::{
     Authorized, Transaction, TransactionData, TxId, TxVersion, coinbase,
@@ -76,9 +77,6 @@ use crate::testutils::fee_tables;
 use crate::testutils::lightclient::{from_inputs, get_base_address};
 use crate::testutils::synthetic_wallet::SyntheticWalletBuilder;
 use crate::wallet::WalletSettings;
-#[cfg(test)]
-use crate::wallet::fees::REVISION_1_MARGINAL_FEE;
-use crate::wallet::fees::StandardFeeReport;
 use crate::wallet::transparent::{MAX_OP_RETURN_BYTES, null_data_payload};
 
 type SaplingTree =
@@ -390,6 +388,7 @@ fn refusal(code: i32, text: &str) -> SendResponse {
 
 /// Applies zebra's ZIP 317 mempool checks: minimum fee rate and unpaid action limit.
 pub fn check_zip317_mempool_policy(
+    marginal_fee: Zatoshis,
     logical_actions: usize,
     fee: Zatoshis,
     size_bytes: usize,
@@ -401,7 +400,7 @@ pub fn check_zip317_mempool_policy(
         return Err(Rejection::FeeBelowMinimumRate { fee, required });
     }
     let conventional_actions = fee_tables::conventional_actions(logical_actions);
-    let paid_actions = fee_tables::paid_actions(fee);
+    let paid_actions = fee_tables::paid_actions(marginal_fee, fee);
     let unpaid = conventional_actions.saturating_sub(paid_actions);
     if unpaid > BLOCK_UNPAID_ACTION_LIMIT {
         return Err(Rejection::UnpaidActions {
@@ -439,8 +438,6 @@ pub enum Rpc {
     MempoolStream,
     /// `GetLightdInfo`.
     LightdInfo,
-    /// `GetStandardFee`.
-    StandardFee,
     /// `GetTaddressBalance` and its stream variant.
     TaddressBalance,
     /// `GetAddressUtxos` and its stream variant.
@@ -612,11 +609,6 @@ pub struct MockChain {
     /// The `lightwalletProtocolVersion` reported by `GetLightdInfo`. Defaults to v0.5.0, the minimum version sync
     /// accepts. Set it lower, or empty for a server pre-dating the field, to exercise the rejection of old servers.
     pub lightwallet_protocol_version: String,
-    /// The `StandardFee` `GetStandardFee` serves. Defaults to the ZIP 317
-    /// standard marginal fee, estimator version 0, so every test prices by
-    /// the standard rule unless it sets this to a backend the wallet must
-    /// pay more than standard.
-    pub standard_fee: StandardFeeReport,
     /// Bumped by [`MockChain::reorg_to`]. Folded into the hashes of
     /// blocks mined afterwards so a re-mined branch is distinguishable
     /// from the branch it replaced. A wallet detects the reorg by hash
@@ -1054,7 +1046,6 @@ impl MockChain {
             transaction_request_log: Vec::new(),
             serve_counters: ServeCounters::default(),
             lightwallet_protocol_version: "v0.5.0".to_string(),
-            standard_fee: StandardFeeReport::default(),
             branch_seed: 0,
         }
     }
@@ -1101,6 +1092,10 @@ impl MockChain {
 
     pub fn tip(&self) -> u32 {
         self.blocks.len() as u32
+    }
+
+    pub fn marginal_fee(&self) -> Zatoshis {
+        zip317::marginal_fee(&self.chain_type(), self.next_height())
     }
 
     /// The height of the next block.
@@ -1194,7 +1189,7 @@ impl MockChain {
             self.check_transparent_inputs(&transaction, next_height, &mempool)?;
 
         if let (true, Some(input_total)) = (self.rules.fees, transparent_input_total) {
-            check_fee(&transaction, input_total, bytes.len())?;
+            check_fee(&transaction, input_total, bytes.len(), self.marginal_fee())?;
         }
 
         if self.rules.standard_scripts {
@@ -1694,6 +1689,7 @@ fn check_fee(
     transaction: &Transaction,
     transparent_input_total: Zatoshis,
     size_bytes: usize,
+    marginal_fee: Zatoshis,
 ) -> Result<(), Rejection> {
     let fee = (ZatBalance::from(transparent_input_total)
         - ZatBalance::from(transparent_output_total(transaction))
@@ -1702,7 +1698,7 @@ fn check_fee(
     let fee = Zatoshis::try_from(fee).map_err(|_| {
         Rejection::NegativeFee(Zatoshis::const_from_u64(i64::from(fee).unsigned_abs()))
     })?;
-    check_zip317_mempool_policy(logical_actions(transaction), fee, size_bytes)
+    check_zip317_mempool_policy(marginal_fee, logical_actions(transaction), fee, size_bytes)
 }
 
 #[derive(Debug)]
@@ -2395,12 +2391,7 @@ impl CompactTxStreamer for MockIndexerService {
         &self,
         _request: Request<Empty>,
     ) -> Result<Response<StandardFee>, Status> {
-        self.fault_for(Rpc::StandardFee).await?;
-        let chain = self.chain.read().await;
-        Ok(chain.serve_counters.reply(StandardFee {
-            fee_zat: chain.standard_fee.fee_zat,
-            estimator_version: chain.standard_fee.estimator_version,
-        }))
+        Err(Status::unimplemented("GetStandardFee"))
     }
 
     async fn get_taddress_balance(
@@ -2918,14 +2909,24 @@ mod tests {
     fn zip317_check_rejects_fee_below_minimum_rate() {
         let size = 2_000;
         assert_eq!(
-            check_zip317_mempool_policy(4, Zatoshis::const_from_u64(100), size),
+            check_zip317_mempool_policy(
+                synthetic_wallet::marginal_fee(),
+                4,
+                Zatoshis::const_from_u64(100),
+                size
+            ),
             Err(Rejection::FeeBelowMinimumRate {
                 fee: Zatoshis::const_from_u64(100),
                 required: Zatoshis::const_from_u64(200),
             })
         );
         assert_eq!(
-            check_zip317_mempool_policy(4, Zatoshis::const_from_u64(200), size),
+            check_zip317_mempool_policy(
+                synthetic_wallet::marginal_fee(),
+                4,
+                Zatoshis::const_from_u64(200),
+                size
+            ),
             Ok(())
         );
     }
@@ -2934,8 +2935,9 @@ mod tests {
     fn zip317_check_rejects_unpaid_actions_above_block_limit() {
         assert_eq!(
             check_zip317_mempool_policy(
+                synthetic_wallet::marginal_fee(),
                 BLOCK_UNPAID_ACTION_LIMIT + 2,
-                REVISION_1_MARGINAL_FEE,
+                synthetic_wallet::marginal_fee(),
                 100
             ),
             Err(Rejection::UnpaidActions {
@@ -2945,8 +2947,9 @@ mod tests {
         );
         assert_eq!(
             check_zip317_mempool_policy(
+                synthetic_wallet::marginal_fee(),
                 BLOCK_UNPAID_ACTION_LIMIT + 1,
-                REVISION_1_MARGINAL_FEE,
+                synthetic_wallet::marginal_fee(),
                 100
             ),
             Ok(())

@@ -14,7 +14,6 @@ use crate::utils;
 use super::{
     LightWallet,
     error::{BalanceError, KeyError},
-    fees::REVISION_1_MARGINAL_FEE,
     keys::unified::UnifiedKeyStore,
 };
 
@@ -375,7 +374,7 @@ impl LightWallet {
     }
 
     /// Returns total balance of unspent notes in confirmed blocks for a given shielded pool and `account_id`,
-    /// excluding any notes with value less than marginal fee (`5_000`).
+    /// excluding any notes with value less than the ZIP 317 marginal fee in force.
     ///
     /// # Error
     ///
@@ -390,9 +389,10 @@ impl LightWallet {
     where
         Op: OutputInterface,
     {
+        let marginal_fee = self.marginal_fee().into_u64();
         self.get_filtered_balance::<Op, _>(
             |output, transaction: &TransactionRecord| {
-                Op::value(output) > REVISION_1_MARGINAL_FEE.into_u64()
+                Op::value(output) > marginal_fee
                     && transaction.status().is_confirmed()
                     && self.is_transparent_output_mature::<Op>(transaction)
             },
@@ -423,7 +423,7 @@ impl LightWallet {
     }
 
     /// Returns total balance of unspent notes not yet confirmed on the block chain for a given shielded pool and
-    /// `account_id`, excluding any notes with value less than marginal fee (`5_000`).
+    /// `account_id`, excluding any notes with value less than the ZIP 317 marginal fee in force.
     ///
     /// # Error
     ///
@@ -438,10 +438,10 @@ impl LightWallet {
     where
         Op: OutputInterface,
     {
+        let marginal_fee = self.marginal_fee().into_u64();
         self.get_filtered_balance::<Op, _>(
             |note, transaction: &TransactionRecord| {
-                Op::value(note) > REVISION_1_MARGINAL_FEE.into_u64()
-                    && transaction.status().is_pending()
+                Op::value(note) > marginal_fee && transaction.status().is_pending()
             },
             account_id,
         )
@@ -451,7 +451,7 @@ impl LightWallet {
     ///
     /// Spendable notes are:
     /// - confirmed
-    /// - not dust (note value larger than `5_000` zats)
+    /// - not dust (note value larger than the ZIP 317 marginal fee in force)
     /// - the wallet can build a witness for the note's commitment
     /// - satisfy the number of minimum confirmations set by the wallet
     /// - the nullifier derived from the note does not appear in a transaction input (spend) on chain
@@ -483,9 +483,10 @@ impl LightWallet {
             return Ok(Zatoshis::ZERO);
         };
 
+        let marginal_fee = self.marginal_fee().into_u64();
         let spendable_balance = self.get_filtered_balance::<N, _>(
             |note, transaction: &TransactionRecord| {
-                N::value(note) > REVISION_1_MARGINAL_FEE.into_u64()
+                N::value(note) > marginal_fee
                     && transaction.status().is_confirmed()
                     && transaction.status().get_height() <= anchor_height
                     && note.position().is_some()

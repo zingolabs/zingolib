@@ -176,7 +176,10 @@ where
                 assert_eq!(
                     (recorded_fee, recorded_value, recorded_change),
                     (
-                        zatoshis(fee_tables::deshield(DESHIELD_PAYMENTS.len())),
+                        zatoshis(fee_tables::deshield(
+                            primary.wallet().read().await.marginal_fee(),
+                            DESHIELD_PAYMENTS.len()
+                        )),
                         recorded_value,
                         recorded_change
                     )
@@ -195,7 +198,10 @@ where
                 assert_eq!(
                     (recorded_fee, recorded_value),
                     (
-                        zatoshis(fee_tables::shield(SHIELDABLE_TRANSPARENT_OUTPUTS)),
+                        zatoshis(fee_tables::shield(
+                            secondary.wallet().read().await.marginal_fee(),
+                            SHIELDABLE_TRANSPARENT_OUTPUTS
+                        )),
                         Option::unwrap(Zatoshis::from_u64(100_000).unwrap() - recorded_fee)
                     )
                 );
@@ -221,6 +227,7 @@ where
                     (recorded_fee, recorded_value, recorded_change),
                     (
                         zatoshis(fee_tables::one_to_one(
+                            secondary.wallet().read().await.marginal_fee(),
                             Some(ShieldedPool::Ironwood),
                             PoolType::ORCHARD,
                             true
@@ -264,7 +271,12 @@ pub async fn any_source_sends_to_any_receiver<CC>(
     let mut secondary = environment.create_client().await;
     let mut tertiary = environment.create_client().await;
 
-    let expected_fee = fee_tables::one_to_one(Some(shpool), pool, true);
+    let expected_fee = fee_tables::one_to_one(
+        primary.wallet().read().await.marginal_fee(),
+        Some(shpool),
+        pool,
+        true,
+    );
 
     with_assertions::assure_propose_send_bump_sync_all_recipients(
         &mut environment,

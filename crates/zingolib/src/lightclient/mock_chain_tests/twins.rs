@@ -4,7 +4,7 @@ use zcash_protocol::value::Zatoshis;
 use super::{
     DEFERRED_NU6_3, FUNDING, HOSPITAL_MUSEUM, REWARD, REWARD_ZATS, blocks_to_reach,
     confirmed_balance, continuous_sync_wallet_settings, fund, fund_client, funded_client,
-    ironwood_activation,
+    ironwood_activation, mock_marginal_fee,
 };
 use crate::perspective::value_transfer::{
     SelfSendValueTransfer, SentValueTransfer, ValueTransferKind, ValueTransfers,

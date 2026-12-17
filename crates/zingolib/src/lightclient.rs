@@ -34,7 +34,6 @@ use crate::{
         LightWallet, RecoveryInfo, WalletSettings,
         balance::AccountBalance,
         error::{BalanceError, KeyError, SummaryError, WalletError},
-        fees::StandardFeeReport,
         keys::unified::{ReceiverSelection, UnifiedAddressId},
         summary::data::TransactionSummaries,
     },
@@ -272,12 +271,7 @@ impl LightClient {
 
         let network = Self::network_access_from(&config).await?;
 
-        let mut client = Self::assemble(config.get_wallet_path().to_path_buf(), wallet, network);
-        // A config that names an indexer is online from construction, so the
-        // fee fetch runs here rather than waiting for the first go_online.
-        if client.is_online() {
-            client.fetch_standard_fee().await;
-        }
+        let client = Self::assemble(config.get_wallet_path().to_path_buf(), wallet, network);
         Ok(client)
     }
 
@@ -380,10 +374,7 @@ impl LightClient {
 
         let network = Self::network_access_from(&config).await?;
 
-        let mut client = Self::assemble(config.get_wallet_path().to_path_buf(), wallet, network);
-        if client.is_online() {
-            client.fetch_standard_fee().await;
-        }
+        let client = Self::assemble(config.get_wallet_path().to_path_buf(), wallet, network);
         Ok(client)
     }
 
@@ -543,15 +534,6 @@ impl LightClient {
         self.network.connected().map(|(uri, _indexer)| uri.clone())
     }
 
-    /// The `GetStandardFee` report of the indexer this client last connected
-    /// to, or `None` before first contact and whenever the backend does not
-    /// serve the RPC (an old lightwalletd answers `Unimplemented`). Priced
-    /// by the wallet's effective fee rule, which never pays below the ZIP 317
-    /// standard marginal fee whatever the report says.
-    pub async fn standard_fee(&self) -> Option<StandardFeeReport> {
-        self.wallet().read().await.standard_fee()
-    }
-
     pub async fn set_indexer_uri(
         &mut self,
         server: http::Uri,
@@ -560,22 +542,7 @@ impl LightClient {
         #[cfg(feature = "nym")]
         self.exit_pools
             .follow_session_indexer(self.connected_indexer_uri());
-        self.fetch_standard_fee().await;
         Ok(())
-    }
-
-    /// One `GetStandardFee` round trip against the indexer just connected
-    /// to, cached into wallet state. The connect is complete by the time
-    /// this runs, so no failure here (an old backend, a timeout, any
-    /// transport error) fails the connect: the wallet keeps the standard
-    /// rule and tries again at the next connect.
-    async fn fetch_standard_fee(&mut self) {
-        let Some((_uri, indexer)) = self.network.connected() else {
-            return;
-        };
-        let mut indexer = indexer.clone();
-        let fetched = indexer.get_standard_fee(DEFAULT_REQUEST_TIMEOUT).await.ok();
-        self.wallet().write().await.record_standard_fee(fetched);
     }
 
     pub async fn choose_indexer(
@@ -625,7 +592,6 @@ impl LightClient {
         #[cfg(feature = "nym")]
         self.exit_pools
             .follow_session_indexer(self.connected_indexer_uri());
-        self.fetch_standard_fee().await;
         Ok(uri)
     }
 

@@ -13,10 +13,9 @@ use crate::lightclient::LightClient;
 use crate::testutils::lightclient::{from_inputs, get_base_address};
 #[cfg(feature = "nym")]
 use crate::testutils::mock_indexer::faucet_funding_transaction_on;
-use crate::testutils::mock_indexer::{Fault, MockChain, MockNet, Rpc};
+use crate::testutils::mock_indexer::{MockChain, MockNet};
 use crate::testutils::synthetic_wallet;
 use crate::wallet::error::ProposeSendError;
-use crate::wallet::fees::StandardFeeReport;
 use crate::wallet::keys::unified::ReceiverSelection;
 
 mod nu8;
@@ -30,9 +29,6 @@ const REWARD: Zatoshis = Zatoshis::const_from_u64(REWARD_ZATS);
 // Above every twin's funding height, and cheap to mine past when a twin
 // crosses the activation.
 const DEFERRED_NU6_3: u32 = 130;
-// A few blocks past genesis, enough for a synced wallet to know the mining
-// height without funding or maturity bookkeeping.
-const SYNCED_TIP_HEIGHT: u32 = 10;
 /// The ZIP 318 anchor bucket interval, the block count of
 /// `AnchorRetentionInterval::default()`, which is not a `const fn`.
 const ANCHOR_RETENTION_INTERVAL: u32 = 144;
@@ -45,6 +41,10 @@ fn the_anchor_retention_interval_is_the_default_one() {
         ANCHOR_RETENTION_INTERVAL,
         AnchorRetentionInterval::default().block_count().get()
     );
+}
+
+fn mock_marginal_fee() -> Zatoshis {
+    MockChain::new().marginal_fee()
 }
 
 fn blocks_to_reach(tip: u32, target: u32) -> Option<u32> {
@@ -2204,166 +2204,6 @@ async fn sync_rejects_server_below_minimum_lightwallet_protocol_version() {
             SyncRecoveryObservables::ServerUnavailable
         );
     }
-}
-
-/// The report fetched at first contact drives the effective fee rule. A
-/// backend reporting a marginal fee above the revision's standard raises
-/// the rule to it; the mock chain's ZIP 317 mempool policy still accepts
-/// only transactions that pay it.
-#[tokio::test]
-async fn a_backend_fee_above_standard_raises_the_effective_rule() {
-    let mut net = MockNet::launch().await;
-    net.chain.write().await.standard_fee = StandardFeeReport {
-        fee_zat: 7_000,
-        estimator_version: 0,
-    };
-    let client = net.client(HOSPITAL_MUSEUM, None).await;
-
-    assert_eq!(
-        client.standard_fee().await,
-        Some(StandardFeeReport {
-            fee_zat: 7_000,
-            estimator_version: 0,
-        })
-    );
-    let rule = client.wallet().read().await.effective_fee_rule();
-    assert_eq!(
-        crate::wallet::fees::marginal_fee_of(&rule).into_u64(),
-        7_000
-    );
-    assert_eq!(
-        rule.grace_actions(),
-        zcash_primitives::transaction::fees::zip317::GRACE_ACTIONS
-    );
-}
-
-/// The mock chain reduces at NU7, so the revision 2 band runs from 1,000
-/// zatoshi: any backend report inside it prices as reported, and one below
-/// the band clamps up to the reduced standard. The clients sync to the tip
-/// first, the moment the wallet knows the mining height and switches
-/// revisions.
-#[tokio::test]
-async fn a_backend_fee_in_the_revision_2_band_is_honored() {
-    for fee_zat in [1_000, 5_000] {
-        let mut net = MockNet::launch().await;
-        net.chain.write().await.mine_empty_blocks(SYNCED_TIP_HEIGHT);
-        net.chain.write().await.standard_fee = StandardFeeReport {
-            fee_zat,
-            estimator_version: 0,
-        };
-        let mut client = net
-            .client(HOSPITAL_MUSEUM, Some(continuous_sync_wallet_settings()))
-            .await;
-        client.sync().await.expect("continuous sync launches");
-        wait_until_scanned_to(&client, SYNCED_TIP_HEIGHT).await;
-
-        let rule = client.wallet().read().await.effective_fee_rule();
-        assert_eq!(
-            crate::wallet::fees::marginal_fee_of(&rule).into_u64(),
-            fee_zat
-        );
-    }
-
-    let mut net = MockNet::launch().await;
-    net.chain.write().await.mine_empty_blocks(SYNCED_TIP_HEIGHT);
-    net.chain.write().await.standard_fee = StandardFeeReport {
-        fee_zat: 100,
-        estimator_version: 0,
-    };
-    let mut client = net
-        .client(HOSPITAL_MUSEUM, Some(continuous_sync_wallet_settings()))
-        .await;
-    client.sync().await.expect("continuous sync launches");
-    wait_until_scanned_to(&client, SYNCED_TIP_HEIGHT).await;
-
-    let rule = client.wallet().read().await.effective_fee_rule();
-    assert_eq!(
-        crate::wallet::fees::marginal_fee_of(&rule).into_u64(),
-        1_000,
-        "the wallet never pays under the revision in force"
-    );
-}
-
-/// An old backend answers `Unimplemented`: the connect still succeeds, no
-/// report is cached, and once the wallet knows the mining height the
-/// revision the chain is in prices every proposal.
-#[tokio::test]
-async fn an_unimplemented_standard_fee_keeps_the_standard_rule() {
-    use tonic::Code;
-
-    let mut net = MockNet::launch().await;
-    net.chain.write().await.mine_empty_blocks(SYNCED_TIP_HEIGHT);
-    net.chain.write().await.faults.inject(
-        Rpc::StandardFee,
-        Fault::Fail(Code::Unimplemented, "unknown method".to_string()),
-    );
-    let mut client = net
-        .client(HOSPITAL_MUSEUM, Some(continuous_sync_wallet_settings()))
-        .await;
-    client.sync().await.expect("continuous sync launches");
-    wait_until_scanned_to(&client, SYNCED_TIP_HEIGHT).await;
-
-    assert_eq!(client.standard_fee().await, None);
-    let rule = client.wallet().read().await.effective_fee_rule();
-    assert_eq!(
-        crate::wallet::fees::marginal_fee_of(&rule).into_u64(),
-        1_000,
-        "the mock chain is past the reduction, so its standard marginal is 1,000"
-    );
-}
-
-/// A report the wallet cannot interpret — an estimator version whose
-/// semantics it does not know — is cached as the backend's answer but never
-/// priced: once the wallet knows the height, the revision's standard rule
-/// stands.
-#[tokio::test]
-async fn an_unknown_estimator_version_is_never_priced() {
-    let mut net = MockNet::launch().await;
-    net.chain.write().await.mine_empty_blocks(SYNCED_TIP_HEIGHT);
-    net.chain.write().await.standard_fee = StandardFeeReport {
-        fee_zat: 7_000,
-        estimator_version: 1,
-    };
-    let mut client = net
-        .client(HOSPITAL_MUSEUM, Some(continuous_sync_wallet_settings()))
-        .await;
-    client.sync().await.expect("continuous sync launches");
-    wait_until_scanned_to(&client, SYNCED_TIP_HEIGHT).await;
-
-    assert_eq!(
-        client.standard_fee().await,
-        Some(StandardFeeReport {
-            fee_zat: 7_000,
-            estimator_version: 1,
-        })
-    );
-    let rule = client.wallet().read().await.effective_fee_rule();
-    assert_eq!(
-        crate::wallet::fees::marginal_fee_of(&rule).into_u64(),
-        1_000
-    );
-}
-
-/// A chain that has not reached the reduction keeps the revision 1
-/// parameters: a 1,000-zatoshi report clamps up to the 5,000 standard,
-/// because a wallet that underpays may not relay.
-#[tokio::test]
-async fn a_1_000_report_never_underpays_before_the_reduction() {
-    let mut net = MockNet::launch_with(MockChain::with_activation_heights(
-        crate::config::ChainType::DEFAULT_REGTEST_NETWORK,
-    ))
-    .await;
-    net.chain.write().await.standard_fee = StandardFeeReport {
-        fee_zat: 1_000,
-        estimator_version: 0,
-    };
-    let client = net.client(HOSPITAL_MUSEUM, None).await;
-
-    let rule = client.wallet().read().await.effective_fee_rule();
-    assert_eq!(
-        crate::wallet::fees::marginal_fee_of(&rule).into_u64(),
-        5_000
-    );
 }
 
 /// Funds the client's transparent address during a continuous sync session

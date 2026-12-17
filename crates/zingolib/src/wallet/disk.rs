@@ -146,7 +146,6 @@ impl LightWallet {
             migration,
             send_proposal: None,
             offered_note_cap: None,
-            standard_fee: None,
             output_locks: crate::wallet::locks::OutputLocks::default(),
             save_required: false,
         })

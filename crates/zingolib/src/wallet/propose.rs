@@ -14,6 +14,7 @@ use zcash_client_backend::{
     proposal::{MaxTransactionSize, ProposalError, Step},
     zip321::TransactionRequest,
 };
+use zcash_primitives::transaction::fees::zip317;
 use zcash_protocol::{
     PoolType, ShieldedPool,
     consensus::{BlockHeight, NetworkUpgrade, Parameters},
@@ -30,22 +31,9 @@ use super::{
 };
 use crate::{
     config::ChainType,
-    data::{
-        proposal::{ProportionalFeeProposal, ZingoProposal},
-        receivers::{Receiver, transaction_request_from_receivers},
-    },
+    data::proposal::{ProportionalFeeProposal, ZingoProposal},
 };
 use zcash_keys::address::TransparentReceiver;
-
-/// How many times [`LightWallet::create_sendall_shielded_proposal`] proposes a
-/// send-all request, the first attempt included. Each retry can surface
-/// only one more fee step that the sizing pass left unpriced, and one
-/// such step is known: the change output the send path always writes.
-/// The remaining attempts cover a selection that shifts under the
-/// reduced amount.
-///
-/// This may not be the best solution. The correct one would require a change upstream.
-const SENDALL_SHIELDED_PROPOSAL_ATTEMPTS: u32 = 4;
 
 /// ```
 /// use zcash_protocol::ShieldedPool;
@@ -141,7 +129,7 @@ impl LightWallet {
             ))
         })?;
         let change_strategy = zcash_client_backend::fees::zip317::SingleOutputChangeStrategy::new(
-            self.effective_fee_rule(),
+            zip317::FeeRule::standard(),
             Some(memo),
             payment_pool(&self.chain_type, chain_height),
             DustOutputPolicy::new(DustAction::AllowDustChange, None),
@@ -153,7 +141,7 @@ impl LightWallet {
             ChainType,
             GreedyInputSelector<LightWallet>,
             zcash_client_backend::fees::zip317::SingleOutputChangeStrategy<
-                zcash_primitives::transaction::fees::zip317::FeeRule,
+                zip317::FeeRule,
                 LightWallet,
             >,
             WalletError,
@@ -207,60 +195,7 @@ impl LightWallet {
         proposed
     }
 
-    /// Creates a proposal that sends the whole shielded spendable balance,
-    /// less the fee, to `address`.
-    ///
-    /// A send-max proposal over every spendable note sizes the send. The
-    /// proposal returned comes from [`Self::create_send_proposal`], the
-    /// path a plain send of the same amount takes, so the two agree on the
-    /// fee and the send-all keeps the change memo.
-    ///
-    /// Sizing prices step 0 with no change output, while the send path
-    /// always writes one, so the sized amount can overshoot what the
-    /// selected notes cover. An `InsufficientFunds` answer names that
-    /// shortfall, the recipient amount drops by it, and the request goes
-    /// out again, up to [`SENDALL_SHIELDED_PROPOSAL_ATTEMPTS`] times.
-    ///
-    /// If the amount never balances, the send-max proposal is returned.
     fn attempt_sendall_shielded_proposal(
-        &mut self,
-        address: ZcashAddress,
-        memo: Option<MemoBytes>,
-        account_id: zip32::AccountId,
-    ) -> Result<ProportionalFeeProposal, ProposeSendError> {
-        let sizing = self.propose_send_max(address.clone(), memo.clone(), account_id)?;
-        let mut amount = recipient_amount(&sizing);
-
-        let request = |amount: Zatoshis| {
-            transaction_request_from_receivers(vec![Receiver::new(
-                address.clone(),
-                amount,
-                memo.clone(),
-            )])
-        };
-
-        for _ in 0..SENDALL_SHIELDED_PROPOSAL_ATTEMPTS {
-            let attempt = self.create_send_proposal(request(amount)?, account_id);
-            let Err(ProposeSendError::Proposal(refusal)) = &attempt else {
-                return attempt;
-            };
-            let zcash_client_backend::data_api::error::Error::InsufficientFunds {
-                required,
-                available,
-            } = refusal.as_ref()
-            else {
-                return attempt;
-            };
-            match sendall_shielded_correction(amount, *required, *available) {
-                SendallShieldedCorrection::Retry(corrected_amount) => amount = corrected_amount,
-                SendallShieldedCorrection::NothingToSend => return attempt,
-                SendallShieldedCorrection::Unbalanced => break,
-            }
-        }
-        Ok(sizing)
-    }
-
-    fn propose_send_max(
         &mut self,
         address: ZcashAddress,
         memo: Option<MemoBytes>,
@@ -270,12 +205,7 @@ impl LightWallet {
         let confirmations_policy =
             ConfirmationsPolicy::new_symmetrical(self.wallet_settings.min_confirmations, false);
 
-        propose_send_max_transfer::<
-            LightWallet,
-            ChainType,
-            zcash_primitives::transaction::fees::zip317::FeeRule,
-            WalletError,
-        >(
+        propose_send_max_transfer::<LightWallet, ChainType, zip317::FeeRule, WalletError>(
             self,
             &chain_type,
             account_id,
@@ -284,7 +214,7 @@ impl LightWallet {
                 ShieldedPool::Orchard,
                 ShieldedPool::Sapling,
             ],
-            &self.effective_fee_rule(),
+            &zip317::FeeRule::standard(),
             address,
             memo,
             MaxSpendMode::MaxSpendable,
@@ -311,7 +241,7 @@ impl LightWallet {
     ) -> Result<crate::data::proposal::ProportionalFeeShieldProposal, ProposeShieldError> {
         let input_selector = GreedyInputSelector::new();
         let change_strategy = zcash_client_backend::fees::zip317::SingleOutputChangeStrategy::new(
-            self.effective_fee_rule(),
+            zip317::FeeRule::standard(),
             None,
             ShieldedPool::Orchard,
             DustOutputPolicy::new(DustAction::AllowDustChange, None),
@@ -329,7 +259,7 @@ impl LightWallet {
             ChainType,
             GreedyInputSelector<LightWallet>,
             zcash_client_backend::fees::zip317::SingleOutputChangeStrategy<
-                zcash_primitives::transaction::fees::zip317::FeeRule,
+                zip317::FeeRule,
                 LightWallet,
             >,
             WalletError,
@@ -489,89 +419,79 @@ pub(crate) fn recipient_amount(proposal: &ProportionalFeeProposal) -> Zatoshis {
         .unwrap_or(Zatoshis::ZERO)
 }
 
-/// The next step of the send-all correction, once the send path has
-/// refused a recipient amount.
-#[derive(Debug, PartialEq, Eq)]
-enum SendallShieldedCorrection {
-    /// Propose again with this recipient amount.
-    Retry(Zatoshis),
-    /// Balance too small to send anything.
-    NothingToSend,
-    /// Reducing the amount cannot help.
-    Unbalanced,
-}
-
-/// Classifies the send path's refusal of `amount`, which reported the
-/// selected inputs as `available` against the `required` total.
-fn sendall_shielded_correction(
-    amount: Zatoshis,
-    required: Zatoshis,
-    available: Zatoshis,
-) -> SendallShieldedCorrection {
-    let Some(shortfall) = (required - available).filter(|shortfall| *shortfall > Zatoshis::ZERO)
-    else {
-        return SendallShieldedCorrection::Unbalanced;
-    };
-    match (amount - shortfall).filter(|corrected| *corrected > Zatoshis::ZERO) {
-        Some(corrected) => SendallShieldedCorrection::Retry(corrected),
-        None => SendallShieldedCorrection::NothingToSend,
-    }
-}
-
-#[cfg(test)]
-mod sendall_shielded_correction {
-    use zcash_protocol::value::Zatoshis;
-
-    use super::{SendallShieldedCorrection, sendall_shielded_correction};
-
-    fn zats(value: u64) -> Zatoshis {
-        Zatoshis::const_from_u64(value)
-    }
-
-    #[test]
-    fn a_shortfall_below_the_amount_retries_with_the_amount_reduced() {
-        assert_eq!(
-            sendall_shielded_correction(zats(125_000), zats(155_000), zats(150_000)),
-            SendallShieldedCorrection::Retry(zats(120_000))
-        );
-    }
-
-    #[test]
-    fn a_shortfall_equal_to_the_amount_leaves_nothing_to_send() {
-        assert_eq!(
-            sendall_shielded_correction(zats(5_000), zats(155_000), zats(150_000)),
-            SendallShieldedCorrection::NothingToSend
-        );
-    }
-
-    #[test]
-    fn a_shortfall_above_the_amount_leaves_nothing_to_send() {
-        assert_eq!(
-            sendall_shielded_correction(zats(25_000), zats(1_035_000), zats(1_000_000)),
-            SendallShieldedCorrection::NothingToSend
-        );
-    }
-
-    #[test]
-    fn a_refusal_with_no_shortfall_is_unbalanced() {
-        assert_eq!(
-            sendall_shielded_correction(zats(76_000), zats(101_000), zats(160_000)),
-            SendallShieldedCorrection::Unbalanced
-        );
-        assert_eq!(
-            sendall_shielded_correction(zats(76_000), zats(160_000), zats(160_000)),
-            SendallShieldedCorrection::Unbalanced
-        );
-    }
-}
-
 #[cfg(test)]
 mod test {
+    use zcash_address::ZcashAddress;
+    use zcash_client_backend::data_api::MaxSpendMode;
+    use zcash_client_backend::data_api::wallet::input_selection::LockedInputPolicy;
+    use zcash_client_backend::data_api::wallet::{ConfirmationsPolicy, propose_send_max_transfer};
+    use zcash_client_backend::proposal::MaxTransactionSize;
+    use zcash_primitives::transaction::fees::zip317;
     use zcash_protocol::{PoolType, ShieldedPool};
 
+    use crate::config::ChainType;
     use crate::testutils::lightclient::from_inputs::transaction_request_from_send_inputs;
     use crate::testutils::synthetic_wallet::{self, SyntheticWalletBuilder};
+    use crate::wallet::LightWallet;
+    use crate::wallet::error::WalletError;
     use crate::wallet::keys::unified::ReceiverSelection;
+
+    fn librustzcash_sizes_a_send_all(wallet: &mut LightWallet, destination: ZcashAddress) -> bool {
+        let chain_type = wallet.chain_type();
+        let confirmations =
+            ConfirmationsPolicy::new_symmetrical(wallet.wallet_settings.min_confirmations, false);
+        propose_send_max_transfer::<LightWallet, ChainType, zip317::FeeRule, WalletError>(
+            wallet,
+            &chain_type,
+            zip32::AccountId::ZERO,
+            &[
+                ShieldedPool::Ironwood,
+                ShieldedPool::Orchard,
+                ShieldedPool::Sapling,
+            ],
+            &zip317::FeeRule::standard(),
+            destination,
+            None,
+            MaxSpendMode::MaxSpendable,
+            confirmations,
+            &LockedInputPolicy::Exclude,
+            MaxTransactionSize::ZIP_273_DEFAULT,
+            None,
+        )
+        .is_ok()
+    }
+
+    #[test]
+    fn a_send_all_proposes_for_every_wallet_whose_sizing_fits() {
+        const NOTE_COUNTS_AROUND_THE_SIZE_LIMIT: std::ops::RangeInclusive<u32> = 85..=105;
+        let destination = synthetic_wallet::external_zcash_address(PoolType::Transparent);
+
+        let outcomes: Vec<(u32, bool)> = NOTE_COUNTS_AROUND_THE_SIZE_LIMIT
+            .map(|count| (count, synthetic_wallet::fragmented_orchard_wallet(count)))
+            .filter_map(|(count, mut wallet)| {
+                librustzcash_sizes_a_send_all(&mut wallet, destination.clone()).then(|| {
+                    let send_all = wallet.create_sendall_shielded_proposal(
+                        destination.clone(),
+                        None,
+                        zip32::AccountId::ZERO,
+                    );
+                    (count, send_all.is_ok())
+                })
+            })
+            .collect();
+
+        let refused: Vec<u32> = outcomes
+            .iter()
+            .filter(|(_, proposed)| !proposed)
+            .map(|(count, _)| *count)
+            .collect();
+        assert!(!outcomes.is_empty(), "no note count in the range fits");
+        assert_eq!(
+            refused,
+            Vec::<u32>::new(),
+            "note counts that librustzcash sizes but whose send-all is refused"
+        );
+    }
 
     /// Paying a unified address must target its best receiver: Orchard
     /// whenever the UA carries an orchard receiver, Sapling only when that

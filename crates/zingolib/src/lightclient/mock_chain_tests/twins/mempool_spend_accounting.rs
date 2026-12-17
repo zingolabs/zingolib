@@ -3,7 +3,7 @@ use zcash_primitives::transaction::TxId;
 use zcash_protocol::{PoolType, ShieldedPool};
 use zl_common::status::ConfirmationStatus;
 
-use super::funded_client;
+use super::{funded_client, mock_marginal_fee};
 use crate::lightclient::LightClient;
 use crate::testutils::fee_tables;
 use crate::testutils::lightclient::from_inputs;
@@ -108,7 +108,12 @@ async fn mempool_spend_balance_and_note_status_accounting() {
     .await
     .expect("the small send builds and transmits");
     sync_into_mempool(&mut recipient, *small_txids.first()).await;
-    let small_fee = fee_tables::one_to_one(Some(ShieldedPool::Ironwood), PoolType::ORCHARD, true);
+    let small_fee = fee_tables::one_to_one(
+        mock_marginal_fee(),
+        Some(ShieldedPool::Ironwood),
+        PoolType::ORCHARD,
+        true,
+    );
     let after_small = FUNDED - (SMALL + small_fee);
     assert_ironwood_split(&recipient, after_small, 0, after_small).await;
     assert_ironwood_note_statuses(
@@ -151,7 +156,12 @@ async fn mempool_spend_balance_and_note_status_accounting() {
     .await
     .expect("the cross-pool send builds and transmits");
     sync_into_mempool(&mut recipient, *big_txids.first()).await;
-    let big_fee = fee_tables::one_to_one(Some(ShieldedPool::Ironwood), PoolType::SAPLING, true);
+    let big_fee = fee_tables::one_to_one(
+        mock_marginal_fee(),
+        Some(ShieldedPool::Ironwood),
+        PoolType::SAPLING,
+        true,
+    );
     let after_big = after_small - (BIG + big_fee);
     assert_ironwood_split(&recipient, after_big, 0, after_big).await;
     assert_ironwood_note_statuses(

@@ -967,7 +967,8 @@ mod simpool {
     /// A wallet holding one `source`-pool note `underflow_amount` short of
     /// a 100_000 send to `pool` reports the exact shortfall.
     async fn insufficient(source: ShieldedPool, underflow_amount: u64, pool: PoolType) {
-        let expected_fee = fee_tables::one_to_one(Some(source), pool, true);
+        let expected_fee =
+            fee_tables::one_to_one(synthetic_wallet::marginal_fee(), Some(source), pool, true);
         let secondary_fund = 100_000 + expected_fee - underflow_amount;
         let builder = SyntheticWalletBuilder::new(
             crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
@@ -1003,7 +1004,8 @@ mod simpool {
 
     /// A wallet with no funds at all reports the full amount-plus-fee need.
     async fn unfunded_to(try_amount: u64, pool: PoolType) {
-        let expected_fee = fee_tables::one_to_one(None, pool, true);
+        let expected_fee =
+            fee_tables::one_to_one(synthetic_wallet::marginal_fee(), None, pool, true);
         let wallet = SyntheticWalletBuilder::new(
             crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
         )
@@ -1118,7 +1120,12 @@ mod pool_matrix {
     /// a `pool` destination, and the proposal's fee and change land on the
     /// fee table's prediction to the zatoshi.
     async fn matrix_case(source: ShieldedPool, pool: PoolType, receiver_value: u64, change: u64) {
-        let expected_fee = fee_tables::one_to_one(Some(source), pool, change > 0);
+        let expected_fee = fee_tables::one_to_one(
+            synthetic_wallet::marginal_fee(),
+            Some(source),
+            pool,
+            change > 0,
+        );
         let funding = receiver_value + change + expected_fee;
         let builder = SyntheticWalletBuilder::new(
             crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
@@ -1537,7 +1544,12 @@ mod proposal_shape {
         let fee = u64::from(step.balance().fee_required());
         assert_eq!(
             fee,
-            fee_tables::one_to_one(Some(ShieldedPool::Ironwood), PoolType::IRONWOOD, true)
+            fee_tables::one_to_one(
+                synthetic_wallet::marginal_fee(),
+                Some(ShieldedPool::Ironwood),
+                PoolType::IRONWOOD,
+                true
+            )
         );
         let change: u64 = step
             .balance()
@@ -1585,7 +1597,12 @@ mod proposal_shape {
         let fee = u64::from(step.balance().fee_required());
         assert_eq!(
             fee,
-            fee_tables::one_to_one(Some(ShieldedPool::Ironwood), PoolType::IRONWOOD, true)
+            fee_tables::one_to_one(
+                synthetic_wallet::marginal_fee(),
+                Some(ShieldedPool::Ironwood),
+                PoolType::IRONWOOD,
+                true
+            )
         );
         let change: u64 = step
             .balance()
@@ -1636,7 +1653,12 @@ mod proposal_shape {
         let fee = u64::from(step.balance().fee_required());
         assert_eq!(
             fee,
-            fee_tables::one_to_one(Some(ShieldedPool::Ironwood), PoolType::IRONWOOD, true)
+            fee_tables::one_to_one(
+                synthetic_wallet::marginal_fee(),
+                Some(ShieldedPool::Ironwood),
+                PoolType::IRONWOOD,
+                true
+            )
         );
         let change: u64 = step
             .balance()
@@ -1729,7 +1751,12 @@ mod proposal_shape {
         .build();
         let mut client = LightClient::new_for_test(wallet).await;
 
-        let fee = fee_tables::one_to_one(Some(ShieldedPool::Ironwood), PoolType::IRONWOOD, true);
+        let fee = fee_tables::one_to_one(
+            synthetic_wallet::marginal_fee(),
+            Some(ShieldedPool::Ironwood),
+            PoolType::IRONWOOD,
+            true,
+        );
         let destination = synthetic_wallet::external_address(PoolType::IRONWOOD);
         let proposal = from_inputs::propose(
             &mut client,
@@ -1771,7 +1798,12 @@ mod proposal_shape {
 
         assert_eq!(proposal.steps().len(), 1);
         let step = proposal.steps().first();
-        let fee = fee_tables::one_to_one(Some(ShieldedPool::Ironwood), PoolType::SAPLING, true);
+        let fee = fee_tables::one_to_one(
+            synthetic_wallet::marginal_fee(),
+            Some(ShieldedPool::Ironwood),
+            PoolType::SAPLING,
+            true,
+        );
         assert_eq!(u64::from(step.balance().fee_required()), fee);
         assert_eq!(note_value - sent_value - fee, 0);
         let change = step.balance().proposed_change();
@@ -1910,7 +1942,12 @@ mod proposal_shape {
         );
         assert_eq!(
             u64::from(step.balance().fee_required()),
-            fee_tables::one_to_one(Some(ShieldedPool::Ironwood), PoolType::IRONWOOD, true)
+            fee_tables::one_to_one(
+                synthetic_wallet::marginal_fee(),
+                Some(ShieldedPool::Ironwood),
+                PoolType::IRONWOOD,
+                true
+            )
         );
     }
 
