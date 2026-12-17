@@ -659,14 +659,14 @@ async fn send(
     }
 }
 
-async fn send_all(
+async fn send_all_shielded_funds(
     name: &str,
     args: &[String],
     lightclient: &mut LightClient,
 ) -> Result<String, CommandError> {
     let (address, memo) = utils::parse_send_all_args(&as_strs(args)).map_err(|e| usage(name, e))?;
     match lightclient
-        .propose_send_all(address, memo, zip32::AccountId::ZERO)
+        .propose_send_all_shielded_funds(address, memo, zip32::AccountId::ZERO)
         .await
     {
         Ok(proposal) => {
@@ -2100,7 +2100,8 @@ pub(crate) enum CliCommand {
         long_about = concat!(
             "Sign the latest proposal without transmitting it, for offline signing. No\n",
             "Indexer needed. The transactions are stored Calculated, for 'transmit' to send\n",
-            "later. Needs a proposal from 'send', 'send_all' or 'shield' first.\n",
+            "later. Needs a proposal from 'send', 'send_all_shielded_funds' or 'shield'\n",
+            "first.\n",
             "\n",
             "In Offline mode the expiry is retargeted to the last height before the next\n",
             "network upgrade, the longest life a pre-signed Zcash transaction can have.\n",
@@ -2146,7 +2147,7 @@ pub(crate) enum CliCommand {
         about = "Build and transmit the latest proposal, then resume sync.",
         long_about = concat!(
             "Build and transmit the latest proposal, then resume sync. Needs a proposal\n",
-            "from 'send', 'send_all' or 'shield' first.\n",
+            "from 'send', 'send_all_shielded_funds' or 'shield' first.\n",
             "\n",
             "Example:\n",
             "    send ",
@@ -2180,9 +2181,10 @@ pub(crate) enum CliCommand {
     #[command(
         about = "Drop the latest proposal, letting sync resume.",
         long_about = indoc! {r"
-            Drop the proposal that 'send', 'send_all' or 'shield' stored, without
-            transmitting it. A stored proposal holds sync paused until 'confirm',
-            'calculate' or this command settles it. Succeeds with no proposal stored.
+            Drop the proposal that 'send', 'send_all_shielded_funds' or 'shield'
+            stored, without transmitting it. A stored proposal holds sync paused
+            until 'confirm', 'calculate' or this command settles it. Succeeds with
+            no proposal stored.
         "}
     )]
     Decline,
@@ -2255,8 +2257,10 @@ pub(crate) enum CliCommand {
     #[command(
         about = "Print the most the wallet can send to a given address.",
         long_about = indoc! {r"
-            Print the most the wallet can send to an address: shielded spendable
-            balance less the fee. Mid-sync this can trail the confirmed balance.
+            Print the most the wallet can send to an address in one transaction:
+            shielded spendable balance less the fee. A wallet with too many notes for
+            one transaction can send the rest afterwards. Mid-sync this can trail the
+            confirmed balance.
         "},
         override_usage = concat!(
             "max_send_value <address>\n",
@@ -2547,8 +2551,12 @@ pub(crate) enum CliCommand {
     #[command(
         about = "Propose a transfer of all shielded ZEC to one address, for 'confirm' to transmit.",
         long_about = concat!(
-            "Propose a transfer of every shielded ZEC to one address. Shows the fee,\n",
-            "then 'confirm' transmits it.\n",
+            "Propose a transfer of every shielded ZEC to one address. Shows the amount\n",
+            "and the fee, then 'confirm' transmits it.\n",
+            "\n",
+            "One transaction holds a limited number of notes. A wallet with more notes\n",
+            "sends the most valuable ones and keeps the rest: run the command again after\n",
+            "the send confirms.\n",
             "\n",
             "The proposal holds sync paused until it is settled: 'confirm' or 'calculate'\n",
             "to go ahead, 'decline' to drop it.\n",
@@ -2556,7 +2564,7 @@ pub(crate) enum CliCommand {
             "Skips transparent funds: shield those first, see `help shield`.\n",
             "\n",
             "Example:\n",
-            "    send_all ",
+            "    send_all_shielded_funds ",
             crate::examples::sapling_address!(),
             " \"",
             crate::examples::send_all_memo!(),
@@ -2564,11 +2572,11 @@ pub(crate) enum CliCommand {
             "    confirm\n",
         ),
         override_usage = concat!(
-            "send_all <address> \"<optional memo>\"\n",
-            "       send_all '{ \"address\": \"<address>\", \"memo\": \"<optional memo>\" }'",
+            "send_all_shielded_funds <address> \"<optional memo>\"\n",
+            "       send_all_shielded_funds '{ \"address\": \"<address>\", \"memo\": \"<optional memo>\" }'",
         )
     )]
-    SendAll { args: Vec<String> },
+    SendAllShieldedFunds { args: Vec<String> },
     #[command(
         about = "Show by address number of sends for this seed.",
         long_about = indoc! {r"
@@ -2770,7 +2778,7 @@ impl CliCommand {
             CliCommand::Rescan => "Rescan",
             CliCommand::Save { .. } => "Save",
             CliCommand::Send { .. } => "Send",
-            CliCommand::SendAll { .. } => "SendAll",
+            CliCommand::SendAllShieldedFunds { .. } => "SendAllShieldedFunds",
             CliCommand::SendsToAddress => "SendsToAddress",
             CliCommand::Servers => "Servers",
             CliCommand::Settings { .. } => "Settings",
@@ -2853,7 +2861,7 @@ impl CliCommand {
             | CliCommand::Rescan
             | CliCommand::Save { .. }
             | CliCommand::Send { .. }
-            | CliCommand::SendAll { .. }
+            | CliCommand::SendAllShieldedFunds { .. }
             | CliCommand::SendsToAddress
             | CliCommand::Settings { .. }
             | CliCommand::Shield
@@ -2922,7 +2930,7 @@ impl CliCommand {
             | CliCommand::Rescan
             | CliCommand::Save { .. }
             | CliCommand::Send { .. }
-            | CliCommand::SendAll { .. }
+            | CliCommand::SendAllShieldedFunds { .. }
             | CliCommand::SendsToAddress
             | CliCommand::Servers
             | CliCommand::Settings { .. }
@@ -2987,7 +2995,9 @@ impl CliCommand {
             CliCommand::Send { args } | CliCommand::Quicksend { args } => {
                 utils::parse_send_args(&as_strs(args)).map(|_| ())
             }
-            CliCommand::SendAll { args } => utils::parse_send_all_args(&as_strs(args)).map(|_| ()),
+            CliCommand::SendAllShieldedFunds { args } => {
+                utils::parse_send_all_args(&as_strs(args)).map(|_| ())
+            }
             CliCommand::MaxSendValue { args } => {
                 utils::parse_max_send_value_args(&as_strs(args)).map(|_| ())
             }
@@ -3095,7 +3105,7 @@ fn every_command() -> Vec<CliCommand> {
             sub: SaveSubCommand::Run,
         },
         CliCommand::Send { args: Vec::new() },
-        CliCommand::SendAll { args: Vec::new() },
+        CliCommand::SendAllShieldedFunds { args: Vec::new() },
         CliCommand::SendsToAddress,
         CliCommand::Servers,
         CliCommand::Settings { sub: None },
@@ -3290,7 +3300,9 @@ async fn run_parsed(
         CliCommand::Rescan => rescan(lightclient).await,
         CliCommand::Save { sub } => save(sub, lightclient).await,
         CliCommand::Send { args } => send(&name, &args, lightclient).await,
-        CliCommand::SendAll { args } => send_all(&name, &args, lightclient).await,
+        CliCommand::SendAllShieldedFunds { args } => {
+            send_all_shielded_funds(&name, &args, lightclient).await
+        }
         CliCommand::SendsToAddress => sends_to_address(lightclient).await,
         CliCommand::Servers => Err(CommandError::ReplOnly(name)),
         CliCommand::Settings { sub } => settings(sub, lightclient).await,

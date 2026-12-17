@@ -8,6 +8,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+
+### Changed
+- A scan of a full transaction reads its incoming transparent outputs from its
+  legacy outputs and its post-quantum outputs (ZIP 273), where 0.8.0 read the
+  legacy outputs alone. It matches both
+  against the receivers of the wallet's transparent address book. It stores a
+  post-quantum output under its index in the shared outpoint space of ZIP
+  248, after the legacy outputs.
+- Transparent address discovery asks the server for the history of each
+  post-quantum receiver the wallet watches, once NU8 is active at the chain
+  height. The request carries the post-quantum lookup address of the
+  lightwallet protocol: the unified address that holds the receiver alone. A
+  discovery config with every BIP 44 scope off still searches the
+  post-quantum receivers.
+- A scan of compact blocks requests `PoolType::PQ_TRANSPARENT` beside the
+  transparent pool when the last requested block is at or above NU8
+  activation. It matches each `CompactTx.pqVout` of ZIP 273 format 0 against
+  the wallet's post-quantum receivers, and reads `CompactTx.pqVin` for spend
+  detection.
+- From NU8 activation on, a sync with a server that refuses a request for
+  post-quantum data fails with the error of the server.
+- The wallet watches one post-quantum receiver per account, that of ZIP 333
+  key index 0. No gap limit applies to it, and a payment to it adds no
+  receiver to the search.
+
+### Deprecated
+
+### Removed
+
+### Fixed
+
+## [0.8.0] - 2026-12-17
+
+### Added
 - `pending_spends` reports the wallet's outputs that its pending transactions
   spend, derived from each pending transaction's inputs every time it is
   called.
@@ -31,7 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `get_transparent_addresses` and `get_transparent_addresses_mut`. Address
   discovery searches every receiver the book watches. A payment in a
   confirmed transaction marks its receiver used, which moves the lookahead
-  window of its hd_keychain. A payment in a pending transaction is matched against
+  window of its chain. A payment in a pending transaction is matched against
   the receivers the wallet handed out and marks none used.
 - **Breaking:** `SyncError::TransparentAddressBookError` replaces
   `TransparentAddressDerivationError`, and
@@ -49,36 +83,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `with_transparent_outputs_for_test`.
 - **Breaking:** a wallet's transparent addresses are
   `zcash_transparent::address::TransparentAddress` values, where they were
-  encoded strings. `SyncWallet::get_transparent_addresses` and
-  `get_transparent_addresses_mut` return a
-  `BTreeMap<TransparentAddressId, TransparentAddress>`.
+  encoded strings.
 - The stored form of a transparent output is version 2, which leaves out the
   encoded address. A version 1 record still reads.
-- A scan of a full transaction reads its incoming transparent outputs from its
-  legacy outputs and its post-quantum outputs (ZIP 273), and matches both
-  against the receivers of the wallet's transparent address book. It stores a
-  post-quantum output under its index in the shared outpoint space of ZIP
-  248, after the legacy outputs. Spend detection reads every outpoint the
-  transaction spends.
-- Transparent address discovery asks the server for the history of each
-  post-quantum receiver the wallet watches, once NU8 is active at the chain
-  height. The request carries the post-quantum lookup address of the
-  lightwallet protocol: the unified address that holds the receiver alone. A
-  discovery config with every BIP 44 scope off still searches the
-  post-quantum receivers.
-- A scan of compact blocks requests `PoolType::PQ_TRANSPARENT` beside the
-  transparent pool when the last requested block is at or above NU8
-  activation. It matches each `CompactTx.pqVout` of ZIP 273 format 0 against
-  the wallet's post-quantum receivers, and reads `CompactTx.pqVin` for spend
-  detection.
-- From NU8 activation on, a sync with a server that refuses a request for
-  post-quantum data fails with the error of the server.
-- The wallet watches one post-quantum receiver per account, that of ZIP 333
-  key index 0. No gap limit applies to it, and a payment to it adds no
-  receiver to the search.
-- BREAKING: the Zcash stack moves to librustzcash `main` of 2026-12-15, 184
-  commits past the `zcash_protocol-0.12.0` tag, pinned by git revision: `zcash_client_backend` 0.25.0, `zcash_keys` 0.18.0, `zcash_primitives` 0.32.0, `zcash_proofs` 0.32.0, `zcash_protocol` 0.12.0, `zcash_address` 0.15.0, `zcash_transparent` 0.13.0, `zcash_encoding` 0.6.0, `orchard` 0.17.0 and `sapling-crypto` 0.10.0.
-  `zcash_protocol` 0.12.0 sets the NU8 mainnet activation height, 3,685,000.
+- A scan reads a transaction's incoming transparent coins from its legacy
+  outputs alone. An output that pays a post-quantum key (ZIP 273) is never a
+  wallet coin, because the wallet derives no such key. Spend detection reads
+  every outpoint the transaction spends.
+- BREAKING: the Zcash stack moves to the librustzcash NU8 release cohort on
+  crates.io: `zcash_client_backend` 0.26.0, `zcash_keys` 0.18.1,
+  `zcash_primitives` 0.32.1, `zcash_proofs` 0.32.0, `zcash_protocol` 0.12.1,
+  `zcash_address` 0.15.1, `zcash_transparent` 0.13.1, `zcash_encoding` 0.6.0,
+  `orchard` 0.17.0 and `sapling-crypto` 0.10.0.
+  `zcash_protocol` 0.12.1 sets the NU8 mainnet activation height, 3,685,000.
   The transparent key types are now those of `zcash_keys::keys::transparent`,
   where 0.7.0 used `zcash_transparent::keys`. `LocalNetwork` hides its fields
   and is built with `LocalNetwork::new` from activation steps in order.
@@ -121,8 +138,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is read with `zl_common::memo`, whose encoding is the one `zingo-memo`
   0.3.0 wrote. A consumer that names the status through `zingo-status` names
   it through `zl-common`.
-
-### Deprecated
 
 ### Removed
 - **Breaking:** `keys::decode_address`, `keys::decode_unified_address` and
