@@ -120,6 +120,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   receiver that the wallet does not own.
 
 ### Changed
+- **Breaking:** `LightClient::propose_send_all` is
+  `propose_send_all_shielded_funds`, and `LightClient::preview_send_all` is
+  `preview_send_all_shielded_funds`. The new names say what the methods always
+  did: they send the shielded funds and leave the transparent funds in the
+  wallet.
 - The `testutils` feature no longer depends on `zingo_test_vectors` or
   `zaino-proto`. The mock indexer takes `tonic` and `prost` directly.
 - **Breaking:** `config::ChainType::Regtest` holds a `zcash_protocol`

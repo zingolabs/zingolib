@@ -3269,7 +3269,7 @@ wallet_report!(pub fn remove_transaction(txid: String) => report_wallet_mut_with
 /// The most the wallet can show as sendable to `address`. Display only:
 /// zingolib sizes it with a send-max proposal, whose amount an ordinary
 /// `send` request can still be refused for. A send of this amount travels
-/// through `send_all`, never through `send`.
+/// through `send_all_shielded_funds`, never through `send`.
 ///
 /// A wallet whose sync has never run holds no scan range, so zingolib knows
 /// no chain height and refuses to size anything (`ScanRequired`). That is a
@@ -3719,7 +3719,7 @@ fn send_request_from_json(send_json: &str) -> Result<TransactionRequest, Zingoli
         .map_err(in_context(FailureKind::InvalidInput, "request error"))
 }
 
-/// The arguments `send_all` and `preview_send_all` take: the recipient, and
+/// The arguments `send_all_shielded_funds` and `preview_send_all_shielded_funds` take: the recipient, and
 /// a memo that is none for the empty string.
 fn send_all_request(
     address: String,
@@ -3753,7 +3753,7 @@ fn send_answer(
     .pretty(2))
 }
 
-/// The answer `send_all` and `preview_send_all` share: `send`'s, plus the
+/// The answer `send_all_shielded_funds` and `preview_send_all_shielded_funds` share: `send`'s, plus the
 /// amount the recipient receives.
 fn send_all_answer(
     proposed: Result<ProportionalFeeProposal, ProposeSendError>,
@@ -3833,22 +3833,33 @@ pub fn preview_send(send_json: String) -> Result<String, ZingolibError> {
 /// the figure shown is the figure sent.
 ///
 /// The stored proposal holds sync paused until `confirm` or `decline`
-/// settles it, as `send`'s does; `preview_send_all` shows the same figures
+/// settles it, as `send`'s does; `preview_send_all_shielded_funds` shows the same figures
 /// without proposing.
 #[uniffi::export]
-pub fn send_all(address: String, memo: String) -> Result<String, ZingolibError> {
+pub fn send_all_shielded_funds(address: String, memo: String) -> Result<String, ZingolibError> {
     let (address, memo) = send_all_request(address, memo)?;
     with_initialized_lightclient(|lightclient| {
-        send_all_answer(RT.block_on(lightclient.propose_send_all(address, memo, AccountId::ZERO)))
+        send_all_answer(RT.block_on(lightclient.propose_send_all_shielded_funds(
+            address,
+            memo,
+            AccountId::ZERO,
+        )))
     })
 }
 
-/// `send_all`'s answer, without storing a proposal or pausing sync.
+/// `send_all_shielded_funds`'s answer, without storing a proposal or pausing sync.
 #[uniffi::export]
-pub fn preview_send_all(address: String, memo: String) -> Result<String, ZingolibError> {
+pub fn preview_send_all_shielded_funds(
+    address: String,
+    memo: String,
+) -> Result<String, ZingolibError> {
     let (address, memo) = send_all_request(address, memo)?;
     with_initialized_lightclient_read(|lightclient| {
-        send_all_answer(RT.block_on(lightclient.preview_send_all(address, memo, AccountId::ZERO)))
+        send_all_answer(RT.block_on(lightclient.preview_send_all_shielded_funds(
+            address,
+            memo,
+            AccountId::ZERO,
+        )))
     })
 }
 
@@ -3910,7 +3921,7 @@ pub fn confirm() -> Result<String, ZingolibError> {
     with_initialized_lightclient(|lightclient| RT.block_on(transmit_stored_proposal(lightclient)))
 }
 
-/// Drops the proposal `send`, `send_all` or `shield` stored, without
+/// Drops the proposal `send`, `send_all_shielded_funds` or `shield` stored, without
 /// transmitting it, and lets sync resume. The counterpart of `confirm`.
 /// Succeeds with no proposal stored.
 #[uniffi::export]

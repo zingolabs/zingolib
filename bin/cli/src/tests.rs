@@ -213,15 +213,15 @@ mod mode_of_operation {
         }
 
         #[test]
-        fn send_all() {
+        fn send_all_shielded_funds() {
             assert_command(
                 &[
                     examples::BIN_NAME,
-                    "send_all",
+                    "send_all_shielded_funds",
                     examples::SAPLING_ADDRESS,
                     examples::SEND_ALL_MEMO,
                 ],
-                CliCommand::SendAll {
+                CliCommand::SendAllShieldedFunds {
                     args: vec![
                         examples::SAPLING_ADDRESS.to_string(),
                         examples::SEND_ALL_MEMO.to_string(),
