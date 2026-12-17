@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+
+### Changed
+
+### Deprecated
+
+### Removed
+
+### Fixed
+
+## [8.0.0] - 2026-12-17
+
+### Added
 - The `wire` module. The trait `wire::Vocabulary` names the type a consumer
   receives for a reply, and one total function maps the generated reply to
   that type. Its first reply is the tree state. `wire::Generated` is the
@@ -155,8 +167,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   It refuses a spawn that names no exit, where it drew its own, and a
   spawn that names two, where it raced them. `--discover` is unchanged. Its
   status narration is the one line `binding the drawn exit`.
-
-### Deprecated
 
 ### Removed
 - BREAKING: every `NymProxy` constructor but `NymProxy::bind`:

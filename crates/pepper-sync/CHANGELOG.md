@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+
+### Changed
+
+### Deprecated
+
+### Removed
+
+### Fixed
+
+## [0.8.0] - 2026-12-17
+
+### Added
 - `pending_spends` reports the wallet's outputs that its pending transactions
   spend, derived from each pending transaction's inputs every time it is
   called.
@@ -49,9 +61,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `with_transparent_outputs_for_test`.
 - **Breaking:** a wallet's transparent addresses are
   `zcash_transparent::address::TransparentAddress` values, where they were
-  encoded strings. `SyncWallet::get_transparent_addresses` and
-  `get_transparent_addresses_mut` return a
-  `BTreeMap<TransparentAddressId, TransparentAddress>`.
+  encoded strings.
 - The stored form of a transparent output is version 2, which leaves out the
   encoded address. A version 1 record still reads.
 - A scan reads a transaction's incoming transparent coins from its legacy
@@ -106,8 +116,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is read with `zl_common::memo`, whose encoding is the one `zingo-memo`
   0.3.0 wrote. A consumer that names the status through `zingo-status` names
   it through `zl-common`.
-
-### Deprecated
 
 ### Removed
 - **Breaking:** `keys::decode_address`, `keys::decode_unified_address` and

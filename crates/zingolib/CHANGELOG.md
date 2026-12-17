@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+
+### Changed
+
+### Deprecated
+
+### Removed
+
+### Fixed
+
+## [9.0.0] - 2026-12-17
+
+### Added
 - `testutils::test_vectors`, under the `testutils` feature, holds the seeds,
   addresses and txid that tests share.
 - `BasicNoteSummary::key_id` and `BasicTransparentOutputSummary::key_id` identify the key
@@ -375,8 +387,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read a version 3 memo, so it shows the bare receiver of a unified address
   paid in the same send as a TEX address. A TEX send made with 8.0.0 keeps
   showing the `t1…` address.
-
-### Deprecated
+- `LightWallet::address_ownership` reports a unified address as the wallet's
+  own only when the wallet owns every receiver in it. One owned shielded
+  receiver was enough before. A wallet that lacks the viewing key of one
+  receiver reports the address as not its own.
+- `LightWallet::address_ownership` reports a unified address that holds only a
+  transparent receiver of the wallet as `AddressOwnership::Transparent`.
+- A payment to an address that the wallet's keys derive, but that the wallet
+  does not store, is a send to self.
 
 ### Removed
 - **Breaking:** `utils::conversion::address_from_str` and
@@ -398,6 +416,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `LightWallet::is_wallet_address`, which looked an encoded
   address up in the wallet's stored address lists. The wallet's value
   transfers were its one caller.
+- **Breaking:** `LightWallet::is_orchard_address_in_unified_addresses`,
+  `LightWallet::is_sapling_address_in_unified_addresses`,
+  `LightWallet::is_orchard_address_derived_from_fvks`,
+  `LightWallet::is_sapling_address_derived_from_fvks` and
+  `LightWallet::is_transparent_wallet_address`. Each checked one receiver
+  alone. Use `LightWallet::address_ownership`.
 
 ## [8.0.0] - 2026-10-28
 
@@ -759,12 +783,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
-- **Breaking:** `LightWallet::is_orchard_address_in_unified_addresses`,
-  `LightWallet::is_sapling_address_in_unified_addresses`,
-  `LightWallet::is_orchard_address_derived_from_fvks`,
-  `LightWallet::is_sapling_address_derived_from_fvks` and
-  `LightWallet::is_transparent_wallet_address`. Each checked one receiver
-  alone. Use `LightWallet::address_ownership`.
 - **Breaking:** remove `LightWallet::get_filtered_balance_mut`, which no code called with a mutating filter. Use `LightWallet::get_filtered_balance`, which keeps its `Fn` bound.
 - **Breaking:** remove the `zennies_for_zingo` parameter from `LightClient::propose_send_all` and `LightClient::max_send_value`, since upstream send-max cannot carry a second payment.
 - **Breaking:** remove `mixnet::resolve_route` and `LightClient::mixnet_route`, replaced by the two resolvers above.
@@ -773,14 +791,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `LightWallet::address_ownership` reports a unified address as the wallet's
-  own only when the wallet owns every receiver in it. One owned shielded
-  receiver was enough before. A wallet that lacks the viewing key of one
-  receiver reports the address as not its own.
-- `LightWallet::address_ownership` reports a unified address that holds only a
-  transparent receiver of the wallet as `AddressOwnership::Transparent`.
-- A payment to an address that the wallet's keys derive, but that the wallet
-  does not store, is a send to self.
 - `LightWallet::spendable_balance` and note selection require the anchor's
   shard to be scanned as well as the note's. The witness path's right-hand
   siblings are computed from the anchor's shard up to the anchor, so a note in

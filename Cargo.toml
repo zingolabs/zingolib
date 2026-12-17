@@ -23,10 +23,10 @@ resolver = "2"
 
 [workspace.dependencies]
 ### Workspace
-pepper-sync = { version = "0.7.0", path = "crates/pepper-sync" }
+pepper-sync = { version = "0.8.0", path = "crates/pepper-sync" }
 zl-common = { version = "0.1.0", path = "crates/common", default-features = false }
 zl-file-format = { version = "0.1.0", path = "crates/file-format", default-features = false }
-zingolib = { version = "8.0.0", path = "crates/zingolib" }
+zingolib = { version = "9.0.0", path = "crates/zingolib" }
 
 ### Tests and Integration Tests
 portpicker = "0.1"
@@ -48,7 +48,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 ### Zingo-common
-zl-netutils = { version = "7.0.0", path = "crates/netutils", features = [
+zl-netutils = { version = "8.0.0", path = "crates/netutils", features = [
   "globally-public-transparent",
 ] }
 zingolib-nym-proxy-ffi = { version = "0.1.0", path = "crates/netutils/nym-proxy-ffi" }
