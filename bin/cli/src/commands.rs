@@ -1675,14 +1675,15 @@ fn txids_json<T: ToString>(txids: &[T]) -> json::JsonValue {
 }
 
 fn transfer_batch_json(batch: &TransferBatch) -> json::JsonValue {
+    let transfers = batch
+        .transfers
+        .iter()
+        .map(|transfer| object! { "id" => transfer.id, "value" => transfer.value })
+        .collect::<Vec<_>>();
     object! {
         "opens_at" => u32::from(batch.opens_at),
         "opens_unix_time" => batch.opens_unix_time,
-        "transfers" => batch
-            .transfers
-            .iter()
-            .map(|transfer| object! { "id" => transfer.id, "value" => transfer.value })
-            .collect::<Vec<_>>(),
+        "transfers" => transfers,
     }
 }
 

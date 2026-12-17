@@ -29,15 +29,17 @@ pub(super) struct Snapshot<'a> {
     written: Option<MigrationState>,
 }
 
-impl<'a> Snapshot<'a> {
-    pub(super) fn new(wallet: &'a LightWallet, account: zip32::AccountId) -> Self {
-        Self {
-            wallet,
+impl LightWallet {
+    pub(super) fn migration_snapshot(&self, account: zip32::AccountId) -> Snapshot<'_> {
+        Snapshot {
+            wallet: self,
             account,
             written: None,
         }
     }
+}
 
+impl Snapshot<'_> {
     pub(super) fn into_written(self) -> Option<MigrationState> {
         self.written
     }

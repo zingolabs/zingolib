@@ -39,21 +39,6 @@ fn hex_to_hash32(hex_str: &str) -> Option<[u8; 32]> {
     hex::decode(hex_str).ok()?.try_into().ok()
 }
 
-fn plan_json(plan: &migration::MigrationPlan) -> json::JsonValue {
-    object! {
-        "preparation_layers" => plan.preparation_layer_count(),
-        "preparation_transactions" => plan.preparation_tx_count(),
-        "transfers" => plan
-            .crossing_values()
-            .iter()
-            .map(|value| value.into_u64())
-            .collect::<Vec<_>>(),
-        "value_migrated" => plan.value_migrated().into_u64(),
-        "residual" => plan.residual().into_u64(),
-        "plan_hash" => hash32_to_hex(&migration::plan_hash(plan)),
-    }
-}
-
 fn outcome_json(outcome: &migrate::AdvanceOutcome) -> json::JsonValue {
     match outcome {
         migrate::AdvanceOutcome::Paused(migration::Outlook::Waiting { next }) => object! {
@@ -93,7 +78,18 @@ impl PrivateMigrationDriver {
         super::with_initialized_lightclient_read(|lightclient| {
             pretty(super::RT.block_on(async {
                 let plan = lightclient.plan_ironwood_migration(AccountId::ZERO).await?;
-                Ok(plan_json(&plan))
+                Ok(object! {
+                    "preparation_layers" => plan.preparation_layer_count(),
+                    "preparation_transactions" => plan.preparation_tx_count(),
+                    "transfers" => plan
+                        .crossing_values()
+                        .iter()
+                        .map(|value| value.into_u64())
+                        .collect::<Vec<_>>(),
+                    "value_migrated" => plan.value_migrated().into_u64(),
+                    "residual" => plan.residual().into_u64(),
+                    "plan_hash" => hash32_to_hex(&migration::plan_hash(&plan)),
+                })
             }))
         })
     }

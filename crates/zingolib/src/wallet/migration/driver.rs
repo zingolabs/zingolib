@@ -159,7 +159,7 @@ impl LightWallet {
             ReorgSettleDepth::new(WakeupParams::DEFAULT.settle_margin()),
             BlockSpacing::for_network(&self.chain_type),
         );
-        let mut snapshot = Snapshot::new(self, account);
+        let mut snapshot = self.migration_snapshot(account);
         let advance = satisfiability::advance_migration(
             &mut snapshot,
             &mut state,
@@ -279,7 +279,7 @@ impl LightWallet {
             self,
             account,
             UnifiedFullViewingKey::try_from(unified_key_store)?,
-            Snapshot::new(self, account),
+            self.migration_snapshot(account),
         ))
     }
 
@@ -338,7 +338,7 @@ impl LightWallet {
             };
             match outcome {
                 ProveOutcome::Proved(proven) => {
-                    let mut snapshot = Snapshot::new(self, account);
+                    let mut snapshot = self.migration_snapshot(account);
                     snapshot.store_proved_transaction(&mut state, proven)?;
                     progressed = true;
                 }
