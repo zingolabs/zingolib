@@ -223,53 +223,34 @@ impl LightWallet {
 mod tests {
     use zcash_client_backend::data_api::MaxSpendMode;
     use zcash_keys::keys::transparent::pq::{pq_receiver, receiver_output};
-    use zcash_primitives::transaction::TxId;
+    use zcash_protocol::PoolType;
     use zcash_protocol::consensus::{NetworkType, NetworkUpgrade};
     use zcash_protocol::local_consensus::LocalNetwork;
     use zcash_transparent::bundle::pq::Scheme;
-    use zl_common::engine::TransparentOutputOps;
-    use zl_common::status::ConfirmationStatus;
 
-    use pepper_sync::wallet::{OutputId, TransactionRecord, TransparentOutput};
+    use pepper_sync::sync::{ScanPriority, ScanRange};
+    use pepper_sync::wallet::SyncState;
 
     use super::*;
-    use crate::testutils::synthetic_wallet::SyntheticWalletBuilder;
+    use crate::testutils::synthetic_wallet::{self, SyntheticWalletBuilder};
+    use crate::wallet::propose;
 
     #[test]
     fn the_wallet_offers_a_post_quantum_output_of_the_account_once_it_has_the_confirmations_asked()
     {
         // wallet at tip 20 on a chain with NU8 active, holding one post-quantum output mined at height 18
-        let nu8_from_block_1 =
-            LocalNetwork::new(&[(NetworkUpgrade::Nu8, BlockHeight::from_u32(1))])
-                .expect("one activation step is in order");
-        let mut wallet = SyntheticWalletBuilder::new(
-            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
-        )
-        .activation_heights(nu8_from_block_1)
-        .tip(20)
-        .build();
-        let (address_id, address) = wallet
+        let mut wallet = builder_on_an_nu8_chain().build();
+        let held = synthetic_wallet::inject_confirmed_post_quantum_output(
+            &mut wallet,
+            BlockHeight::from_u32(18),
+            Zatoshis::const_from_u64(1_000_000),
+        );
+        let (_address_id, address) = wallet
             .post_quantum_address(zip32::AccountId::ZERO)
             .expect("a seeded wallet on an NU8 chain has a post-quantum address");
         let receiver = *address
             .pq_p2sh()
             .expect("a post-quantum address holds a post-quantum receiver");
-        let held_txid = TxId::from_bytes([0xC0; 32]);
-        wallet.wallet_transactions.insert(
-            held_txid,
-            TransactionRecord::new_for_test(
-                held_txid,
-                ConfirmationStatus::Confirmed(BlockHeight::from_u32(18)),
-            )
-            .with_transparent_outputs_for_test(vec![TransparentOutput::from_parts(
-                OutputId::new(held_txid, 0),
-                address_id,
-                OnChainTransparentOutput::PostQuantum(receiver_output(
-                    &receiver,
-                    Zatoshis::const_from_u64(1_000_000),
-                )),
-            )]),
-        );
         let account_one = zip32::AccountId::try_from(1).expect("1 is an account index");
         let target_height = BlockHeight::from_u32(21);
         let offered = |account_id: zip32::AccountId, min_confirmations: u32| {
@@ -288,7 +269,7 @@ mod tests {
         // height 18 has 3 confirmations at target height 21, and not 4
         assert_eq!(
             offered(zip32::AccountId::ZERO, 3),
-            vec![OutPoint::new([0xC0; 32], 0)]
+            vec![OutPoint::from(held)]
         );
         assert_eq!(offered(zip32::AccountId::ZERO, 4), vec![]);
         assert_eq!(offered(account_one, 3), vec![]);
@@ -309,6 +290,111 @@ mod tests {
                 .and_then(|metadata| metadata.pq_key_index()),
             None
         );
+    }
+
+    const TIP: u32 = 20;
+    const OUTPUT_HEIGHT: BlockHeight = BlockHeight::from_u32(10);
+    const OUTPUT_VALUE: Zatoshis = Zatoshis::const_from_u64(1_000_000);
+
+    fn builder_on_an_nu8_chain() -> SyntheticWalletBuilder {
+        let nu8_from_block_1 =
+            LocalNetwork::new(&[(NetworkUpgrade::Nu8, BlockHeight::from_u32(1))])
+                .expect("one activation step is in order");
+        SyntheticWalletBuilder::new(crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
+            .activation_heights(nu8_from_block_1)
+            .tip(TIP)
+    }
+
+    #[test]
+    fn a_send_all_is_the_same_with_and_without_a_post_quantum_output_in_the_wallet() {
+        // beside two legacy Orchard spends the change output costs one more action, which the sizing pass does not price
+        let mut wallet = builder_on_an_nu8_chain()
+            .orchard_note(100_000)
+            .orchard_note(50_000)
+            .build();
+        let send_all = |wallet: &mut LightWallet| {
+            let proposal = wallet
+                .create_send_all_proposal(
+                    synthetic_wallet::external_zcash_address(PoolType::Transparent),
+                    None,
+                    zip32::AccountId::ZERO,
+                )
+                .expect("the Orchard notes cover the fee of a send-all");
+            let step = proposal.steps().first();
+            let spent_transparent: Vec<OutPoint> = step
+                .transparent_inputs()
+                .iter()
+                .map(|input| input.outpoint().clone())
+                .collect();
+            (
+                propose::recipient_amount(&proposal),
+                step.balance().fee_required(),
+                spent_transparent,
+            )
+        };
+
+        let without_the_output = send_all(&mut wallet);
+        assert_eq!(without_the_output.2, vec![]);
+
+        synthetic_wallet::inject_confirmed_post_quantum_output(
+            &mut wallet,
+            OUTPUT_HEIGHT,
+            OUTPUT_VALUE,
+        );
+        assert_eq!(send_all(&mut wallet), without_the_output);
+    }
+
+    #[test]
+    fn a_post_quantum_output_is_offered_only_once_no_range_that_may_hold_its_spend_awaits_a_scan() {
+        let mut wallet = builder_on_an_nu8_chain().build();
+        let held = synthetic_wallet::inject_confirmed_post_quantum_output(
+            &mut wallet,
+            OUTPUT_HEIGHT,
+            OUTPUT_VALUE,
+        );
+        let mut offered_with_the_range_above_at = |priority: ScanPriority| {
+            let range = |start: BlockHeight, end: BlockHeight, priority| {
+                ScanRange::from_parts(start..end, priority)
+            };
+            let range_above = OUTPUT_HEIGHT + 1;
+            let last_range = OUTPUT_HEIGHT + 5;
+            wallet.sync_state = SyncState::new_for_test(vec![
+                range(BlockHeight::from_u32(1), range_above, ScanPriority::Scanned),
+                range(range_above, last_range, priority),
+                range(
+                    last_range,
+                    BlockHeight::from_u32(TIP + 1),
+                    ScanPriority::Scanned,
+                ),
+            ]);
+            wallet
+                .spendable_post_quantum_inputs(
+                    zip32::AccountId::ZERO,
+                    BlockHeight::from_u32(TIP + 1),
+                    1,
+                    CoinbaseFilter::NonCoinbaseOnly,
+                )
+                .iter()
+                .map(|input| input.outpoint().clone())
+                .collect::<Vec<OutPoint>>()
+        };
+
+        // a range known to hold a transaction of the wallet, which may be the spend
+        for unresolved in [ScanPriority::FoundNote, ScanPriority::Scanning] {
+            assert_eq!(
+                offered_with_the_range_above_at(unresolved),
+                vec![],
+                "{unresolved:?}"
+            );
+        }
+        // a range scanned, or known to hold no transaction of a transparent receiver of the wallet
+        for resolved in [ScanPriority::Scanned, ScanPriority::Historic] {
+            assert_eq!(
+                offered_with_the_range_above_at(resolved),
+                vec![OutPoint::from(held)],
+                "{resolved:?}"
+            );
+        }
     }
 
     #[test]
