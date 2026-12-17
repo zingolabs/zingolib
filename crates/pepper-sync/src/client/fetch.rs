@@ -26,6 +26,7 @@ const MAX_TRANSACTION_REQUESTS_IN_FLIGHT: usize = 16;
 pub(crate) async fn fetch<C>(
     mut fetch_request_receiver: UnboundedReceiver<FetchRequest>,
     mut client: C,
+    nu8_activation: Option<BlockHeight>,
 ) where
     C: Clone
         + Indexer<TreeState = blockchain::TreeStateReply>
@@ -47,7 +48,7 @@ pub(crate) async fn fetch<C>(
         let fetch_request = select_fetch_request(&mut fetch_request_queue);
 
         if let Some(request) = fetch_request {
-            fetch_from_server(&mut client, &transaction_requests, request).await;
+            fetch_from_server(&mut client, &transaction_requests, request, nu8_activation).await;
         }
     }
 }
@@ -103,6 +104,7 @@ async fn fetch_from_server<C>(
     client: &mut C,
     transaction_requests: &Arc<Semaphore>,
     fetch_request: FetchRequest,
+    nu8_activation: Option<BlockHeight>,
 ) where
     C: Clone
         + Indexer<TreeState = blockchain::TreeStateReply>
@@ -130,10 +132,10 @@ async fn fetch_from_server<C>(
                 &block_range,
                 include_transparent
             );
-            let pool_types = protocol::pool_types(include_transparent);
+            let pool_types = protocol::pool_types(block_range, include_transparent, nu8_activation);
             let block_stream = client
                 .get_block_range(
-                    protocol::block_range(block_range, pool_types),
+                    protocol::block_range(block_range, &pool_types),
                     FINITE_STREAM_TIMEOUT,
                 )
                 .await;

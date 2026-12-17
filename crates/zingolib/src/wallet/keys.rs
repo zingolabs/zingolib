@@ -4,8 +4,8 @@ use std::collections::BTreeSet;
 
 use ownership::{OwnedReceivers, UnifiedAddressOwnership};
 use pepper_sync::{
-    keys::transparent::{TransparentAddressId, TransparentScope, derive_address},
-    wallet::{KeyIdInterface, TransparentOutput},
+    keys::transparent::{self, TransparentAddressId, TransparentScope, derive_address},
+    wallet::{KeyIdInterface, OutputInterface, TransparentOutput},
 };
 use unified::{ReceiverSelection, UnifiedAddressId, UnifiedKeyStore};
 use zcash_address::ZcashAddress;
@@ -200,25 +200,8 @@ impl LightWallet {
         if !self.unified_key_store.contains_key(&account_id) {
             return Err(KeyError::NoAccountKeys);
         }
-        let reserved_count = self
-            .transparent_book
-            .reserved_count(account_id, TransparentScope::External)?;
-        // wallet outputs, not the book's used count (payment in an unconfirmed transaction lifts the gap error)
-        if enforce_no_gap && reserved_count > 0 {
-            let latest_address_id = TransparentAddressId::new(
-                account_id,
-                TransparentScope::External,
-                NonHardenedChildIndex::from_index(reserved_count - 1)
-                    .ok_or(KeyError::InvalidNonHardenedChildIndex)?,
-            );
-            let latest_address = self.reserved_legacy_address(latest_address_id)?;
-            let latest_address_is_paid = self
-                .wallet_outputs::<TransparentOutput>()
-                .iter()
-                .any(|&output| output.address() == Some(latest_address));
-            if !latest_address_is_paid {
-                return Err(KeyError::GapError);
-            }
+        if enforce_no_gap {
+            self.require_latest_external_receiver_paid(account_id)?;
         }
 
         let reserved = self
@@ -235,19 +218,49 @@ impl LightWallet {
         Ok((reserved.id, external_address))
     }
 
-    fn reserved_legacy_address(
+    // wallet outputs, not the book's used count (payment in an unconfirmed transaction lifts the gap error)
+    fn require_latest_external_receiver_paid(
         &self,
-        address_id: TransparentAddressId,
-    ) -> Result<TransparentAddress, KeyError> {
-        let receiver = self
-            .transparent_book
-            .receiver(address_id)
-            .ok_or(KeyError::InvalidNonHardenedChildIndex)?;
+        account_id: zip32::AccountId,
+    ) -> Result<(), KeyError> {
+        let scope = TransparentScope::External;
+        let reserved_count = self.transparent_book.reserved_count(account_id, scope)?;
+        let Some(latest_index) = reserved_count.checked_sub(1) else {
+            return Ok(());
+        };
+        let latest_id = TransparentAddressId::new(
+            account_id,
+            scope,
+            NonHardenedChildIndex::from_index(latest_index)
+                .ok_or(KeyError::InvalidNonHardenedChildIndex)?,
+        );
+        let latest_is_paid = self
+            .wallet_outputs::<TransparentOutput>()
+            .iter()
+            .any(|output| output.key_id() == latest_id);
 
-        receiver
-            .legacy()
-            .copied()
-            .ok_or(KeyError::PostQuantumReceiverUnsupported)
+        latest_is_paid.then_some(()).ok_or(KeyError::GapError)
+    }
+
+    /// Account's one post-quantum address: unified address holding the receiver of ZIP 333 key index 0 alone.
+    /// Same address on every call (ZIP 333 "Initial restrictions": no key index other than 0).
+    pub fn post_quantum_address(
+        &self,
+        account_id: zip32::AccountId,
+    ) -> Result<(TransparentAddressId, UnifiedAddress), KeyError> {
+        if !self.unified_key_store.contains_key(&account_id) {
+            return Err(KeyError::NoAccountKeys);
+        }
+        let (address_id, receiver) = self.transparent_book.post_quantum_receiver(account_id)?;
+        let TransparentReceiver::PqP2sh(receiver) = receiver else {
+            return Err(KeyError::TransparentAddressBook(
+                BookError::UnsupportedScope,
+            ));
+        };
+        // no Orchard receiver (ZIP 333 allows one only if the wallet showed it in no other address)
+        let address = UnifiedAddress::from_pq_p2sh_receiver(None, receiver, None, None);
+
+        Ok((address_id, address))
     }
 
     /// Derives, without reserving, the next `n` refund-scope (ephemeral)
@@ -276,13 +289,13 @@ impl LightWallet {
         // derived from the key, not read from the book (`n` may reach past the lookahead window)
         let first_index =
             self.transparent_book
-                .reserved_count(account_id, TransparentScope::Refund)? as usize;
+                .reserved_count(account_id, TransparentScope::SingleUse)? as usize;
 
         (first_index..(first_index + n))
             .map(|address_index| {
                 let address_id = TransparentAddressId::new(
                     account_id,
-                    TransparentScope::Refund,
+                    TransparentScope::SingleUse,
                     NonHardenedChildIndex::from_index(address_index as u32)
                         .ok_or(KeyError::InvalidNonHardenedChildIndex)?,
                 );
@@ -308,7 +321,7 @@ impl LightWallet {
         for _ in 0..n {
             let reserved = self
                 .transparent_book
-                .reserve_next(account_id, TransparentScope::Refund)?;
+                .reserve_next(account_id, TransparentScope::SingleUse)?;
             // receivers that entered the window: searched by the next sync's address discovery
             let _searched_by_next_discovery = reserved.newly_watched;
             let refund_address = *reserved
@@ -429,9 +442,9 @@ impl LightWallet {
                 .map(|(id, _)| id.address_index),
             has_orchard: owned.orchard.is_some(),
             has_sapling: owned.sapling.is_some(),
-            has_transparent: owned
-                .transparent
-                .is_some_and(|address_id| address_id.scope() == TransparentScope::External),
+            has_transparent: owned.transparent.is_some_and(|address_id| {
+                address_id.scope().purpose() == transparent::Purpose::External
+            }),
             encoded_address: address.to_string(),
         })
     }
@@ -520,7 +533,7 @@ impl LightWallet {
     pub(crate) fn highest_refund_address_index(&self) -> Option<NonHardenedChildIndex> {
         self.transparent_addresses()
             .keys()
-            .filter(|id| id.scope() == TransparentScope::Refund)
+            .filter(|id| id.scope() == TransparentScope::SingleUse)
             .max_by_key(|id| id.address_index())
             .map(|id| id.address_index())
     }
@@ -529,7 +542,7 @@ impl LightWallet {
         let accounts: BTreeSet<zip32::AccountId> = self
             .transparent_addresses()
             .keys()
-            .filter(|id| id.scope() == TransparentScope::Refund)
+            .filter(|id| id.scope() == TransparentScope::SingleUse)
             .map(|id| id.account_id())
             .collect();
         for account_id in accounts {
@@ -543,7 +556,7 @@ impl LightWallet {
                 .transparent_addresses()
                 .iter()
                 .filter(|(id, _)| {
-                    id.scope() == TransparentScope::Refund && id.account_id() == account_id
+                    id.scope() == TransparentScope::SingleUse && id.account_id() == account_id
                 })
                 .max_by_key(|(id, _)| id.address_index())
                 .map(|(id, address)| (*id, *address))
@@ -567,7 +580,7 @@ impl LightWallet {
             }
             self.transparent_book
                 .release_from(id)
-                .expect("an id listed by the book belongs to one of its chains");
+                .expect("an id listed by the book belongs to one of its hd_keychains");
             let still_reserved = self.is_transparent_wallet_address(&address).is_some();
             // confirmed use pins the receiver: nothing further to release
             if still_reserved {
@@ -593,12 +606,12 @@ impl LightWallet {
         for account_id in accounts {
             let first_released = TransparentAddressId::new(
                 account_id,
-                TransparentScope::Refund,
+                TransparentScope::SingleUse,
                 first_released_index,
             );
             match self.transparent_book.release_from(first_released) {
                 Ok(()) => {}
-                // account without a viewing key: no chain in the book
+                // account without a viewing key: no hd_keychain in the book
                 Err(BookError::UnknownAccount) => {}
                 Err(error) => {
                     unreachable!("`release_from` fails for an unknown account only: {error}")
@@ -666,6 +679,7 @@ mod tests {
     use crate::wallet::LightWallet;
     use crate::wallet::keys::AddressOwnership;
     use crate::wallet::keys::unified::{ReceiverSelection, UnifiedAddressId};
+    use zcash_keys::address::UnifiedAddress;
     use zip32::DiversifierIndex;
 
     fn regtest_wallet(mnemonic_phrase: &str) -> LightWallet {
@@ -717,7 +731,7 @@ mod tests {
             (
                 Some(AddressOwnership::Transparent {
                     account_id: zip32::AccountId::ZERO,
-                    scope: TransparentScope::Refund,
+                    scope: TransparentScope::SingleUse,
                     address_index: NonHardenedChildIndex::from_index(5)
                         .expect("5 lies below the hardened range"),
                     encoded_address: "t1refund".to_string(),
@@ -853,7 +867,7 @@ tmQuMoTTjU3GFfTjrhPiBYihbTVfYmPk5Gr"
             first[0].0,
             TransparentAddressId::new(
                 zip32::AccountId::ZERO,
-                TransparentScope::Refund,
+                TransparentScope::SingleUse,
                 NonHardenedChildIndex::ZERO
             )
         );
@@ -883,5 +897,141 @@ tmQuMoTTjU3GFfTjrhPiBYihbTVfYmPk5Gr"
             NonHardenedChildIndex::from_index(1).unwrap(),
             "a reserved index is spent, so the next derivation moves past it"
         );
+    }
+
+    #[test]
+    fn the_post_quantum_address_is_recognised_and_is_the_same_on_every_call() {
+        let wallet = regtest_wallet(seeds::HOSPITAL_MUSEUM_SEED);
+
+        let (address_id, address) = wallet.post_quantum_address(zip32::AccountId::ZERO).unwrap();
+        assert_eq!(
+            address_id,
+            TransparentAddressId::new(
+                zip32::AccountId::ZERO,
+                TransparentScope::PQExternal,
+                NonHardenedChildIndex::ZERO,
+            )
+        );
+
+        // address a payer is given: text → parsed address → ownership
+        let encoded_address = address.encode(&wallet.chain_type);
+        assert!(
+            encoded_address.starts_with("turegtest1"),
+            "{encoded_address}"
+        );
+        let parsed_address = encoded_address.parse().unwrap();
+        assert_eq!(
+            wallet.address_ownership(&parsed_address).unwrap(),
+            Some(AddressOwnership::Transparent {
+                account_id: zip32::AccountId::ZERO,
+                scope: TransparentScope::PQExternal,
+                address_index: NonHardenedChildIndex::ZERO,
+                encoded_address,
+            })
+        );
+
+        let (second_id, second_address) = wallet
+            .post_quantum_address(zip32::AccountId::ZERO)
+            .expect("a seeded regtest wallet holds its post-quantum receiver");
+        assert_eq!(second_id, address_id);
+        assert_eq!(second_address, address);
+    }
+
+    fn shielded_address(wallet: &mut LightWallet, receivers: ReceiverSelection) -> UnifiedAddress {
+        let (_address_id, address) = wallet
+            .generate_unified_address(receivers, zip32::AccountId::ZERO)
+            .expect("a seeded wallet derives shielded receivers for account zero");
+        address
+    }
+
+    fn reported_owners(
+        mine: &LightWallet,
+        shielded: &mut LightWallet,
+    ) -> [(&'static str, Option<AddressOwnership>); 3] {
+        let orchard = shielded_address(shielded, ReceiverSelection::orchard_only());
+        let sapling = shielded_address(shielded, ReceiverSelection::sapling_only());
+        let my_legacy_address = mine.transparent_addresses().into_values().next();
+        let (_address_id, my_post_quantum_address) = mine
+            .post_quantum_address(zip32::AccountId::ZERO)
+            .expect("a seeded regtest wallet holds its post-quantum receiver");
+        let my_post_quantum_receiver = *my_post_quantum_address
+            .pq_p2sh()
+            .expect("a post-quantum address holds a post-quantum receiver");
+
+        [
+            (
+                "orchard + my legacy receiver",
+                UnifiedAddress::from_receivers(
+                    orchard.orchard().copied(),
+                    None,
+                    my_legacy_address,
+                    None,
+                    None,
+                )
+                .expect("an address with an orchard receiver is valid"),
+            ),
+            (
+                "sapling + my legacy receiver",
+                UnifiedAddress::from_receivers(
+                    None,
+                    sapling.sapling().copied(),
+                    my_legacy_address,
+                    None,
+                    None,
+                )
+                .expect("an address with a sapling receiver is valid"),
+            ),
+            (
+                "orchard + my post-quantum receiver",
+                UnifiedAddress::from_pq_p2sh_receiver(
+                    orchard.orchard().copied(),
+                    my_post_quantum_receiver,
+                    None,
+                    None,
+                ),
+            ),
+        ]
+        .map(|(receivers, address)| {
+            let address = address
+                .encode(&mine.chain_type)
+                .parse()
+                .expect("an encoded unified address parses");
+            let ownership = mine
+                .address_ownership(&address)
+                .expect("the wallet decodes an address of its own chain");
+            (receivers, ownership)
+        })
+    }
+
+    #[test]
+    fn an_address_with_a_strangers_shielded_receiver_is_not_mine() {
+        let mine = regtest_wallet(seeds::HOSPITAL_MUSEUM_SEED);
+        let mut stranger = regtest_wallet(seeds::ABANDON_ART_SEED);
+
+        let reported_as_mine: Vec<_> = reported_owners(&mine, &mut stranger)
+            .into_iter()
+            .filter(|(_receivers, ownership)| ownership.is_some())
+            .collect();
+
+        assert_eq!(reported_as_mine, []);
+    }
+
+    #[test]
+    fn an_address_with_my_shielded_receiver_is_mine() {
+        let mine = regtest_wallet(seeds::HOSPITAL_MUSEUM_SEED);
+        let mut mine_again = regtest_wallet(seeds::HOSPITAL_MUSEUM_SEED);
+
+        for (receivers, ownership) in reported_owners(&mine, &mut mine_again) {
+            assert!(
+                matches!(
+                    ownership,
+                    Some(AddressOwnership::Unified {
+                        has_transparent: true,
+                        ..
+                    })
+                ),
+                "{receivers}: {ownership:?}"
+            );
+        }
     }
 }

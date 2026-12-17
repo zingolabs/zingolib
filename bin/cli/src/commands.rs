@@ -31,6 +31,7 @@ use zingolib::lightclient::migrate::{
 use zingolib::lightclient::{LightClient, SaveShutdown, TransmitProgressHandle};
 use zingolib::perspective::sync_progress;
 use zingolib::utils::conversion::txid_from_hex_encoded_str;
+use zingolib::wallet;
 use zingolib::wallet::keys::AddressOwnership;
 use zingolib::wallet::keys::unified::{ReceiverSelection, UnifiedKeyStore};
 use zingolib::wallet::migration::{self, MigrationPhase};
@@ -706,7 +707,7 @@ pub(crate) enum SettingsSubCommand {
     #[command(about = "Set the gap limit for transparent address and fund discovery")]
     TransparentGapLimit {
         #[arg(value_name = "gap limit")]
-        gap_limit: u8,
+        gap_limit: wallet::GapLimit,
     },
 }
 
@@ -2588,7 +2589,7 @@ pub(crate) enum CliCommand {
 
             performance            low | medium | high | maximum
             min_confirmations      1 or greater
-            transparent_gap_limit  0-255
+            transparent_gap_limit  1-100
         "}
     )]
     Settings {

@@ -28,7 +28,7 @@ zcash_client_backend = { workspace = true, optional = true, features = [
     "unstable-serialization",
 ] }
 zcash_encoding.workspace = true
-zcash_keys = { workspace = true, features = ["unstable"] }
+zcash_keys = { workspace = true, features = ["unstable", "pq-transparent"] }
 zcash_primitives.workspace = true
 zcash_protocol.workspace = true
 zcash_transparent = { workspace = true, features = ["transparent-inputs"] }
@@ -54,3 +54,6 @@ memuse.workspace = true
 byteorder.workspace = true
 serde = { workspace = true, features = ["derive"] }
 hex.workspace = true
+
+[dev-dependencies]
+blake2b_simd.workspace = true

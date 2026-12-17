@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     io::{self, Error, ErrorKind, Read, Write},
     num::NonZeroU32,
 };
@@ -24,7 +24,7 @@ use zl_common::{
     blockchain::ChainType,
     config::{PerformanceLevel, SyncConfig, TransparentAddressDiscovery},
     keys::{
-        KeyError, ReceiverSelection, UnifiedAddressId, UnifiedKeyStore,
+        ReceiverSelection, UnifiedAddressId, UnifiedKeyStore,
         transparent::{TransparentAddressId, TransparentScope},
     },
     serialization::ReadableWriteable,
@@ -181,6 +181,34 @@ fn read_account_id<R: Read>(reader: &mut R) -> io::Result<zip32::AccountId> {
     })
 }
 
+/// Reads account id, scope and address index. Rejects an account without a key in
+/// `unified_key_store`, and a hardened index, as `InvalidData`.
+fn read_transparent_address_id<R: Read>(
+    reader: &mut R,
+    unified_key_store: &BTreeMap<zip32::AccountId, UnifiedKeyStore>,
+) -> io::Result<TransparentAddressId> {
+    let account_id = read_account_id(reader)?;
+    if !unified_key_store.contains_key(&account_id) {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            format!(
+                "transparent address found for account {} but account was not found",
+                u32::from(account_id)
+            ),
+        ));
+    }
+    let scope = TransparentScope::try_from(reader.read_u8()?)?;
+    let raw_address_index = reader.read_u32::<LittleEndian>()?;
+    let Some(address_index) = NonHardenedChildIndex::from_index(raw_address_index) else {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            format!("hardened transparent address index {raw_address_index} stored in wallet file"),
+        ));
+    };
+
+    Ok(TransparentAddressId::new(account_id, scope, address_index))
+}
+
 /// A wallet file written for one chain, read for another. It travels inside
 /// the `io::Error` the read returns, so a caller can tell this failure apart
 /// without reading the message.
@@ -273,7 +301,7 @@ fn chain_type_from_stored(stored: &str) -> io::Result<ChainType> {
 /// must remain readable, and the wallet writable, forever after.
 #[must_use]
 pub const fn serialized_version() -> u64 {
-    45
+    46
 }
 
 /// Upper bound on the version word [`read_recovery_info`] accepts:
@@ -329,7 +357,7 @@ impl<M: MigrationSection> WalletFileRef<'_, M> {
         )?;
         Vector::write(
             &mut writer,
-            &self.transparent_addresses.keys().collect::<Vec<_>>(),
+            &self.transparent_address_ids.iter().collect::<Vec<_>>(),
             |w, address_id| {
                 w.write_u32::<LittleEndian>(address_id.account_id().into())?;
                 w.write_u8(address_id.scope() as u8)?;
@@ -398,7 +426,7 @@ pub fn read_chain(bytes: &[u8]) -> io::Result<ChainType> {
                 format!("wallet version {version} parses under no chain"),
             )
         }),
-        32..=45 => {
+        32..=46 => {
             if version >= 41 {
                 chain_type_from_tag(reader.read_u8()?)
             } else if version == 40 {
@@ -444,7 +472,7 @@ impl<M: MigrationSection> WalletFile<M> {
             ..32 => Self::read_v0(reader, chain_type, version),
             // 43 is a burned version number with the final 42 layout; see
             // the `serialized_version` docs and ADR 0015.
-            32..=45 => Self::read_v32(reader, chain_type, version, v42_layout),
+            32..=46 => Self::read_v32(reader, chain_type, version, v42_layout),
             _ => Err(io::Error::new(
                 ErrorKind::InvalidData,
                 format!(
@@ -615,26 +643,13 @@ impl<M: MigrationSection> WalletFile<M> {
             unified_addresses.insert(unified_address_id, first_unified_address.clone());
         }
 
-        let mut transparent_addresses = BTreeMap::new();
-        let transparent_address_id = TransparentAddressId::new(
-            zip32::AccountId::ZERO,
-            TransparentScope::External,
-            NonHardenedChildIndex::ZERO,
-        );
-        match unified_key.generate_transparent_address(
-            transparent_address_id.address_index(),
-            transparent_address_id.scope(),
-        ) {
-            Ok(first_transparent_address) => {
-                transparent_addresses.insert(transparent_address_id, first_transparent_address);
-            }
-            Err(KeyError::NoViewCapability) => (),
-            Err(e) => {
-                return Err(Error::new(
-                    ErrorKind::InvalidData,
-                    format!("failed to create transparent address. {e}"),
-                ));
-            }
+        let mut transparent_address_ids = BTreeSet::new();
+        if unified_key.holds_transparent_key() {
+            transparent_address_ids.insert(TransparentAddressId::new(
+                zip32::AccountId::ZERO,
+                TransparentScope::External,
+                NonHardenedChildIndex::ZERO,
+            ));
         }
 
         // setup targetted scanning from zingo 1.x transaction data
@@ -666,7 +681,7 @@ impl<M: MigrationSection> WalletFile<M> {
             outpoint_map: BTreeMap::new(),
             shard_trees: ShardTrees::new(),
             sync_state,
-            transparent_addresses,
+            transparent_address_ids,
             unified_addresses,
             chain_type,
             migration: None,
@@ -764,37 +779,11 @@ impl<M: MigrationSection> WalletFile<M> {
         })?
         .into_iter()
         .collect::<BTreeMap<_, _>>();
-        let mut transparent_addresses = Vector::read(&mut reader, |r| {
-            let account_id = read_account_id(r)?;
-            let scope = TransparentScope::try_from(r.read_u8()?)?;
-            let raw_address_index = r.read_u32::<LittleEndian>()?;
-            let address_index =
-                NonHardenedChildIndex::from_index(raw_address_index).ok_or_else(|| {
-                    Error::new(
-                        ErrorKind::InvalidData,
-                        format!(
-                            "hardened transparent address index {raw_address_index} stored in wallet file"
-                        ),
-                    )
-                })?;
-
-            Ok((
-                TransparentAddressId::new(account_id, scope, address_index),
-                unified_key_store
-                    .get(&account_id)
-                    .ok_or(Error::new(
-                        ErrorKind::InvalidData,
-                        format!(
-                            "unified addresses found for account {} but was account not found",
-                            u32::from(account_id)
-                        ),
-                    ))?
-                    .generate_transparent_address(address_index, scope)
-                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?,
-            ))
+        let mut transparent_address_ids = Vector::read(&mut reader, |r| {
+            read_transparent_address_id(r, &unified_key_store)
         })?
         .into_iter()
-        .collect::<BTreeMap<_, _>>();
+        .collect::<BTreeSet<_>>();
 
         // reset zingo 2.0 test version addresses
         if version < 36 {
@@ -818,26 +807,13 @@ impl<M: MigrationSection> WalletFile<M> {
                 unified_addresses.insert(unified_address_id, first_unified_address.clone());
             }
 
-            transparent_addresses = BTreeMap::new();
-            let transparent_address_id = TransparentAddressId::new(
-                zip32::AccountId::ZERO,
-                TransparentScope::External,
-                NonHardenedChildIndex::ZERO,
-            );
-            match unified_key.generate_transparent_address(
-                transparent_address_id.address_index(),
-                transparent_address_id.scope(),
-            ) {
-                Ok(first_transparent_address) => {
-                    transparent_addresses.insert(transparent_address_id, first_transparent_address);
-                }
-                Err(KeyError::NoViewCapability) => (),
-                Err(e) => {
-                    return Err(Error::new(
-                        ErrorKind::InvalidData,
-                        format!("failed to create transparent address. {e}"),
-                    ));
-                }
+            transparent_address_ids = BTreeSet::new();
+            if unified_key.holds_transparent_key() {
+                transparent_address_ids.insert(TransparentAddressId::new(
+                    zip32::AccountId::ZERO,
+                    TransparentScope::External,
+                    NonHardenedChildIndex::ZERO,
+                ));
             }
         }
 
@@ -934,7 +910,7 @@ impl<M: MigrationSection> WalletFile<M> {
             birthday,
             unified_key_store,
             unified_addresses,
-            transparent_addresses,
+            transparent_address_ids,
             wallet_blocks,
             wallet_transactions,
             nullifier_map,

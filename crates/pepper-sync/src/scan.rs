@@ -3,7 +3,6 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
 };
-use zcash_transparent::address::TransparentAddress;
 
 use orchard::tree::MerkleHashOrchard;
 use task::ScanTask;
@@ -15,7 +14,7 @@ use zcash_primitives::transaction::TxId;
 use zcash_protocol::consensus::{self, BlockHeight};
 use zip32::AccountId;
 
-use zl_common::address_book::TransparentAddressBook;
+use zl_common::address_book::{ReceiverIds, TransparentAddressBook};
 
 use crate::protocol;
 
@@ -26,9 +25,7 @@ use crate::{
     keys::transparent::TransparentAddressId,
     sync::ScanPriority,
     utils::{block, transaction},
-    wallet::{
-        NullifierMap, OutputId, OutputInterface as _, ScanTarget, TransactionRecord, WalletBlock,
-    },
+    wallet::{NullifierMap, OutputId, OutputInterface, ScanTarget, TransactionRecord, WalletBlock},
     witness::{self, LocatedTreeData, WitnessData},
 };
 
@@ -251,12 +248,7 @@ where
     } = scan_data;
 
     scan_targets.append(&mut decrypted_scan_targets);
-    // TODO: match post-quantum receivers once a stored transparent output can hold one
-    let transparent_watched_addresses: HashMap<TransparentAddress, TransparentAddressId> =
-        transparent_book
-            .watched()
-            .filter_map(|(address_id, receiver)| Some((*receiver.legacy()?, address_id)))
-            .collect();
+    let transparent_watched_receivers: ReceiverIds = transparent_book.watched().collect();
 
     let ScannedTransactions {
         transactions: wallet_transactions,
@@ -269,7 +261,7 @@ where
         decrypted_note_data,
         &wallet_blocks,
         &mut outpoints,
-        transparent_watched_addresses,
+        transparent_watched_receivers,
     )
     .await?;
     // below the transparent scan floor = no compact pass, so uses come from the transactions scanned
@@ -378,7 +370,9 @@ fn collect_outpoints_compact(
 ) {
     let txid = transaction::get_compact_txid(transaction);
 
-    transaction.vin.iter().for_each(|outpoint| {
+    // `prevout_index` = shared outpoint space for both lists (legacy outputs, then post-quantum outputs)
+    let inputs = transaction.vin.iter().chain(&transaction.pq_vin);
+    inputs.for_each(|outpoint| {
         let mut txid_bytes = [0u8; 32];
         txid_bytes.copy_from_slice(&outpoint.prevout_txid);
         let prevout_txid = TxId::from_bytes(txid_bytes);

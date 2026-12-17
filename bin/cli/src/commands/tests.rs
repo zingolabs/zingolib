@@ -403,7 +403,9 @@ mod typed_argument_parsing {
         assert!(matches!(
             parse(&["settings", "transparent_gap_limit", "20"]).expect("a gap limit parses"),
             CliCommand::Settings {
-                sub: Some(SettingsSubCommand::TransparentGapLimit { gap_limit: 20, .. })
+                sub: Some(SettingsSubCommand::TransparentGapLimit {
+                    gap_limit: wallet::GapLimit::RECOVERY,
+                })
             }
         ));
         for junk in [
@@ -412,6 +414,8 @@ mod typed_argument_parsing {
             &["settings", "performance", "blazing"][..],
             &["settings", "min_confirmations", "0"][..],
             &["settings", "min_confirmations", "many"][..],
+            &["settings", "transparent_gap_limit", "0"][..],
+            &["settings", "transparent_gap_limit", "101"][..],
         ] {
             assert!(parse(junk).is_err(), "{junk:?} must refuse at the parse");
         }

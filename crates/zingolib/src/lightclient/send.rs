@@ -1981,7 +1981,7 @@ mod op_return {
             .await
             .transparent_addresses()
             .keys()
-            .filter(|id| id.scope() == TransparentScope::Refund)
+            .filter(|id| id.scope() == TransparentScope::SingleUse)
             .count()
     }
 

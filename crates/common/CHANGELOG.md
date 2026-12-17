@@ -117,13 +117,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `regtest` parses to: every network upgrade through NU6.3 at block 1.
 - **Breaking:** `keys::KeyError` gains `TransparentAddressBook`, which holds a
   `BookError`, and `PostQuantumReceiverUnsupported`.
+- **Breaking:** `config::TransparentAddressDiscovery::gap_limit` is a
+  `config::GapLimit`, from 1 to 100, where it was a `u8`. `GapLimit::new`
+  returns `None` outside those bounds, and parsing one from text fails with
+  `InvalidGapLimit`. `TransparentAddressDiscovery::disabled` has a gap limit
+  of 1, where it had 0, and still searches no BIP 44 scope. A stored config
+  with a gap limit outside the bounds is read with the nearest bound.
 - `config::TransparentAddressDiscovery::gap_limits` gives the lookahead
-  window of the searched scopes as `zcash_keys` `GapLimits`, or `None` when
-  the gap limit is zero. `searches` says whether a scope is searched. A
+  window of the searched scopes as `zcash_keys` `GapLimits`. `searches` says whether a scope is searched. A
   `TransparentAddressBook` is built from a `TransparentAddressDiscovery`,
-  which `discovery` returns and `set_discovery` replaces.
+  which `set_discovery` replaces.
+- **Breaking:** `TransparentScope` names its ephemeral BIP 44 scope `SingleUse`,
+  where it was `Refund`. It gains `PQExternal`, the hd_keychain of an
+  account's ZIP 333 post-quantum receivers, whose address index is the ZIP 333
+  key index. `TransparentScope::scheme` gives the `DerivationScheme` of a scope: `Bip44`
+  with its `zcash_keys` `TransparentKeyScope`, or `Zip333` with its
+  `zip32::Scope`. `TransparentScope::purpose` gives its `Purpose`: `External`,
+  `Internal` or `Refund`. `derive_address` returns a `DeriveAddressError`.
+- **Breaking:** `TransparentAddressBook::new` takes an optional `PqKeySource`,
+  which derives the ZIP 333 keys of each account from the wallet seed. The
+  book holds the post-quantum receivers in the `PQExternal` hd_keychain, in the
+  external scope, with the Bonsai scheme and the regular mode. The book holds
+  the receiver of key index 0 of each account and no other, as the "Initial
+  restrictions" of ZIP 333 recommend. No gap limit applies to it, and use of
+  the receiver moves no window. `post_quantum_receiver` gives that receiver
+  and its id. `reserve_next` fails with `BookError::UnsupportedScope` for the
+  scope, and an id with another key index fails with
+  `BookError::PostQuantumIndexNotZero`. `pq_signing_key`
+  gives the key origin and public key of a receiver. A book without a key
+  source holds no post-quantum receiver, and `post_quantum_receiver` fails with
+  `BookError::NoPostQuantumKeySource`. The book accepts a Mainnet key source,
+  and zingolib gives it none.
+- `UnifiedKeyStore::holds_transparent_key` says whether the key store can
+  derive transparent addresses.
+- **Breaking:** a `wallet::TransparentOutput`, the wallet's record of an
+  output it owns, holds an `OnChainTransparentOutput`, the output as its
+  transaction carries it: a legacy `TxOut` or a ZIP 273 post-quantum output.
+  `on_chain` returns it, `legacy_txout` returns the legacy `TxOut` as an
+  `Option`, and `TransparentOutputOps::from_parts` takes an
+  `OnChainTransparentOutput`. `OnChainTransparentOutput::receiver` gives the
+  receiver that the output pays, and
+  `wallet::post_quantum_output` gives the post-quantum output that pays a
+  receiver. The record is written as version 3, which stores the output
+  format. Versions 1 and 2 still read, and an earlier release refuses a
+  version 3 record.
+- `address_book::ReceiverIds` looks up the id of a receiver in a
+  set of book entries.
 - `TransparentAddressBook::add_account` adds an account's viewing key, and
-  `reserved_count` gives how many receivers of a chain are handed out or
+  `reserved_count` gives how many receivers of an hd_keychain are handed out or
   found in use. `BookError` gains `AccountExists`.
 - **Breaking:** the Zcash stack moves to the librustzcash NU8 cohort:
   `zcash_keys` 0.18.0, `zcash_primitives` 0.32.0, `zcash_protocol` 0.12.0,

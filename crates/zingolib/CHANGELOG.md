@@ -10,6 +10,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `testutils::test_vectors`, under the `testutils` feature, holds the seeds,
   addresses and txid that tests share.
+- `LightWallet::post_quantum_address` gives the one post-quantum address of
+  an account: a unified address that
+  holds the receiver of ZIP 333 key index 0 alone. Each call returns the same
+  address and changes no wallet state. zingolib uses no other key index, as
+  the "Initial restrictions" of ZIP 333 recommend, so a wallet restored from
+  its seed watches the same receiver. It does not find a payment to a higher
+  key index that another wallet issued from the same seed.
+  `LightWallet::address_ownership` reports such an address as
+  `AddressOwnership::Transparent` with the scope
+  `TransparentScope::PQExternal`. The wallet finds payments to
+  the address and counts them in its transparent balance. It cannot spend
+  or shield them yet: that arrives with post-quantum spending in
+  `zcash_client_backend` (zcash/librustzcash#3540). The ZIP 333 key
+  derivation is provisional, so an address may change when the ZIP is final.
 - `BasicNoteSummary::key_id` and `BasicTransparentOutputSummary::key_id` identify the key
   each wallet-received output of a `TransactionSummary` belongs to: account
   and scope for a note, and account, scope and address index for a transparent output.
@@ -120,6 +134,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   receiver that the wallet does not own.
 
 ### Changed
+- **Breaking:** The transparent gap limit is a `wallet::GapLimit`, from 1 to
+  100, where it was a `u8`. `GapLimit::new` returns `None` outside those
+  bounds. A wallet file that stores 0 or more than 100 loads with the nearest
+  bound, so a wallet always looks at least one transparent receiver ahead in
+  each scope it searches.
 - The `testutils` feature no longer depends on `zingo_test_vectors` or
   `zaino-proto`. The mock indexer takes `tonic` and `prost` directly.
 - **Breaking:** `config::ChainType::Regtest` holds a `zcash_protocol`
@@ -153,6 +172,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `LightClient::propose_send_with_op_return` and
   `quick_send_with_op_return` take the recipient as a
   `zcash_address::ZcashAddress`, where they took a string.
+- A wallet that holds its seed derives the ZIP 333 post-quantum receiver of
+  key index 0 of each account on testnet and regtest, and keeps it in its
+  transparent address book. It derives none
+  on mainnet, where zingolib keeps post-quantum receiving disabled.
 - **Breaking:** `ProposeSendError::Proposal`, `ProposeShieldError::Component`
   and `CalculateTransactionError::Calculation` hold the
   `zcash_client_backend` error in a `Box`. The alignment of that error rose
