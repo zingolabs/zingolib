@@ -40,6 +40,7 @@ pub mod utils;
 pub mod balance;
 pub mod disk;
 pub mod fees;
+mod fit_search;
 pub mod invariants;
 pub mod keys;
 pub mod locks;
@@ -164,6 +165,7 @@ pub struct LightWallet {
     pub migration: Option<migration::MigrationState>,
     /// Send proposal
     send_proposal: Option<ZingoProposal>,
+    offered_note_cap: Option<usize>,
     /// The connected indexer's `GetStandardFee` report, fetched once at
     /// first contact and read back by [`Self::effective_fee_rule`].
     /// Process-lifetime state beside the proposal locks, never written to
@@ -253,6 +255,7 @@ impl LightWallet {
             migration: None,
             save_required: true,
             send_proposal: None,
+            offered_note_cap: None,
             standard_fee: None,
             output_locks: locks::OutputLocks::default(),
         };

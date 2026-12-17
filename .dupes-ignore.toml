@@ -280,7 +280,11 @@ reason = "FFI export pair send/preview_send: the same call under the write lock 
 
 [[ignore]]
 fingerprint = "186f0ce75040647b"
-reason = "FFI export pair send_all/preview_send_all: the same call under the write lock storing and under the read lock previewing (zingolib#3104)"
+reason = "FFI export pair send_all_shielded_funds/preview_send_all_shielded_funds: the same call under the write lock storing and under the read lock previewing (zingolib#3104)"
+
+[[ignore]]
+fingerprint = "a6187a2ebbec45af"
+reason = "FFI export pair send_all_shielded_funds/preview_send_all_shielded_funds: the closures of that same call, one under each lock (zingolib#3104)"
 
 [[ignore]]
 fingerprint = "951708b4f685840f"
