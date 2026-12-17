@@ -2568,7 +2568,7 @@ mod op_return {
 }
 
 #[cfg(test)]
-mod send_all_within_the_transaction_limits {
+mod sendall_shielded_within_the_transaction_limits {
     use std::collections::BTreeSet;
 
     use pepper_sync::wallet::{OutputId, OutputInterface as _};
@@ -2594,8 +2594,10 @@ mod send_all_within_the_transaction_limits {
     const SAPLING_NOTES_BEYOND_THE_ACTION_LIMIT: u32 = 400;
     const SPENDING_TXID: TxId = TxId::from_bytes([9; 32]);
 
-    fn send_all(wallet: &mut LightWallet) -> Result<ProportionalFeeProposal, ProposeSendError> {
-        wallet.create_send_all_proposal(
+    fn sendall_shielded(
+        wallet: &mut LightWallet,
+    ) -> Result<ProportionalFeeProposal, ProposeSendError> {
+        wallet.create_sendall_shielded_proposal(
             synthetic_wallet::external_zcash_address(PoolType::IRONWOOD),
             None,
             zip32::AccountId::ZERO,
@@ -2612,16 +2614,17 @@ mod send_all_within_the_transaction_limits {
     }
 
     #[test]
-    fn a_send_all_of_many_orchard_notes_fits_the_relay_limit() {
+    fn a_sendall_shielded_of_many_orchard_notes_fits_the_relay_limit() {
         let mut wallet = fragmented_orchard_wallet(ORCHARD_NOTES_BEYOND_THE_SIZE_LIMIT);
 
-        let proposal = send_all(&mut wallet).expect("the largest notes that fit cover the fee");
+        let proposal =
+            sendall_shielded(&mut wallet).expect("the largest notes that fit cover the fee");
 
         assert_within_the_limits(&proposal, &wallet);
     }
 
     #[test]
-    fn a_send_all_of_many_sapling_notes_fits_the_action_limits() {
+    fn a_sendall_shielded_of_many_sapling_notes_fits_the_action_limits() {
         let mut wallet = (0..SAPLING_NOTES_BEYOND_THE_ACTION_LIMIT)
             .fold(
                 SyntheticWalletBuilder::new(seeds::HOSPITAL_MUSEUM_SEED)
@@ -2631,20 +2634,21 @@ mod send_all_within_the_transaction_limits {
             )
             .build();
 
-        let proposal = send_all(&mut wallet).expect("the largest notes that fit cover the fee");
+        let proposal =
+            sendall_shielded(&mut wallet).expect("the largest notes that fit cover the fee");
 
         assert_within_the_limits(&proposal, &wallet);
     }
 
-    fn estimated_size_of_a_send_all(note_count: u32) -> usize {
+    fn estimated_size_of_a_sendall_shielded(note_count: u32) -> usize {
         let mut wallet = fragmented_orchard_wallet(note_count);
-        send_all(&mut wallet)
+        sendall_shielded(&mut wallet)
             .expect("a few notes fit one transaction")
             .estimated_serialized_size(&wallet.chain_type())
     }
 
     #[test]
-    fn a_send_all_spends_the_largest_notes_until_one_more_would_not_fit() {
+    fn a_sendall_shielded_spends_the_largest_notes_until_one_more_would_not_fit() {
         const FEW_NOTES: u32 = 20;
         let ascending: Vec<u64> = (1..=u64::from(ORCHARD_NOTES_BEYOND_THE_SIZE_LIMIT))
             .map(|rank| rank * FRAGMENTED_NOTE_VALUE)
@@ -2658,15 +2662,16 @@ mod send_all_within_the_transaction_limits {
             )
             .build();
 
-        let proposal = send_all(&mut wallet).expect("the largest notes that fit cover the fee");
+        let proposal =
+            sendall_shielded(&mut wallet).expect("the largest notes that fit cover the fee");
 
         let mut spent = first_step_note_values(&proposal);
         spent.sort_unstable();
         let largest: Vec<u64> = ascending[ascending.len() - spent.len()..].to_vec();
         assert_eq!(spent, largest);
 
-        let one_more_note =
-            estimated_size_of_a_send_all(FEW_NOTES + 1) - estimated_size_of_a_send_all(FEW_NOTES);
+        let one_more_note = estimated_size_of_a_sendall_shielded(FEW_NOTES + 1)
+            - estimated_size_of_a_sendall_shielded(FEW_NOTES);
         let size = proposal.estimated_serialized_size(&wallet.chain_type());
         assert!(
             size + one_more_note > MaxTransactionSize::ZIP_273_DEFAULT.bytes(),
@@ -2676,7 +2681,7 @@ mod send_all_within_the_transaction_limits {
     }
 
     #[tokio::test]
-    async fn the_max_send_value_is_the_amount_the_send_all_pays() {
+    async fn the_max_send_value_is_the_amount_the_sendall_shielded_pays() {
         let client = LightClient::new_for_test(fragmented_orchard_wallet(
             ORCHARD_NOTES_BEYOND_THE_SIZE_LIMIT,
         ))
@@ -2689,7 +2694,7 @@ mod send_all_within_the_transaction_limits {
             .await
             .expect("the largest notes that fit cover the fee");
 
-        let proposal = send_all(&mut *client.wallet().write().await)
+        let proposal = sendall_shielded(&mut *client.wallet().write().await)
             .expect("the largest notes that fit cover the fee");
 
         assert!(max > Zatoshis::ZERO);
@@ -2701,7 +2706,7 @@ mod send_all_within_the_transaction_limits {
             .steps()
             .first()
             .shielded_inputs()
-            .expect("a send-all spends shielded notes")
+            .expect("sendall_shielded spends shielded notes")
             .notes()
             .iter()
             .map(|note| note.internal_note_id().output_id())
@@ -2713,12 +2718,12 @@ mod send_all_within_the_transaction_limits {
     }
 
     #[test]
-    fn repeated_send_alls_spend_every_note() {
+    fn repeated_sendall_shielded_proposals_spend_every_note() {
         let mut wallet = fragmented_orchard_wallet(ORCHARD_NOTES_BEYOND_THE_SIZE_LIMIT);
         let mut notes_spent = 0;
 
         for _ in 0..ORCHARD_NOTES_BEYOND_THE_SIZE_LIMIT {
-            match send_all(&mut wallet) {
+            match sendall_shielded(&mut wallet) {
                 Ok(proposal) => {
                     assert_within_the_limits(&proposal, &wallet);
                     notes_spent += spend_the_inputs(&mut wallet, &proposal);
