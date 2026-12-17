@@ -1,122 +1,97 @@
-use std::time::{Duration, Instant};
-
+use zcash_primitives::transaction::TxId;
 use zcash_protocol::PoolType;
+use zcash_protocol::consensus::BlockHeight;
 use zip32::AccountId;
 
-use super::{DEFERRED_NU6_3, HOSPITAL_MUSEUM, continuous_sync_wallet_settings, migrated_value};
+use super::{DEFERRED_NU6_3, funded_client, migrated_value};
+use crate::lightclient::LightClient;
+use crate::lightclient::migrate::{AdvanceOutcome, MigrationPhase};
+use crate::lightclient::mock_chain_tests::ANCHOR_RETENTION_INTERVAL;
+use crate::mocks::transmission::MockTransmissionClient;
 use crate::testutils::mock_activation_heights_deferring_nu6_3;
 use crate::testutils::mock_indexer::{MockChain, MockNet};
-use crate::wallet::migration::{MigrationParams, MigrationPhase, schedule};
+use crate::wallet::migration::{Outlook, plan_hash};
 
-const QUANTIZABLE_FUNDING: u64 = 1_250_000;
-const MINING_INTERVAL: Duration = Duration::from_millis(500);
-const MIGRATION_TIME_LIMIT: Duration = Duration::from_secs(300);
-const BUCKETS_FROM_CONFIRMATION_TO_PART: u32 = 2;
+const FUNDING: u64 = 1_250_000_000;
+const MAX_ADVANCES: usize = 200;
 
-/// - Mines the chain to the first Ironwood-era transmission window boundary, the lowest height
-///   at which the one-call places a part.
-async fn mine_to_first_ironwood_window(net: &MockNet, grid: &schedule::BucketGrid) {
-    let activation = super::ironwood_activation(net);
-    let activation_height = u32::from(activation.height());
-    let first_window = u32::from(schedule::first_ironwood_era_window_boundary(
-        activation, grid,
-    ));
-    let mut chain = net.chain.write().await;
-    let tip = chain.tip();
-    assert!(
-        tip < activation_height,
-        "the funding at {tip} must confirm below the activation at {activation_height}"
-    );
-    assert!(
-        activation_height < first_window,
-        "the first window at {first_window} must lie past the activation at {activation_height}"
-    );
-    let runway = super::blocks_to_reach(tip, first_window)
-        .expect("the two assertions above put the first window past the tip");
-    chain.mine_empty_blocks(runway);
-}
-
-/// - Launches continuous sync on the recipient and mines the mock mempool every half second
-///   until the two-phase migration returns.
-#[tokio::test]
-async fn two_phase_migration_end_to_end() {
+/// - Launches a mock chain, funds an Orchard note below NU6.3, mines past the activation, syncs
+///   the recipient and starts its migration.
+async fn started_migration() -> (MockNet, LightClient) {
     let mut net = MockNet::launch_with(MockChain::with_activation_heights(
         mock_activation_heights_deferring_nu6_3(DEFERRED_NU6_3),
     ))
     .await;
-    let params = MigrationParams::provisional(net.chain_type());
-    // NU7 never activates on this chain, so a bucket is `bucket_modulus` blocks
-    // at every height.
-    let bucket_modulus = params.bucket_modulus;
-    let grid = params.grid(net.chain_type());
-    let mut recipient = net
-        .client(HOSPITAL_MUSEUM, Some(continuous_sync_wallet_settings()))
-        .await;
-    recipient.set_transmit_retry_interval(Duration::ZERO);
+    let mut recipient = funded_client(&mut net, &[(PoolType::ORCHARD, FUNDING)], 0).await;
     #[cfg(feature = "nym")]
     recipient.set_transmit_policy(crate::mixnet::TransmitPolicy::Nakednet);
-    super::fund_client(
-        &net,
-        &recipient,
-        &[(PoolType::ORCHARD, QUANTIZABLE_FUNDING)],
-        0,
-    )
-    .await;
-    mine_to_first_ironwood_window(&net, &grid).await;
+    let activation = super::ironwood_activation(&net).height();
+    mine_to(&net, activation + ANCHOR_RETENTION_INTERVAL).await;
     recipient
-        .sync_to_tip_and_await()
+        .sync_and_await()
         .await
-        .expect("the recipient syncs its Orchard note across the activation");
-
+        .expect("the recipient syncs across the activation");
     let plan = recipient
         .plan_ironwood_migration(AccountId::ZERO)
         .await
-        .expect("the two-phase migration plans over the synced note");
-    let expected_parts = plan.parts.clone();
-    let expected_migrated: u64 = expected_parts.iter().sum();
-    assert!(!expected_parts.is_empty());
-
-    // The one-call waits on confirmations, so blocks are mined alongside it
-    // until it returns.
-    recipient.sync().await.expect("continuous sync launches");
-    let summary = {
-        let migrate = recipient.migrate_to_ironwood(AccountId::ZERO);
-        tokio::pin!(migrate);
-        let deadline = Instant::now() + MIGRATION_TIME_LIMIT;
-        loop {
-            tokio::select! {
-                result = &mut migrate => break result.expect("the two-phase migration completes"),
-                () = tokio::time::sleep(MINING_INTERVAL) => {
-                    assert!(
-                        Instant::now() < deadline,
-                        "the two-phase migration did not return within {MIGRATION_TIME_LIMIT:?}"
-                    );
-                    let mut chain = net.chain.write().await;
-                    let confirms_transactions = chain.mempool_len() > 0;
-                    chain.mine_mempool();
-                    if confirms_transactions {
-                        chain.mine_empty_blocks(BUCKETS_FROM_CONFIRMATION_TO_PART * bucket_modulus);
-                    }
-                }
-            }
-        }
-    };
-    assert_eq!(summary.part_txids.len(), expected_parts.len());
-
-    let status = recipient
-        .migration_status()
+        .expect("the synced note can be migrated");
+    recipient
+        .start_ironwood_migration(AccountId::ZERO, plan_hash(&plan))
         .await
-        .expect("a completed migration reports its status");
-    assert!(
-        matches!(status.phase, Some(MigrationPhase::Complete { .. })),
-        "the returned migration must report the Complete phase, not {:?}",
-        status.phase
-    );
-    assert_eq!(status.parts_confirmed, status.parts_total);
+        .expect("the plan was made over the same notes");
+    (net, recipient)
+}
 
-    // The state machine's own accounting of the migrated value...
-    assert_eq!(status.value_migrated, expected_migrated);
-    // ...and the same value scanned back out of the Ironwood pool.
+async fn mine_to(net: &MockNet, height: BlockHeight) {
+    let mut chain = net.chain.write().await;
+    let blocks = super::blocks_to_reach(chain.tip(), u32::from(height)).unwrap_or(1);
+    chain.mine_empty_blocks(blocks);
+}
+
+async fn mine_until_next_step(net: &MockNet, outlook: &Outlook) {
+    match outlook {
+        Outlook::Waiting { next: Some(height) } => mine_to(net, *height).await,
+        _ => net.chain.write().await.mine_empty_blocks(1),
+    }
+}
+
+#[tokio::test]
+async fn two_phase_migration_end_to_end() {
+    let (net, mut recipient) = started_migration().await;
+    let planned = recipient.migration_status().await;
+    assert_eq!(planned.phase, Some(MigrationPhase::Planned));
+
+    let mut completed = None;
+    for _ in 0..MAX_ADVANCES {
+        let report = recipient
+            .advance_ironwood_migration()
+            .await
+            .expect("the migration advances");
+        let AdvanceOutcome::Paused(outlook) = report.outcome else {
+            panic!("the mock chain refused a submission: {:?}", report.outcome);
+        };
+        if let Outlook::Complete { residual } = outlook {
+            completed = Some(residual);
+            break;
+        }
+        if report.sent.is_empty() {
+            mine_until_next_step(&net, &outlook).await;
+        } else {
+            net.chain.write().await.mine_mempool();
+        }
+        recipient
+            .sync_and_await()
+            .await
+            .expect("the recipient follows the chain");
+    }
+
+    let residual = completed.expect("the migration completes within the advance budget");
+    let status = recipient.migration_status().await;
+    assert_eq!(status.phase, Some(MigrationPhase::Complete { residual }));
+    assert_eq!(status.transfers_confirmed, status.transfers_total);
+    assert_eq!(status.value_total, planned.value_total);
+    assert_eq!(status.value_migrated, planned.value_total);
+
     let confirmed_ironwood = recipient
         .wallet()
         .read()
@@ -124,23 +99,89 @@ async fn two_phase_migration_end_to_end() {
         .account_balance(AccountId::ZERO)
         .expect("a synced wallet reports a balance")
         .confirmed_ironwood_balance
-        .map(|zats| zats.into_u64())
-        .unwrap_or(0);
-    assert_eq!(
-        confirmed_ironwood, expected_migrated,
-        "the migrated value must appear in the Ironwood pool"
-    );
+        .map(|balance| balance.into_u64());
+    assert_eq!(confirmed_ironwood, Some(planned.value_total));
 
-    // Every confirmed part spends Orchard into the wallet's own Ironwood pool,
-    // so it must be classified as a migration value transfer, not a plain
-    // send-to-self, and those transfers carry the migrated value.
+    let transfer_txids: Vec<TxId> = {
+        let wallet = recipient.wallet().read().await;
+        let state = &wallet
+            .migration
+            .as_ref()
+            .expect("a completed migration stays in the wallet until it is replaced")
+            .state;
+        state
+            .transactions()
+            .iter()
+            .filter(|transaction| state.transfer_crossing_value(transaction).is_some())
+            .filter_map(|transaction| transaction.txid())
+            .collect()
+    };
     let value_transfers = recipient
         .value_transfers(true)
         .await
         .expect("a synced wallet lists its value transfers");
     assert_eq!(
-        migrated_value(&value_transfers, &summary.part_txids),
-        status.value_migrated,
-        "the migration value transfers must carry the migrated value"
+        migrated_value(&value_transfers, &transfer_txids),
+        planned.value_total
     );
+}
+
+#[tokio::test]
+async fn a_refused_submission_is_offered_again_after_a_sync() {
+    let (net, mut recipient) = started_migration().await;
+    let refusing = MockTransmissionClient::default();
+    refusing
+        .fail
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+
+    let mut refused = None;
+    for _ in 0..MAX_ADVANCES {
+        let report = recipient
+            .advance_ironwood_migration_with(|_| Ok(&refusing))
+            .await
+            .expect("the migration advances");
+        match report.outcome {
+            AdvanceOutcome::Refused { txid, .. } => {
+                refused = Some(txid);
+                break;
+            }
+            AdvanceOutcome::Paused(outlook) => mine_until_next_step(&net, &outlook).await,
+        }
+        recipient
+            .sync_and_await()
+            .await
+            .expect("the recipient follows the chain");
+    }
+    let refused = refused.expect("the first preparation reaches the wire");
+    assert!(
+        recipient
+            .wallet()
+            .read()
+            .await
+            .wallet_transactions
+            .get(&refused)
+            .is_some_and(|transaction| matches!(
+                transaction.status(),
+                zl_common::status::ConfirmationStatus::Failed(_)
+            )),
+        "a refused transaction must not stay calculated"
+    );
+
+    let mut accepted = Vec::new();
+    for _ in 0..MAX_ADVANCES {
+        net.chain.write().await.mine_empty_blocks(1);
+        recipient
+            .sync_and_await()
+            .await
+            .expect("the recipient follows the chain");
+        accepted = recipient
+            .advance_ironwood_migration()
+            .await
+            .expect("the migration advances")
+            .sent;
+        if !accepted.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(accepted, vec![refused]);
 }

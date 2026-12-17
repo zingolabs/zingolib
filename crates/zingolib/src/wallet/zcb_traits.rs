@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap},
     convert::Infallible,
     num::NonZeroU32,
     ops::Range,
@@ -10,14 +10,14 @@ use shardtree::{ShardTree, error::ShardTreeError, store::ShardStore};
 use zcash_address::unified::PqP2shReceiver;
 use zcash_client_backend::{
     data_api::{
-        Account, AccountBirthday, AccountPurpose, BlockMetadata, CoinbaseFilter, InputSource,
-        NullifierQuery, ORCHARD_SHARD_HEIGHT, OutputLockStore, PqReceiverRequest, ReceivedNotes,
-        ReceivedTransactionOutput, SAPLING_SHARD_HEIGHT, TargetValue, TransactionDataRequest,
-        TransactionExpiry, TransparentBalances, WalletCommitmentTrees, WalletRead, WalletSummary,
-        WalletWrite, Zip32Derivation,
+        Account, AccountBirthday, AccountPurpose, AccountSource, BlockMetadata, CoinbaseFilter,
+        InputSource, NullifierQuery, ORCHARD_SHARD_HEIGHT, OutputLockStore, PqReceiverRequest,
+        ReceivedNotes, ReceivedTransactionOutput, SAPLING_SHARD_HEIGHT, TargetValue,
+        TransactionDataRequest, TransactionExpiry, TransparentBalances, WalletCommitmentTrees,
+        WalletRead, WalletSummary, WalletWrite, Zip32Derivation,
         chain::{ChainState, CommitmentTreeRoot},
         error::FindAccountForAddressError,
-        locking::{LockError, LockFilter, LockOwner},
+        locking::{LockError, LockFilter, LockOwner, LockedInputPolicy},
         wallet::{ConfirmationsPolicy, SpendPurpose, TargetHeight},
     },
     wallet::{
@@ -48,24 +48,52 @@ use zcash_transparent::address::TransparentAddress;
 use zcash_transparent::bundle::{OutPoint, pq::bonsai};
 
 use super::note_selection::{self, Selection};
-use super::{LightWallet, error::WalletError, migration, output::OutputRef};
+use super::{
+    LightWallet,
+    error::{KeyError, WalletError},
+    keys::unified::UnifiedKeyStore,
+    output::OutputRef,
+    spend_evidence,
+};
 use pepper_sync::{
     error::SyncError,
     keys::{KeyId, transparent::TransparentScope},
     wallet::{
-        IronwoodNote, KeyIdInterface, NoteInterface, OrchardNote, OrchardShardStore,
-        OutputInterface, SaplingNote, SaplingShardStore, TransparentOutput, traits::SyncWallet,
+        IronwoodNote, KeyIdInterface, NoteInterface, OrchardNote, OrchardShardStore, OutputId,
+        OutputInterface, SaplingNote, SaplingShardStore, TransparentOutput,
+        traits::{SyncBlocks as _, SyncWallet},
     },
 };
 use zl_common::status::ConfirmationStatus;
 
-pub struct ZingoAccount(zip32::AccountId, UnifiedFullViewingKey);
+pub struct ZingoAccount {
+    id: zip32::AccountId,
+    ufvk: UnifiedFullViewingKey,
+    source: AccountSource,
+}
+
+impl ZingoAccount {
+    fn new(id: zip32::AccountId, unified_key_store: &UnifiedKeyStore) -> Result<Self, KeyError> {
+        let purpose = match unified_key_store {
+            UnifiedKeyStore::Spend(_) => AccountPurpose::Spending { derivation: None },
+            UnifiedKeyStore::View(_) | UnifiedKeyStore::Empty => AccountPurpose::ViewOnly,
+        };
+        Ok(Self {
+            id,
+            ufvk: unified_key_store.try_into()?,
+            source: AccountSource::Imported {
+                purpose,
+                key_source: None,
+            },
+        })
+    }
+}
 
 impl Account for ZingoAccount {
     type AccountId = zip32::AccountId;
 
     fn id(&self) -> Self::AccountId {
-        self.0
+        self.id
     }
 
     fn name(&self) -> Option<&str> {
@@ -76,12 +104,12 @@ impl Account for ZingoAccount {
         unimplemented!()
     }
 
-    fn source(&self) -> &zcash_client_backend::data_api::AccountSource {
-        unimplemented!()
+    fn source(&self) -> &AccountSource {
+        &self.source
     }
 
     fn ufvk(&self) -> Option<&UnifiedFullViewingKey> {
-        Some(&self.1)
+        Some(&self.ufvk)
     }
 
     fn uivk(&self) -> zcash_keys::keys::UnifiedIncomingViewingKey {
@@ -100,9 +128,13 @@ impl WalletRead for LightWallet {
 
     fn get_account(
         &self,
-        _account_id: Self::AccountId,
+        account_id: Self::AccountId,
     ) -> Result<Option<Self::Account>, Self::Error> {
-        unimplemented!()
+        Ok(self
+            .unified_key_store
+            .get(&account_id)
+            .map(|unified_key_store| ZingoAccount::new(account_id, unified_key_store))
+            .transpose()?)
     }
 
     fn get_derived_account(
@@ -140,7 +172,7 @@ impl WalletRead for LightWallet {
             return Ok(None);
         };
 
-        Ok(Some(ZingoAccount(*account_id, unified_key.try_into()?)))
+        Ok(Some(ZingoAccount::new(*account_id, unified_key)?))
     }
 
     fn list_addresses(
@@ -190,7 +222,18 @@ impl WalletRead for LightWallet {
     }
 
     fn block_fully_scanned(&self) -> Result<Option<BlockMetadata>, Self::Error> {
-        unimplemented!()
+        let Some(height) = spend_evidence::ceiling(&self.sync_state) else {
+            return Ok(None);
+        };
+        let block = self.get_wallet_block(height)?;
+        let tree_bounds = block.tree_bounds();
+        Ok(Some(BlockMetadata::from_parts(
+            block.block_height(),
+            block.block_hash(),
+            Some(tree_bounds.sapling_final_tree_size),
+            Some(tree_bounds.orchard_final_tree_size),
+            Some(tree_bounds.ironwood_final_tree_size),
+        )))
     }
 
     fn get_max_height_hash(&self) -> Result<Option<(BlockHeight, BlockHash)>, Self::Error> {
@@ -999,21 +1042,10 @@ impl InputSource for LightWallet {
             .expect("infallible")
             .ok_or(WalletError::NoSyncData)?;
 
-        let reserved_for_migration = self
-            .migration
-            .as_ref()
-            .map(migration::MigrationState::reserved_output_ids)
-            .unwrap_or_default();
-        let unreserved = HashSet::new();
         let candidates = note_selection::Candidates {
-            sapling: self.note_candidates(anchor_height, account, exclude, &unreserved)?,
-            orchard: self.note_candidates(
-                anchor_height,
-                account,
-                exclude,
-                &reserved_for_migration,
-            )?,
-            ironwood: self.note_candidates(anchor_height, account, exclude, &unreserved)?,
+            sapling: self.note_candidates(anchor_height, account, exclude)?,
+            orchard: self.note_candidates(anchor_height, account, exclude)?,
+            ironwood: self.note_candidates(anchor_height, account, exclude)?,
             marginal_fee: self.marginal_fee().into_u64(),
         };
         let notes = match note_selection::select(target_value, sources, candidates) {
@@ -1108,13 +1140,92 @@ impl InputSource for LightWallet {
 
     fn select_unspent_notes(
         &self,
-        _account: Self::AccountId,
-        _sources: &[ShieldedPool],
-        _target_height: TargetHeight,
-        _exclude: &[Self::NoteRef],
-        _lock_filter: LockFilter<'_>,
+        account: Self::AccountId,
+        sources: &[ShieldedPool],
+        target_height: TargetHeight,
+        exclude: &[Self::NoteRef],
+        lock_filter: LockFilter<'_>,
     ) -> Result<ReceivedNotes<Self::NoteRef>, Self::Error> {
-        unimplemented!()
+        let Some(scanned_height) = spend_evidence::ceiling(&self.sync_state) else {
+            return Err(WalletError::NoSyncData);
+        };
+        let withheld: BTreeSet<LockedOutputRef> = match lock_filter {
+            LockFilter::Policy(LockedInputPolicy::Exclude) => self
+                .locked_outputs_of(account, target_height.into())
+                .into_iter()
+                .collect(),
+            LockFilter::Policy(_) => return Err(WalletError::LockOverrideUnsupported),
+            LockFilter::Unfiltered => BTreeSet::new(),
+        };
+        let unspent = Unspent {
+            wallet: self,
+            account,
+            sources,
+            exclude,
+            scanned_height,
+            withheld: &withheld,
+            pending_spends: pepper_sync::pending_spends(&self.wallet_transactions),
+        };
+
+        Ok(ReceivedNotes::new(
+            unspent.notes::<SaplingNote>(|_| true),
+            unspent.notes::<OrchardNote>(|note| note.version() == orchard::note::NoteVersion::V2),
+            unspent.notes::<IronwoodNote>(|_| true),
+        ))
+    }
+}
+
+struct Unspent<'a> {
+    wallet: &'a LightWallet,
+    account: zip32::AccountId,
+    sources: &'a [ShieldedPool],
+    exclude: &'a [OutputRef],
+    scanned_height: BlockHeight,
+    withheld: &'a BTreeSet<LockedOutputRef>,
+    pending_spends: HashMap<OutputId, TxId>,
+}
+
+impl Unspent<'_> {
+    fn notes<N>(
+        &self,
+        admits: impl Fn(&N::ZcashNote) -> bool,
+    ) -> Vec<ReceivedNote<OutputRef, N::ZcashNote>>
+    where
+        N: NoteInterface<KeyId = KeyId> + Clone,
+        N::ZcashNote: Clone,
+    {
+        if !self.sources.contains(&N::SHIELDED_PROTOCOL) {
+            return Vec::new();
+        }
+        received(
+            self.wallet
+                .wallet_transactions
+                .values()
+                .filter(|transaction| {
+                    transaction
+                        .status()
+                        .is_confirmed_before_or_at(&self.scanned_height)
+                })
+                .flat_map(N::transaction_outputs)
+                .filter(|note| {
+                    let output_id = note.output_id();
+                    note.key_id().account_id() == self.account
+                        && note.position().is_some()
+                        && note.spending_transaction().is_none()
+                        && !self.pending_spends.contains_key(&output_id)
+                        && !self
+                            .exclude
+                            .contains(&OutputRef::new(output_id, N::POOL_TYPE))
+                        && !self.withheld.contains(&LockedOutputRef::new(
+                            output_id.txid(),
+                            N::POOL_TYPE,
+                            output_id.output_index(),
+                        ))
+                        && admits(note.note())
+                })
+                .cloned()
+                .collect(),
+        )
     }
 }
 

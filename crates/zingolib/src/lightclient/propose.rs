@@ -1367,15 +1367,12 @@ mod pool_matrix {
 /// assertions were all propose-stage.
 #[cfg(test)]
 mod proposal_shape {
-    use zcash_protocol::value::COIN;
     use zcash_protocol::{PoolType, ShieldedPool};
 
-    use crate::data::proposal::ProportionalFeeProposal;
     use crate::lightclient::LightClient;
     use crate::testutils::fee_tables;
     use crate::testutils::lightclient::from_inputs;
     use crate::testutils::synthetic_wallet::{self, SyntheticWalletBuilder};
-    use crate::wallet::LightWallet;
 
     /// A pool whose spendable list is exhausted mid-selection must still
     /// report the value it covered. The regression this pins: selecting the
@@ -1415,140 +1412,6 @@ mod proposal_shape {
             selected,
             [50_000],
             "one note covers the send; an emptied pool must not spill selection into the next"
-        );
-    }
-
-    fn reserve_orchard_note(wallet: &mut LightWallet, value: u64) {
-        use pepper_sync::wallet::{NoteInterface as _, OrchardNote, OutputInterface as _};
-
-        use crate::wallet::migration::{
-            BoundNote, ConsentBinding, MigrationParams, MigrationPhase, MigrationState, PartId,
-            PartRecord, SigningStrategy,
-        };
-
-        let (output_id, nullifier) = wallet
-            .wallet_transactions
-            .values()
-            .flat_map(OrchardNote::transaction_outputs)
-            .find(|note| note.value() == value)
-            .map(|note| {
-                (
-                    note.output_id(),
-                    note.nullifier()
-                        .expect("scanned notes carry nullifiers")
-                        .to_bytes(),
-                )
-            })
-            .expect("the caller names the value of a note the wallet holds");
-
-        let params = MigrationParams::provisional(wallet.chain_type());
-        wallet.migration = Some(MigrationState {
-            consent: ConsentBinding {
-                params_hash: params.params_hash(),
-                plan_hash: [0; 32],
-                consented_at: 0,
-            },
-            params,
-            strategy: SigningStrategy::LazyAtBoundary,
-            mode: crate::wallet::migration::MigrationMode::Scheduled,
-            account: zip32::AccountId::ZERO,
-            phase: MigrationPhase::PartsScheduled,
-            parts: vec![PartRecord::new(
-                PartId(0),
-                value,
-                BoundNote {
-                    output_id,
-                    nullifier,
-                    commitment: [0; 32],
-                },
-            )],
-        });
-    }
-
-    fn first_step_note_values(proposal: &ProportionalFeeProposal) -> Vec<u64> {
-        proposal
-            .steps()
-            .first()
-            .shielded_inputs()
-            .expect("a shielded send selects shielded inputs")
-            .notes()
-            .iter()
-            .map(|note| u64::from(note.note().value()))
-            .collect()
-    }
-
-    #[tokio::test]
-    async fn an_oversized_selection_keeps_a_reserved_note_while_free_notes_fit() {
-        const SMALL_NOTE: u64 = COIN / 10;
-        const SMALL_NOTE_COUNT: u32 = 110;
-        const FREE_NOTE: u64 = 4 * COIN;
-        const RESERVED_NOTE: u64 = 20 * COIN;
-        const PAYMENT: u64 = 12 * COIN;
-        let mut wallet = (0..SMALL_NOTE_COUNT)
-            .fold(
-                SyntheticWalletBuilder::new(
-                    crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
-                )
-                .tip(SMALL_NOTE_COUNT + 4),
-                |builder, _| builder.ironwood_note(SMALL_NOTE),
-            )
-            .orchard_note(FREE_NOTE)
-            .orchard_note(RESERVED_NOTE)
-            .build();
-        reserve_orchard_note(&mut wallet, RESERVED_NOTE);
-        let mut client = LightClient::new_for_test(wallet).await;
-
-        let destination = synthetic_wallet::external_address(PoolType::IRONWOOD);
-        let proposal =
-            from_inputs::propose(&mut client, vec![(destination.as_str(), PAYMENT, None)])
-                .await
-                .expect("the free notes cover the payment within one transaction");
-
-        let selected = first_step_note_values(&proposal);
-        assert!(
-            !selected.contains(&RESERVED_NOTE),
-            "the send took the reserved note: {selected:?}"
-        );
-    }
-
-    /// A note bound to a pending migration part is withheld from ordinary
-    /// input selection while a free note can satisfy the request (the
-    /// ZIP 318 soft reservation). This is the unit-level twin of the
-    /// libtonode `bound_note_reservation_and_external_spend_invalidation`
-    /// scenario, and it fails alongside the exhausted-pool regression
-    /// above: a stale remainder made the never-block fallback consume the
-    /// bound note although the free note had already covered the target.
-    #[tokio::test]
-    async fn reservation_withholds_bound_note_while_a_free_note_suffices() {
-        let mut wallet = SyntheticWalletBuilder::new(
-            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
-        )
-        .orchard_note(100_000)
-        .orchard_note(50_000)
-        .build();
-
-        reserve_orchard_note(&mut wallet, 100_000);
-        let mut client = LightClient::new_for_test(wallet).await;
-
-        let destination =
-            synthetic_wallet::external_address(PoolType::Shielded(ShieldedPool::Ironwood));
-        let proposal =
-            from_inputs::propose(&mut client, vec![(destination.as_str(), 20_000, None)])
-                .await
-                .unwrap();
-        let selected: Vec<u64> = proposal
-            .steps()
-            .first()
-            .shielded_inputs()
-            .expect("a shielded send selects shielded inputs")
-            .notes()
-            .iter()
-            .map(|note| u64::from(note.note().value()))
-            .collect();
-        assert_eq!(
-            selected,
-            [50_000],
-            "the free note covers the send; the bound note stays reserved"
         );
     }
 

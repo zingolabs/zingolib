@@ -25,15 +25,15 @@ use zcash_protocol::value::Zatoshis;
 
 use zingolib::data::{PollReport, proposal};
 use zingolib::lightclient::migrate::{
-    ImmediateMigrationPhase, ImmediateMigrationStatus, PartSendResult, SplitOutcome, SplitPhase,
-    SplitStatus, SplitStep,
+    AdvanceOutcome, ImmediateMigrationPhase, ImmediateMigrationStatus, MigrationPhase,
+    TransferBatch,
 };
 use zingolib::lightclient::{LightClient, SaveShutdown, TransmitProgressHandle};
 use zingolib::perspective::sync_progress;
 use zingolib::utils::conversion::txid_from_hex_encoded_str;
 use zingolib::wallet::keys::AddressOwnership;
 use zingolib::wallet::keys::unified::{ReceiverSelection, UnifiedKeyStore};
-use zingolib::wallet::migration::{self, MigrationPhase};
+use zingolib::wallet::migration::{self, Outlook};
 use zingolib::{IronwoodNote, KeyIdInterface, OrchardNote, SaplingNote, SyncMode};
 
 pub static RT: LazyLock<Runtime> = LazyLock::new(|| tokio::runtime::Runtime::new().unwrap());
@@ -71,9 +71,7 @@ async fn with_heartbeat<T>(
 /// an operation holds.
 struct ProgressPeek {
     transmit: TransmitProgressHandle,
-    batch: zingolib::lightclient::migrate::BatchProgressHandle,
     drain: zingolib::lightclient::migrate::ImmediateMigrationProgressHandle,
-    split: zingolib::lightclient::migrate::SplitProgressHandle,
     #[cfg(feature = "nym")]
     mixnet: tokio::sync::watch::Receiver<zingolib::mixnet::MixnetStatus>,
 }
@@ -82,9 +80,7 @@ impl ProgressPeek {
     fn from_client(lightclient: &LightClient) -> Self {
         Self {
             transmit: lightclient.transmit_progress_handle(),
-            batch: lightclient.batch_progress_handle(),
             drain: lightclient.immediate_migration_progress_handle(),
-            split: lightclient.split_progress_handle(),
             #[cfg(feature = "nym")]
             mixnet: lightclient.subscribe_mixnet_status(),
         }
@@ -94,14 +90,8 @@ impl ProgressPeek {
         if let Some(line) = self.transmit.latest() {
             return Some(line);
         }
-        if let Some(status) = self.batch.status() {
-            return Some(batch_progress_line(&status));
-        }
         if let Some(status) = self.drain.status() {
             return Some(drain_progress_line(&status));
-        }
-        if let Some(status) = self.split.status() {
-            return Some(split_progress_line(&status));
         }
         #[cfg(feature = "nym")]
         if let Some(detail) = self.mixnet.borrow().bootstrap_detail.clone() {
@@ -403,25 +393,12 @@ async fn messages(
     }
 }
 
-async fn migrate(lightclient: &mut LightClient) -> Result<String, CommandError> {
-    let sync_was_running = lightclient.sync_mode() != SyncMode::NotRunning;
-    let result = run_migrate(lightclient).await;
-    if sync_was_running {
-        relaunch_sync(lightclient).await;
-    }
-    Ok(result?)
-}
-
 async fn migration(
     sub: MigrationSubCommand,
     lightclient: &mut LightClient,
 ) -> Result<String, CommandError> {
-    let sync_was_running = matches!(
-        sub,
-        MigrationSubCommand::Continue
-            | MigrationSubCommand::Execute { .. }
-            | MigrationSubCommand::Auto
-    ) && lightclient.sync_mode() != SyncMode::NotRunning;
+    let sync_was_running =
+        sub == MigrationSubCommand::Advance && lightclient.sync_mode() != SyncMode::NotRunning;
     let result = run_migration(sub, lightclient).await;
     if sync_was_running {
         relaunch_sync(lightclient).await;
@@ -1121,13 +1098,6 @@ async fn drain(
     Ok(run_drain(sub, lightclient).await?)
 }
 
-async fn split(
-    sub: SplitSubCommand,
-    lightclient: &mut LightClient,
-) -> Result<String, CommandError> {
-    Ok(run_split(sub, lightclient).await?)
-}
-
 #[cfg(feature = "nym")]
 async fn network(
     sub: Option<NetworkSubCommand>,
@@ -1652,7 +1622,7 @@ fn render_migration_phase(phase: &MigrationPhase) -> String {
         MigrationPhase::NoteSplitting { round, .. } => {
             format!("note splitting (round {round})")
         }
-        MigrationPhase::PartsScheduled => "parts scheduled".to_string(),
+        MigrationPhase::TransfersScheduled => "transfers scheduled".to_string(),
         MigrationPhase::Complete { residual } => {
             format!("complete ({residual} zatoshis residual)")
         }
@@ -1679,35 +1649,12 @@ pub(crate) enum MigrationSubCommand {
     Start {
         #[arg(value_name = "plan_hash_hex", value_parser = parse_plan_hash)]
         plan_hash: [u8; 32],
-        #[arg(long, value_name = "parts")]
-        per_bucket: Option<u32>,
     },
-    #[command(about = "Sync, then drive one splitting step")]
-    Continue,
-    #[command(about = "Reset parts-per-window and redraw the schedule")]
-    Cadence {
-        #[arg(value_name = "parts")]
-        per_bucket: u32,
-    },
-    #[command(about = "Sync, then send every part owed right now in one spaced batch")]
-    Execute {
-        #[arg(value_name = "spacing_seconds", default_value = "30", value_parser = parse_spacing)]
-        spacing: std::time::Duration,
-    },
-    #[command(about = "Sync, then transmit whatever the current window has due")]
-    Auto,
-    #[command(about = "Report the balance, phase, part counts, and coming windows")]
+    #[command(about = "Sync, then prove and send every transaction that is due")]
+    Advance,
+    #[command(about = "Report the balance, phase, transfer counts, and coming transfers")]
     Status,
-    #[command(about = "List each window's block range, position, and confirmations")]
-    Windows,
-    #[command(about = "Check the schedule against the chain and apply what is safe")]
-    Reconcile,
-    #[command(about = "Send overdue parts now, spaced by the given seconds")]
-    Catchup {
-        #[arg(value_name = "spacing_seconds", default_value = "30", value_parser = parse_spacing)]
-        spacing: std::time::Duration,
-    },
-    #[command(about = "Abandon the migration, keeping its confirmed parts")]
+    #[command(about = "Abandon the migration, keeping its confirmed transactions")]
     Cancel,
 }
 
@@ -1716,13 +1663,6 @@ fn parse_plan_hash(hash_hex: &str) -> Result<[u8; 32], String> {
         .ok()
         .and_then(|bytes| bytes.try_into().ok())
         .ok_or_else(|| "the plan hash must be 64 hex characters".to_string())
-}
-
-fn parse_spacing(seconds: &str) -> Result<std::time::Duration, String> {
-    seconds
-        .parse::<u64>()
-        .map(std::time::Duration::from_secs)
-        .map_err(|_| "spacing must be a number of seconds".to_string())
 }
 
 /// Renders displayable ids as a JSON array of strings.
@@ -1734,18 +1674,37 @@ fn txids_json<T: ToString>(txids: &[T]) -> json::JsonValue {
         .into()
 }
 
-/// Runs the `migrate` command. Its errors cross the dispatch seam as
-/// [`CommandError::Migration`].
-async fn run_migrate(lightclient: &mut LightClient) -> Result<String, MigrationCommandError> {
-    let summary = lightclient
-        .migrate_to_ironwood(zip32::AccountId::ZERO)
-        .await?;
-    Ok(object! {
-        "split_txids" => txids_json(&summary.split_txids),
-        "part_txids" => txids_json(&summary.part_txids),
-        "residual" => summary.residual,
+fn transfer_batch_json(batch: &TransferBatch) -> json::JsonValue {
+    object! {
+        "opens_at" => u32::from(batch.opens_at),
+        "opens_unix_time" => batch.opens_unix_time,
+        "transfers" => batch
+            .transfers
+            .iter()
+            .map(|transfer| object! { "id" => transfer.id, "value" => transfer.value })
+            .collect::<Vec<_>>(),
     }
-    .pretty(JSON_INDENT))
+}
+
+fn render_advance_outcome(outcome: &AdvanceOutcome) -> String {
+    match outcome {
+        AdvanceOutcome::Paused(Outlook::Waiting { next: Some(height) }) => {
+            format!("waiting; the next step opens at height {height}")
+        }
+        AdvanceOutcome::Paused(Outlook::Waiting { next: None }) => {
+            "waiting for confirmations".to_string()
+        }
+        AdvanceOutcome::Paused(Outlook::SyncRequired) => "sync, then advance again".to_string(),
+        AdvanceOutcome::Paused(Outlook::ReplanRequired) => {
+            "the remaining balance needs a new plan; run `migration plan`".to_string()
+        }
+        AdvanceOutcome::Paused(Outlook::Complete { residual }) => {
+            format!("complete ({residual} zatoshis residual)")
+        }
+        AdvanceOutcome::Refused { txid, error } => {
+            format!("{txid} was not accepted: {error}; sync, then advance again")
+        }
+    }
 }
 
 /// Runs one `migration` sub-command.
@@ -1759,175 +1718,56 @@ async fn run_migration(
                 .plan_ironwood_migration(zip32::AccountId::ZERO)
                 .await?;
             object! {
-                "split_rounds" => plan.split_rounds.len(),
-                "split_transactions" => plan.split_rounds.iter().map(Vec::len).sum::<usize>(),
-                "split_fee" => plan.split_fee(),
-                "parts" => plan.parts.clone(),
-                "residual" => plan.residual,
+                "preparation_layers" => plan.preparation_layer_count(),
+                "preparation_transactions" => plan.preparation_tx_count(),
+                "transfers" => plan
+                    .crossing_values()
+                    .iter()
+                    .map(|value| value.into_u64())
+                    .collect::<Vec<_>>(),
+                "value_migrated" => plan.value_migrated().into_u64(),
+                "residual" => plan.residual().into_u64(),
                 "plan_hash" => hex::encode(migration::plan_hash(&plan)),
             }
             .pretty(JSON_INDENT)
         }
-        MigrationSubCommand::Start {
-            plan_hash,
-            per_bucket,
-        } => {
+        MigrationSubCommand::Start { plan_hash } => {
             lightclient
-                .start_ironwood_migration(
-                    zip32::AccountId::ZERO,
-                    migration::SigningStrategy::LazyAtBoundary,
-                    plan_hash,
-                    per_bucket,
-                )
+                .start_ironwood_migration(zip32::AccountId::ZERO, plan_hash)
                 .await?;
             "Migration started.".to_string()
         }
-        MigrationSubCommand::Continue => {
+        MigrationSubCommand::Advance => {
             lightclient
                 .sync_to_tip_and_await()
                 .await
                 .map_err(MigrationCommandError::Sync)?;
-            match lightclient.continue_note_splitting().await? {
-                SplitStep::RoundTransmitted { round, txids } => object! {
-                    "round" => round,
-                    "split_txids" => txids_json(&txids),
-                }
-                .pretty(JSON_INDENT),
-                SplitStep::AwaitingConfirmation { pending } if pending.is_empty() => {
-                    "Round confirmed; waiting for the anchor to reach its outputs. \
-                     Sync and retry."
-                        .to_string()
-                }
-                SplitStep::AwaitingConfirmation { pending } => object! {
-                    "awaiting_confirmation" => txids_json(&pending),
-                }
-                .pretty(JSON_INDENT),
-                SplitStep::SplittingComplete => {
-                    "Note splitting complete; parts are scheduled.".to_string()
-                }
-            }
-        }
-        MigrationSubCommand::Cadence { per_bucket } => {
-            lightclient.reschedule_parts(per_bucket).await?;
-            format!("Cadence set to {per_bucket} per window; the schedule was re-drawn.")
-        }
-        MigrationSubCommand::Execute { spacing } => {
-            lightclient
-                .sync_to_tip_and_await()
-                .await
-                .map_err(MigrationCommandError::Sync)?;
-            let report = lightclient.execute_due_parts(spacing).await?;
+            let report = lightclient.advance_ironwood_migration().await?;
             object! {
-                "outcomes" => report
-                    .outcomes
-                    .iter()
-                    .map(|outcome| object! {
-                        "part" => outcome.part.0,
-                        "denomination" => outcome.denomination,
-                        "result" => match &outcome.result {
-                            PartSendResult::Sent(txid) => object! { "sent" => txid.to_string() },
-                            PartSendResult::Slid => object! { "slid" => true },
-                            PartSendResult::NotDue { window_opens_unix_time } => {
-                                object! { "not_due_until" => *window_opens_unix_time }
-                            }
-                            PartSendResult::Failed { error } => {
-                                object! { "failed" => error.clone() }
-                            }
-                        },
-                    })
-                    .collect::<Vec<_>>(),
-                "halted" => report.halted,
+                "sent" => txids_json(&report.sent),
+                "outcome" => render_advance_outcome(&report.outcome),
             }
             .pretty(JSON_INDENT)
         }
-        MigrationSubCommand::Auto => {
-            lightclient
-                .sync_to_tip_and_await()
-                .await
-                .map_err(MigrationCommandError::Sync)?;
-            let txids = lightclient.auto_transmit_if_due().await?;
-            if txids.is_empty() {
-                "No parts due yet.".to_string()
-            } else {
-                object! { "transmitted" => txids_json(&txids) }.pretty(JSON_INDENT)
-            }
-        }
         MigrationSubCommand::Status => {
-            let status = lightclient.migration_status().await?;
+            let status = lightclient.migration_status().await;
             object! {
                 "orchard_confirmed_spendable" => status.orchard_confirmed_spendable,
                 "phase" => status.phase.as_ref().map(render_migration_phase),
-                "parts_total" => status.parts_total,
-                "parts_confirmed" => status.parts_confirmed,
+                "replan_required" => status.replan_required,
+                "transfers_total" => status.transfers_total,
+                "transfers_broadcast" => status.transfers_broadcast,
+                "transfers_confirmed" => status.transfers_confirmed,
                 "value_total" => status.value_total,
                 "value_migrated" => status.value_migrated,
-                "upcoming_windows" => status
-                    .upcoming_windows
+                "upcoming" => status
+                    .upcoming
                     .iter()
-                    .map(|window| object! {
-                        "bucket_index" => window.bucket_index,
-                        "boundary" => u32::from(window.boundary),
-                        "part_ids" => window.part_ids.iter().map(|id| id.0).collect::<Vec<_>>(),
-                        "window_opens_unix_time" => window.window_opens_unix_time,
-                        "latest_target_unix_time" => window.latest_target_unix_time,
-                    })
+                    .map(transfer_batch_json)
                     .collect::<Vec<_>>(),
-                "due_now" => status.due_now.as_ref().map(|batch| object! {
-                    "boundary" => u32::from(batch.boundary),
-                    "part_ids" => batch.part_ids.iter().map(|id| id.0).collect::<Vec<_>>(),
-                    "denominations" => batch.denominations.clone(),
-                }),
+                "due_now" => status.due_now.as_ref().map(transfer_batch_json),
             }
             .pretty(JSON_INDENT)
-        }
-        MigrationSubCommand::Windows => {
-            let timeline = lightclient.window_timeline().await?;
-            match timeline {
-                None => "Wallet has no chain height yet; sync first.".to_string(),
-                Some(windows) => object! {
-                    "windows" => windows
-                        .iter()
-                        .map(|window| object! {
-                            "bucket_index" => window.bucket_index,
-                            "opens" => u32::from(window.boundary),
-                            "closes" => u32::from(window.close),
-                            "is_current" => window.is_current,
-                            "parts_confirmed" => window.parts_confirmed,
-                            "parts_total" => window.parts_total,
-                            "value_migrated" => window.value_migrated,
-                            "value_total" => window.value_total,
-                        })
-                        .collect::<Vec<_>>(),
-                }
-                .pretty(JSON_INDENT),
-            }
-        }
-        MigrationSubCommand::Reconcile => {
-            let report = lightclient.reconcile_migration().await?;
-            object! {
-                "assessments" => report
-                    .assessments
-                    .iter()
-                    .map(|assessment| object! {
-                        "part" => assessment.id.0,
-                        "class" => format!("{:?}", assessment.class),
-                    })
-                    .collect::<Vec<_>>(),
-                "actions" => report
-                    .actions
-                    .iter()
-                    .map(|action| format!("{action:?}"))
-                    .collect::<Vec<_>>(),
-            }
-            .pretty(JSON_INDENT)
-        }
-        MigrationSubCommand::Catchup { spacing } => {
-            let txids = lightclient.catch_up_migration(spacing).await?;
-            if txids.is_empty() {
-                "No overdue parts.".to_string()
-            } else {
-                object! { "part_txids" => txids_json(&txids) }.pretty(JSON_INDENT)
-            }
         }
         MigrationSubCommand::Cancel => {
             lightclient.cancel_ironwood_migration().await?;
@@ -1945,47 +1785,12 @@ pub(crate) enum DrainSubCommand {
     Now,
 }
 
-/// A parsed `split` sub-command, at the clap derive grammar.
-#[derive(clap::Subcommand, Clone, Debug, PartialEq, Eq)]
-pub(crate) enum SplitSubCommand {
-    #[command(about = "Preview the remaining rounds, sending nothing")]
-    Plan,
-    #[command(about = "Run one splitting round")]
-    Now,
-}
-
-/// Renders an in-flight execute batch snapshot as the heartbeat's detail
-/// line, the same [`zingolib::lightclient::migrate::BatchStatus`] a mobile
-/// progress screen polls during `execute_due_parts`.
-fn batch_progress_line(status: &zingolib::lightclient::migrate::BatchStatus) -> String {
-    use zingolib::lightclient::migrate::BatchPhase;
-    match status.phase {
-        BatchPhase::Sending => format!(
-            "resolved {}/{} (sent {})",
-            status.resolved, status.total, status.sent
-        ),
-        BatchPhase::Spacing => format!(
-            "resolved {}/{} (sent {}), waiting out the spacing",
-            status.resolved, status.total, status.sent
-        ),
-    }
-}
-
 /// Renders an in-flight drain snapshot as the heartbeat's detail line:
 /// "built i/N" while proving and signing, "sent i/N" while transmitting.
 fn drain_progress_line(status: &ImmediateMigrationStatus) -> String {
     match status.phase {
         ImmediateMigrationPhase::Building => format!("built {}/{}", status.built, status.total),
         ImmediateMigrationPhase::Transmitting => format!("sent {}/{}", status.sent, status.total),
-    }
-}
-
-/// Renders an in-flight note-splitting round snapshot as the heartbeat's
-/// detail line, mirroring [`drain_progress_line`].
-fn split_progress_line(status: &SplitStatus) -> String {
-    match status.phase {
-        SplitPhase::Building => format!("built {}/{}", status.built, status.total),
-        SplitPhase::Transmitting => format!("sent {}/{}", status.sent, status.total),
     }
 }
 
@@ -2023,47 +1828,6 @@ async fn run_drain(
                 "residual" => summary.residual,
             }
             .pretty(JSON_INDENT)
-        }
-    })
-}
-
-/// Runs `split plan` or `split now`.
-///
-/// `plan` previews the remaining rounds and sends nothing. `now` runs one
-/// round, writing progress lines to stderr while it runs. It returns the
-/// round's txids, or a message explaining why nothing was sent.
-async fn run_split(
-    sub: SplitSubCommand,
-    lightclient: &mut LightClient,
-) -> Result<String, MigrationCommandError> {
-    Ok(match sub {
-        SplitSubCommand::Plan => {
-            let plan = lightclient.plan_note_split(zip32::AccountId::ZERO).await?;
-            object! {
-                "split_rounds" => plan.split_rounds.len(),
-                "split_transactions" => plan.split_rounds.iter().map(Vec::len).sum::<usize>(),
-                "split_fee" => plan.split_fee(),
-                "parts" => plan.parts.clone(),
-                "residual" => plan.residual,
-            }
-            .pretty(JSON_INDENT)
-        }
-        SplitSubCommand::Now => {
-            match lightclient
-                .quick_split(zip32::AccountId::ZERO, true)
-                .await?
-            {
-                SplitOutcome::Round { txids } => {
-                    object! { "split_txids" => txids_json(&txids) }.pretty(JSON_INDENT)
-                }
-                SplitOutcome::AwaitingConfirmation => {
-                    "A previous round has not confirmed yet; nothing was sent. Sync and retry."
-                        .to_string()
-                }
-                SplitOutcome::Complete => {
-                    "Every note is part-ready; splitting is complete.".to_string()
-                }
-            }
         }
     })
 }
@@ -2283,55 +2047,21 @@ pub(crate) enum CliCommand {
     )]
     Messages { filter: Option<String> },
     #[command(
-        about = "Migrate all Orchard funds to the Ironwood pool in one interactive run.",
-        long_about = indoc! {r"
-            Migrate all Orchard funds to the Ironwood pool in one interactive run.
-
-            Runs ZIP 318's two phases back to back: note-splitting rounds of Orchard
-            self-sends, each awaited to confirmation, then one migration transaction per
-            part, transmitted immediately.
-
-            Privacy disclosure (ZIP 318): parts go out alongside each other and
-            alongside synchronization, so the server can correlate them with this
-            wallet's activity. The `migration` command spreads them across
-            anchor-height buckets instead.
-        "}
-    )]
-    Migrate,
-    #[command(
         about = "Drive the scheduled Orchard to Ironwood migration",
         long_about = indoc! {r"
             Drive the scheduled Orchard to Ironwood migration (ZIP 318).
 
-            `plan` computes the plan (rounds, parts, fees, residual dust) from the
-            wallet's spendable Orchard notes and prints its hash. Nothing is sent.
-            `start` records consent to the plan with that hash and begins. --per-bucket
-            caps how many parts share a transmission window: lower is more private, higher
-            is faster. Fails if the notes changed since planning.
-            `continue` syncs, then drives one splitting step, transmitting the next
-            round of self-sends or, once every note is part-ready, binding the parts and
-            scheduling them. Repeat, syncing between rounds, until it reports them
-            scheduled.
-            `cadence` resets parts-per-window and redraws the schedule. Usable until the
-            first part is signed, so the choice can wait for splitting to end.
-            `execute` syncs, then sends everything owed right now in one batch, the
-            current window's due parts plus any missed windows', spaced by the given
-            seconds (default 30). Reports each part's outcome. The manual counterpart
-            to `auto`.
-            `auto` syncs, then transmits whatever the current window has due. Run it
-            periodically to drive the migration hands-off.
-            `status` reports the Orchard confirmed-spendable balance, the phase, part
-            counts and values, and the coming windows.
-            `windows` lists each window's block range, whether the chain is inside it,
-            and how many parts and how much value confirmed. The current window is
-            reported even with no migration running.
-            `reconcile` checks the persisted schedule against the chain and applies what
-            is safe unattended. Run it after every sync.
-            `catchup` sends overdue parts now, spaced by the given seconds (default 30).
-            Disclosure (ZIP 318): sending at catch-up time correlates the transmissions
-            with this wallet's activity.
-            `cancel` abandons the migration. Confirmed parts stand, pending ones are
-            dropped and their notes released.
+            `plan` computes the plan (note preparation, transfers, residual dust) from
+            the wallet's spendable Orchard notes and prints its hash. Nothing is sent.
+            `start` records consent to the plan with that hash, signs its transactions
+            and draws their schedule. Fails if the notes changed since planning.
+            `advance` syncs, then proves and sends every transaction that is due, and
+            reports when the next one opens. Run it periodically until it reports the
+            migration complete.
+            `status` reports the Orchard confirmed-spendable balance, the phase, the
+            transfer counts and values, and the coming transfers.
+            `cancel` abandons the migration. Confirmed transactions stand, pending ones
+            are dropped and their notes released.
         "}
     )]
     Migration {
@@ -2616,29 +2346,6 @@ pub(crate) enum CliCommand {
     )]
     SpendableBalance,
     #[command(
-        about = "Split Orchard notes into ZIP 318 part sizes, one round per call.",
-        long_about = indoc! {r"
-            Resize the wallet's Orchard notes into ZIP 318 part sizes, one round of
-            Orchard self-sends per call.
-
-            The rounds reveal no value and may run before NU6.3 activation. Each call
-            replans from the wallet's confirmed notes and persists no migration state.
-            Refused while a scheduled migration is active, since that flow does its own
-            splitting.
-
-            `plan` previews the remaining rounds, transactions, fees, resulting
-            denominations and residual dust. Nothing is signed or sent, and zero rounds
-            means every note is already part-ready.
-            `now` runs one round. Sync first, and again between rounds until each
-            round's self-sends confirm. It reports when a prior round is still
-            confirming and when splitting is done.
-        "}
-    )]
-    Split {
-        #[command(subcommand)]
-        sub: SplitSubCommand,
-    },
-    #[command(
         about = "Sync the wallet to the latest state of the blockchain.",
         long_about = indoc! {r"
             Sync the wallet to the chain tip.
@@ -2753,7 +2460,6 @@ impl CliCommand {
             CliCommand::MaxSendValue { .. } => "MaxSendValue",
             CliCommand::MemobytesToAddress => "MemobytesToAddress",
             CliCommand::Messages { .. } => "Messages",
-            CliCommand::Migrate => "Migrate",
             CliCommand::Migration { .. } => "Migration",
             #[cfg(feature = "nym")]
             CliCommand::Network { .. } => "Network",
@@ -2777,7 +2483,6 @@ impl CliCommand {
             CliCommand::Settings { .. } => "Settings",
             CliCommand::Shield => "Shield",
             CliCommand::SpendableBalance => "SpendableBalance",
-            CliCommand::Split { .. } => "Split",
             CliCommand::Sync { .. } => "Sync",
             CliCommand::TAddresses => "TAddresses",
             CliCommand::Transactions => "Transactions",
@@ -2840,7 +2545,6 @@ impl CliCommand {
             | CliCommand::MaxSendValue { .. }
             | CliCommand::MemobytesToAddress
             | CliCommand::Messages { .. }
-            | CliCommand::Migrate
             | CliCommand::Migration { .. }
             | CliCommand::NewAddress { .. }
             | CliCommand::NewTaddress
@@ -2859,7 +2563,6 @@ impl CliCommand {
             | CliCommand::Settings { .. }
             | CliCommand::Shield
             | CliCommand::SpendableBalance
-            | CliCommand::Split { .. }
             | CliCommand::Sync { .. }
             | CliCommand::TAddresses
             | CliCommand::Transactions
@@ -2878,22 +2581,13 @@ impl CliCommand {
             CliCommand::Doctor => false,
             CliCommand::Confirm
             | CliCommand::CurrentPrice
-            | CliCommand::Migrate
             | CliCommand::Quicksend { .. }
             | CliCommand::Quickshield
             | CliCommand::Transmit { .. } => true,
             #[cfg(feature = "nym")]
             CliCommand::Network { sub } => matches!(sub, Some(NetworkSubCommand::Probe { .. })),
             CliCommand::Drain { sub } => matches!(sub, DrainSubCommand::Now),
-            CliCommand::Split { sub } => matches!(sub, SplitSubCommand::Now),
-            CliCommand::Migration { sub } => matches!(
-                sub,
-                MigrationSubCommand::Start { .. }
-                    | MigrationSubCommand::Continue
-                    | MigrationSubCommand::Execute { .. }
-                    | MigrationSubCommand::Auto
-                    | MigrationSubCommand::Catchup { .. }
-            ),
+            CliCommand::Migration { sub } => matches!(sub, MigrationSubCommand::Advance),
             CliCommand::Addresses
             | CliCommand::Balance
             | CliCommand::Birthday
@@ -3065,7 +2759,6 @@ fn every_command() -> Vec<CliCommand> {
         CliCommand::MaxSendValue { args: Vec::new() },
         CliCommand::MemobytesToAddress,
         CliCommand::Messages { filter: None },
-        CliCommand::Migrate,
         CliCommand::Migration {
             sub: MigrationSubCommand::Plan,
         },
@@ -3104,9 +2797,6 @@ fn every_command() -> Vec<CliCommand> {
         CliCommand::Settings { sub: None },
         CliCommand::Shield,
         CliCommand::SpendableBalance,
-        CliCommand::Split {
-            sub: SplitSubCommand::Plan,
-        },
         CliCommand::Sync {
             sub: SyncSubCommand::Status,
         },
@@ -3275,7 +2965,6 @@ async fn run_parsed(
         CliCommand::MaxSendValue { args } => max_send_value(&name, &args, lightclient).await,
         CliCommand::MemobytesToAddress => memobytes_to_address(lightclient).await,
         CliCommand::Messages { filter } => messages(filter.as_deref(), lightclient).await,
-        CliCommand::Migrate => migrate(lightclient).await,
         CliCommand::Migration { sub } => migration(sub, lightclient).await,
         CliCommand::NewAddress { receivers } => new_address(receivers, lightclient).await,
         CliCommand::NewTaddress => taddress(lightclient, true).await,
@@ -3301,7 +2990,6 @@ async fn run_parsed(
         CliCommand::Settings { sub } => settings(sub, lightclient).await,
         CliCommand::Shield => shield(lightclient).await,
         CliCommand::SpendableBalance => spendable_balance(lightclient).await,
-        CliCommand::Split { sub } => split(sub, lightclient).await,
         CliCommand::Sync { sub } => sync(sub, lightclient).await,
         CliCommand::TAddresses => t_addresses(lightclient).await,
         CliCommand::Transactions => transactions(lightclient).await,

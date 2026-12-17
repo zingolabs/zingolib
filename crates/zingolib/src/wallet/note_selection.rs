@@ -7,7 +7,6 @@ use zcash_protocol::ShieldedPool;
 pub(crate) struct Candidate<N> {
     pub(crate) note: N,
     pub(crate) certain: bool,
-    pub(crate) reserved_for_migration: bool,
 }
 
 #[derive(Default)]
@@ -55,28 +54,19 @@ impl Budget {
 
 #[derive(Clone, Copy)]
 enum Stage {
-    CertainUnreserved,
-    AnyUnreserved,
-    CertainReserved,
-    AnyReserved,
+    Certain,
+    Any,
 }
 
-const BUDGETED_STAGES: [Stage; 4] = [
-    Stage::CertainUnreserved,
-    Stage::AnyUnreserved,
-    Stage::CertainReserved,
-    Stage::AnyReserved,
-];
+const BUDGETED_STAGES: [Stage; 2] = [Stage::Certain, Stage::Any];
 
-const ALL_FUNDS_STAGES: [Stage; 1] = [Stage::CertainReserved];
+const ALL_FUNDS_STAGES: [Stage; 1] = [Stage::Certain];
 
 impl Stage {
     fn admits<N>(self, candidate: &Candidate<N>) -> bool {
         match self {
-            Stage::CertainUnreserved => candidate.certain && !candidate.reserved_for_migration,
-            Stage::AnyUnreserved => !candidate.reserved_for_migration,
-            Stage::CertainReserved => candidate.certain,
-            Stage::AnyReserved => true,
+            Stage::Certain => candidate.certain,
+            Stage::Any => true,
         }
     }
 }
@@ -237,7 +227,7 @@ impl<N: OutputInterface> Admitted<N> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeSet, HashSet};
+    use std::collections::BTreeSet;
 
     use zcash_protocol::consensus::BlockHeight;
     use zcash_protocol::value::Zatoshis;
@@ -268,14 +258,14 @@ mod tests {
         let account = zip32::AccountId::ZERO;
         Candidates {
             sapling: wallet
-                .note_candidates(anchor_height, account, &[], &HashSet::new())
+                .note_candidates(anchor_height, account, &[])
                 .expect("the synthetic wallet is synced"),
             orchard: wallet
-                .note_candidates(anchor_height, account, &[], &HashSet::new())
+                .note_candidates(anchor_height, account, &[])
                 .expect("the synthetic wallet is synced"),
             marginal_fee: wallet.marginal_fee().into_u64(),
             ironwood: wallet
-                .note_candidates(anchor_height, account, &[], &HashSet::new())
+                .note_candidates(anchor_height, account, &[])
                 .expect("the synthetic wallet is synced"),
         }
     }
@@ -329,39 +319,6 @@ mod tests {
             panic!("the funded wallet holds 220_000 above the dust line");
         };
         assert_eq!(values(&notes.sapling), [50_000]);
-        assert_eq!(values(&notes.orchard), [100_000]);
-        assert_eq!(values(&notes.ironwood), [70_000]);
-    }
-
-    // Tests that a reserved note is spent only when the unreserved notes fall short.
-    #[test]
-    fn reserved_notes_are_withheld_until_needed() {
-        let mut candidates = candidates_of(&funded_wallet());
-        for candidate in &mut candidates.orchard {
-            candidate.reserved_for_migration = candidate.note.value() == 100_000;
-        }
-        let Selection::Sufficient { notes } = select(
-            at_least(60_000),
-            &[ShieldedPool::Orchard, ShieldedPool::Ironwood],
-            candidates,
-        ) else {
-            panic!("ironwood covers 60_000 without the reserved note");
-        };
-        assert!(notes.orchard.is_empty());
-        assert_eq!(values(&notes.ironwood), [70_000]);
-
-        let mut candidates = candidates_of(&funded_wallet());
-        for candidate in &mut candidates.orchard {
-            candidate.reserved_for_migration = candidate.note.value() == 100_000;
-        }
-        let Selection::Sufficient { notes } = select(
-            at_least(150_000),
-            &[ShieldedPool::Orchard, ShieldedPool::Ironwood],
-            candidates,
-        ) else {
-            panic!("the reserved note is released once the others fall short");
-        };
-        assert!(notes.sapling.is_empty());
         assert_eq!(values(&notes.orchard), [100_000]);
         assert_eq!(values(&notes.ironwood), [70_000]);
     }
@@ -506,7 +463,7 @@ mod tests {
         let pick = pick(
             candidates,
             Budget::toward(100_000),
-            Stage::AnyReserved,
+            Stage::Any,
             synthetic_wallet::marginal_fee().into_u64(),
         );
         let taken = ids(&pick.taken);
@@ -524,7 +481,7 @@ mod tests {
         let pick = pick(
             candidates,
             Budget::Covered,
-            Stage::AnyReserved,
+            Stage::Any,
             synthetic_wallet::marginal_fee().into_u64(),
         );
         assert!(pick.taken.is_empty());
@@ -538,7 +495,7 @@ mod tests {
         let pick = pick(
             candidates,
             Budget::Unbounded,
-            Stage::AnyReserved,
+            Stage::Any,
             synthetic_wallet::marginal_fee().into_u64(),
         );
         assert_eq!(values(&pick.taken), [10_000, 30_000, 90_000]);
@@ -567,7 +524,7 @@ mod tests {
         let unbounded = pick(
             candidates,
             Budget::Unbounded,
-            Stage::AnyReserved,
+            Stage::Any,
             synthetic_wallet::marginal_fee().into_u64(),
         );
         assert_eq!(taken_ids(&unbounded.taken), by_id);
@@ -577,7 +534,7 @@ mod tests {
         let budgeted = pick(
             candidates,
             Budget::toward(20_000),
-            Stage::AnyReserved,
+            Stage::Any,
             synthetic_wallet::marginal_fee().into_u64(),
         );
         assert_eq!(taken_ids(&budgeted.taken), by_id[..1]);
@@ -653,7 +610,7 @@ mod tests {
     }
 
     #[test]
-    fn note_candidates_honour_exclusions_and_reservations() {
+    fn note_candidates_honour_exclusions() {
         let wallet = funded_wallet();
         let orchard = candidates_of(&wallet).orchard;
         let id_of = |value: u64| {
@@ -664,24 +621,15 @@ mod tests {
                 .expect("the funded wallet holds an orchard note of this value")
         };
         let excluded = id_of(100_000);
-        let reserved_for_migration = id_of(5_000);
+        let kept = id_of(5_000);
         let candidates: Vec<Candidate<OrchardNote>> = wallet
             .note_candidates(
                 BlockHeight::from_u32(20),
                 zip32::AccountId::ZERO,
                 &[OutputRef::new(excluded, OrchardNote::POOL_TYPE)],
-                &HashSet::from([reserved_for_migration]),
             )
             .expect("the synthetic wallet is synced");
-        assert_eq!(
-            candidate_ids(&candidates),
-            BTreeSet::from([reserved_for_migration])
-        );
+        assert_eq!(candidate_ids(&candidates), BTreeSet::from([kept]));
         assert!(candidates.iter().all(|candidate| candidate.certain));
-        assert!(
-            candidates
-                .iter()
-                .all(|candidate| candidate.reserved_for_migration)
-        );
     }
 }

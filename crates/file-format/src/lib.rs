@@ -124,7 +124,7 @@ pub struct WalletFileRef<'a, M> {
 }
 
 pub trait MigrationSection: Sized {
-    fn read<R: Read>(reader: R, chain: ChainType) -> io::Result<Self>;
+    fn read<R: Read>(reader: R, chain: ChainType) -> io::Result<Option<Self>>;
 
     fn write<W: Write>(&self, writer: W) -> io::Result<()>;
 }
@@ -133,10 +133,10 @@ pub trait MigrationSection: Sized {
 pub struct RawMigration(pub Vec<u8>);
 
 impl MigrationSection for RawMigration {
-    fn read<R: Read>(mut reader: R, _chain: ChainType) -> io::Result<Self> {
+    fn read<R: Read>(mut reader: R, _chain: ChainType) -> io::Result<Option<Self>> {
         let mut section = Vec::new();
         reader.read_to_end(&mut section)?;
-        Ok(Self(section))
+        Ok(Some(Self(section)))
     }
 
     fn write<W: Write>(&self, mut writer: W) -> io::Result<()> {
@@ -207,7 +207,7 @@ mod tests {
         let read_back = RawMigration::read(written.as_slice(), ChainType::Mainnet)
             .expect("reading the rest of an in-memory slice never fails");
 
-        assert_eq!(read_back, section);
+        assert_eq!(read_back, Some(section));
     }
 
     #[test]

@@ -158,13 +158,6 @@ pub struct LightClient {
     /// A side channel off the wallet lock, so it stays pollable while build and
     /// transmit hold the wallet write lock across their loops.
     immediate_migration_progress: migrate::ImmediateMigrationProgressHandle,
-    /// Live progress of the note-splitting round a [`Self::quick_split`] call
-    /// is building/transmitting, or `None` when idle. The Phase 1 counterpart
-    /// to `immediate_migration_progress`, the same off-the-wallet-lock side channel.
-    split_progress: migrate::SplitProgressHandle,
-    /// Live progress of a running migration execute batch
-    /// ([`Self::execute_due_parts`]), the same side-channel pattern.
-    batch_progress: migrate::BatchProgressHandle,
     /// The latest progress line of an in-flight Transmission, or `None` when
     /// idle. A side channel like `immediate_migration_progress`, updated by
     /// `transmit_transactions` (submissions, retries, probes)
@@ -310,8 +303,6 @@ impl LightClient {
             save_handle: None,
             proposal_pause_guard: None,
             immediate_migration_progress: migrate::ImmediateMigrationProgressHandle::default(),
-            split_progress: migrate::SplitProgressHandle::default(),
-            batch_progress: migrate::BatchProgressHandle::default(),
             transmit_progress: transmit::TransmitProgressHandle::default(),
             indexer_history: indexer_history::IndexerHistoryHandle::default(),
             transmit_retry_interval: zl_netutils::time::TRANSMIT_RETRY_INTERVAL,
@@ -461,24 +452,6 @@ impl LightClient {
     /// ```
     pub fn immediate_migration_progress_handle(&self) -> migrate::ImmediateMigrationProgressHandle {
         self.immediate_migration_progress.clone()
-    }
-
-    /// A cloneable handle to the note-splitting round's live progress. Grab it
-    /// *before* calling [`Self::quick_split`], then poll
-    /// [`migrate::SplitProgressHandle::status`] concurrently while the round
-    /// holds `&mut self`, the Phase 1 counterpart to
-    /// [`Self::immediate_migration_progress_handle`].
-    pub fn split_progress_handle(&self) -> migrate::SplitProgressHandle {
-        self.split_progress.clone()
-    }
-
-    /// A cloneable handle to the execute batch's live progress. Grab it
-    /// *before* starting the batch, then poll
-    /// [`migrate::BatchProgressHandle::status`] concurrently while the
-    /// batch holds `&mut self`, the same pattern as
-    /// [`Self::immediate_migration_progress_handle`].
-    pub fn batch_progress_handle(&self) -> migrate::BatchProgressHandle {
-        self.batch_progress.clone()
     }
 
     /// Returns the wallet's mnemonic phrase as a string.

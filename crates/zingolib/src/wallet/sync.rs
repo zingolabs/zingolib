@@ -141,6 +141,13 @@ impl SyncWallet for LightWallet {
         self.save_required = true;
         Ok(())
     }
+
+    fn wallet_data_truncated(&mut self, truncate_height: BlockHeight) -> Result<(), Self::Error> {
+        if let Some(migration) = self.migration.as_mut() {
+            migration.state.truncate_to_height(truncate_height);
+        }
+        Ok(())
+    }
 }
 
 impl SyncBlocks for LightWallet {

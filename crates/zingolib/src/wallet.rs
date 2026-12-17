@@ -138,7 +138,7 @@ pub struct LightWallet {
     /// Orchard→Ironwood migration state, present while a migration is
     /// planned or in flight. Wallet-file-local by design: restore-from-seed
     /// starts fresh.
-    pub migration: Option<migration::MigrationState>,
+    pub migration: Option<migration::Migration>,
     /// Send proposal
     send_proposal: Option<ZingoProposal>,
     /// Advisory output locks reserving an in-flight proposal's inputs. Process

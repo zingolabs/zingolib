@@ -21,7 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `read_recovery_info` reads the seed and the birthday from the prefix of a
   version 32 or later file without parsing the rest.
 - `MigrationSection` trait, which a consumer implements to read and write
-  the migration section that follows the price list. `RawMigration` is an
+  the migration section that follows the price list. Its `read` returns `None`
+  for a section the implementation reads past and drops. `RawMigration` is an
   implementation that keeps the remaining bytes of the file unread and
   writes them back. Version 42 exists in a canonical layout and a
   pre-release layout. The reader parses the tail of a version 42 file in

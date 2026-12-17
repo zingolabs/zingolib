@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   transparent output.
 
 ### Changed
+- **Breaking.** `migration` drives librustzcash's ZIP 318 engine. `migration
+  advance` syncs, then proves and sends every transaction that is due, and
+  replaces `continue`, `cadence`, `execute`, `auto`, `windows`, `reconcile` and
+  `catchup`. `migration start` takes the plan hash alone. `migration plan` and
+  `migration status` print the engine's preparation and transfers.
 - **Breaking.** The `send_all` command is `send_all_shielded_funds`. It sends
   the shielded funds and leaves the transparent funds in the wallet, as
   `send_all` did.
@@ -38,6 +43,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 
 ### Removed
+- **Breaking.** The `migrate` and `split` commands. `migration start`, then
+  `migration advance` until it reports the migration complete, does the work of
+  both. `drain` is unchanged.
 - The `network status` line `Mixnet Mode: previously proven this epoch`. A
   session whose mixnet client is ready reads `Mixnet Mode: ready`.
 

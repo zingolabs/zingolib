@@ -264,10 +264,6 @@ impl LightClient {
     /// until then.
     /// [`Self::sync_to_tip_and_await`] syncs to the chain tip and returns
     /// whatever that setting is.
-    ///
-    /// A successful session's return is also when the migration part
-    /// witnesses are captured. See [`Self::capture_migration_witnesses`] for
-    /// capturing them while a continuous Sync Session runs.
     pub async fn await_sync(&mut self) -> Result<SyncResult, LightClientError> {
         // Completion-detection quantum: at 500ms this added up to half a
         // second of pure quantization to every sync_and_await, a visible
@@ -281,14 +277,7 @@ impl LightClient {
                 PollReport::NotReady => (),
                 PollReport::Panicked(text) => return Err(LightClientError::SyncPanicked(text)),
                 PollReport::Ready(result) => {
-                    let result = result.map_err(LightClientError::SyncError);
-                    if result.is_ok() {
-                        // Boundary checkpoints are only retained for a finite
-                        // window; capture migration part witnesses while they
-                        // are available.
-                        self.wallet().write().await.refresh_part_witnesses()?;
-                    }
-                    return result;
+                    return result.map_err(LightClientError::SyncError);
                 }
             }
         }

@@ -219,7 +219,7 @@ mod progress_heartbeat {
 #[cfg(test)]
 mod migration_command_parsing {
     //! Pins the clap derive grammar of the `migration` family: typed
-    //! outcomes, the spacing defaults, and refusal at the parse boundary.
+    //! outcomes and refusal at the parse boundary.
 
     use clap::Parser as _;
 
@@ -234,13 +234,12 @@ mod migration_command_parsing {
     }
 
     #[test]
-    fn start_parses_hash_and_per_bucket() {
+    fn start_parses_the_hash() {
         let hash_hex = "11".repeat(32);
         assert_eq!(
-            parse(&["start", &hash_hex, "--per-bucket", "3"]).expect("well-formed arguments parse"),
+            parse(&["start", &hash_hex]).expect("well-formed arguments parse"),
             MigrationSubCommand::Start {
                 plan_hash: [0x11; 32],
-                per_bucket: Some(3),
             }
         );
     }
@@ -251,53 +250,10 @@ mod migration_command_parsing {
     }
 
     #[test]
-    fn continue_parses_bare() {
+    fn advance_parses_bare() {
         assert_eq!(
-            parse(&["continue"]).expect("bare continue parses"),
-            MigrationSubCommand::Continue
-        );
-    }
-
-    #[test]
-    fn windows_parses_bare() {
-        assert_eq!(
-            parse(&["windows"]).expect("bare windows parses"),
-            MigrationSubCommand::Windows
-        );
-    }
-
-    #[test]
-    fn cadence_requires_a_count() {
-        assert_eq!(
-            parse(&["cadence", "4"]).expect("well-formed cadence parses"),
-            MigrationSubCommand::Cadence { per_bucket: 4 }
-        );
-        assert!(parse(&["cadence"]).is_err());
-    }
-
-    #[test]
-    fn execute_defaults_spacing_to_thirty_seconds() {
-        assert_eq!(
-            parse(&["execute"]).expect("bare execute parses"),
-            MigrationSubCommand::Execute {
-                spacing: std::time::Duration::from_secs(30),
-            }
-        );
-        assert_eq!(
-            parse(&["execute", "5"]).expect("spaced execute parses"),
-            MigrationSubCommand::Execute {
-                spacing: std::time::Duration::from_secs(5),
-            }
-        );
-    }
-
-    #[test]
-    fn catchup_defaults_spacing_to_thirty_seconds() {
-        assert_eq!(
-            parse(&["catchup"]).expect("bare catchup parses"),
-            MigrationSubCommand::Catchup {
-                spacing: std::time::Duration::from_secs(30),
-            }
+            parse(&["advance"]).expect("bare advance parses"),
+            MigrationSubCommand::Advance
         );
     }
 
@@ -309,10 +265,9 @@ mod migration_command_parsing {
 }
 
 #[cfg(test)]
-mod drain_and_split_command_parsing {
-    //! Pins the clap derive grammars of the mobile-parity migration
-    //! commands: `drain` and `split` accept exactly `plan` or `now`,
-    //! refusing everything else at the parse boundary.
+mod drain_command_parsing {
+    //! Pins the clap derive grammar of `drain`: it accepts exactly `plan`
+    //! or `now`, refusing everything else at the parse boundary.
 
     use clap::Parser as _;
 
@@ -336,28 +291,6 @@ mod drain_and_split_command_parsing {
             DrainSubCommand::Now
         );
         for junk in [&[][..], &["bogus"][..], &["now", "extra"][..]] {
-            assert!(parse(junk).is_err());
-        }
-    }
-
-    #[test]
-    fn split_accepts_exactly_plan_or_now() {
-        let parse = |args: &[&str]| {
-            let line = std::iter::once("split").chain(args.iter().copied());
-            CommandLine::try_parse_from(line).map(|line| match line.command {
-                CliCommand::Split { sub } => sub,
-                other => panic!("`split` must parse to the split family: {other:?}"),
-            })
-        };
-        assert_eq!(
-            parse(&["plan"]).expect("split plan parses"),
-            SplitSubCommand::Plan
-        );
-        assert_eq!(
-            parse(&["now"]).expect("split now parses"),
-            SplitSubCommand::Now
-        );
-        for junk in [&[][..], &["bogus"][..], &["plan", "extra"][..]] {
             assert!(parse(junk).is_err());
         }
     }
@@ -1002,8 +935,8 @@ mod offline_contract {
     //! The `change_server` pin lives at the REPL dispatch, not here: see
     //! `offline_mode_refusal` and its tests in `crate::tests`.
     //!
-    //! Deliberately untested, with the reasoning on record: `drain now`,
-    //! `split now`, and `migration catchup` refuse at the transmit stage,
+    //! Deliberately untested, with the reasoning on record: `drain now`
+    //! refuses at the transmit stage,
     //! whose pre-flight `transmit` and `quicksend` pin below (each extra
     //! case would buy another proving run, not another guarantee).
     //! `network probe` refuses offline and is pinned below. `network on`
@@ -1398,12 +1331,6 @@ mod offline_contract {
         }
 
         #[test]
-        fn split_plan() {
-            let output = assert_works_offline(&mut funded_offline_client(), "split", &["plan"]);
-            assert!(output.contains("split_rounds"), "{output}");
-        }
-
-        #[test]
         fn migration_plan() {
             let output = assert_works_offline(&mut funded_offline_client(), "migration", &["plan"]);
             assert!(output.contains("plan_hash"), "{output}");
@@ -1414,11 +1341,6 @@ mod offline_contract {
             let output =
                 assert_works_offline(&mut funded_offline_client(), "migration", &["status"]);
             assert!(output.contains("phase"), "{output}");
-        }
-
-        #[test]
-        fn migration_windows() {
-            assert_unblocked_offline(&mut funded_offline_client(), "migration", &["windows"]);
         }
 
         /// `network status` reads the wallet's mode: an offline session never
@@ -1517,30 +1439,11 @@ mod offline_contract {
             assert_refuses_offline_via_err(&mut funded_offline_client(), "quickshield", &[]);
         }
 
-        /// `migrate` syncs before building anything, so the refusal
+        /// `migration advance` syncs before proving anything, so the refusal
         /// arrives from the sync pre-flight with no proving spent.
         #[test]
-        fn migrate() {
-            assert_refuses_offline_via_err(&mut funded_offline_client(), "migrate", &[]);
-        }
-
-        #[test]
-        fn migration_continue() {
-            assert_refuses_offline_via_err(
-                &mut funded_offline_client(),
-                "migration",
-                &["continue"],
-            );
-        }
-
-        #[test]
-        fn migration_execute() {
-            assert_refuses_offline_via_err(&mut funded_offline_client(), "migration", &["execute"]);
-        }
-
-        #[test]
-        fn migration_auto() {
-            assert_refuses_offline_via_err(&mut funded_offline_client(), "migration", &["auto"]);
+        fn migration_advance() {
+            assert_refuses_offline_via_err(&mut funded_offline_client(), "migration", &["advance"]);
         }
 
         /// `current_price` is mixnet-only (ADR 0011): an offline session
@@ -1685,7 +1588,6 @@ mod finding_pins {
         "network",
         "migration",
         "drain",
-        "split",
     ];
 
     /// HYPOTHESIS: no family's long help advertises a nested `help` that
