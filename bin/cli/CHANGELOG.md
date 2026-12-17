@@ -10,10 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 ### Changed
+- `nym` build: sends and price fetches go through Nym exits, chain reads go
+  to the indexer directly.
+- `nym` build: Nym client state is kept under `<data-dir>/nym`, and
+  `network status` prints `Indexer: <state>, Nym: <state>`.
 
 ### Deprecated
 
 ### Removed
+- **Breaking:** `--nym-proxy`, `ZINGO_NYM_PROXY`, the proxy path argument of
+  `network on`, and `network probe`.
+- The `Mixnet Mode:` line of `network status`.
 
 ### Fixed
 

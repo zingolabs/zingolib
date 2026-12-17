@@ -8,12 +8,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `uplink::Uplink`, the wallet's one connection to the network. Reads go to
+  the indexer directly. With a `NymConfig`, transmissions and `get` go
+  through Nym exits with no clearnet fallback.
+- `UplinkStatus` on `Uplink::status`, and `Uplink::os_reported_change`.
+- `nym::NymClient` (`nym` feature), an in-process nym-sdk 4.0 client that
+  restarts itself and publishes a `NymStatus`.
+- `NetworkAccess::status`, a watch on `NetworkStatus { indexer, nym }`.
 
 ### Changed
+- The `nym` feature builds on Nym 4.0.0 with aws-lc-rs and no longer links
+  `ring`.
 
 ### Deprecated
 
 ### Removed
+- BREAKING: the Nym proxy stack: the `nym-proxy` binary, `NymProxy`,
+  `Socks5Indexer`, `ConduitDial`, `ProxyHosting`, the `exit`, `provider` and
+  `arm_race` modules, the `socks5-transmit` and `socks5-fetch` features, and
+  the `zingolib-nym-proxy-ffi` crate.
 
 ### Fixed
 

@@ -7,18 +7,11 @@ members = [
   "crates/zingolib",
   "crates/netutils",
   "crates/netutils/webpki-verifier-shim",
-  "crates/netutils/nym-proxy-ffi",
   "ffi/lib",
   "ffi/uniffi-bindgen",
 ]
-# zl-netutils, its verifier shim, and the proxy crate are members since
-# PR #3037. The nym-sdk stack once needed `crypto-common ^0.2` while
-# zcash_primitives 0.29 and 0.30 pinned `=0.2.0-rc.1`, which kept netutils in
-# a workspace of its own with a second lockfile (zingo-adrs zingolib/0011,
-# amended 2026-10-21). The 0.31 cohort resolves to a 0.2 release, so one
-# lockfile now holds both stacks. Members consume netutils with `nym` off;
-# only the proxy crate turns it on, and ci-pr.yaml's nym feature job builds
-# the two with every feature.
+# - zl-netutils + its verifier shim = members since PR #3037 (one lockfile holds the nym and zcash stacks)
+# - members consume netutils with `nym` off unless their own `nym` feature turns it on
 resolver = "2"
 
 [workspace.dependencies]
@@ -51,7 +44,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 zl-netutils = { version = "8.0.0", path = "crates/netutils", features = [
   "globally-public-transparent",
 ] }
-zingolib-nym-proxy-ffi = { version = "0.1.0", path = "crates/netutils/nym-proxy-ffi" }
 tokio-stream = "0.1"
 
 ### Zcash
@@ -172,19 +164,8 @@ x509-parser = "0.18"
 [profile.test]
 opt-level = 3
 
-# The one profile of the Binding Layer: the wallet library on both
-# platforms, the proxy library on Android, and the iOS archive that carries
-# both crates under the wallet crate's `zingolib-nym-proxy-ffi` feature. The
-# nym stack beneath the proxy therefore compiles with the same size
-# optimization and overflow checks on both platforms. Ruled 2026-10-22:
-# the proxy once kept a plain release profile of its own, inherited from
-# the standalone zingo-netutils workspace and never measured, and the
-# one-archive iOS build left the two platforms running the proxy under two
-# profiles, so the profile the wallet ships under is the profile for all.
-# The panic strategy is unwind: a panic inside a tokio task of the proxy
-# ends that task and leaves the process running, where an abort runtime
-# ended the app (issue #2926). The workbench test `panic_strategy` holds
-# the profile to it.
+# One profile for the Binding Layer on both platforms (ruled 2026-10-22)
+# - panic = unwind (panic in a tokio task ends the task, not the app; issue #2926; workbench `panic_strategy`)
 [profile.mobile]
 inherits = "release"
 debug = 1

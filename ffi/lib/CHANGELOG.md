@@ -8,16 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- `mixnet_fetch(url, timeout_ms)` GETs one `https` URL on port 443 over the
-  mixnet and answers `{ status, body, via_socks5, rtt_ms }`. Every HTTP
-  status is a response, so the caller reads `status`. The call makes one
-  attempt, and `timeout_ms` is the deadline of the whole call, client
-  creation included. A session that can create clients uses a client
-  created for this call, so the fetch does not share the client that
-  carries wallet traffic. A URL outside that shape or a zero timeout is an
-  `InvalidInput` error. A transport that is not ready, a missed deadline, a
-  failed request, or a body over 1 MiB is a `Mixnet` error. No nakednet leg
-  exists.
+- `network_status()` answers `NetworkStatus { indexer, nym }`, absent while
+  offline: `indexer` is an `UplinkReport { status, label, severity }` and
+  `nym` a `NymStatus`. The library restarts a lost Nym client by itself.
+- `os_reported_change()` tells the uplink the host's network changed.
+- **Breaking:** `IndexerConnection.nym_cache_dir`, an optional directory
+  where the Nym client keeps its state between sessions.
 - `get_value_transfers` answers each value transfer with `op_return_data`, the
   UTF-8 text of its transaction's OP_RETURN outputs.
 - `stop_sync()` asks the running session to stop after its next batch, without
@@ -91,6 +87,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   three proposing calls now say so.
 
 ### Changed
+- The Swift package links the `Network` framework and `libresolv` beside
+  `SystemConfiguration`, because the in-process Nym client reads the device's
+  network interfaces and DNS servers. An app that takes the package needs no
+  change. An app that links `Zingolib.xcframework` by itself must add both.
 - `send_all_shielded_funds`, `preview_send_all_shielded_funds` and
   `get_spendable_balance_with_address` no longer fail for a wallet with more
   notes than one transaction holds. They cover the most valuable notes that fit,
@@ -146,8 +146,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that differs from the txid of the wallet gives `Failed` with the
   `failure` `Indexer`. The indexer accepted that transaction, so a
   consumer must not send it again.
-- **Breaking:** the package is `zingolib-ffi`, renamed from `zingo`, and its
-  proxy feature is `zingolib-nym-proxy-ffi`, renamed from `zingo-nym-proxy-ffi`.
+- **Breaking:** the package is `zingolib-ffi`, renamed from `zingo`.
   The `[lib]` table pins the library name `zingo`, so the built libraries
   (`libuniffi_zingo.so` on Android, `libzingo.a` on iOS), the UniFFI namespace
   `zingo`, the Kotlin load name `uniffi_zingo`, the Kotlin package
@@ -194,9 +193,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   viewing key item as `transparent` beside a P2PKH one, and a shielded
   unified address with a transparent receiver is rendered with that
   receiver.
-- The iOS Prebuilt Bundle ships one archive. `Zingolib.xcframework` now
-  carries the proxy crate's UniFFI surface beside the wallet's, built under
-  the crate's new `zingo-nym-proxy-ffi` feature, and
+- The iOS Prebuilt Bundle ships one archive, `Zingolib.xcframework`, and
   `ZingoNymProxyFFI.xcframework` is gone. The app then links one Rust std
   and one `rust_eh_personality` beside its C++ and Objective-C personality
   routines, the three that compact unwind encodes. Two archives brought two,
@@ -246,6 +243,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   resolver, so no lookup goes out as plaintext DNS.
 
 ### Removed
+- **Breaking:** `attach_mixnet`, `enable_mixnet`, `disable_mixnet`,
+  `mixnet_indicator`, `mixnet_bootstrap_detail`, `mixnet_fetch`,
+  `ZingolibError.Mixnet`, and the `zingolib-nym-proxy-ffi` feature.
 - BREAKING: `set_broadcast_candidates`. Migration parts go to the Session
   Indexer like every Transmission (zingo-adrs zingolib/0063), so there is no
   dedicated migration transmission endpoint to set.
