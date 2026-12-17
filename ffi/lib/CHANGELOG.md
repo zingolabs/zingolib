@@ -91,6 +91,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   three proposing calls now say so.
 
 ### Changed
+- `send_all_shielded_funds`, `preview_send_all_shielded_funds` and
+  `get_spendable_balance_with_address` no longer fail for a wallet with more
+  notes than one transaction holds. They cover the most valuable notes that fit,
+  and the other notes stay in the wallet. `amount` is what that one send pays, so
+  a consumer must not tell the user that the send empties the wallet.
 - **Breaking:** `send_all` is `send_all_shielded_funds`, and
   `preview_send_all` is `preview_send_all_shielded_funds`. The new names say
   what the calls always did: they send the shielded funds and leave the
@@ -182,7 +187,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the window times count 25 seconds a block from there (zingo-adrs
   zingolib/0056, amended). Below the activation nothing changes.
 - BREAKING: moves to the librustzcash revision zingolib pins, `main` of
-  2026-12-15 (`zcash_client_backend` 0.25.0, `zcash_keys`
+  2026-12-16 (`zcash_client_backend` 0.25.0, `zcash_keys`
   0.18.0, `zcash_primitives` 0.32.0, `zcash_protocol` 0.12.0 and
   their siblings), which sets the NU7 mainnet activation height, 3,543,405,
   and the NU8 mainnet activation height, 3,685,000. The viewing key parser lists a P2SH
