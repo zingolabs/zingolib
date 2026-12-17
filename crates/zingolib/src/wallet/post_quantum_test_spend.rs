@@ -1,6 +1,6 @@
 //! Test tool: transparent-only V7 transaction that spends the wallet's ZIP 273 post-quantum outputs.
 //!
-//! - Not a wallet feature (spending arrives with upstream's proposal pipeline, zcash/librustzcash#3540)
+//! - Not the wallet's send (that = `post_quantum_spend`, through upstream's proposal pipeline)
 //! - Gives the mock chain a Bonsai-signed spend to validate, and sync a spend to detect
 //! - Change → receiver of first spent output (ZIP 333 initial restrictions)
 

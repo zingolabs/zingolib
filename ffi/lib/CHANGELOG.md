@@ -91,6 +91,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   three proposing calls now say so.
 
 ### Changed
+- `send` and `confirm` spend the post-quantum transparent outputs of the
+  account for the part of a payment and its fee that the shielded notes
+  cannot pay. No export changes its signature. Each post-quantum input adds
+  11 logical actions to the fee under ZIP 317 Revision 3.
 - The schedule of a `regtest:<schedule>` chain hint accepts the key `nu8`.
   A schedule out of activation order now fails when it is parsed: an upgrade
   below an earlier one, or an upgrade scheduled above one that is `off`.
@@ -177,7 +181,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the window times count 25 seconds a block from there (zingo-adrs
   zingolib/0056, amended). Below the activation nothing changes.
 - BREAKING: moves to the librustzcash revision zingolib pins, `main` of
-  2026-12-15 (`zcash_client_backend` 0.25.0, `zcash_keys`
+  2026-12-16 (`zcash_client_backend` 0.25.0, `zcash_keys`
   0.18.0, `zcash_primitives` 0.32.0, `zcash_protocol` 0.12.0 and
   their siblings), which sets the NU7 mainnet activation height, 3,543,405,
   and the NU8 mainnet activation height, 3,685,000. The viewing key parser lists a P2SH

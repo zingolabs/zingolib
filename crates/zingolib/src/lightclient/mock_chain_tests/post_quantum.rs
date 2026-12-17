@@ -4,14 +4,18 @@ use zcash_keys::address::TransparentReceiver;
 use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
 use zcash_protocol::local_consensus::LocalNetwork;
 use zcash_protocol::value::Zatoshis;
+use zcash_protocol::{PoolType, ShieldedPool};
 use zcash_transparent::address::TransparentAddress;
 use zl_common::engine;
 
+use super::confirmed_balance;
 use crate::lightclient::LightClient;
 use crate::testutils::default_test_wallet_settings;
+use crate::testutils::lightclient::from_inputs;
 use crate::testutils::mock_indexer::{
     MockChain, MockNet, Rejection, post_quantum_funding_transaction,
 };
+use crate::testutils::synthetic_wallet;
 use crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED;
 
 #[tokio::test]
@@ -289,5 +293,102 @@ async fn a_later_post_quantum_payment_is_seen_before_it_is_mined() {
     assert_eq!(
         unconfirmed_balance_after_a_payment_enters_the_mempool(&net, &mut client).await,
         Some(Zatoshis::const_from_u64(PAYMENT))
+    );
+}
+
+#[tokio::test]
+async fn a_send_spends_post_quantum_outputs_only_for_what_the_shielded_notes_cannot_pay() {
+    let mut net = nu8_net().await;
+    let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+    let recipient = synthetic_wallet::external_address(PoolType::Transparent);
+    let receiver = post_quantum_receiver(&client).await;
+
+    // wallet holds one post-quantum output of 1_000_000 zatoshis and no shielded note
+    {
+        let mut chain = net.chain.write().await;
+        let funding = post_quantum_funding_transaction(
+            nu8_from_block_1(),
+            chain.next_height(),
+            &receiver,
+            1_000_000,
+        );
+        chain.mine_block(vec![funding]);
+        chain.mine_empty_blocks(1);
+    }
+    assert_eq!(
+        synced_transparent_balance(&mut client).await,
+        Some(Zatoshis::const_from_u64(1_000_000))
+    );
+
+    // send of 100_000: the output funds it, and the change is shielded
+    // fee = 13 actions at 5_000 (11 for the post-quantum input, 2 Ironwood actions)
+    let funded_by_the_output =
+        from_inputs::quick_send(&mut client, vec![(&recipient, 100_000, None)]).await;
+    assert!(funded_by_the_output.is_ok(), "{funded_by_the_output:?}");
+    {
+        let mut chain = net.chain.write().await;
+        chain.mine_mempool();
+        chain.mine_empty_blocks(1);
+    }
+    assert_eq!(
+        synced_transparent_balance(&mut client).await,
+        Some(Zatoshis::ZERO)
+    );
+    assert_eq!(
+        confirmed_balance(&client, ShieldedPool::Ironwood).await,
+        835_000
+    );
+
+    // a second post-quantum output of 1_000_000 arrives beside the 835_000 shielded
+    {
+        let mut chain = net.chain.write().await;
+        let funding = post_quantum_funding_transaction(
+            nu8_from_block_1(),
+            chain.next_height(),
+            &receiver,
+            1_000_000,
+        );
+        chain.mine_block(vec![funding]);
+        chain.mine_empty_blocks(1);
+    }
+    assert_eq!(
+        synced_transparent_balance(&mut client).await,
+        Some(Zatoshis::const_from_u64(1_000_000))
+    );
+
+    // send of 100_000: the shielded note pays it alone, at a fee of 3 actions
+    let funded_by_the_note =
+        from_inputs::quick_send(&mut client, vec![(&recipient, 100_000, None)]).await;
+    assert!(funded_by_the_note.is_ok(), "{funded_by_the_note:?}");
+    {
+        let mut chain = net.chain.write().await;
+        chain.mine_mempool();
+        chain.mine_empty_blocks(1);
+    }
+    assert_eq!(
+        synced_transparent_balance(&mut client).await,
+        Some(Zatoshis::const_from_u64(1_000_000))
+    );
+    assert_eq!(
+        confirmed_balance(&client, ShieldedPool::Ironwood).await,
+        720_000
+    );
+
+    // send of 900_000: more than the 720_000 shielded, so the output is spent too, at 13 actions
+    let funded_by_both =
+        from_inputs::quick_send(&mut client, vec![(&recipient, 900_000, None)]).await;
+    assert!(funded_by_both.is_ok(), "{funded_by_both:?}");
+    {
+        let mut chain = net.chain.write().await;
+        chain.mine_mempool();
+        chain.mine_empty_blocks(1);
+    }
+    assert_eq!(
+        synced_transparent_balance(&mut client).await,
+        Some(Zatoshis::ZERO)
+    );
+    assert_eq!(
+        confirmed_balance(&client, ShieldedPool::Ironwood).await,
+        755_000
     );
 }

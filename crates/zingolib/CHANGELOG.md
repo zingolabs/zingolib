@@ -20,9 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `LightWallet::address_ownership` reports such an address as
   `AddressOwnership::Transparent` with the scope
   `TransparentScope::PQExternal`. The wallet finds payments to
-  the address and counts them in its transparent balance. It cannot spend
-  or shield them yet: that arrives with post-quantum spending in
-  `zcash_client_backend` (zcash/librustzcash#3540). The ZIP 333 key
+  the address and counts them in its transparent balance. A send spends
+  them, as the entry on post-quantum spending below describes. The shield
+  operation does not read them. The ZIP 333 key
   derivation is provisional, so an address may change when the ZIP is final.
 - `BasicNoteSummary::key_id` and `BasicTransparentOutputSummary::key_id` identify the key
   each wallet-received output of a `TransactionSummary` belongs to: account
@@ -176,6 +176,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   key index 0 of each account on testnet and regtest, and keeps it in its
   transparent address book. It derives none
   on mainnet, where zingolib keeps post-quantum receiving disabled.
+- **Breaking:** a send spends the post-quantum transparent outputs of the
+  account for the part of a payment and its fee that the shielded notes
+  cannot pay. `LightClient::propose_send`, `send_stored_proposal` and
+  `quick_send` keep their signatures. A proposal takes the largest outputs
+  first, each with the confirmations the wallet asks of a note, and the
+  transaction is version 7 with shielded change. Each post-quantum input
+  costs 11 logical actions under ZIP 317 Revision 3. A send spends no legacy
+  transparent output. `CalculateTransactionError` has the new variant
+  `PostQuantumSigner`, which holds the new `PostQuantumSignerError`, and
+  `WalletError` has the new variant `PostQuantumInputFee`.
 - **Breaking:** `ProposeSendError::Proposal`, `ProposeShieldError::Component`
   and `CalculateTransactionError::Calculation` hold the
   `zcash_client_backend` error in a `Box`. The alignment of that error rose
@@ -189,8 +199,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The dust line and the fee tables read the ZIP 317 Revision 1 marginal fee
   from `wallet::fees`, in place of `zip317::MARGINAL_FEE`, which the cohort
   deprecates. The value, 5,000 zatoshi, is unchanged.
-- **Breaking:** the Zcash stack moves to librustzcash `main` of 2026-12-15,
-  184 commits past the `zcash_protocol-0.12.0` tag, pinned by git revision: `zcash_client_backend` 0.25.0, `zcash_keys` 0.18.0, `zcash_primitives` 0.32.0, `zcash_proofs` 0.32.0, `zcash_protocol` 0.12.0, `zcash_address` 0.15.0, `zcash_transparent` 0.13.0, `zcash_encoding` 0.6.0, `zcash_pool_migration` 0.2.0, `zip321` 0.11.0, `orchard` 0.17.0 and `sapling-crypto` 0.10.0.
+- **Breaking:** the Zcash stack moves to librustzcash `main` of 2026-12-16,
+  287 commits past the `zcash_protocol-0.12.0` tag, pinned by git revision: `zcash_client_backend` 0.25.0, `zcash_keys` 0.18.0, `zcash_primitives` 0.32.0, `zcash_proofs` 0.32.0, `zcash_protocol` 0.12.0, `zcash_address` 0.15.0, `zcash_transparent` 0.13.0, `zcash_encoding` 0.6.0, `zcash_pool_migration` 0.2.0, `zip321` 0.11.0, `orchard` 0.17.0 and `sapling-crypto` 0.10.0.
   `zcash_protocol` 0.12.0 sets the NU8 mainnet activation height, 3,685,000,
   so a mainnet session crosses NU8 on the network's schedule and commits to
   the NU8 branch id `0x42E13092` above it. Every type these crates export
@@ -200,6 +210,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `zcash_keys::keys::transparent`, where 8.0.0 used `zcash_transparent::keys`.
   A regtest chain has no NU8 activation height unless its `LocalNetwork` names
   one.
+- A send, send-all or shield proposal is refused with
+  `ProposalError::TransactionTooLarge` when a transaction of it is estimated
+  above 320,000 bytes, the size ZIP 273 asks nodes to relay. At 8.0.0 the
+  limit was the block size, 2,000,000 bytes, so a proposal between the two was
+  built and then could not be broadcast.
 - **Breaking:** `SelfSendValueTransfer::Refund` is renamed
   `SelfSendValueTransfer::TexDeshield` and displays as `tex-deshield` in place
   of `refund`. The old name read as receiving a refund, where the transfer
