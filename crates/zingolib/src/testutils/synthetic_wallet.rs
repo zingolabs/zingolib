@@ -37,6 +37,7 @@ use zcash_protocol::consensus::BlockHeight;
 use zcash_protocol::local_consensus::LocalNetwork;
 use zcash_protocol::memo::Memo;
 use zcash_protocol::value::Zatoshis;
+use zcash_transparent::address;
 use zcash_transparent::bundle::TxOut;
 use zl_common::engine::TransparentOutputOps;
 use zl_common::status::ConfirmationStatus;
@@ -62,7 +63,22 @@ pub struct SyntheticWalletBuilder {
     ironwood_note_values: Vec<u64>,
     orchard_note_values: Vec<u64>,
     sapling_note_values: Vec<u64>,
-    transparent_output_values: Vec<u64>,
+    transparent_outputs: Vec<(u64, OutputScript)>,
+}
+
+#[derive(Clone, Copy)]
+enum OutputScript {
+    OwnAddress,
+    Addressless,
+}
+
+impl OutputScript {
+    fn pays(self, own: address::TransparentAddress) -> address::Script {
+        match self {
+            OutputScript::OwnAddress => own.script().into(),
+            OutputScript::Addressless => address::Script::default(),
+        }
+    }
 }
 
 impl SyntheticWalletBuilder {
@@ -79,7 +95,7 @@ impl SyntheticWalletBuilder {
             ironwood_note_values: Vec::new(),
             orchard_note_values: Vec::new(),
             sapling_note_values: Vec::new(),
-            transparent_output_values: Vec::new(),
+            transparent_outputs: Vec::new(),
         }
     }
 
@@ -119,7 +135,14 @@ impl SyntheticWalletBuilder {
     /// Adds a confirmed, unspent transparent output of `value`, received on
     /// the wallet's own first transparent address.
     pub fn transparent_output(mut self, value: u64) -> Self {
-        self.transparent_output_values.push(value);
+        self.transparent_outputs
+            .push((value, OutputScript::OwnAddress));
+        self
+    }
+
+    pub fn addressless_transparent_output(mut self, value: u64) -> Self {
+        self.transparent_outputs
+            .push((value, OutputScript::Addressless));
         self
     }
 
@@ -130,7 +153,7 @@ impl SyntheticWalletBuilder {
                 > self.ironwood_note_values.len()
                     + self.orchard_note_values.len()
                     + self.sapling_note_values.len()
-                    + self.transparent_output_values.len()
+                    + self.transparent_outputs.len()
                     + 1,
             "tip must exceed the highest note confirmation height"
         );
@@ -327,7 +350,7 @@ impl SyntheticWalletBuilder {
         let shielded_note_count = self.ironwood_note_values.len()
             + self.orchard_note_values.len()
             + self.sapling_note_values.len();
-        for (index, value) in self.transparent_output_values.iter().enumerate() {
+        for (index, (value, script)) in self.transparent_outputs.iter().enumerate() {
             // Txid bytes offset past both shielded ranges.
             let txid = TxId::from_bytes([0xC0 + u8::try_from(index).unwrap(); 32]);
             let (key_id, address) = wallet
@@ -342,7 +365,7 @@ impl SyntheticWalletBuilder {
                 TxOut::new(
                     Zatoshis::from_u64(*value)
                         .expect("transparent output values are valid zatoshis"),
-                    address.script().into(),
+                    script.pays(address),
                 ),
             );
             wallet.wallet_transactions.insert(

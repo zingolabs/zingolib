@@ -1045,6 +1045,10 @@ impl InputSource for LightWallet {
         _output_filter: CoinbaseFilter,
         _lock_filter: LockFilter<'_>,
     ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {
+        let requested = match address {
+            legacy @ TransparentReceiver::Legacy(_) => *legacy,
+            TransparentReceiver::PqP2sh(_) => return Ok(Vec::new()),
+        };
         // TODO: add recipient key scope metadata
         Ok(self
             .spendable_transparent_outputs(
@@ -1053,7 +1057,6 @@ impl InputSource for LightWallet {
                 false,
             )
             .into_iter()
-            .filter(|&output| output.address().as_ref() == address.legacy())
             .filter_map(|output| {
                 WalletTransparentOutput::from_parts(
                     output.output_id().into(),
@@ -1071,6 +1074,7 @@ impl InputSource for LightWallet {
                     None,
                 )
             })
+            .filter(|wallet_output| wallet_output.recipient() == requested)
             .collect())
     }
 
@@ -1132,6 +1136,79 @@ mod tests {
             .ironwood_note(70_000)
             .orchard_note(5_000)
             .build()
+    }
+
+    const ADDRESSLESS_OUTPUT_VALUE: u64 = 100_000;
+    const ADDRESSLESS_OUTPUT_COUNT: usize = 1;
+    const PQ_COMMITMENT: [u8; 32] = [7; 32];
+    const FIXTURE_TIP: u32 = 20;
+    const FIXTURE_TARGET_HEIGHT: u32 = FIXTURE_TIP + 1;
+
+    #[test]
+    fn a_post_quantum_receiver_claims_no_addressless_output() -> Result<(), WalletError> {
+        use zcash_address::unified::PqScheme;
+
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .tip(FIXTURE_TIP)
+        .addressless_transparent_output(ADDRESSLESS_OUTPUT_VALUE)
+        .build();
+        let held = wallet.spendable_transparent_outputs(
+            BlockHeight::from_u32(FIXTURE_TARGET_HEIGHT),
+            false,
+            false,
+        );
+        assert_eq!(held.len(), ADDRESSLESS_OUTPUT_COUNT);
+        assert!(held.iter().all(|output| output.address().is_none()));
+
+        let receiver = TransparentReceiver::PqP2sh(PqP2shReceiver::from_parts(
+            PqScheme::BONSAI,
+            PQ_COMMITMENT,
+        ));
+        let claimed = wallet.get_spendable_transparent_outputs(
+            &receiver,
+            TargetHeight::from(FIXTURE_TARGET_HEIGHT),
+            ConfirmationsPolicy::new_symmetrical(NonZeroU32::MIN, false),
+            CoinbaseFilter::AllTransparentOutputs,
+            LockFilter::Unfiltered,
+        )?;
+
+        assert!(claimed.is_empty());
+        Ok(())
+    }
+
+    const OWN_OUTPUT_VALUE: u64 = 60_000;
+    const OWN_OUTPUT_COUNT: usize = 1;
+
+    #[test]
+    fn a_legacy_receiver_claims_only_the_outputs_that_pay_it() -> Result<(), WalletError> {
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .tip(FIXTURE_TIP)
+        .transparent_output(OWN_OUTPUT_VALUE)
+        .addressless_transparent_output(ADDRESSLESS_OUTPUT_VALUE)
+        .build();
+        let own_address = wallet
+            .transparent_addresses()
+            .values()
+            .next()
+            .copied()
+            .expect("a fresh wallet carries one transparent address");
+        let receiver = TransparentReceiver::Legacy(own_address);
+
+        let claimed = wallet.get_spendable_transparent_outputs(
+            &receiver,
+            TargetHeight::from(FIXTURE_TARGET_HEIGHT),
+            ConfirmationsPolicy::new_symmetrical(NonZeroU32::MIN, false),
+            CoinbaseFilter::AllTransparentOutputs,
+            LockFilter::Unfiltered,
+        )?;
+
+        assert_eq!(claimed.len(), OWN_OUTPUT_COUNT);
+        assert!(claimed.iter().all(|output| output.recipient() == receiver));
+        Ok(())
     }
 
     fn select_all_funds(
