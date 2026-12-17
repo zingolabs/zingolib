@@ -24,7 +24,6 @@ use zl_common::blockchain;
 use zl_netutils::{Indexer, TransparentIndexer};
 
 use crate::{
-    config::UnrecognizedBundles,
     error::{MempoolError, ServerError, stream_error_is_retryable},
     protocol,
     witness::Frontiers,
@@ -343,58 +342,40 @@ pub(crate) async fn get_raw_transaction(
     }
 }
 
-/// - Logs a warning when it skips a transaction that holds a bundle this build does not recognize.
 pub(crate) fn parse_raw_transaction(
     consensus_parameters: &impl consensus::Parameters,
     raw_transaction: &protocol::RawTransaction,
-    unrecognized_bundles: UnrecognizedBundles,
-) -> Result<Option<(Transaction, BlockHeight)>, ServerError> {
+) -> Result<(Transaction, BlockHeight), ServerError> {
     let block_height =
         BlockHeight::from_u32(u32::try_from(raw_transaction.height).expect("should be valid u32"));
+    let transaction = read_transaction(consensus_parameters, block_height, &raw_transaction.data)?;
 
-    Ok(read_transaction(
-        consensus_parameters,
-        block_height,
-        &raw_transaction.data,
-        unrecognized_bundles,
-    )?
-    .map(|transaction| (transaction, block_height)))
+    Ok((transaction, block_height))
 }
 
-/// - Logs a warning when it skips a transaction that holds a bundle this build does not recognize.
 pub(crate) fn read_transaction(
     consensus_parameters: &impl consensus::Parameters,
     block_height: BlockHeight,
     data: &[u8],
-    unrecognized_bundles: UnrecognizedBundles,
-) -> Result<Option<Transaction>, ServerError> {
-    match Transaction::read(
+) -> Result<Transaction, ServerError> {
+    Transaction::read(
         data,
         consensus::BranchId::for_height(consensus_parameters, block_height),
-    ) {
-        Ok(transaction) => Ok(Some(transaction)),
-        Err(e) => {
-            let bundles = find_unrecognized_bundles(data);
-            if bundles.is_empty() {
-                return Err(ServerError::InvalidTransaction(e));
-            }
-            match unrecognized_bundles {
-                UnrecognizedBundles::Fail => Err(ServerError::UnrecognizedBundles {
-                    block_height,
-                    bundles,
-                }),
-                UnrecognizedBundles::Skip => {
-                    tracing::warn!(
-                        "skipping a transaction at block {block_height} with bundles this build does not recognize: {bundles:?}"
-                    );
-                    Ok(None)
-                }
+    )
+    .map_err(|error| {
+        let bundles = unrecognized_bundles(data);
+        if bundles.is_empty() {
+            ServerError::InvalidTransaction(error)
+        } else {
+            ServerError::UnrecognizedBundles {
+                block_height,
+                bundles,
             }
         }
-    }
+    })
 }
 
-fn find_unrecognized_bundles(data: &[u8]) -> Vec<BundleId> {
+fn unrecognized_bundles(data: &[u8]) -> Vec<BundleId> {
     match TransactionBytes::read(data).map(TransactionBytes::into_body) {
         Ok(TransactionBodyBytes::V7(body)) => body
             .effect_bundles()
@@ -442,7 +423,6 @@ pub(crate) async fn get_transparent_address_transactions(
     consensus_parameters: &impl consensus::Parameters,
     transparent_address: TransparentAddress,
     block_range: Range<BlockHeight>,
-    unrecognized_bundles: UnrecognizedBundles,
 ) -> Result<Vec<(BlockHeight, Transaction)>, ServerError> {
     let Some(block_span) = protocol::BlockSpan::of(&block_range) else {
         return Ok(Vec::new());
@@ -488,19 +468,15 @@ pub(crate) async fn get_transparent_address_transactions(
 
     let transactions = raw_transactions
         .into_iter()
-        .filter_map(|raw_transaction| {
+        .map(|raw_transaction| {
             let block_height = BlockHeight::from_u32(
                 u32::try_from(raw_transaction.height).expect("should be valid u32"),
             );
 
-            read_transaction(
-                consensus_parameters,
-                block_height,
-                &raw_transaction.data,
-                unrecognized_bundles,
-            )
-            .map(|transaction| transaction.map(|transaction| (block_height, transaction)))
-            .transpose()
+            let transaction =
+                read_transaction(consensus_parameters, block_height, &raw_transaction.data)?;
+
+            Ok((block_height, transaction))
         })
         .collect::<Result<Vec<(BlockHeight, Transaction)>, ServerError>>()?;
 
@@ -722,7 +698,6 @@ mod tests {
             &NETWORK,
             TRANSPARENT_ADDRESS,
             mocks::empty_block_range(),
-            UnrecognizedBundles::Fail,
         )
         .await;
 
@@ -835,94 +810,70 @@ mod tests {
         }
     }
 
-    // the Bonsai post-quantum funding transaction mined on testnet in block 4,732,144. Its PQ output sits inside
-    // the transparent bundle, so this build reads it.
+    // the Bonsai post-quantum funding transaction, mined on testnet in block 4,732,144
     const V7_PQ_FUND_HEX: &str = include_str!("client/test_data/v7_pq_fund.hex");
     const V7_PQ_FUND_TXID: &str =
         "7d2bacef47fb7be565e6261f8787ff5c87b0dc48c43adbff8344a79b363fb804";
     const V7_PQ_FUND_HEIGHT: u32 = 4_732_144;
-    // the same transaction with one more effecting bundle, of a type no registry assigns.
+    // the same transaction with one more bundle, of a type that ZIP 248 does not assign
     const V7_UNKNOWN_BUNDLE_HEX: &str = include_str!("client/test_data/v7_unknown_bundle.hex");
     const UNKNOWN_BUNDLE_TYPE: u64 = 7;
 
-    fn decode(hex_data: &str) -> Vec<u8> {
-        hex::decode(hex_data.trim()).expect("the test data is hex")
-    }
-
-    const SETTINGS: [UnrecognizedBundles; 2] =
-        [UnrecognizedBundles::Fail, UnrecognizedBundles::Skip];
-
-    fn read_testnet(
-        data: &[u8],
-        unrecognized_bundles: UnrecognizedBundles,
-    ) -> Result<Option<Transaction>, ServerError> {
+    fn read_testnet(data: &[u8]) -> Result<Transaction, ServerError> {
         read_transaction(
             &consensus::TEST_NETWORK,
             BlockHeight::from_u32(V7_PQ_FUND_HEIGHT),
             data,
-            unrecognized_bundles,
         )
     }
 
-    fn unknown_bundle() -> BundleId {
-        BundleId::new(
-            zcash_primitives::transaction::zip248::BundleType::new(UNKNOWN_BUNDLE_TYPE)
+    fn decode(test_data: &str) -> Vec<u8> {
+        hex::decode(test_data.trim()).expect("the test data is hex")
+    }
+
+    #[test]
+    fn a_v7_transaction_with_recognized_bundles_is_read() {
+        let transaction = read_testnet(&decode(V7_PQ_FUND_HEX))
+            .expect("this build recognizes every bundle of it");
+        assert_eq!(transaction.txid().to_string(), V7_PQ_FUND_TXID);
+    }
+
+    #[test]
+    fn an_unrecognized_bundle_asks_for_a_wallet_update() {
+        use zcash_primitives::transaction::zip248::{BundleType, BundleVariant};
+
+        use crate::error::SyncRecoveryObservables;
+
+        let unrecognized = BundleId::new(
+            BundleType::new(UNKNOWN_BUNDLE_TYPE)
                 .expect("a small bundle type has a compactSize encoding"),
-            zcash_primitives::transaction::zip248::BundleVariant::DEFAULT,
-        )
+            BundleVariant::DEFAULT,
+        );
+        let error = read_testnet(&decode(V7_UNKNOWN_BUNDLE_HEX))
+            .expect_err("no build recognizes an unassigned bundle type");
+
+        assert!(
+            matches!(
+                &error,
+                ServerError::UnrecognizedBundles { block_height, bundles }
+                    if *block_height == BlockHeight::from_u32(V7_PQ_FUND_HEIGHT)
+                        && *bundles == [unrecognized]
+            ),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.recovery_recommendation(),
+            SyncRecoveryObservables::Abort
+        );
     }
 
     #[test]
-    fn a_v7_transaction_with_pq_parts_is_read() {
-        for setting in SETTINGS {
-            let transaction = read_testnet(&decode(V7_PQ_FUND_HEX), setting)
-                .expect("the transaction holds only recognized bundles")
-                .expect("a transaction with recognized bundles is read");
-            assert_eq!(
-                transaction.txid().to_string(),
-                V7_PQ_FUND_TXID,
-                "{setting:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn an_unrecognized_bundle_fails_with_the_block_and_the_bundles() {
-        let data = decode(V7_UNKNOWN_BUNDLE_HEX);
-        assert_eq!(find_unrecognized_bundles(&data), vec![unknown_bundle()]);
-        match read_testnet(&data, UnrecognizedBundles::Fail) {
-            Err(ServerError::UnrecognizedBundles {
-                block_height,
-                bundles,
-            }) => {
-                assert_eq!(block_height, BlockHeight::from_u32(V7_PQ_FUND_HEIGHT));
-                assert_eq!(bundles, vec![unknown_bundle()]);
-            }
-            other => panic!("expected UnrecognizedBundles, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn a_transaction_with_an_unrecognized_bundle_is_skipped_when_set() {
-        let data = decode(V7_UNKNOWN_BUNDLE_HEX);
+    fn a_truncated_transaction_is_invalid() {
+        let mut truncated = decode(V7_PQ_FUND_HEX);
+        truncated.pop();
         assert!(matches!(
-            read_testnet(&data, UnrecognizedBundles::Skip),
-            Ok(None)
+            read_testnet(&truncated),
+            Err(ServerError::InvalidTransaction(_))
         ));
-    }
-
-    #[test]
-    fn a_truncated_transaction_is_an_error() {
-        let data = decode(V7_PQ_FUND_HEX);
-        let (_, truncated) = data.split_last().expect("the transaction is not empty");
-        for setting in SETTINGS {
-            assert!(
-                matches!(
-                    read_testnet(truncated, setting),
-                    Err(ServerError::InvalidTransaction(_))
-                ),
-                "{setting:?}"
-            );
-        }
     }
 }

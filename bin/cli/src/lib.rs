@@ -1206,7 +1206,6 @@ async fn build_zingo_config(filled_template: &CliConfigTemplate) -> std::io::Res
             transparent_address_discovery: TransparentAddressDiscovery::default(),
             performance_level: PerformanceLevel::High,
             shutdown_on_completion: filled_template.waitsync,
-            unrecognized_bundles: zingolib::UnrecognizedBundles::Fail,
         },
         min_confirmations: NonZeroU32::try_from(3).unwrap(),
     };

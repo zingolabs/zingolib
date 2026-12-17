@@ -220,10 +220,10 @@ impl ServerError {
             | ServerError::UnsupportedProtocolVersion { .. } => {
                 SyncRecoveryObservables::ServerUnavailable
             }
+            // every server serves the same bytes, so only a newer build reads them
+            ServerError::UnrecognizedBundles { .. } => SyncRecoveryObservables::Abort,
             // Empty chain. No point retrying anywhere.
             ServerError::GenesisBlockOnly => SyncRecoveryObservables::Abort,
-            // The chain holds a bundle this build cannot read, on every server. The user updates.
-            ServerError::UnrecognizedBundles { .. } => SyncRecoveryObservables::Abort,
         }
     }
 }
@@ -427,7 +427,7 @@ pub enum ServerError {
     #[error("server returned invalid transaction. {0}")]
     InvalidTransaction(std::io::Error),
     #[error(
-        "the transaction at block {block_height} holds bundles this build does not recognize: {bundles:?}. update to a version that recognizes them and sync again."
+        "block {block_height} holds a transaction of this wallet that this version cannot read. update the wallet to the latest version and sync again."
     )]
     UnrecognizedBundles {
         block_height: BlockHeight,
@@ -864,15 +864,6 @@ mod tests {
                     ServerError::GenesisBlockOnly.recovery_recommendation(),
                     SyncRecoveryObservables::Abort
                 );
-            }
-
-            #[test]
-            fn unrecognized_bundles() {
-                let e = ServerError::UnrecognizedBundles {
-                    block_height: BlockHeight::from_u32(100),
-                    bundles: Vec::new(),
-                };
-                assert_eq!(e.recovery_recommendation(), SyncRecoveryObservables::Abort);
             }
 
             #[test]

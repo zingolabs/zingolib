@@ -42,7 +42,6 @@ use crate::engine::{
 };
 use crate::{
     client::{self, FetchRequest},
-    config::UnrecognizedBundles,
     error::{ScanError, ServerError, status_is_network_weather},
     keys::{self, KeyId, transparent::TransparentAddressId},
     wallet::{
@@ -131,7 +130,6 @@ pub(crate) async fn scan_transactions(
     wallet_blocks: &BTreeMap<BlockHeight, WalletBlock>,
     outpoint_map: &mut BTreeMap<OutputId, ScanTarget>,
     transparent_inuse_addresses: HashMap<TransparentAddress, TransparentAddressId>,
-    unrecognized_bundles: UnrecognizedBundles,
 ) -> Result<ScannedTransactions, ScanError> {
     let mut transactions = HashMap::with_capacity(scan_targets.len());
     let mut dropped_targets = BTreeSet::new();
@@ -178,14 +176,9 @@ pub(crate) async fn scan_transactions(
             None => client::get_raw_transaction(fetch_request_sender.clone(), txid).await,
         };
         let (transaction, block_height) = match reply.and_then(|raw_transaction| {
-            client::parse_raw_transaction(
-                consensus_parameters,
-                &raw_transaction,
-                unrecognized_bundles,
-            )
+            client::parse_raw_transaction(consensus_parameters, &raw_transaction)
         }) {
-            Ok(Some(fetched)) => fetched,
-            Ok(None) => continue,
+            Ok(fetched) => fetched,
             // the server answered that it does not serve the transaction. a consumer's target may name a txid
             // that never existed, or one a re-org removed, and is dropped rather than failing every scan of its
             // range. a target the sync engine discovered came from the served data, so the same answer is an
@@ -792,7 +785,6 @@ mod tests {
             wallet_blocks,
             &mut BTreeMap::new(),
             HashMap::new(),
-            UnrecognizedBundles::Fail,
         )
         .await
     }

@@ -923,7 +923,6 @@ fn build_connection_params(
             transparent_address_discovery: TransparentAddressDiscovery::default(),
             performance_level: level,
             shutdown_on_completion: false,
-            unrecognized_bundles: zingolib::UnrecognizedBundles::Fail,
         },
         min_confirmations: NonZeroU32::try_from(connection.sync.min_confirmations).map_err(
             |_| FailureKind::Initialization.with("min_confirmations must be greater than 0"),

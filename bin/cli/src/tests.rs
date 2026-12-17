@@ -1272,7 +1272,6 @@ mod config_template {
                             transparent_address_discovery: TransparentAddressDiscovery::default(),
                             performance_level: PerformanceLevel::High,
                             shutdown_on_completion: false,
-                            unrecognized_bundles: zingolib::UnrecognizedBundles::Fail,
                         },
                         min_confirmations: NonZeroU32::try_from(3).unwrap(),
                     },
