@@ -20,116 +20,44 @@
 use std::time::Duration;
 
 // ---------------------------------------------------------------------------
-// The mixnet transport (ADR 0011 and its mobile amendment)
+// The in-process Nym client (`nym::NymClient`, one exit per stream)
 // ---------------------------------------------------------------------------
 
-/// Bound on one data round trip through the mixnet tunnel: the health
-/// round trip the spawnable `nym-proxy` binary gates readiness on, and the
-/// identical round trip the wallet's attach readiness gate runs (ADR 0011's
-/// mobile amendment). One physical quantity, defined once so the two gates
-/// cannot be retuned apart (issue #2565). Both gates run against a *cold*
-/// tunnel — the first data through a fresh gateway session, where tail
-/// latency lives — and issue #2564's field run showed healthy round trips
-/// of ~3 s with tails that intermittently blew a 15-second bound, so the
-/// bound is thirty seconds: roughly ten times the healthy round trip, and
-/// still well inside [`NYM_LIFECYCLE_TIMEOUT`] even for the spawned
-/// binary's three draws (3 × 30 s = 90 s of 120 s).
-pub const MIXNET_ROUND_TRIP_BOUND: Duration = Duration::from_secs(30);
-
-/// Bound on one loopback exchange with the local SOCKS5 listener, shared by
-/// the wallet supervisor's watchdog and the mobile shim's monitor.
-pub const LOOPBACK_DIAL_BOUND: Duration = Duration::from_secs(5);
-
-/// Overall timeout for the mixnet bootstrap (`start()` and `reconnect()`),
-/// preventing infinite hangs.
+/// One start of the Nym client (both gateway connections + exit discovery); past it = a failed start
 ///
-/// Nym SDK connection attempts can block indefinitely if a gateway is
-/// unresponsive. This timeout caps total wall-clock time for the entire
-/// retry loop. [`PER_ATTEMPT_CONNECT_TIMEOUT`] caps individual attempts.
-pub const NYM_LIFECYCLE_TIMEOUT: Duration = Duration::from_secs(120);
+/// - cold start 5–7 s on mainnet (2026-12-16), discovery up to [`DISCOVERY_TIMEOUT`] on top
+pub const MIXNET_START_ATTEMPT: Duration = Duration::from_secs(60);
 
-/// Timeout for a single Exit Node connect attempt.
-///
-/// Without this bound, one unresponsive Exit Node hangs
-/// `connect_to_mixnet_via_socks5` until the whole [`NYM_LIFECYCLE_TIMEOUT`]
-/// budget burns, and the retry engine never reaches the next Exit Node. A
-/// responsive Exit Node bootstraps in well under ten seconds. Six full
-/// attempts fit inside the lifecycle budget.
-pub const PER_ATTEMPT_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+/// Pause before a Nym client restart: doubled per consecutive failure, from `MIN` up to `MAX`
+pub const MIXNET_RESTART_BACKOFF_MIN: Duration = Duration::from_secs(1);
+pub const MIXNET_RESTART_BACKOFF_MAX: Duration = Duration::from_secs(30);
 
-/// Timeout for the Exit-Node-discovery API query, which is otherwise
-/// unbounded for the same reason as the connect attempts.
+/// Exit discovery API query (unbounded otherwise)
 pub const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(15);
 
-const fn deviations_above(mean: Duration, deviation: Duration, deviations: u32) -> Duration {
-    Duration::from_millis(
-        mean.as_millis() as u64 + deviation.as_millis() as u64 * deviations as u64,
-    )
-}
-
-pub const OBSERVED_ANNOUNCEMENT_MEAN: Duration = Duration::from_millis(5_142);
-
-pub const OBSERVED_ANNOUNCEMENT_DEVIATION: Duration = Duration::from_millis(516);
-
-/// How many standard deviations above the measured mean the readiness gate
-/// waits before it refuses a transport that never announced.
-pub const ANNOUNCEMENT_DEVIATIONS: u32 = 4;
-
-/// ```
-/// use zl_netutils::time::{
-///     ANNOUNCEMENT_DEVIATIONS, EXIT_ANNOUNCEMENT_GRACE, NYM_LIFECYCLE_TIMEOUT,
-///     OBSERVED_ANNOUNCEMENT_DEVIATION, OBSERVED_ANNOUNCEMENT_MEAN,
-/// };
+/// Stream's first write → exit's first reply; past it the stream moves to the next exit
 ///
-/// assert_eq!(
-///     EXIT_ANNOUNCEMENT_GRACE,
-///     OBSERVED_ANNOUNCEMENT_MEAN + OBSERVED_ANNOUNCEMENT_DEVIATION * ANNOUNCEMENT_DEVIATIONS
-/// );
-/// assert_eq!(EXIT_ANNOUNCEMENT_GRACE.as_millis(), 7_206);
-/// assert!(EXIT_ANNOUNCEMENT_GRACE < NYM_LIFECYCLE_TIMEOUT);
-/// ```
-pub const EXIT_ANNOUNCEMENT_GRACE: Duration = deviations_above(
-    OBSERVED_ANNOUNCEMENT_MEAN,
-    OBSERVED_ANNOUNCEMENT_DEVIATION,
-    ANNOUNCEMENT_DEVIATIONS,
-);
+/// - healthy 1.1–2.5 s on mainnet (2026-11-24 scout)
+pub const EXIT_FIRST_REPLY_DEADLINE: Duration = Duration::from_secs(10);
 
-/// How often the mobile shim's monitor dials the local SOCKS5 listener,
-/// faster than the wallet's backstop so the app notices first.
-pub const LISTENER_MONITOR_INTERVAL: Duration = Duration::from_secs(15);
+/// Empty `Send` cadence on an open mixnet stream (exits drop a stream silent for 5 min)
+pub const MIXNET_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(60);
 
-/// Cadence of the wallet supervisor's loopback watchdog against an attached
-/// endpoint.
-pub const ATTACH_WATCHDOG_INTERVAL: Duration = Duration::from_secs(30);
+/// Connect (incl. TLS, HTTP/2) over a routed connector: every exit's first-reply deadline + margin
+pub const ROUTED_CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Pause between the attach readiness gate's round-trip attempts.
-pub const ATTACH_LISTENER_RETRY_PAUSE: Duration = Duration::from_secs(1);
+/// One dial attempt over a routed connector, then a fresh exit
+///
+/// - an exit that answers and then goes silent mid-handshake has no failover of its own (bytes already exchanged)
+/// - = one silent exit's [`EXIT_FIRST_REPLY_DEADLINE`] + a handshake (≤ 9 s of 40 on mainnet, 2026-12-09)
+pub const ROUTED_DIAL_ATTEMPT: Duration = Duration::from_secs(20);
 
-/// The attach readiness gate's total worst-case budget: every round-trip
-/// attempt's bound plus the pauses between attempts (two attempts of
-/// [`MIXNET_ROUND_TRIP_BOUND`] with one [`ATTACH_LISTENER_RETRY_PAUSE`]).
-pub const ATTACH_READINESS_BUDGET: Duration = Duration::from_secs(
-    MIXNET_ROUND_TRIP_BOUND.as_secs() * 2 + ATTACH_LISTENER_RETRY_PAUSE.as_secs(),
-);
+/// One unary RPC over a routed connector (mixnet round trip tails ≫ [`UNARY_RPC_TIMEOUT`])
+pub const ROUTED_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 
 // ---------------------------------------------------------------------------
 // The gRPC data path (sync and send)
 // ---------------------------------------------------------------------------
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// HYPOTHESIS: one bounded round trip fits inside the nym lifecycle
-    /// budget.
-    #[test]
-    fn the_round_trip_bound_fits_inside_the_lifecycle() {
-        assert!(
-            MIXNET_ROUND_TRIP_BOUND <= NYM_LIFECYCLE_TIMEOUT,
-            "retune the round-trip bound with the lifecycle, never apart"
-        );
-    }
-}
 
 /// Bound on one ordinary unary indexer request: the wallet's default
 /// patience for a single gRPC call on the send and query paths.
@@ -191,26 +119,10 @@ pub const SYNC_START_TIMEOUT: Duration = Duration::from_secs(3);
 /// The interval between transmit retries and queued-verdict probes.
 pub const TRANSMIT_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
-/// How long a transmitting command waits out a bootstrapping mixnet
-/// before the typed Bootstrapping refusal stands.
-pub const TRANSMIT_READINESS_BUDGET: Duration = Duration::from_secs(90);
-
-/// The cadence at which a waiting transmitting command reports that the
-/// mixnet is still bootstrapping.
-pub const TRANSMIT_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(8);
-
 /// Bound on one migration-part submission through the tunnel. More
 /// patient than [`DEFAULT_REQUEST_TIMEOUT`] because a part transmission
 /// tolerates latency better than an interactive send.
 pub const MIGRATION_SUBMIT_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// Ceiling on a superseded conduit's wait for work already dialed through
-/// it, set to the longest bounded operation that work can be.
-pub const CONDUIT_DRAIN_BUDGET: Duration = MIGRATION_SUBMIT_TIMEOUT;
-
-/// How often a superseded conduit is rechecked for idleness, the overlap a
-/// rotation pays past its predecessor's last use.
-pub const CONDUIT_DRAIN_POLL: Duration = Duration::from_millis(250);
 
 /// How long to wait between sync polls while a note-splitting migration
 /// round confirms.
@@ -225,53 +137,6 @@ pub const PROGRESS_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 // Diagnostics and server selection
 // ---------------------------------------------------------------------------
 
-/// How long each paired-probe leg may take. Generous for the mixnet leg's
-/// tunnel establishment. A hanging exit is reported as a timeout, not
-/// waited out.
-pub const PROBE_LEG_TIMEOUT: Duration = Duration::from_secs(20);
-
-pub const OBSERVED_SENTINEL_MEAN: Duration = Duration::from_millis(1_043);
-
-pub const OBSERVED_SENTINEL_DEVIATION: Duration = Duration::from_millis(378);
-
-pub const SENTINEL_DEVIATIONS: u32 = 4;
-
-/// ```
-/// use zl_netutils::time::{
-///     OBSERVED_SENTINEL_DEVIATION, OBSERVED_SENTINEL_MEAN, SENTINEL_BUDGET,
-///     SENTINEL_DEVIATIONS,
-/// };
-///
-/// assert_eq!(
-///     SENTINEL_BUDGET,
-///     OBSERVED_SENTINEL_MEAN + OBSERVED_SENTINEL_DEVIATION * SENTINEL_DEVIATIONS
-/// );
-/// assert_eq!(SENTINEL_BUDGET.as_millis(), 2_555);
-/// ```
-pub const SENTINEL_BUDGET: Duration = deviations_above(
-    OBSERVED_SENTINEL_MEAN,
-    OBSERVED_SENTINEL_DEVIATION,
-    SENTINEL_DEVIATIONS,
-);
-
-/// How many expected proof cycles a whole speed-prioritized acquisition —
-/// every redraw, birth, and wave together — may spend (ruled 2026-08-14).
-pub const SPEED_ACQUISITION_PROOFS: u64 = 10;
-
-/// ```
-/// use zl_netutils::time::{
-///     EXIT_ANNOUNCEMENT_GRACE, SPEED_ACQUISITION_DEADLINE, SPEED_ACQUISITION_PROOFS,
-/// };
-///
-/// assert_eq!(
-///     SPEED_ACQUISITION_DEADLINE.as_millis(),
-///     EXIT_ANNOUNCEMENT_GRACE.as_millis() * SPEED_ACQUISITION_PROOFS as u128
-/// );
-/// assert_eq!(SPEED_ACQUISITION_DEADLINE.as_millis(), 72_060);
-/// ```
-pub const SPEED_ACQUISITION_DEADLINE: Duration =
-    Duration::from_millis(EXIT_ANNOUNCEMENT_GRACE.as_millis() as u64 * SPEED_ACQUISITION_PROOFS);
-
 /// ```
 /// // One Nym network epoch: the hourly topology rotation after which an
 /// // observation about an Exit Node describes a network that no longer
@@ -285,22 +150,6 @@ pub const SPEED_ACQUISITION_DEADLINE: Duration =
 // as a sliding window.
 pub const NYM_EPOCH: Duration = Duration::from_secs(60 * 60);
 
-/// The shortest a session holds one mixnet client before rotating it, on a
-/// platform whose policy asks for rotation at all (ADR 0048).
-pub const CLIENT_ROTATION_MIN: Duration = Duration::from_secs(5 * 60);
-
-/// The longest, so no exit observes more than this much of one session.
-///
-/// ```
-/// use zl_netutils::time::{CLIENT_ROTATION_MAX, CLIENT_ROTATION_MIN, NYM_EPOCH};
-///
-/// assert!(CLIENT_ROTATION_MIN < CLIENT_ROTATION_MAX);
-/// // A rotation bounds exposure more tightly than an epoch does, which is
-/// // the whole point of rotating rather than waiting for the topology.
-/// assert!(CLIENT_ROTATION_MAX < NYM_EPOCH);
-/// ```
-pub const CLIENT_ROTATION_MAX: Duration = Duration::from_secs(10 * 60);
-
 /// Temporal parameters owned by tests. Gated so production code cannot
 /// reference it: this crate's own unit tests see it via `cfg(test)`, and
 /// downstream crates' test code opts in through the `testutils` feature
@@ -309,10 +158,6 @@ pub const CLIENT_ROTATION_MAX: Duration = Duration::from_secs(10 * 60);
 #[cfg(any(test, feature = "testutils"))]
 pub mod test {
     use std::time::Duration;
-
-    /// Generous bound for an operation against a local mock that should
-    /// complete in milliseconds; expiry means the code under test hung.
-    pub const MOCK_OP_BOUND: Duration = Duration::from_secs(5);
 
     /// Bound for the TLS-handshake tests' requests against their local
     /// listener.
@@ -325,10 +170,6 @@ pub mod test {
     /// settle.
     pub const SETTLE_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
-    /// Per-stage bound for the hand-run live staged probe against a public
-    /// indexer over nakednet.
-    pub const LIVE_STAGE_BOUND: Duration = Duration::from_secs(15);
-
     /// Bound on the indexer ingesting a submitted transaction into its
     /// mempool view.
     pub const MEMPOOL_INGEST_BOUND: Duration = Duration::from_secs(10);
@@ -338,14 +179,4 @@ pub mod test {
 
     /// The simulated duration of a transmission in the CLI heartbeat tests.
     pub const SIMULATED_TRANSMIT: Duration = Duration::from_secs(5);
-
-    /// A stage bound short enough to prove staged-probe timeouts on paused
-    /// time.
-    pub const FAST_STAGE_BOUND: Duration = Duration::from_millis(800);
-
-    /// Cadence of the FFI listener monitor under paused-time tests.
-    pub const MONITOR_CHECK_INTERVAL: Duration = Duration::from_millis(30);
-
-    /// Per-check bound of the FFI listener monitor under paused-time tests.
-    pub const MONITOR_CHECK_TIMEOUT: Duration = Duration::from_millis(500);
 }

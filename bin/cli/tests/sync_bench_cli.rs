@@ -58,10 +58,6 @@ fn cli_syncs_20k_mainnet_blocks_within_budget() {
     let extra_args = std::env::var("SYNC_BENCH_EXTRA_ARGS").unwrap_or_default();
 
     let cli = env!("CARGO_BIN_EXE_zingolib-cli");
-    // The nym-proxy built from the same checkout sits beside the CLI binary,
-    // so a commit whose startup provisions the mixnet finds a
-    // protocol-matched proxy.
-    let proxy = std::path::Path::new(cli).with_file_name("nym-proxy");
     let data_dir = tempfile::tempdir().expect("a wallet tempdir opens");
 
     let mut args: Vec<String> = vec![
@@ -86,7 +82,6 @@ fn cli_syncs_20k_mainnet_blocks_within_budget() {
 
     let mut child = Command::new(cli)
         .args(&args)
-        .env("ZINGO_NYM_PROXY", &proxy)
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()

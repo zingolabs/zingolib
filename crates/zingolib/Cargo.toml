@@ -14,11 +14,8 @@ default = []
 # that wants the editorial layer opts in, and the default build proves core
 # stands without it.
 perspective = []
-nym = [
-    "zl-netutils/socks5-fetch",
-    "zl-netutils/socks5-transmit",
-    "dep:serde_json",
-]
+# In-process Nym client: transmissions + the price fetch through Nym exits
+nym = ["zl-netutils/nym", "dep:serde_json"]
 # Reads the Sapling parameters at runtime from the directory the consumer sets
 # with `wallet::sapling_params::set_directory`. The build embeds and downloads
 # no parameters. The consumer fetches the files.
@@ -91,12 +88,6 @@ zcash_pool_migration = { version = "=0.2.0", default-features = false }
 
 [build-dependencies]
 zcash_proofs = { workspace = true, features = ["download-params"] }
-
-# The live mixnet harnesses drive nym-gated API, so they build only with
-# the `nym` feature; every other test target stays auto-discovered.
-[[test]]
-name = "price_harness"
-required-features = ["nym"]
 
 [[test]]
 name = "testnet"

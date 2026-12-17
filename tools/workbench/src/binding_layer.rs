@@ -20,9 +20,6 @@ const BINDGEN_BIN: &str = "zingolib-uniffi-bindgen";
 /// The wallet crate's library name, from which its library file names derive.
 pub const WALLET_LIB_NAME: &str = "zingo";
 
-/// The proxy crate's library name, from which its library file names derive.
-pub const PROXY_LIB_NAME: &str = "zingo_nym_proxy_ffi";
-
 const MACH_O_SYMBOL_PREFIX: &str = "_";
 const UNIFFI_SYMBOL_PREFIXES: [&str; 2] = ["uniffi_", "ffi_"];
 const SYMBOL_WILDCARD: &str = "*";
@@ -34,16 +31,9 @@ pub fn exported_symbol_patterns(lib_name: &str) -> [String; 2] {
     })
 }
 
-/// The proxy crate's package name, which cargo selects in its own workspace.
-pub const PROXY_PACKAGE: &str = "zingolib-nym-proxy-ffi";
-
-pub const PROXY_FEATURE_ARGS: [&str; 2] = ["--features", PROXY_PACKAGE];
-
 pub const WALLET_CRATE_DIR: &str = "ffi/lib";
 
-pub const PROXY_CRATE_DIR: &str = "crates/netutils/nym-proxy-ffi";
-
-pub const BINDING_CRATE_DIRS: [&str; 2] = [WALLET_CRATE_DIR, PROXY_CRATE_DIR];
+pub const BINDING_CRATE_DIRS: [&str; 1] = [WALLET_CRATE_DIR];
 
 pub const TOOLCHAIN_VARIABLE: &str = "RUSTUP_TOOLCHAIN";
 
@@ -123,11 +113,11 @@ pub const SWIFT_LINKED_FRAMEWORK: &str = "SystemConfiguration";
 
 pub const SWIFT_PACKAGE_OUTPUT_DIR: &str = "build";
 
-pub const SWIFT_CONTRACT_TESTS_DIR: &str = "crates/netutils/nym-proxy-ffi/contract-tests";
+pub const SWIFT_CONTRACT_TESTS_DIR: &str = "bindings/contract-tests";
 
 pub const SWIFT_CONTRACT_TESTS_PACKAGE: &str = "ZingoBindingsContractTests";
 
-pub const SWIFT_PACKAGE_FROM_CONTRACT_TESTS: &str = "../../../../bindings/swift";
+pub const SWIFT_PACKAGE_FROM_CONTRACT_TESTS: &str = "../swift";
 
 const SWIFTPM_PACKAGE_SCHEME_SUFFIX: &str = "-Package";
 
@@ -153,7 +143,7 @@ const SIMCTL_DEVICE_FIELDS: usize = 3;
 
 const VERSION_SEPARATOR: char = '.';
 
-pub const SWIFT_CONTRACT_TEST_COUNT: usize = 4;
+pub const SWIFT_CONTRACT_TEST_COUNT: usize = 2;
 
 const XCODEBUILD_EXECUTED: &str = "Executed ";
 
@@ -229,11 +219,8 @@ pub fn executed_tests(log: &str) -> Result<usize, Vec<String>> {
 /// The wallet's generated Swift source.
 pub const WALLET_SWIFT: &str = "zingo.swift";
 
-/// The proxy's generated Swift source.
-pub const PROXY_SWIFT: &str = "zingo_nym_proxy_ffi.swift";
-
-/// Both generated Swift sources.
-pub const SWIFT_SOURCES: [&str; 2] = [WALLET_SWIFT, PROXY_SWIFT];
+/// The generated Swift sources.
+pub const SWIFT_SOURCES: [&str; 1] = [WALLET_SWIFT];
 
 /// One Android ABI, with the environment that the builder sets for it.
 pub struct AndroidAbi {
@@ -600,8 +587,6 @@ pub fn container_engine() -> Result<&'static str, Vec<String>> {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Generation {
     Wallet,
-    /// The proxy crate's bindings, generated from its built library.
-    Proxy,
 }
 
 pub struct GenerationNames {
@@ -616,23 +601,16 @@ const WALLET_NAMES: GenerationNames = GenerationNames {
     crate_dir: WALLET_CRATE_DIR,
 };
 
-const PROXY_NAMES: GenerationNames = GenerationNames {
-    label: "proxy",
-    lib_name: PROXY_LIB_NAME,
-    crate_dir: PROXY_CRATE_DIR,
-};
-
 impl Generation {
     pub fn names(self) -> &'static GenerationNames {
         match self {
             Generation::Wallet => &WALLET_NAMES,
-            Generation::Proxy => &PROXY_NAMES,
         }
     }
 }
 
 /// Every binding set, in a fixed order.
-pub const GENERATIONS: [Generation; 2] = [Generation::Wallet, Generation::Proxy];
+pub const GENERATIONS: [Generation; 1] = [Generation::Wallet];
 
 /// The cargo profile that a bindgen run or a library build uses.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -917,67 +895,6 @@ mod tests {
     }
 
     #[test]
-    fn the_wallet_crate_offers_the_proxy_feature_the_ios_build_enables() -> Result<(), Vec<String>>
-    {
-        let manifest: toml_edit::DocumentMut = include_str!("../../../ffi/lib/Cargo.toml")
-            .parse()
-            .map_err(|error| {
-                vec![format!(
-                    "{WALLET_CRATE_DIR}/{} does not parse: {error}",
-                    crate::MANIFEST
-                )]
-            })?;
-        let [flag, feature] = PROXY_FEATURE_ARGS;
-        assert_eq!(flag, "--features");
-        let dependency = crate::required(
-            manifest
-                .get("dependencies")
-                .and_then(|table| table.get(PROXY_PACKAGE)),
-            "the proxy dependency of the wallet crate",
-        )?;
-        assert_eq!(
-            dependency
-                .get("optional")
-                .and_then(toml_edit::Item::as_bool),
-            Some(true)
-        );
-        assert_eq!(
-            dependency
-                .get("workspace")
-                .and_then(toml_edit::Item::as_bool),
-            Some(true)
-        );
-        let root: toml_edit::DocumentMut = include_str!("../../../Cargo.toml")
-            .parse()
-            .map_err(|error| vec![format!("{} does not parse: {error}", crate::MANIFEST)])?;
-        let relative = crate::required(
-            root.get("workspace")
-                .and_then(|table| table.get("dependencies"))
-                .and_then(|table| table.get(PROXY_PACKAGE))
-                .and_then(|entry| entry.get("path"))
-                .and_then(toml_edit::Item::as_str),
-            "the proxy entry's path in the workspace dependency table",
-        )?;
-        assert_eq!(path::Path::new(relative), path::Path::new(PROXY_CRATE_DIR));
-        let enabled = crate::required(
-            manifest
-                .get("features")
-                .and_then(|table| table.get(feature))
-                .and_then(toml_edit::Item::as_array),
-            "the proxy feature of the wallet crate",
-        )?;
-        let dependency_feature = format!("dep:{PROXY_PACKAGE}");
-        assert!(enabled
-            .iter()
-            .any(|value| value.as_str() == Some(&dependency_feature)));
-        let source = include_str!("../../../ffi/lib/src/lib.rs");
-        assert!(source.contains(&format!(
-            "#[cfg(feature = \"{feature}\")]\nextern crate {PROXY_LIB_NAME};"
-        )));
-        Ok(())
-    }
-
-    #[test]
     fn the_android_gradle_files_name_the_maven_publication() {
         let manifest = include_str!("../../../bindings/android/build.gradle.kts");
         let settings = include_str!("../../../bindings/android/settings.gradle.kts");
@@ -1071,8 +988,7 @@ mod tests {
 
     #[test]
     fn the_contract_tests_manifest_names_the_shipped_package() -> Result<(), Vec<String>> {
-        let manifest =
-            include_str!("../../../crates/netutils/nym-proxy-ffi/contract-tests/Package.swift");
+        let manifest = include_str!("../../../bindings/contract-tests/Package.swift");
         assert!(manifest.contains(&format!("name: \"{SWIFT_CONTRACT_TESTS_PACKAGE}\"")));
         assert!(manifest.contains(&format!(
             ".package(name: \"{SWIFT_PACKAGE}\", path: \"{SWIFT_PACKAGE_FROM_CONTRACT_TESTS}\")"
@@ -1147,7 +1063,7 @@ mod tests {
 
     #[test]
     fn the_executed_test_count_is_the_last_one_xcodebuild_reports() -> Result<(), Vec<String>> {
-        let log = "Test Suite 'GoldenWireContractTests' passed\n\
+        let log = "Test Suite 'BindingContractTests' passed\n\
             \t Executed 3 tests, with 0 failures (0 unexpected) in 0.012 (0.015) seconds\n\
             Test Suite 'All tests' passed\n\
             \t Executed 3 tests, with 0 failures (0 unexpected) in 0.013 (0.016) seconds\n";
@@ -1173,9 +1089,8 @@ mod tests {
 
     #[test]
     fn the_swift_contract_test_count_is_the_number_of_xctest_methods() {
-        let suite = include_str!(
-            "../../../crates/netutils/nym-proxy-ffi/contract-tests/swift/GoldenWireContractTests.swift"
-        );
+        let suite =
+            include_str!("../../../bindings/contract-tests/swift/BindingContractTests.swift");
         assert_eq!(xctest_methods(suite), SWIFT_CONTRACT_TEST_COUNT);
         let mixed = [
             "    func testOne() throws {",
@@ -1325,23 +1240,8 @@ mod tests {
             .all(|abi| abi.cc().contains(ANDROID_API_LEVEL)));
     }
 
-    // The wallet's patterns cover the proxy's exports by prefix today. The
-    // hide step lists both crates' patterns, so the proxy stays exported
-    // when its lib name stops sharing the prefix.
-    #[test]
-    fn the_wallet_export_patterns_cover_the_proxy_exports_by_prefix_alone() {
-        for (wallet, proxy) in exported_symbol_patterns(WALLET_LIB_NAME)
-            .iter()
-            .zip(exported_symbol_patterns(PROXY_LIB_NAME))
-        {
-            let stem = wallet.trim_end_matches(SYMBOL_WILDCARD);
-            assert!(proxy.starts_with(stem), "{proxy} escapes {wallet}");
-        }
-    }
-
     #[test]
     fn each_generation_generates_from_its_own_crate() {
         assert_eq!(Generation::Wallet.names().crate_dir, WALLET_CRATE_DIR);
-        assert_eq!(Generation::Proxy.names().crate_dir, PROXY_CRATE_DIR);
     }
 }

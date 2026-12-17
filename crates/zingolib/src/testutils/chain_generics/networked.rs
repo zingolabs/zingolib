@@ -276,12 +276,9 @@ impl ConductChain for NetworkedTestEnvironment {
             .set_wallet_config(WalletConfig::Read)
             .build()
             .expect("every required field of the faucet config is set above");
-        let mut faucet = timed(
-            "create_faucet::open",
-            LightClient::new_nakednet_consented(config, false),
-        )
-        .await
-        .unwrap_or_else(|error| panic!("the cached faucet wallet does not open: {error}"));
+        let mut faucet = timed("create_faucet::open", LightClient::new(config, false))
+            .await
+            .unwrap_or_else(|error| panic!("the cached faucet wallet does not open: {error}"));
         sync_with_progress("create_faucet", &mut faucet).await;
         timed("create_faucet::flush", faucet.flush())
             .await

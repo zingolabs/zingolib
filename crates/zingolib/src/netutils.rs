@@ -34,3 +34,11 @@ pub use zl_netutils::dns;
 // than a rendering of it. A consumer holding a typed rejection cannot reach
 // it without this, because the funnel is a consumer's only path to the crate.
 pub use zl_netutils::{SendRejection, SendTransactionError, Status, TimeoutExpired};
+
+// Uplink: the session's mixnet setting and its one derived status
+pub use zl_netutils::NetworkStatus;
+pub use zl_netutils::uplink::{NymConfig, NymStatus, Severity, UplinkStatus};
+
+// In-process Nym client
+#[cfg(feature = "nym")]
+pub use zl_netutils::nym;

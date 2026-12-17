@@ -8,6 +8,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `uplink::Uplink`, the wallet's one connection to the network. Built from
+  `UplinkConfig { indexer, nym }`, it hands out indexer channels
+  (`channel`, `connect`, `indexer`), a `transmitter`, and `get` for one
+  HTTPS GET, and it publishes one `UplinkStatus` on a watch channel
+  (`status`): `Connecting`, `Fast`, `Connected`, `Degraded`, `Slow`,
+  `Intermittent`, `ServerOverloaded`, `ServerOffline` or `NoConnection`,
+  derived from what its own traffic saw. Reads go to the indexer directly.
+  With a `NymConfig` (`nym` feature), transmissions and GETs leave through
+  Nym exits and never fall back to clearnet; without one, `get` is refused.
+  Each `Transmitter` carries the `SendRoute` it was built over. After a
+  failed indexer contact the uplink opens a TCP connection to 1.1.1.1 and
+  8.8.8.8 (no bytes sent) to tell a dead server from a dead network. The
+  uplink watches the host's routes
+  itself, and `os_reported_change` takes the change from a host that
+  reports it.
+- `nym::NymClient`, under the `nym` feature (nym-sdk 4.0, with the
+  aws-lc-rs TLS provider): one in-process Nym client. It opens TCP streams
+  to any host and port through public exits, as a tonic and hyper
+  connector. An exit that refuses the connection or
+  sends nothing within `time::EXIT_FIRST_REPLY_DEADLINE` of the first
+  write is replaced by the next one. `NymConfig.cache` keeps the client's
+  keys, its gateway registration and a topology snapshot on disk.
+  The client supervises itself from `start` to `disconnect`. `status`
+  publishes a `NymStatus`: `Starting`, `Ready`,
+  `Reconnecting { attempt, cause }` or `Stopped`. A start that fails or
+  exceeds `time::MIXNET_START_ATTEMPT`, and a running client that is lost,
+  are followed by another start after a pause that doubles from
+  `time::MIXNET_RESTART_BACKOFF_MIN` to `time::MIXNET_RESTART_BACKOFF_MAX`.
+  A stream opened while the client is not `Ready` waits for it, within its
+  caller's deadline. `Uplink::nym_status` subscribes to the status of the
+  uplink's client, and `NetworkAccess::status` publishes
+  `NetworkStatus { indexer, nym }`, the uplink's status beside it. Other
+  new `time` constants: `EXIT_FIRST_REPLY_DEADLINE`, `MIXNET_KEEPALIVE_INTERVAL`,
+  `ROUTED_CONNECT_TIMEOUT`, `ROUTED_RPC_TIMEOUT`.
 - The `wire` module. The trait `wire::Vocabulary` names the type a consumer
   receives for a reply, and one total function maps the generated reply to
   that type. Its first reply is the tree state. `wire::Generated` is the
@@ -15,11 +49,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a vocabulary as a type parameter, which defaults to `wire::Generated`.
   `GrpcIndexer::with_vocabulary` returns the same connection with another
   vocabulary.
-- `ConduitDial::fetch_response`, under the `socks5-fetch` feature, GETs a
-  URL through the conduit and returns `socks5_fetch::HttpResponse`: the HTTP
-  status code and the body as text. Every status is a response. A body over
-  the caller's limit is `socks5_fetch::HttpResponseError::BodyTooLarge`, and
-  a request that fails at a typed stage is `Transport`.
 - `NetworkAccess`, the wallet's access to the network as a type: the
   Session Indexer URI (zingo-adrs zingolib/0063) a session attaches to
   as `indexer_uri`, beside `indexer`, the live `GrpcIndexer`, which is
@@ -40,8 +69,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (released as `zingo-net-diag` 0.1.0), which no longer exists. It is
   compiled in every build, and the `diag-serde` feature derives serde's
   `Serialize` and `Deserialize` on the two types.
-- `Indexer::get_standard_fee` and `Socks5Indexer::get_standard_fee`, the
-  `GetStandardFee` RPC beside `get_lightd_info` on both transport routes.
+- `Indexer::get_standard_fee`, the `GetStandardFee` RPC beside
+  `get_lightd_info`.
   It returns the backend's `StandardFee`: the ZIP 317 marginal fee,
   zatoshis per logical action, the backend's `getstandardfee` RPC reports,
   with the fee-estimator version. Backends predating the RPC answer
@@ -52,8 +81,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by IP address, with one answer cache shared by the process. It never asks
   the system resolver and has no plaintext fallback. IP literals, `localhost`
   and hosts-file names answer without a query. `dns::hyper_resolver(resolver)`
-  is the lookup as a hyper resolver. `dns::EncryptedResolver`, under the
-  `socks5-fetch` feature, is the encrypted lookup as a reqwest resolver.
+  is the lookup as a hyper resolver.
 - `dns::Resolver`, with the variants `Encrypted` and `System`. `Encrypted` is
   the default. `System` is an opt-in that sends a lookup to the operating
   system's resolver, as plaintext DNS, so that a host name only the local
@@ -63,12 +91,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   connection; `GrpcIndexer::new` and `GrpcIndexer::new_lazy` keep `Encrypted`.
 - `request` module: `block_id`, `block_range` and `tx_filter` build the
   three requests that a caller made as struct literals.
-- `NymProxy::bind(exit_node)` connects a proxy to one Exit Node, bounded
-  by `time::PER_ATTEMPT_CONNECT_TIMEOUT`. A bind that fails returns
-  `NymProxyError::ExitNodeBind`, which carries one `diag::NetOpFailure`:
-  the stage, the shortened Exit Node name and the cause chain. An identity
-  that is not a Nym address returns the new
-  `NymProxyError::MalformedExitNode` before any network use.
 
 ### Changed
 - **Breaking:** `lightwallet_protocol` is a module of this crate, generated
@@ -84,25 +106,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `lightwallet_protocol::cash::z::wallet::sdk::rpc` is gone. The server
   items `CompactTxStreamer` and `CompactTxStreamerServer` exist only under
   the `testutils` feature. The build needs no `protoc`.
-- The `nym` feature builds on the Nym 3.0.1 release. `nym-sdk` and its
-  thirteen pinned sibling crates move from 1.21.6 to 3.0.1. No public
-  item of this crate changes.
-- `time::SENTINEL_BUDGET` falls from 3500 milliseconds to 2555. The
-  `birth-trial` workbench tool measured 130 births against mainnet on
-  2026-12-02, in four runs. The 123 Sentinel round trips averaged 1043
-  milliseconds with a standard deviation of 378, and the slowest took
-  2455. The budget is the mean plus four deviations, with no rounding.
-  The new constants `time::OBSERVED_SENTINEL_MEAN`,
-  `time::OBSERVED_SENTINEL_DEVIATION` and `time::SENTINEL_DEVIATIONS`
-  record the measurement.
-- `time::OBSERVED_ANNOUNCEMENT_MEAN` is 5142 milliseconds, and
-  `time::OBSERVED_ANNOUNCEMENT_DEVIATION` is 516, from the same births
-  over 128 announcements. `time::EXIT_ANNOUNCEMENT_GRACE` rises from 7000
-  milliseconds to 7206, which is the mean plus four deviations, with no
-  rounding. The slowest announcement took 6805 milliseconds.
-- `time::SPEED_ACQUISITION_DEADLINE` falls from 105 seconds to 72.06. It
-  counts ten births, each one grace long, and no longer adds a Sentinel
-  budget to each.
+- The `nym` feature builds on the Nym 4.0.0 release, with `nym-sdk`'s
+  `tls-aws-lc-rs` feature. `nym-sdk`, `nym-ordered-buffer`,
+  `nym-http-api-client` and `nym-validator-client` are pinned at `=4.0.0`,
+  and the `nym` build no longer links `ring`.
 - BREAKING: `Indexer::send_transaction` gives the new
   `SendTransactionError`, where it gave `tonic::Status`. The variant
   `Rejected` holds a `SendRejection`. Its fields `code` and `message`
@@ -115,11 +122,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `get_tree_state` and `get_latest_tree_state` return it in place of
   `lightwallet_protocol::TreeState`. An out-of-tree `Indexer` implementor
   must name the type.
-- Every host name netutils dials directly resolves through `dns`: the
-  `GrpcIndexer` connection and the untunneled `socks5_fetch` request.
-  Neither sends a plaintext DNS query, where both asked the operating
-  system's resolver before. Requests through the SOCKS5 conduit still
-  resolve at the exit. The crate depends on `hickory-resolver`.
+- Every host name netutils dials directly resolves through `dns`. The
+  `GrpcIndexer` connection sends no plaintext DNS query, where it asked the
+  operating system's resolver before. A stream through a Nym exit resolves
+  at the exit. The crate depends on `hickory-resolver`.
 - BREAKING: a host name that only the local network can answer no longer
   resolves. A LAN name, an mDNS `.local` name, a Tailscale MagicDNS name and
   a Docker Compose service name all went to the operating system's resolver
@@ -137,47 +143,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   holds the live client alone; the URI lives in the `NetworkAccess` beside
   it.
 - `GrpcIndexer` now connects to IPv6 literal hosts (`https://[::1]:9067`).
-- BREAKING: `NymProxy::discover_exit_nodes` returns `Vec<exit::ExitNodeId>`
-  in place of `Vec<String>`, and `NymProxy::exit_node` returns
-  `&exit::ExitNodeId` in place of `&str`. Each identity renders as the
-  address the string held.
-- BREAKING: `exit::NodeHealthIndex` holds convictions only. `convict` and
-  `convicted` replace `remember`, `epoch_proven`, `epoch_failed` and
-  `proven_until`, on `exit::ExitPool` too. A conviction lasts one
-  `time::NYM_EPOCH`.
-- `exit::ExitPool::draw_exit` draws uniformly from the Exit Nodes that are
-  neither issued nor convicted, where it preferred proven nodes. It draws
-  a convicted node only when no other unissued node is left.
-- BREAKING: `provider::ProxyHosting::start_transport` and
-  `provider::HostedProvider::start_transport` take one `&ExitNodeId` in
-  place of a slice. A host binds the one Exit Node it is given.
-- BREAKING: the `nym-proxy` binary takes exactly one `--exit <identity>`.
-  It refuses a spawn that names no exit, where it drew its own, and a
-  spawn that names two, where it raced them. `--discover` is unchanged. Its
-  status narration is the one line `binding the drawn exit`.
 
 ### Deprecated
 
 ### Removed
-- BREAKING: every `NymProxy` constructor but `NymProxy::bind`:
-  `start`, `start_observed`, `start_over`, `start_over_observed`,
-  `start_with_exit_node` and `start_with_config`. A proxy binds one Exit
-  Node that its caller names, and it races nothing. Pass `NymProxy::bind`
-  an identity that `NymProxy::discover_exit_nodes` returned.
-- BREAKING: `NymProxy::reconnect` and `NymProxy::reconnect_observed`. A
-  caller that wants another Exit Node disconnects and binds a new proxy.
-- BREAKING: `BootstrapEvent`, the `arm_race` module, `time::HEDGE_INTERVAL`
-  and `time::test::PLANNER_HEDGE`, which served the race.
-- BREAKING: `NymProxyError::AttemptsExhausted`.
-  `NymProxyError::ExitNodeBind` replaces it.
-- BREAKING: `exit::ExitNodeHealthVerdict` and `exit::Observation`. No
-  record says that an Exit Node is proven.
+- BREAKING: the Nym proxy stack: the `nym-proxy` binary, the local SOCKS5
+  listener and its clients (`Socks5Indexer`, `ConduitDial`, the
+  `socks5-transmit` and `socks5-fetch` features), `ProxyHosting`, and the
+  `zingolib-nym-proxy-ffi` crate. With them go `NymProxy`, `NymProxyError`,
+  `BootstrapEvent`, and the `exit`, `provider` and `arm_race` modules. The
+  `nym` feature now builds nym-sdk 4.0 alone. `time` loses the constants
+  that tuned the removed stack.
 
 ### Fixed
-- Exit Node discovery admits only nodes that declare the exit role with a
-  network requester. Every node publishes a network requester address, so
-  discovery formerly admitted nodes that declare only mixing or entry, and
-  those nodes carry no exit traffic.
 - `GrpcIndexer` no longer resumes TLS sessions to prevent server from
   fingerprinting across a wifi->cellular ip switch
 

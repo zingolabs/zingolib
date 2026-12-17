@@ -7,12 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
+### Changed
+- A `nym` build sends transactions and fetches the price through Nym exits
+  and reads the chain from the indexer directly. A build without `nym`
+  uses clearnet for all of it.
+- A `nym` build keeps the Nym client's keys, gateway registration and
+  topology snapshot under `<data-dir>/nym`. `network status` and
+  `network on` print the indexer link and the Nym client's state, such as
+  `Indexer: Connected, Nym: ready`.
 - `transactions` prints the account id and scope of each wallet-received
   note, and the account id, scope and address index of each wallet-received
   transparent output.
-
-### Changed
 - **Breaking.** The `send_all` command is `send_all_shielded_funds`. It sends
   the shielded funds and leaves the transparent funds in the wallet, as
   `send_all` did.
@@ -38,8 +43,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 
 ### Removed
-- The `network status` line `Mixnet Mode: previously proven this epoch`. A
-  session whose mixnet client is ready reads `Mixnet Mode: ready`.
+- **Breaking.** `--nym-proxy`, `ZINGO_NYM_PROXY`, the proxy path argument of
+  `network on`, and `network probe`. The `nym` build runs its Nym client in
+  process, so no `nym-proxy` binary exists to bundle or name.
+- The `Mixnet Mode:` line of `network status`. The Nym client's state is
+  on the status line.
 
 ### Fixed
 - `value_transfers` lists a memo-to-self with the value of the notes that

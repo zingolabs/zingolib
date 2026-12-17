@@ -23,8 +23,8 @@
 //! [`NetOpFailure::from_error`] (or walks a chain directly with
 //! [`chain_texts`]). This module deliberately holds no classifiers of its
 //! own: classification belongs with the crates that own the error types
-//! (the `price` module of `zingolib` classifies `reqwest::Error`; zingolib classifies
-//! `Socks5TransmitError`), and this module holds only the taxonomy and the
+//! (zingolib classifies its own send and price-fetch errors), and this module holds only the
+//! taxonomy and the
 //! generic chain inspector. A *consumer* matches on the typed fields and
 //! chooses its own presentation; the `Display` rendering exists for humans
 //! and logs only. The module is std-only and compiled in every build of the
@@ -63,13 +63,6 @@
 //!     "failed at local-proxy-connect to 127.0.0.1:1080: connection refused",
 //! );
 //! ```
-//!
-//! For a production producer in a Nym-touching context, see
-//! `zingolib::mixnet::socks5_transmit_stage`: a pure typed match that
-//! classifies every `Socks5TransmitError` variant into its stage with no
-//! substring inspection. For the consumer-visible payoff, see
-//! `LightClient::mixnet_death_detail`, which answers *why* the mixnet
-//! transport died with one of these records instead of a sentence.
 
 use std::fmt;
 

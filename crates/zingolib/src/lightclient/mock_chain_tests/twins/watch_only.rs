@@ -265,7 +265,7 @@ async fn test_scanning_in_watch_only_mode() {
             .build()
             .expect("every required field of the watch-only config is set above");
         wallet_dirs.push(wallet_dir);
-        let mut watch_client = LightClient::new_nakednet_consented(zingo_config, false)
+        let mut watch_client = LightClient::new(zingo_config, false)
             .await
             .expect("a watch-only client opens from a unified full viewing key");
         // assert empty wallet before rescan
