@@ -11,7 +11,7 @@ use zcash_client_backend::{
         },
     },
     fees::{DustAction, DustOutputPolicy},
-    proposal::Step,
+    proposal::{MaxTransactionSize, Step},
     zip321::TransactionRequest,
 };
 use zcash_protocol::{
@@ -166,6 +166,7 @@ impl LightWallet {
             // TODO: replace wallet min_confirmations field with confirmation policy to unify for all proposals
             ConfirmationsPolicy::new_symmetrical(self.wallet_settings.min_confirmations, false),
             &SpendPolicy::default(),
+            MaxTransactionSize::ZIP_273_DEFAULT,
             None,
             None,
         )
@@ -256,6 +257,7 @@ impl LightWallet {
             MaxSpendMode::MaxSpendable,
             confirmations_policy,
             &LockedInputPolicy::Exclude,
+            MaxTransactionSize::ZIP_273_DEFAULT,
             None,
         )
         .map_err(|error| ProposeSendError::Proposal(Box::new(error)))
@@ -309,6 +311,7 @@ impl LightWallet {
             // TODO: replace wallet min_confirmations field with confirmation policy to unify for all proposals
             ConfirmationsPolicy::new_symmetrical(self.wallet_settings.min_confirmations, false),
             zcash_client_backend::data_api::CoinbaseFilter::AllTransparentOutputs,
+            MaxTransactionSize::ZIP_273_DEFAULT,
             None,
         )
         .map_err(|error| ProposeShieldError::Component(Box::new(error)))?;

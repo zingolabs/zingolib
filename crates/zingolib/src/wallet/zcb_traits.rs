@@ -18,7 +18,7 @@ use zcash_client_backend::{
         chain::{ChainState, CommitmentTreeRoot},
         error::FindAccountForAddressError,
         locking::{LockError, LockFilter, LockOwner},
-        wallet::{ConfirmationsPolicy, TargetHeight},
+        wallet::{ConfirmationsPolicy, SpendPurpose, TargetHeight},
     },
     wallet::{
         Exposure, NoteId, OutputRef as LockedOutputRef, ReceivedNote, TransparentAddressMetadata,
@@ -421,6 +421,7 @@ impl WalletRead for LightWallet {
         _txid: TxId,
         _target_height: TargetHeight,
         _confirmations_policy: ConfirmationsPolicy,
+        _spend_purpose: SpendPurpose,
     ) -> Result<Vec<ReceivedTransactionOutput>, Self::Error> {
         unimplemented!()
     }
@@ -1070,6 +1071,7 @@ impl InputSource for LightWallet {
         address: &TransparentReceiver,
         target_height: TargetHeight,
         confirmations_policy: ConfirmationsPolicy,
+        spend_purpose: SpendPurpose,
         _output_filter: CoinbaseFilter,
         _lock_filter: LockFilter<'_>,
     ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {
@@ -1077,7 +1079,8 @@ impl InputSource for LightWallet {
         Ok(self
             .spendable_transparent_outputs(
                 target_height.into(),
-                confirmations_policy.allow_zero_conf_shielding(),
+                spend_purpose == SpendPurpose::Shielding
+                    && confirmations_policy.allow_zero_conf_shielding(),
                 false,
             )
             .into_iter()
