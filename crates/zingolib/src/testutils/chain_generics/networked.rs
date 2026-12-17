@@ -228,8 +228,9 @@ impl ConductChain for NetworkedTestEnvironment {
 
     /// - On first use, seeds `target/testnet/faucet` under the repository root with a copy of the committed
     ///   GloryGoddess wallet file, so the committed file is never written.
-    /// - Opens the cached copy, syncs it to the testnet tip with progress logging, logs its balance, and writes
-    ///   the synced wallet back to the cache, so later tests and runs start from the tip instead of the snapshot.
+    /// - Opens the cached copy, sets it to stop syncing at the tip, syncs it to the testnet tip with progress
+    ///   logging, logs its balance, and writes the synced wallet back to the cache, so later tests and runs start
+    ///   from the tip instead of the snapshot.
     async fn create_faucet(&mut self) -> LightClient {
         let source = FAUCET.example_wallet_path();
         let file_name = source
@@ -282,6 +283,14 @@ impl ConductChain for NetworkedTestEnvironment {
         )
         .await
         .unwrap_or_else(|error| panic!("the cached faucet wallet does not open: {error}"));
+        // The wallet file asks for continuous sync, under which `sync_and_await` never returns.
+        faucet
+            .wallet()
+            .write()
+            .await
+            .wallet_settings
+            .sync_config
+            .shutdown_on_completion = true;
         sync_with_progress("create_faucet", &mut faucet).await;
         timed("create_faucet::flush", faucet.flush())
             .await
