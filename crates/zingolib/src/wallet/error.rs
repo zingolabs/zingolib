@@ -143,6 +143,9 @@ pub enum WalletError {
     /// Building a transparent-only transaction failed.
     #[error("Transparent transaction build failed: {0}")]
     TransparentBuild(String),
+    /// The fee of a set of post-quantum inputs could not be computed.
+    #[error("Fee of post-quantum inputs. {0}")]
+    PostQuantumInputFee(zcash_primitives::transaction::fees::zip317::FeeError),
 }
 
 /// Price error. Exists only in nym builds: the fetch compiles only with
@@ -268,6 +271,19 @@ pub enum CalculateTransactionError<NoteRef> {
     ),
     #[error("Only tex multistep transactions are supported!")]
     NonTexMultiStep,
+    #[error("No signer for the post-quantum inputs. {0}")]
+    PostQuantumSigner(#[from] PostQuantumSignerError),
+}
+
+/// Why the wallet cannot sign the post-quantum inputs of a proposal.
+#[derive(Debug, thiserror::Error)]
+pub enum PostQuantumSignerError {
+    #[error("no ZIP 333 key held for a post-quantum input")]
+    KeyNotHeld,
+    #[error("no seed held to derive post-quantum keys from")]
+    NoSeed,
+    #[error("seed gives no post-quantum signer. {0}")]
+    Seed(zcash_keys::keys::transparent::pq::PqDerivationError),
 }
 
 /// Errors that can result from constructing send proposals.
