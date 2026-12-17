@@ -21,7 +21,9 @@
 
 use zcash_address::ZcashAddress;
 use zcash_client_backend::data_api::error::Error as ProposalError;
+use zcash_client_backend::proposal::ProposalError as StepError;
 use zcash_client_backend::zip321::TransactionRequest;
+use zcash_keys::address::Address;
 use zcash_protocol::value::Zatoshis;
 
 use crate::data::proposal::OpReturnProposal;
@@ -239,7 +241,7 @@ impl LightClient {
             .create_send_proposal_for_tex(deshield_request, account_id, tex_recipients)
             .map_err(SendError::ProposeSendError)?;
 
-        Ok(OpReturnProposal::new(
+        OpReturnProposal::new(
             deshield,
             account_id,
             source_address_id,
@@ -248,7 +250,8 @@ impl LightClient {
             amount,
             data,
             op_return_fee,
-        ))
+        )
+        .map_err(|refusal| SendError::ProposeSendError(refusal).into())
     }
 
     /// Creates the proposal [`Self::propose_send`] would store, without
@@ -317,13 +320,22 @@ impl LightClient {
             .await
         {
             Ok(proposal) => Ok(recipient_amount(&proposal)),
+            Err(ProposeSendError::TransparentDust { .. }) => Ok(Zatoshis::ZERO),
             Err(ProposeSendError::Proposal(refusal))
-                if matches!(*refusal, ProposalError::InsufficientFunds { .. }) =>
+                if matches!(
+                    *refusal,
+                    ProposalError::InsufficientFunds { .. }
+                        | ProposalError::Proposal(StepError::PqPaymentBelowDustThreshold { .. })
+                ) =>
             {
                 Ok(Zatoshis::ZERO)
             }
             Err(e) => Err(e),
         }
+    }
+
+    pub async fn minimum_payment_value(&self, address: &Address) -> Option<Zatoshis> {
+        self.wallet().read().await.minimum_payment_value(address)
     }
 }
 
@@ -2571,7 +2583,7 @@ mod op_return {
 mod transparent_dust {
     use zcash_address::ZcashAddress;
     use zcash_address::unified::{PqP2shReceiver, PqScheme};
-    use zcash_keys::address::Receiver;
+    use zcash_keys::address::{Address, Receiver, UnifiedAddress};
     use zcash_primitives::transaction::fees::transparent::PQ_OUTPUT_DUST_THRESHOLD;
     use zcash_protocol::PoolType;
     use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade, Parameters};
@@ -2582,6 +2594,7 @@ mod transparent_dust {
     use crate::lightclient::LightClient;
     use crate::testutils::lightclient::from_inputs;
     use crate::testutils::synthetic_wallet::{self, SyntheticWalletBuilder};
+    use crate::wallet::error::ProposeSendError;
     use crate::wallet::transparent::OpReturnData;
 
     const ACCOUNT: zip32::AccountId = zip32::AccountId::ZERO;
@@ -2756,6 +2769,86 @@ mod transparent_dust {
             let limit = route.dust_limit();
             let outputs = proposed_outputs(route, limit).await;
             assert!(outputs.contains(&limit), "{route:?}: {outputs:?}");
+        }
+    }
+
+    fn decoded(chain: &impl Parameters, address: &str) -> Address {
+        Address::decode(chain, address).expect("the stranger wallet encodes for this chain type")
+    }
+
+    async fn addresses_of_every_kind(client: &LightClient) -> Vec<Address> {
+        let chain = client.wallet().read().await.chain_type();
+        let legacy = decoded(
+            &chain,
+            &synthetic_wallet::external_address(PoolType::Transparent),
+        );
+        let sapling = decoded(
+            &chain,
+            &synthetic_wallet::external_address(PoolType::SAPLING),
+        );
+        let (Address::Transparent(legacy_receiver), Address::Unified(sapling_unified)) =
+            (&legacy, &sapling)
+        else {
+            panic!("the stranger wallet encodes a transparent and a unified address");
+        };
+        let sapling_beside_transparent = UnifiedAddress::from_receivers(
+            None,
+            sapling_unified.sapling().copied(),
+            Some(*legacy_receiver),
+            None,
+            None,
+        )
+        .expect("the address holds two receivers");
+        let post_quantum = UnifiedAddress::from_pq_p2sh_receiver(
+            None,
+            PqP2shReceiver::from_parts(PqScheme::BONSAI, [7; 32]),
+            None,
+            None,
+        );
+        vec![
+            legacy,
+            decoded(&chain, &synthetic_wallet::external_tex_address()),
+            Address::Unified(Box::new(post_quantum)),
+            Address::Unified(Box::new(sapling_beside_transparent)),
+            decoded(
+                &chain,
+                &synthetic_wallet::external_address(PoolType::IRONWOOD),
+            ),
+        ]
+    }
+
+    #[tokio::test]
+    async fn the_minimum_payment_value_is_the_smallest_one_that_proposes() {
+        let client = client_after_nu8(FUNDS).await;
+        let chain = client.wallet().read().await.chain_type();
+        for address in addresses_of_every_kind(&client).await {
+            let minimum = client.minimum_payment_value(&address).await;
+            let recipient = address.encode(&chain);
+            let preview = async |value: Zatoshis| {
+                let request = from_inputs::transaction_request_from_send_inputs(vec![(
+                    recipient.as_str(),
+                    value.into_u64(),
+                    None,
+                )])
+                .expect("the recipient is an encoded address and takes no memo");
+                client.preview_send(request, ACCOUNT).await
+            };
+
+            let smallest = minimum.unwrap_or(ONE_ZATOSHI);
+            let accepted = preview(smallest).await;
+            assert!(accepted.is_ok(), "{recipient} {smallest:?}: {accepted:?}");
+
+            if let Some(threshold) = minimum {
+                let below = (threshold - ONE_ZATOSHI).expect("a threshold exceeds one zatoshi");
+                assert!(
+                    matches!(
+                        preview(below).await,
+                        Err(ProposeSendError::TransparentDust { value, threshold: refused_by })
+                            if value == below && refused_by == threshold
+                    ),
+                    "{recipient} {below:?}"
+                );
+            }
         }
     }
 }

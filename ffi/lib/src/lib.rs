@@ -3302,6 +3302,21 @@ pub fn get_spendable_balance_with_address(address: String) -> Result<String, Zin
 }
 
 #[uniffi::export]
+pub fn minimum_payment_value(address: String) -> Result<Option<u64>, ZingolibError> {
+    with_initialized_lightclient_read(|lightclient| {
+        RT.block_on(async move {
+            let chain = lightclient.wallet().read().await.chain_type();
+            let address = Address::decode(&chain, &address)
+                .ok_or_else(|| FailureKind::InvalidInput.with("unknown address format"))?;
+            Ok(lightclient
+                .minimum_payment_value(&address)
+                .await
+                .map(Zatoshis::into_u64))
+        })
+    })
+}
+
+#[uniffi::export]
 pub fn get_spendable_balance_total() -> Result<String, ZingolibError> {
     let balance = with_wallet(|wallet| wallet.shielded_spendable_balance(AccountId::ZERO, false))?
         .map_err(chained(FailureKind::Read))?;

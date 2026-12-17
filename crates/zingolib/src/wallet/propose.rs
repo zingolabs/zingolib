@@ -26,6 +26,7 @@ use super::{
     LightWallet,
     error::{ProposeSendError, ProposeShieldError, WalletError},
     output::OutputRef,
+    transparent_dust,
 };
 use crate::{
     config::ChainType,
@@ -34,7 +35,7 @@ use crate::{
         receivers::{Receiver, transaction_request_from_receivers},
     },
 };
-use zcash_keys::address::TransparentReceiver;
+use zcash_keys::address::{Address, TransparentReceiver};
 
 /// How many times [`LightWallet::create_sendall_shielded_proposal`] proposes a
 /// send-all request, the first attempt included. Each retry can surface
@@ -172,6 +173,7 @@ impl LightWallet {
         )
         .map_err(|error| ProposeSendError::Proposal(Box::new(error)))
         .and_then(|proposal| refuse_sapling_deposit(&chain_type, proposal))
+        .and_then(|proposal| transparent_dust::refuse_transparent_dust(&chain_type, proposal))
     }
 
     /// Creates a proposal that sends the whole shielded spendable balance,
@@ -262,6 +264,7 @@ impl LightWallet {
         )
         .map_err(|error| ProposeSendError::Proposal(Box::new(error)))
         .and_then(|proposal| refuse_sapling_deposit(&chain_type, proposal))
+        .and_then(|proposal| transparent_dust::refuse_transparent_dust(&chain_type, proposal))
     }
 
     /// The shield operation consumes a proposal that transfers value
@@ -340,6 +343,14 @@ impl LightWallet {
     /// Takes the proposal from the `send_proposal` field, leaving the field empty.
     pub(crate) fn take_proposal(&mut self) -> Option<ZingoProposal> {
         self.send_proposal.take()
+    }
+
+    pub(crate) fn minimum_payment_value(&self, address: &Address) -> Option<Zatoshis> {
+        let target_height = self
+            .sync_state
+            .last_known_chain_height()
+            .map_or(BlockHeight::from_u32(0), |height| height + 1);
+        transparent_dust::minimum_payment_value(&self.chain_type, target_height, address)
     }
 
     /// The deshield txid of a stored OP_RETURN proposal that waits for
