@@ -108,9 +108,10 @@ fn interactive_mode_redirects_tracing_to_log_file() {
 /// `get_lightd_info` logs when the gRPC call fails.
 const EXPECTED_ERROR: &str = "pepper_sync::client::fetch";
 
-/// Starts a mock indexer whose first `GetLightdInfo` returns `DEADLINE_EXCEEDED`.
-/// The `#[instrument(err)]` on pepper_sync's `get_lightd_info`, sync's first
-/// RPC, emits a tracing ERROR when sync calls it and gets the error back.
+/// - Starts a mock indexer that answers the first `GetLightdInfo`, which the
+///   session sends to check the indexer before it goes online, and fails the
+///   second, which is the first RPC of sync, with `DEADLINE_EXCEEDED`.
+/// - Launches the `zingolib-cli` binary against it and stops it with `quit`.
 ///
 /// Verifies:
 /// - The log file contains `ERROR` and the specific error message
@@ -124,10 +125,16 @@ async fn tracing_error_from_pepper_sync_goes_to_log_file() {
     use zingolib::testutils::mock_indexer::{Fault, MockNet, Rpc};
 
     let net = MockNet::launch().await;
-    net.chain.write().await.faults.inject(
-        Rpc::LightdInfo,
-        Fault::Fail(tonic::Code::DeadlineExceeded, EXPECTED_ERROR.to_string()),
-    );
+    {
+        let mut chain = net.chain.write().await;
+        chain
+            .faults
+            .inject(Rpc::LightdInfo, Fault::Delay(std::time::Duration::ZERO));
+        chain.faults.inject(
+            Rpc::LightdInfo,
+            Fault::Fail(tonic::Code::DeadlineExceeded, EXPECTED_ERROR.to_string()),
+        );
+    }
     let server_uri = net.indexer_uri().to_string();
 
     let tmp = tempfile::tempdir().expect("create temp dir");
