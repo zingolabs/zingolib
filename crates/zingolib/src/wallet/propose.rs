@@ -11,7 +11,7 @@ use zcash_client_backend::{
         },
     },
     fees::{DustAction, DustOutputPolicy},
-    proposal::Step,
+    proposal::{MaxTransactionSize, Step},
     zip321::TransactionRequest,
 };
 use zcash_protocol::{
@@ -34,7 +34,7 @@ use crate::{
         receivers::{Receiver, transaction_request_from_receivers},
     },
 };
-use zcash_transparent::address::TransparentAddress;
+use zcash_keys::address::TransparentReceiver;
 
 /// How many times [`LightWallet::create_send_all_proposal`] proposes a
 /// send-all request, the first attempt included. Each retry can surface
@@ -166,6 +166,7 @@ impl LightWallet {
             // TODO: replace wallet min_confirmations field with confirmation policy to unify for all proposals
             ConfirmationsPolicy::new_symmetrical(self.wallet_settings.min_confirmations, false),
             &SpendPolicy::default(),
+            MaxTransactionSize::ZIP_273_DEFAULT,
             None,
             None,
         )
@@ -256,6 +257,7 @@ impl LightWallet {
             MaxSpendMode::MaxSpendable,
             confirmations_policy,
             &LockedInputPolicy::Exclude,
+            MaxTransactionSize::ZIP_273_DEFAULT,
             None,
         )
         .map_err(|error| ProposeSendError::Proposal(Box::new(error)))
@@ -283,8 +285,11 @@ impl LightWallet {
         );
         let chain_type = self.chain_type;
 
-        let transparent_addresses: Vec<TransparentAddress> =
-            self.transparent_addresses().into_values().collect();
+        let transparent_addresses: Vec<TransparentReceiver> = self
+            .transparent_addresses()
+            .into_values()
+            .map(TransparentReceiver::from)
+            .collect();
 
         let proposed_shield = zcash_client_backend::data_api::wallet::propose_shielding::<
             LightWallet,
@@ -306,6 +311,7 @@ impl LightWallet {
             // TODO: replace wallet min_confirmations field with confirmation policy to unify for all proposals
             ConfirmationsPolicy::new_symmetrical(self.wallet_settings.min_confirmations, false),
             zcash_client_backend::data_api::CoinbaseFilter::AllTransparentOutputs,
+            MaxTransactionSize::ZIP_273_DEFAULT,
             None,
         )
         .map_err(|error| ProposeShieldError::Component(Box::new(error)))?;
