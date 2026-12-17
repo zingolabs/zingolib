@@ -496,6 +496,21 @@ async fn taddress(
     }
 }
 
+async fn pq_address(lightclient: &mut LightClient) -> Result<String, CommandError> {
+    let chain_type = lightclient.chain_type();
+    let wallet = lightclient.wallet().read().await;
+    match wallet.post_quantum_address(zip32::AccountId::ZERO) {
+        Ok((id, unified_address)) => Ok(json::object! {
+            "account" => u32::from(id.account_id()),
+            "address_index" => id.address_index().index(),
+            "scope" => id.scope().to_string(),
+            "encoded_address" => unified_address.encode(&chain_type),
+        }
+        .pretty(JSON_INDENT)),
+        Err(e) => Err(not_yet_typed(e)),
+    }
+}
+
 /// The one optional argument of `notes` and `transparent outputs`: `all`, widening the
 /// listing to the spent outputs.
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -2444,6 +2459,16 @@ pub(crate) enum CliCommand {
     )]
     ParseViewkey { viewkey: String },
     #[command(
+        about = "Show the wallet's post-quantum transparent address.",
+        long_about = indoc! {r"
+            Show the wallet's post-quantum transparent address (ZIP 333): a unified
+            address that holds the post-quantum receiver alone.
+
+            An account has one such address. Every call shows the same one.
+        "}
+    )]
+    PqAddress,
+    #[command(
         about = "Send ZEC, fusing `send` and `confirm`.",
         long_about = concat!(
             "Send ZEC, fusing `send` and `confirm`. The fee comes out of your balance\n",
@@ -2762,6 +2787,7 @@ impl CliCommand {
             CliCommand::Notes { .. } => "Notes",
             CliCommand::ParseAddress { .. } => "ParseAddress",
             CliCommand::ParseViewkey { .. } => "ParseViewkey",
+            CliCommand::PqAddress => "PqAddress",
             CliCommand::Quicksend { .. } => "Quicksend",
             CliCommand::Quickshield => "Quickshield",
             CliCommand::Quit => "Quit",
@@ -2845,6 +2871,7 @@ impl CliCommand {
             | CliCommand::NewTaddress
             | CliCommand::NewTaddressAllowGap
             | CliCommand::Notes { .. }
+            | CliCommand::PqAddress
             | CliCommand::Quicksend { .. }
             | CliCommand::Quickshield
             | CliCommand::Quit
@@ -2916,6 +2943,7 @@ impl CliCommand {
             | CliCommand::Notes { .. }
             | CliCommand::ParseAddress { .. }
             | CliCommand::ParseViewkey { .. }
+            | CliCommand::PqAddress
             | CliCommand::Quit
             | CliCommand::RecoveryInfo
             | CliCommand::RemoveTransaction { .. }
@@ -3083,6 +3111,7 @@ fn every_command() -> Vec<CliCommand> {
         CliCommand::ParseViewkey {
             viewkey: String::new(),
         },
+        CliCommand::PqAddress,
         CliCommand::Quicksend { args: Vec::new() },
         CliCommand::Quickshield,
         CliCommand::Quit,
@@ -3282,6 +3311,7 @@ async fn run_parsed(
         CliCommand::Network { sub } => network(sub, lightclient).await,
         CliCommand::ParseAddress { address } => parse_address(&address),
         CliCommand::ParseViewkey { viewkey } => parse_viewkey(&viewkey),
+        CliCommand::PqAddress => pq_address(lightclient).await,
         CliCommand::Quicksend { args } => quicksend(&name, &args, lightclient).await,
         CliCommand::Quickshield => quickshield(lightclient).await,
         CliCommand::Quit => quit(lightclient).await,
