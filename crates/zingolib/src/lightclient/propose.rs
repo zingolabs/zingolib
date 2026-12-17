@@ -15,7 +15,7 @@
 //! unsettled proposal stops scanning and stops publishing status until one
 //! of those is called (issue #3104). A consumer that only wants to show a
 //! fee must not propose. The previews [`LightClient::preview_send`],
-//! [`LightClient::preview_send_all`] and [`LightClient::preview_shield`]
+//! [`LightClient::preview_send_all_shielded_funds`] and [`LightClient::preview_shield`]
 //! return the proposal without storing it, and [`LightClient::max_send_value`]
 //! its sendable amount: none of them pauses anything.
 
@@ -79,8 +79,8 @@ impl LightClient {
     /// `account_id` to `address`, under the same pause as
     /// [`Self::propose_send`], which the caller settles the same way. To
     /// show the fee and amount without proposing, use
-    /// [`Self::preview_send_all`].
-    pub async fn propose_send_all(
+    /// [`Self::preview_send_all_shielded_funds`].
+    pub async fn propose_send_all_shielded_funds(
         &mut self,
         address: ZcashAddress,
         memo: Option<zcash_protocol::memo::MemoBytes>,
@@ -90,7 +90,7 @@ impl LightClient {
         let result = {
             let mut wallet = self.wallet().write().await;
             wallet
-                .create_send_all_proposal(address, memo, account_id)
+                .create_sendall_shielded_proposal(address, memo, account_id)
                 .inspect(|proposal| {
                     wallet.store_proposal(ZingoProposal::Send {
                         proposal: proposal.clone(),
@@ -267,16 +267,16 @@ impl LightClient {
             .await
     }
 
-    /// Creates the proposal [`Self::propose_send_all`] would store, without
+    /// Creates the proposal [`Self::propose_send_all_shielded_funds`] would store, without
     /// storing it or pausing sync, the preview of a send-all: its fee, the
     /// amount the recipient receives and its pools.
-    pub async fn preview_send_all(
+    pub async fn preview_send_all_shielded_funds(
         &self,
         address: ZcashAddress,
         memo: Option<zcash_protocol::memo::MemoBytes>,
         account_id: zip32::AccountId,
     ) -> Result<ProportionalFeeProposal, ProposeSendError> {
-        self.preview(|wallet| wallet.create_send_all_proposal(address, memo, account_id))
+        self.preview(|wallet| wallet.create_sendall_shielded_proposal(address, memo, account_id))
             .await
     }
 
@@ -305,14 +305,17 @@ impl LightClient {
     /// `address`: the shielded spendable balance less the fee. A wallet
     /// that cannot cover the fee reports zero. A wallet that still needs
     /// a scan returns the `ScanRequired` error. To send that amount, use
-    /// [`Self::propose_send_all`] rather than a `propose_send` request.
+    /// [`Self::propose_send_all_shielded_funds`] rather than a `propose_send` request.
     /// Stores nothing and pauses nothing.
     pub async fn max_send_value(
         &self,
         address: ZcashAddress,
         account_id: zip32::AccountId,
     ) -> Result<Zatoshis, ProposeSendError> {
-        match self.preview_send_all(address, None, account_id).await {
+        match self
+            .preview_send_all_shielded_funds(address, None, account_id)
+            .await
+        {
             Ok(proposal) => Ok(recipient_amount(&proposal)),
             Err(ProposeSendError::Proposal(refusal))
                 if matches!(*refusal, ProposalError::InsufficientFunds { .. }) =>
@@ -420,7 +423,7 @@ mod send_all {
         let mut client = LightClient::new_for_test(wallet).await;
 
         let proposal_error = client
-            .propose_send_all(
+            .propose_send_all_shielded_funds(
                 synthetic_wallet::external_zcash_address(PoolType::SAPLING),
                 None,
                 zip32::AccountId::ZERO,
@@ -456,7 +459,7 @@ mod send_all {
         let mut client = LightClient::new_for_test(wallet).await;
 
         let proposal_error = client
-            .propose_send_all(
+            .propose_send_all_shielded_funds(
                 synthetic_wallet::external_zcash_address(PoolType::ORCHARD),
                 None,
                 zip32::AccountId::ZERO,
@@ -504,7 +507,7 @@ mod send_all {
         let mut client = LightClient::new_for_test(builder.build()).await;
 
         let proposal = client
-            .propose_send_all(
+            .propose_send_all_shielded_funds(
                 synthetic_wallet::external_zcash_address(PoolType::SAPLING),
                 None,
                 zip32::AccountId::ZERO,
@@ -567,7 +570,7 @@ mod send_all {
         let mut client = LightClient::new_for_test(wallet).await;
 
         let proposal = client
-            .propose_send_all(destination, None, zip32::AccountId::ZERO)
+            .propose_send_all_shielded_funds(destination, None, zip32::AccountId::ZERO)
             .await
             .unwrap();
 
@@ -596,7 +599,7 @@ mod send_all {
         .await;
 
         let proposal = client
-            .propose_send_all(
+            .propose_send_all_shielded_funds(
                 synthetic_wallet::external_zcash_address(PoolType::Transparent),
                 None,
                 zip32::AccountId::ZERO,
@@ -722,11 +725,15 @@ mod send_all {
     async fn send_all_proposes_for_a_wallet_with_more_notes_than_one_transaction_spends() {
         let client = client_with_more_notes_than_one_transaction_spends().await;
 
-        let send_all = client.wallet().write().await.create_send_all_proposal(
-            synthetic_wallet::external_zcash_address(PoolType::IRONWOOD),
-            None,
-            zip32::AccountId::ZERO,
-        );
+        let send_all = client
+            .wallet()
+            .write()
+            .await
+            .create_sendall_shielded_proposal(
+                synthetic_wallet::external_zcash_address(PoolType::IRONWOOD),
+                None,
+                zip32::AccountId::ZERO,
+            );
 
         assert!(send_all.is_ok(), "{send_all:?}");
     }
@@ -762,7 +769,7 @@ mod send_all {
         let memo = zcash_protocol::memo::MemoBytes::from_bytes(b"memo").unwrap();
 
         let proposal_error = client
-            .propose_send_all(
+            .propose_send_all_shielded_funds(
                 synthetic_wallet::external_zcash_address(PoolType::Transparent),
                 Some(memo),
                 zip32::AccountId::ZERO,
@@ -789,7 +796,7 @@ mod send_all {
         let mut client = LightClient::new(config, true).await.unwrap();
 
         let proposal_error = client
-            .propose_send_all(
+            .propose_send_all_shielded_funds(
                 synthetic_wallet::external_zcash_address(PoolType::ORCHARD),
                 None,
                 zip32::AccountId::ZERO,
@@ -918,7 +925,7 @@ mod send_all {
         let destination = external_tex_address();
 
         let proposal = client
-            .propose_send_all(destination.clone(), None, zip32::AccountId::ZERO)
+            .propose_send_all_shielded_funds(destination.clone(), None, zip32::AccountId::ZERO)
             .await
             .expect("the send-max proposal stands in for the refused request");
         let fee: u64 = proposal
@@ -2106,7 +2113,7 @@ mod sync_pause_contract {
         call.await.unwrap();
     }
 
-    /// The send-all proposal is `propose_send_all`'s first wallet read
+    /// The send-all proposal is `propose_send_all_shielded_funds`'s first wallet read
     /// and must already run under a pause. Simulate the engine mid-batch
     /// by holding the wallet write lock: the proposal blocks on that lock,
     /// so if the engine's mode still reads `Running` while the call is in
@@ -2126,7 +2133,7 @@ mod sync_pause_contract {
         let address = synthetic_wallet::external_zcash_address(PoolType::ORCHARD);
         let call = tokio::spawn(async move {
             client
-                .propose_send_all(address, None, zip32::AccountId::ZERO)
+                .propose_send_all_shielded_funds(address, None, zip32::AccountId::ZERO)
                 .await
         });
         // The current-thread runtime polls the spawned call until it

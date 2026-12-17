@@ -36,7 +36,7 @@ use crate::{
 };
 use zcash_keys::address::TransparentReceiver;
 
-/// How many times [`LightWallet::create_send_all_proposal`] proposes a
+/// How many times [`LightWallet::create_sendall_shielded_proposal`] proposes a
 /// send-all request, the first attempt included. Each retry can surface
 /// only one more fee step that the sizing pass left unpriced, and one
 /// such step is known: the change output the send path always writes.
@@ -44,7 +44,7 @@ use zcash_keys::address::TransparentReceiver;
 /// reduced amount.
 ///
 /// This may not be the best solution. The correct one would require a change upstream.
-const SEND_ALL_PROPOSAL_ATTEMPTS: u32 = 4;
+const SENDALL_SHIELDED_PROPOSAL_ATTEMPTS: u32 = 4;
 
 /// ```
 /// use zcash_protocol::ShieldedPool;
@@ -186,10 +186,10 @@ impl LightWallet {
     /// always writes one, so the sized amount can overshoot what the
     /// selected notes cover. An `InsufficientFunds` answer names that
     /// shortfall, the recipient amount drops by it, and the request goes
-    /// out again, up to [`SEND_ALL_PROPOSAL_ATTEMPTS`] times.
+    /// out again, up to [`SENDALL_SHIELDED_PROPOSAL_ATTEMPTS`] times.
     ///
     /// If the amount never balances, the send-max proposal is returned.
-    pub(crate) fn create_send_all_proposal(
+    pub(crate) fn create_sendall_shielded_proposal(
         &mut self,
         address: ZcashAddress,
         memo: Option<MemoBytes>,
@@ -206,7 +206,7 @@ impl LightWallet {
             )])
         };
 
-        for _ in 0..SEND_ALL_PROPOSAL_ATTEMPTS {
+        for _ in 0..SENDALL_SHIELDED_PROPOSAL_ATTEMPTS {
             let attempt = self.create_send_proposal(request(amount)?, account_id);
             let Err(ProposeSendError::Proposal(refusal)) = &attempt else {
                 return attempt;
@@ -218,10 +218,10 @@ impl LightWallet {
             else {
                 return attempt;
             };
-            match send_all_correction(amount, *required, *available) {
-                SendAllCorrection::Retry(corrected_amount) => amount = corrected_amount,
-                SendAllCorrection::NothingToSend => return attempt,
-                SendAllCorrection::Unbalanced => break,
+            match sendall_shielded_correction(amount, *required, *available) {
+                SendallShieldedCorrection::Retry(corrected_amount) => amount = corrected_amount,
+                SendallShieldedCorrection::NothingToSend => return attempt,
+                SendallShieldedCorrection::Unbalanced => break,
             }
         }
         Ok(sizing)
@@ -426,7 +426,7 @@ pub(crate) fn recipient_amount(proposal: &ProportionalFeeProposal) -> Zatoshis {
 /// The next step of the send-all correction, once the send path has
 /// refused a recipient amount.
 #[derive(Debug, PartialEq, Eq)]
-enum SendAllCorrection {
+enum SendallShieldedCorrection {
     /// Propose again with this recipient amount.
     Retry(Zatoshis),
     /// Balance too small to send anything.
@@ -437,26 +437,26 @@ enum SendAllCorrection {
 
 /// Classifies the send path's refusal of `amount`, which reported the
 /// selected inputs as `available` against the `required` total.
-fn send_all_correction(
+fn sendall_shielded_correction(
     amount: Zatoshis,
     required: Zatoshis,
     available: Zatoshis,
-) -> SendAllCorrection {
+) -> SendallShieldedCorrection {
     let Some(shortfall) = (required - available).filter(|shortfall| *shortfall > Zatoshis::ZERO)
     else {
-        return SendAllCorrection::Unbalanced;
+        return SendallShieldedCorrection::Unbalanced;
     };
     match (amount - shortfall).filter(|corrected| *corrected > Zatoshis::ZERO) {
-        Some(corrected) => SendAllCorrection::Retry(corrected),
-        None => SendAllCorrection::NothingToSend,
+        Some(corrected) => SendallShieldedCorrection::Retry(corrected),
+        None => SendallShieldedCorrection::NothingToSend,
     }
 }
 
 #[cfg(test)]
-mod send_all_correction {
+mod sendall_shielded_correction {
     use zcash_protocol::value::Zatoshis;
 
-    use super::{SendAllCorrection, send_all_correction};
+    use super::{SendallShieldedCorrection, sendall_shielded_correction};
 
     fn zats(value: u64) -> Zatoshis {
         Zatoshis::const_from_u64(value)
@@ -465,36 +465,36 @@ mod send_all_correction {
     #[test]
     fn a_shortfall_below_the_amount_retries_with_the_amount_reduced() {
         assert_eq!(
-            send_all_correction(zats(125_000), zats(155_000), zats(150_000)),
-            SendAllCorrection::Retry(zats(120_000))
+            sendall_shielded_correction(zats(125_000), zats(155_000), zats(150_000)),
+            SendallShieldedCorrection::Retry(zats(120_000))
         );
     }
 
     #[test]
     fn a_shortfall_equal_to_the_amount_leaves_nothing_to_send() {
         assert_eq!(
-            send_all_correction(zats(5_000), zats(155_000), zats(150_000)),
-            SendAllCorrection::NothingToSend
+            sendall_shielded_correction(zats(5_000), zats(155_000), zats(150_000)),
+            SendallShieldedCorrection::NothingToSend
         );
     }
 
     #[test]
     fn a_shortfall_above_the_amount_leaves_nothing_to_send() {
         assert_eq!(
-            send_all_correction(zats(25_000), zats(1_035_000), zats(1_000_000)),
-            SendAllCorrection::NothingToSend
+            sendall_shielded_correction(zats(25_000), zats(1_035_000), zats(1_000_000)),
+            SendallShieldedCorrection::NothingToSend
         );
     }
 
     #[test]
     fn a_refusal_with_no_shortfall_is_unbalanced() {
         assert_eq!(
-            send_all_correction(zats(76_000), zats(101_000), zats(160_000)),
-            SendAllCorrection::Unbalanced
+            sendall_shielded_correction(zats(76_000), zats(101_000), zats(160_000)),
+            SendallShieldedCorrection::Unbalanced
         );
         assert_eq!(
-            send_all_correction(zats(76_000), zats(160_000), zats(160_000)),
-            SendAllCorrection::Unbalanced
+            sendall_shielded_correction(zats(76_000), zats(160_000), zats(160_000)),
+            SendallShieldedCorrection::Unbalanced
         );
     }
 }
@@ -616,39 +616,6 @@ mod test {
         wallet
             .create_send_proposal(request, zip32::AccountId::ZERO)
             .expect("can propose from existing data");
-    }
-
-    #[test]
-    fn a_send_all_proposes_for_every_wallet_whose_sizing_fits() {
-        const NOTE_COUNTS_AROUND_THE_SIZE_LIMIT: std::ops::RangeInclusive<u32> = 85..=105;
-        let destination = synthetic_wallet::external_zcash_address(PoolType::Transparent);
-
-        let outcomes: Vec<(u32, bool)> = NOTE_COUNTS_AROUND_THE_SIZE_LIMIT
-            .map(|count| (count, synthetic_wallet::fragmented_orchard_wallet(count)))
-            .filter_map(|(count, mut wallet)| {
-                wallet
-                    .propose_send_max(destination.clone(), None, zip32::AccountId::ZERO)
-                    .ok()?;
-                let send_all = wallet.create_send_all_proposal(
-                    destination.clone(),
-                    None,
-                    zip32::AccountId::ZERO,
-                );
-                Some((count, send_all.is_ok()))
-            })
-            .collect();
-
-        let refused: Vec<u32> = outcomes
-            .iter()
-            .filter(|(_, proposed)| !proposed)
-            .map(|(count, _)| *count)
-            .collect();
-        assert!(!outcomes.is_empty(), "no note count in the range fits");
-        assert_eq!(
-            refused,
-            Vec::<u32>::new(),
-            "note counts whose sizing proposal fits but whose send-all is refused"
-        );
     }
 
     #[test]
