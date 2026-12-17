@@ -2,20 +2,22 @@
 
 use std::collections::BTreeSet;
 
+use ownership::{OwnedReceivers, UnifiedAddressOwnership};
 use pepper_sync::{
-    keys::transparent::{TransparentAddressId, TransparentScope},
+    keys::transparent::{TransparentAddressId, TransparentScope, derive_address},
     wallet::{KeyIdInterface, TransparentOutput},
 };
 use unified::{ReceiverSelection, UnifiedAddressId, UnifiedKeyStore};
 use zcash_address::ZcashAddress;
 use zcash_keys::address::{Address, TransparentReceiver, UnifiedAddress};
-use zcash_keys::keys::transparent::NonHardenedChildIndex;
+use zcash_keys::keys::transparent::{AccountPubKey, NonHardenedChildIndex};
 use zcash_transparent::address::TransparentAddress;
 use zip32::DiversifierIndex;
 use zl_common::address_book::BookError;
 
 use super::{LightWallet, error::KeyError};
 
+pub mod ownership;
 pub mod unified;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +50,15 @@ pub enum AddressOwnership {
 }
 
 impl AddressOwnership {
+    fn transparent(address_id: TransparentAddressId, address: &ZcashAddress) -> Self {
+        Self::Transparent {
+            account_id: address_id.account_id(),
+            scope: address_id.scope(),
+            address_index: address_id.address_index(),
+            encoded_address: address.to_string(),
+        }
+    }
+
     #[must_use]
     pub fn to_json(&self) -> json::JsonValue {
         Self::json(Some(self))
@@ -311,31 +322,6 @@ impl LightWallet {
         Ok(refund_addresses)
     }
 
-    #[cfg(feature = "perspective")]
-    pub(crate) fn holds_address(&self, address: &Address) -> bool {
-        match address {
-            Address::Unified(unified) => {
-                let holds_orchard = unified.orchard().is_some_and(|orchard| {
-                    self.is_orchard_address_in_unified_addresses(orchard)
-                        .is_some()
-                });
-                let holds_sapling = unified.sapling().is_some_and(|sapling| {
-                    self.is_sapling_address_in_unified_addresses(sapling)
-                        .is_some()
-                });
-                holds_orchard || holds_sapling
-            }
-            Address::Sapling(sapling) => self
-                .is_sapling_address_in_unified_addresses(sapling)
-                .is_some(),
-            Address::Transparent(transparent) => {
-                self.is_transparent_wallet_address(transparent).is_some()
-            }
-            Address::Tex(hash) => self
-                .is_transparent_wallet_address(&TransparentAddress::PublicKeyHash(*hash))
-                .is_some(),
-        }
-    } // sapling detection = external scope only (https://github.com/zcash/sapling-crypto/issues/160)
     pub fn address_ownership(
         &self,
         address: &ZcashAddress,
@@ -343,7 +329,7 @@ impl LightWallet {
         let decoded = Address::try_from_zcash_address(&self.chain_type, address.clone())
             .map_err(KeyError::AddressConversion)?;
         Ok(match decoded {
-            Address::Unified(unified) => self.unified_ownership(&unified, address)?,
+            Address::Unified(unified) => self.owned_unified_address(&unified, address),
             Address::Sapling(sapling) => self.is_sapling_address_derived_from_fvks(&sapling).map(
                 |(account_id, diversifier_index)| AddressOwnership::SaplingExternal {
                     account_id,
@@ -353,70 +339,103 @@ impl LightWallet {
             ),
             Address::Transparent(transparent) => self
                 .is_transparent_wallet_address(&transparent)
-                .map(|address_id| AddressOwnership::Transparent {
-                    account_id: address_id.account_id(),
-                    scope: address_id.scope(),
-                    address_index: address_id.address_index(),
-                    encoded_address: address.to_string(),
-                }),
+                .map(|address_id| AddressOwnership::transparent(address_id, address)),
             Address::Tex(hash) => self
                 .is_transparent_wallet_address(&TransparentAddress::PublicKeyHash(hash))
-                .map(|address_id| AddressOwnership::Transparent {
-                    account_id: address_id.account_id(),
-                    scope: address_id.scope(),
-                    address_index: address_id.address_index(),
-                    encoded_address: address.to_string(),
-                }),
+                .map(|address_id| AddressOwnership::transparent(address_id, address)),
         })
     }
 
-    fn unified_ownership(
-        &self,
-        unified: &UnifiedAddress,
-        address: &ZcashAddress,
-    ) -> Result<Option<AddressOwnership>, KeyError> {
+    #[must_use]
+    pub fn unified_address_ownership(&self, unified: &UnifiedAddress) -> UnifiedAddressOwnership {
         let orchard = unified
             .orchard()
             .and_then(|orchard| self.is_orchard_address_derived_from_fvks(orchard));
         let sapling = unified
             .sapling()
             .and_then(|sapling| self.is_sapling_address_derived_from_fvks(sapling));
-        let (account_id, derived_index) = match (orchard, sapling) {
-            (Some((account_id, zip32::Scope::Internal, diversifier_index)), _) => {
-                return Ok(Some(AddressOwnership::OrchardInternal {
-                    account_id,
-                    diversifier_index,
-                    encoded_address: address.to_string(),
-                }));
-            }
-            (Some((account_id, zip32::Scope::External, diversifier_index)), _) => {
-                (account_id, u32::try_from(diversifier_index).ok())
-            }
-            (None, Some((account_id, diversifier_index))) => (
-                account_id,
-                Some(self.sapling_unified_address_index(account_id, diversifier_index)?),
-            ),
-            (None, None) => return Ok(None),
+        let shielded_indexes = [
+            orchard
+                .filter(|&(_, scope, _)| scope == zip32::Scope::External)
+                .map(|(account_id, _, diversifier_index)| (account_id, diversifier_index)),
+            sapling,
+        ];
+        let transparent = unified.transparent().and_then(|receiver| {
+            self.transparent_wallet_receiver_id(receiver).or_else(|| {
+                shielded_indexes
+                    .into_iter()
+                    .flatten()
+                    .find_map(|index| self.external_receiver_id_at(receiver, index))
+            })
+        });
+
+        UnifiedAddressOwnership::of(
+            unified.receiver_types().len(),
+            OwnedReceivers {
+                orchard,
+                sapling,
+                transparent,
+            },
+        )
+    }
+
+    fn external_receiver_id_at(
+        &self,
+        receiver: &TransparentReceiver,
+        (account_id, diversifier_index): (zip32::AccountId, DiversifierIndex),
+    ) -> Option<TransparentAddressId> {
+        let address_index = NonHardenedChildIndex::try_from(diversifier_index).ok()?;
+        let account_key = AccountPubKey::try_from(self.unified_key_store.get(&account_id)?).ok()?;
+        let derived =
+            derive_address(&account_key, TransparentScope::External, address_index).ok()?;
+
+        (receiver.legacy() == Some(&derived)).then(|| {
+            TransparentAddressId::new(account_id, TransparentScope::External, address_index)
+        })
+    }
+
+    fn owned_unified_address(
+        &self,
+        unified: &UnifiedAddress,
+        address: &ZcashAddress,
+    ) -> Option<AddressOwnership> {
+        let UnifiedAddressOwnership::Mine(owned) = self.unified_address_ownership(unified) else {
+            return None;
         };
-        Ok(Some(AddressOwnership::Unified {
+        if let Some((account_id, zip32::Scope::Internal, diversifier_index)) = owned.orchard {
+            return Some(AddressOwnership::OrchardInternal {
+                account_id,
+                diversifier_index,
+                encoded_address: address.to_string(),
+            });
+        }
+        let shielded_account = owned
+            .orchard
+            .map(|(account_id, _, _)| account_id)
+            .or(owned.sapling.map(|(account_id, _)| account_id));
+        let Some(account_id) = shielded_account else {
+            return owned
+                .transparent
+                .map(|address_id| AddressOwnership::transparent(address_id, address));
+        };
+
+        Some(AddressOwnership::Unified {
             account_id,
             // index only when wallet stores this exact unified address under it
-            address_index: derived_index.filter(|&address_index| {
-                self.unified_addresses.get(&UnifiedAddressId {
-                    account_id,
-                    address_index,
-                }) == Some(unified)
-            }),
-            has_orchard: orchard.is_some(),
-            has_sapling: sapling.is_some(),
-            has_transparent: unified
-                .transparent()
-                .and_then(TransparentReceiver::legacy)
-                .and_then(|transparent| self.is_transparent_wallet_address(transparent))
+            address_index: self
+                .unified_addresses
+                .iter()
+                .find(|&(id, stored)| id.account_id == account_id && stored == unified)
+                .map(|(id, _)| id.address_index),
+            has_orchard: owned.orchard.is_some(),
+            has_sapling: owned.sapling.is_some(),
+            has_transparent: owned
+                .transparent
                 .is_some_and(|address_id| address_id.scope() == TransparentScope::External),
             encoded_address: address.to_string(),
-        }))
+        })
     }
+
     /// - Panics on sapling diversifier index overflow
     pub(crate) fn sapling_unified_address_index(
         &self,
@@ -435,13 +454,18 @@ impl LightWallet {
     /// Returns the address identifier if the given `address` was handed out by the wallet or found in use
     /// (lookahead window left out).
     #[must_use]
-    pub fn is_transparent_wallet_address(
+    pub(crate) fn is_transparent_wallet_address(
         &self,
         address: &TransparentAddress,
     ) -> Option<TransparentAddressId> {
-        let address_id = self
-            .transparent_book
-            .id_of(&TransparentReceiver::Legacy(*address))?;
+        self.transparent_wallet_receiver_id(&TransparentReceiver::Legacy(*address))
+    }
+
+    fn transparent_wallet_receiver_id(
+        &self,
+        receiver: &TransparentReceiver,
+    ) -> Option<TransparentAddressId> {
+        let address_id = self.transparent_book.id_of(receiver)?;
         let reserved_count = self
             .transparent_book
             .reserved_count(address_id.account_id(), address_id.scope())
@@ -454,7 +478,7 @@ impl LightWallet {
     ///
     /// This method is computationally expensive.
     #[must_use]
-    pub fn is_sapling_address_derived_from_fvks(
+    pub(crate) fn is_sapling_address_derived_from_fvks(
         &self,
         address: &sapling_crypto::PaymentAddress,
     ) -> Option<(zip32::AccountId, DiversifierIndex)> {
@@ -475,7 +499,7 @@ impl LightWallet {
     ///
     /// This method is computationally expensive.
     #[must_use]
-    pub fn is_orchard_address_derived_from_fvks(
+    pub(crate) fn is_orchard_address_derived_from_fvks(
         &self,
         address: &orchard::Address,
     ) -> Option<(zip32::AccountId, zip32::Scope, DiversifierIndex)> {
@@ -491,30 +515,6 @@ impl LightWallet {
         }
 
         None
-    }
-
-    /// Returns the unified address and id if `address` matches an sapling receiver in the wallet's unified address list.
-    #[must_use]
-    pub fn is_sapling_address_in_unified_addresses(
-        &self,
-        address: &sapling_crypto::PaymentAddress,
-    ) -> Option<(UnifiedAddressId, UnifiedAddress)> {
-        self.unified_addresses
-            .iter()
-            .find(|(_, unified_address)| unified_address.sapling() == Some(address))
-            .map(|(id, address)| (*id, address.clone()))
-    }
-
-    /// Returns the unified address and id if `address` matches an orchard receiver in the wallet's unified address list.
-    #[must_use]
-    pub fn is_orchard_address_in_unified_addresses(
-        &self,
-        address: &orchard::Address,
-    ) -> Option<(UnifiedAddressId, UnifiedAddress)> {
-        self.unified_addresses
-            .iter()
-            .find(|(_, unified_address)| unified_address.orchard() == Some(address))
-            .map(|(id, address)| (*id, address.clone()))
     }
 
     pub(crate) fn highest_refund_address_index(&self) -> Option<NonHardenedChildIndex> {

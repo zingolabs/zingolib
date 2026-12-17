@@ -113,6 +113,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   owned address as the JSON object `check_address` prints, and
   `AddressOwnership::json` renders an `Option` of one, where `None` is
   `{"is_wallet_address": false}`.
+- `LightWallet::unified_address_ownership` returns the
+  `wallet::keys::ownership::UnifiedAddressOwnership` of a unified address:
+  `Mine` when the wallet owns every receiver, `Mixed` when it owns some, and
+  `NotMine` when it owns none. A receiver with an unknown typecode counts as a
+  receiver that the wallet does not own.
 
 ### Changed
 - The `testutils` feature no longer depends on `zingo_test_vectors` or
@@ -730,6 +735,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- **Breaking:** `LightWallet::is_orchard_address_in_unified_addresses`,
+  `LightWallet::is_sapling_address_in_unified_addresses`,
+  `LightWallet::is_orchard_address_derived_from_fvks`,
+  `LightWallet::is_sapling_address_derived_from_fvks` and
+  `LightWallet::is_transparent_wallet_address`. Each checked one receiver
+  alone. Use `LightWallet::address_ownership`.
 - **Breaking:** remove `LightWallet::get_filtered_balance_mut`, which no code called with a mutating filter. Use `LightWallet::get_filtered_balance`, which keeps its `Fn` bound.
 - **Breaking:** remove the `zennies_for_zingo` parameter from `LightClient::propose_send_all` and `LightClient::max_send_value`, since upstream send-max cannot carry a second payment.
 - **Breaking:** remove `mixnet::resolve_route` and `LightClient::mixnet_route`, replaced by the two resolvers above.
@@ -738,6 +749,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `LightWallet::address_ownership` reports a unified address as the wallet's
+  own only when the wallet owns every receiver in it. One owned shielded
+  receiver was enough before. A wallet that lacks the viewing key of one
+  receiver reports the address as not its own.
+- `LightWallet::address_ownership` reports a unified address that holds only a
+  transparent receiver of the wallet as `AddressOwnership::Transparent`.
+- A payment to an address that the wallet's keys derive, but that the wallet
+  does not store, is a send to self.
 - `LightWallet::spendable_balance` and note selection require the anchor's
   shard to be scanned as well as the note's. The witness path's right-hand
   siblings are computed from the anchor's shard up to the anchor, so a note in
