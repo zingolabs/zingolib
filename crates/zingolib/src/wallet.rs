@@ -36,6 +36,7 @@ pub mod utils;
 // these mods contain pieces of the impl LightWallet
 pub mod balance;
 pub mod disk;
+mod fit_search;
 pub mod invariants;
 pub mod keys;
 pub mod locks;
@@ -141,6 +142,7 @@ pub struct LightWallet {
     pub migration: Option<migration::MigrationState>,
     /// Send proposal
     send_proposal: Option<ZingoProposal>,
+    offered_note_cap: Option<usize>,
     /// Advisory output locks reserving an in-flight proposal's inputs. Process
     /// -lifetime state beside `send_proposal`, never written to the wallet file.
     output_locks: locks::OutputLocks,
@@ -224,6 +226,7 @@ impl LightWallet {
             migration: None,
             save_required: true,
             send_proposal: None,
+            offered_note_cap: None,
             output_locks: locks::OutputLocks::default(),
         };
         wallet.raise_birthday_to_sapling_activation();

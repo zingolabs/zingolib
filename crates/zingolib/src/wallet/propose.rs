@@ -11,7 +11,7 @@ use zcash_client_backend::{
         },
     },
     fees::{DustAction, DustOutputPolicy},
-    proposal::{MaxTransactionSize, Step},
+    proposal::{MaxTransactionSize, ProposalError, Step},
     zip321::TransactionRequest,
 };
 use zcash_primitives::transaction::fees::zip317;
@@ -26,6 +26,7 @@ use zl_common::memo::{Recipient, TexHash};
 use super::{
     LightWallet,
     error::{ProposeSendError, ProposeShieldError, WalletError},
+    fit_search::FitBounds,
     output::OutputRef,
 };
 use crate::{
@@ -163,6 +164,38 @@ impl LightWallet {
     }
 
     pub(crate) fn create_sendall_shielded_proposal(
+        &mut self,
+        address: ZcashAddress,
+        memo: Option<MemoBytes>,
+        account_id: zip32::AccountId,
+    ) -> Result<ProportionalFeeProposal, ProposeSendError> {
+        let mut best =
+            self.attempt_sendall_shielded_proposal(address.clone(), memo.clone(), account_id);
+        let Some(offered) = notes_beyond_a_limit(&best) else {
+            return best;
+        };
+        let mut bounds = FitBounds::below(offered);
+        while let Some(trial) = bounds.next_trial() {
+            let attempt = self.offering_at_most(trial, |wallet| {
+                wallet.attempt_sendall_shielded_proposal(address.clone(), memo.clone(), account_id)
+            });
+            let fits = notes_beyond_a_limit(&attempt).is_none();
+            bounds = bounds.narrowed_by(trial, fits);
+            if fits {
+                best = attempt;
+            }
+        }
+        best
+    }
+
+    fn offering_at_most<T>(&mut self, cap: usize, propose: impl FnOnce(&mut Self) -> T) -> T {
+        let previous = self.offered_note_cap.replace(cap);
+        let proposed = propose(self);
+        self.offered_note_cap = previous;
+        proposed
+    }
+
+    fn attempt_sendall_shielded_proposal(
         &mut self,
         address: ZcashAddress,
         memo: Option<MemoBytes>,
@@ -338,6 +371,39 @@ impl LightWallet {
             }
         };
         MemoBytes::from(Memo::Arbitrary(Box::new(uas_bytes)))
+    }
+}
+
+fn notes_beyond_a_limit(
+    attempt: &Result<ProportionalFeeProposal, ProposeSendError>,
+) -> Option<usize> {
+    let Err(ProposeSendError::Proposal(refusal)) = attempt else {
+        return None;
+    };
+    let zcash_client_backend::data_api::error::Error::Proposal(refusal) = refusal.as_ref() else {
+        return None;
+    };
+    match refusal {
+        ProposalError::TransactionTooLarge {
+            sapling_input_count,
+            orchard_input_count,
+            ironwood_input_count,
+            ..
+        } => Some(
+            sapling_input_count
+                .saturating_add(*orchard_input_count)
+                .saturating_add(*ironwood_input_count),
+        ),
+        ProposalError::ShieldedActionLimitExceeded(exceeded) => {
+            let counts = exceeded.counts();
+            Some(
+                counts
+                    .sapling_spends()
+                    .saturating_add(counts.orchard_actions())
+                    .saturating_add(counts.ironwood_actions()),
+            )
+        }
+        _ => None,
     }
 }
 
