@@ -1957,8 +1957,10 @@ pub(crate) enum CliCommand {
     #[command(
         about = "Print the most the wallet can send to a given address.",
         long_about = indoc! {r"
-            Print the most the wallet can send to an address: shielded spendable
-            balance less the fee. Mid-sync this can trail the confirmed balance.
+            Print the most the wallet can send to an address in one transaction:
+            shielded spendable balance less the fee. A wallet with too many notes for
+            one transaction can send the rest afterwards. Mid-sync this can trail the
+            confirmed balance.
         "},
         override_usage = concat!(
             "max_send_value <address>\n",
@@ -2241,8 +2243,12 @@ pub(crate) enum CliCommand {
     #[command(
         about = "Propose a transfer of all shielded ZEC to one address, for 'confirm' to transmit.",
         long_about = concat!(
-            "Propose a transfer of every shielded ZEC to one address. Shows the fee,\n",
-            "then 'confirm' transmits it.\n",
+            "Propose a transfer of every shielded ZEC to one address. Shows the amount\n",
+            "and the fee, then 'confirm' transmits it.\n",
+            "\n",
+            "One transaction holds a limited number of notes. A wallet with more notes\n",
+            "sends the most valuable ones and keeps the rest: run the command again after\n",
+            "the send confirms.\n",
             "\n",
             "The proposal holds sync paused until it is settled: 'confirm' or 'calculate'\n",
             "to go ahead, 'decline' to drop it.\n",

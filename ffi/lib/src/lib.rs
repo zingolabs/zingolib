@@ -3737,8 +3737,9 @@ pub fn preview_send(send_json: String) -> Result<String, ZingolibError> {
     })
 }
 
-/// Proposes a transfer of the whole shielded spendable balance to
-/// `address`, for `confirm` to transmit. The propose phase of a MAX send:
+/// Proposes a transfer of the shielded spendable balance, or of the most
+/// valuable notes that fit one transaction, to `address`, for `confirm` to
+/// transmit. The propose phase of a MAX send:
 /// `send` cannot carry it, because the amount `get_spendable_balance_with_address`
 /// reports is sized by a send-max proposal that an ordinary send request can
 /// be refused for (zingolib's `max_send_value` is display-only).

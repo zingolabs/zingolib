@@ -130,7 +130,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `zcash_address` 0.15.0, `zcash_transparent` 0.13.0, `zcash_encoding`
   0.6.0, `orchard` 0.17.0, `sapling-crypto` 0.10.0, and the unreleased
   `zcash_client_backend` built beside them, all from upstream main of
-  2026-12-15. Every type these crates export through this crate's API is the
+  2026-12-16. Every type these crates export through this crate's API is the
   type of that cohort.
 - `ChainType` answers `None` for the activation height of
   `NetworkUpgrade::Nu8` on every chain. Mainnet and testnet name no NU8

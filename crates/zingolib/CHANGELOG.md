@@ -112,6 +112,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and price fetch goes through the session's `Uplink`.
   `update_current_price` refuses with `PriceError::SenderExposed` unless
   the uplink sends through Nym.
+- `LightClient::propose_send_all_shielded_funds`, its preview and `max_send_value`
+  no longer fail for a wallet whose notes do not fit one transaction. The proposal
+  spends the most valuable notes that fit the 320,000-byte relay limit of ZIP 273
+  and the action limits of ZIP 218. The other notes stay in the wallet, so such a
+  wallet needs more than one send to empty it, and `max_send_value` is the amount
+  that one send pays.
 - **Breaking:** `LightClient::propose_send_all` is
   `propose_send_all_shielded_funds`, and `LightClient::preview_send_all` is
   `preview_send_all_shielded_funds`. The new names say what the methods always
@@ -163,8 +169,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The dust line and the fee tables read the ZIP 317 Revision 1 marginal fee
   from `wallet::fees`, in place of `zip317::MARGINAL_FEE`, which the cohort
   deprecates. The value, 5,000 zatoshi, is unchanged.
-- **Breaking:** the Zcash stack moves to librustzcash `main` of 2026-12-15,
-  184 commits past the `zcash_protocol-0.12.0` tag, pinned by git revision: `zcash_client_backend` 0.25.0, `zcash_keys` 0.18.0, `zcash_primitives` 0.32.0, `zcash_proofs` 0.32.0, `zcash_protocol` 0.12.0, `zcash_address` 0.15.0, `zcash_transparent` 0.13.0, `zcash_encoding` 0.6.0, `zcash_pool_migration` 0.2.0, `zip321` 0.11.0, `orchard` 0.17.0 and `sapling-crypto` 0.10.0.
+- **Breaking:** the Zcash stack moves to librustzcash `main` of 2026-12-16,
+  287 commits past the `zcash_protocol-0.12.0` tag, pinned by git revision: `zcash_client_backend` 0.25.0, `zcash_keys` 0.18.0, `zcash_primitives` 0.32.0, `zcash_proofs` 0.32.0, `zcash_protocol` 0.12.0, `zcash_address` 0.15.0, `zcash_transparent` 0.13.0, `zcash_encoding` 0.6.0, `zcash_pool_migration` 0.2.0, `zip321` 0.11.0, `orchard` 0.17.0 and `sapling-crypto` 0.10.0.
   `zcash_protocol` 0.12.0 sets the NU8 mainnet activation height, 3,685,000,
   so a mainnet session crosses NU8 on the network's schedule and commits to
   the NU8 branch id `0x42E13092` above it. Every type these crates export
@@ -174,6 +180,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `zcash_keys::keys::transparent`, where 8.0.0 used `zcash_transparent::keys`.
   A regtest chain has no NU8 activation height unless its `LocalNetwork` names
   one.
+- A send proposal is refused with `ProposalError::TransactionTooLarge` when no
+  selection of notes keeps each of its transactions within an estimated 320,000
+  bytes, the size ZIP 273 asks nodes to relay. At 8.0.0 the limit was the block
+  size, 2,000,000 bytes, so a proposal between the two was built and then could
+  not be broadcast.
+- From NU7 activation on, a send proposal is refused with
+  `ProposalError::ShieldedActionLimitExceeded`
+  when no selection of notes keeps its transaction within the shielded action
+  limits of ZIP 218.
 - **Breaking:** `SelfSendValueTransfer::Refund` is renamed
   `SelfSendValueTransfer::TexDeshield` and displays as `tex-deshield` in place
   of `refund`. The old name read as receiving a refund, where the transfer
