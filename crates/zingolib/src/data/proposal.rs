@@ -10,8 +10,10 @@ use zcash_transparent::address::TransparentAddress;
 
 use pepper_sync::keys::transparent::TransparentAddressId;
 
+use crate::wallet::error::ProposeSendError;
 use crate::wallet::output::OutputRef;
 use crate::wallet::transparent::OpReturnData;
+use crate::wallet::transparent_dust;
 
 /// A proposed send to addresses.
 /// Identifies the notes to spend by txid, pool, and `output_index`.
@@ -85,8 +87,9 @@ impl OpReturnProposal {
         amount: Zatoshis,
         data: OpReturnData,
         op_return_fee: Zatoshis,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, ProposeSendError> {
+        transparent_dust::refuse_dust(amount, transparent_dust::LEGACY_OUTPUT_DUST_THRESHOLD)?;
+        Ok(Self {
             deshield,
             sending_account,
             source_address_id,
@@ -96,7 +99,7 @@ impl OpReturnProposal {
             data,
             op_return_fee,
             deshield_txid: None,
-        }
+        })
     }
 
     /// The deshield proposal. Its single payment is `amount` plus

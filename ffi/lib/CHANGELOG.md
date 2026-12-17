@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `minimum_payment_value(address)` answers the smallest amount, in zatoshis,
+  that the address can be paid, or nothing where the payment goes to a
+  shielded receiver. A send below it is refused when it is proposed, because
+  nodes do not relay a transparent dust output (ZIP 273).
 - `mixnet_fetch(url, timeout_ms)` GETs one `https` URL on port 443 over the
   mixnet and answers `{ status, body, via_socks5, rtt_ms }`. Every HTTP
   status is a response, so the caller reads `status`. The call makes one
