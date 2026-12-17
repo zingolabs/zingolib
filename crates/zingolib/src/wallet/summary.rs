@@ -39,12 +39,13 @@ impl LightWallet {
         reverse_sort: bool,
     ) -> Result<TransactionSummaries, SummaryError> {
         let pending_spends = pepper_sync::pending_spends(&self.wallet_transactions);
+        let viewing_keys = self.viewing_keys();
         let mut transaction_summaries = self
             .wallet_transactions
             .values()
             .map(|transaction| {
                 let spends = self.find_spends_by_pool(transaction)?;
-                let kind = self.transaction_kind(transaction, &spends);
+                let kind = self.transaction_kind(&viewing_keys, transaction, &spends);
                 let value = match kind {
                     TransactionKind::Received | TransactionKind::Sent(SendType::Shield) => {
                         transaction.total_value_received()
@@ -615,44 +616,124 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_payment_to_my_unstored_address_is_a_send_to_self() {
-        use pepper_sync::wallet::OutgoingSaplingNote;
-
-        use super::data::{SendType, TransactionKind};
-        use crate::mocks::SaplingCryptoNoteBuilder;
+    fn unstored_sapling_receiver(seed: &str) -> sapling_crypto::PaymentAddress {
         use crate::wallet::keys::unified::ReceiverSelection;
 
-        let kind_of_a_payment_to = async |recipient_seed: &str| {
-            let mut wallet = regtest_wallet(seeds::HOSPITAL_MUSEUM_SEED);
-            let (_, recipient) = regtest_wallet(recipient_seed)
-                .generate_unified_address(ReceiverSelection::sapling_only(), zip32::AccountId::ZERO)
-                .expect("a full viewing key derives a sapling address");
-            let recipient = *recipient
-                .sapling()
-                .expect("a sapling-only selection holds a sapling receiver");
-            assert!(
-                wallet
-                    .unified_addresses()
-                    .values()
-                    .all(|stored| stored.sapling() != Some(&recipient))
-            );
+        let (_, address) = regtest_wallet(seed)
+            .generate_unified_address(ReceiverSelection::sapling_only(), zip32::AccountId::ZERO)
+            .expect("a full viewing key derives a sapling address");
+        *address
+            .sapling()
+            .expect("a sapling-only selection holds a sapling receiver")
+    }
 
-            let txid = TxId::from_bytes([1; 32]);
+    fn wallet_with_sapling_payments(
+        recipient: sapling_crypto::PaymentAddress,
+        scope: zip32::Scope,
+        payments: u8,
+    ) -> LightWallet {
+        use pepper_sync::wallet::OutgoingSaplingNote;
+
+        use crate::mocks::SaplingCryptoNoteBuilder;
+
+        let mut wallet = regtest_wallet(seeds::HOSPITAL_MUSEUM_SEED);
+        wallet.wallet_transactions.extend((1..=payments).map(|id| {
+            let txid = TxId::from_bytes([id; 32]);
             let mut paid_note = SaplingCryptoNoteBuilder::default();
             paid_note.recipient(recipient);
             let outgoing_note = OutgoingSaplingNote::new_for_test(
                 OutputId::new(txid, 0),
                 zip32::AccountId::ZERO,
-                zip32::Scope::External,
+                scope,
                 paid_note.build(),
                 Memo::Empty,
                 None,
             );
-            wallet.wallet_transactions.insert(
-                txid,
+            let record =
                 TransactionRecord::new_for_test(txid, ConfirmationStatus::Confirmed(5.into()))
-                    .with_outgoing_sapling_notes_for_test(vec![outgoing_note]),
+                    .with_outgoing_sapling_notes_for_test(vec![outgoing_note]);
+            (txid, record)
+        }));
+        wallet
+    }
+
+    const ONE_PAYMENT: u8 = 1;
+    const MANY_PAYMENTS: u8 = 20;
+
+    async fn viewing_key_derivations(listing: impl Future<Output = usize>, listed: u8) -> usize {
+        use crate::wallet::keys::viewing;
+
+        let before = viewing::DERIVATIONS.get();
+        assert_eq!(listing.await, usize::from(listed));
+        viewing::DERIVATIONS.get() - before
+    }
+
+    async fn derivations_to_summarize(scope: zip32::Scope, payments: u8) -> usize {
+        let recipient = unstored_sapling_receiver(seeds::HOSPITAL_MUSEUM_SEED);
+        let wallet = wallet_with_sapling_payments(recipient, scope, payments);
+        let listing = async {
+            wallet
+                .transaction_summaries(false)
+                .await
+                .expect("every recorded transaction has a summary")
+                .0
+                .len()
+        };
+        viewing_key_derivations(listing, payments).await
+    }
+
+    #[tokio::test]
+    async fn summaries_of_a_longer_history_derive_no_more_viewing_keys() {
+        assert_eq!(
+            derivations_to_summarize(zip32::Scope::External, MANY_PAYMENTS).await,
+            derivations_to_summarize(zip32::Scope::External, ONE_PAYMENT).await
+        );
+    }
+
+    #[tokio::test]
+    async fn summaries_of_change_alone_derive_no_viewing_key() {
+        assert_eq!(
+            derivations_to_summarize(zip32::Scope::Internal, MANY_PAYMENTS).await,
+            0
+        );
+    }
+
+    #[cfg(feature = "perspective")]
+    #[tokio::test]
+    async fn value_transfers_of_a_longer_history_derive_no_more_viewing_keys() {
+        let derivations = async |payments| {
+            let recipient = unstored_sapling_receiver(seeds::ABANDON_ART_SEED);
+            let wallet = wallet_with_sapling_payments(recipient, zip32::Scope::External, payments);
+            let listing = async {
+                wallet
+                    .value_transfers(false)
+                    .await
+                    .expect("every recorded transaction has value transfers")
+                    .iter()
+                    .count()
+            };
+            viewing_key_derivations(listing, payments).await
+        };
+
+        assert_eq!(
+            derivations(MANY_PAYMENTS).await,
+            derivations(ONE_PAYMENT).await
+        );
+    }
+
+    #[tokio::test]
+    async fn a_payment_to_my_unstored_address_is_a_send_to_self() {
+        use super::data::{SendType, TransactionKind};
+
+        let kind_of_a_payment_to = async |recipient_seed: &str| {
+            let recipient = unstored_sapling_receiver(recipient_seed);
+            let wallet =
+                wallet_with_sapling_payments(recipient, zip32::Scope::External, ONE_PAYMENT);
+            assert!(
+                wallet
+                    .unified_addresses()
+                    .values()
+                    .all(|stored| stored.sapling() != Some(&recipient))
             );
             wallet
                 .transaction_summaries(false)

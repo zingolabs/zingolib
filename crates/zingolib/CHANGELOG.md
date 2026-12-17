@@ -117,7 +117,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `wallet::keys::ownership::UnifiedAddressOwnership` of a unified address:
   `Mine` when the wallet owns every receiver, `Mixed` when it owns some, and
   `NotMine` when it owns none. A receiver with an unknown typecode counts as a
-  receiver that the wallet does not own.
+  receiver that the wallet does not own. A transparent receiver is the
+  wallet's own when the wallet reserved it. Beside an owned shielded receiver
+  it is also the wallet's own when the wallet watches it, or when its child
+  index is the diversifier index of that receiver or the ordinal of that
+  Sapling receiver. Any other transparent receiver counts as not owned,
+  since its hash does not reveal a child index.
 
 ### Changed
 - The `testutils` feature no longer depends on `zingo_test_vectors` or
@@ -351,6 +356,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read a version 3 memo, so it shows the bare receiver of a unified address
   paid in the same send as a TEX address. A TEX send made with 8.0.0 keeps
   showing the `t1…` address.
+- A unified address is the wallet's own only when the wallet owns every
+  receiver in it. One owned shielded receiver was enough in 8.0.0. A wallet
+  that lacks the viewing key of one receiver reports the address as not its
+  own.
+- A unified address that holds only a transparent receiver of the wallet is
+  reported as `AddressOwnership::Transparent`.
+- A payment to an address that the wallet's keys derive, but that the wallet
+  does not store, is a send to self.
 
 ### Deprecated
 
@@ -374,6 +387,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `LightWallet::is_wallet_address`, which looked an encoded
   address up in the wallet's stored address lists. The wallet's value
   transfers were its one caller.
+- **Breaking:** `LightWallet::is_orchard_address_in_unified_addresses`,
+  `LightWallet::is_sapling_address_in_unified_addresses`,
+  `LightWallet::is_orchard_address_derived_from_fvks`,
+  `LightWallet::is_sapling_address_derived_from_fvks` and
+  `LightWallet::is_transparent_wallet_address`. Each checked one receiver
+  alone. Use `LightWallet::address_ownership`.
 
 ## [8.0.0] - 2026-10-28
 
@@ -735,12 +754,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
-- **Breaking:** `LightWallet::is_orchard_address_in_unified_addresses`,
-  `LightWallet::is_sapling_address_in_unified_addresses`,
-  `LightWallet::is_orchard_address_derived_from_fvks`,
-  `LightWallet::is_sapling_address_derived_from_fvks` and
-  `LightWallet::is_transparent_wallet_address`. Each checked one receiver
-  alone. Use `LightWallet::address_ownership`.
 - **Breaking:** remove `LightWallet::get_filtered_balance_mut`, which no code called with a mutating filter. Use `LightWallet::get_filtered_balance`, which keeps its `Fn` bound.
 - **Breaking:** remove the `zennies_for_zingo` parameter from `LightClient::propose_send_all` and `LightClient::max_send_value`, since upstream send-max cannot carry a second payment.
 - **Breaking:** remove `mixnet::resolve_route` and `LightClient::mixnet_route`, replaced by the two resolvers above.
@@ -749,14 +762,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `LightWallet::address_ownership` reports a unified address as the wallet's
-  own only when the wallet owns every receiver in it. One owned shielded
-  receiver was enough before. A wallet that lacks the viewing key of one
-  receiver reports the address as not its own.
-- `LightWallet::address_ownership` reports a unified address that holds only a
-  transparent receiver of the wallet as `AddressOwnership::Transparent`.
-- A payment to an address that the wallet's keys derive, but that the wallet
-  does not store, is a send to self.
 - `LightWallet::spendable_balance` and note selection require the anchor's
   shard to be scanned as well as the note's. The witness path's right-hand
   siblings are computed from the anchor's shard up to the anchor, so a note in
