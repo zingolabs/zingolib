@@ -95,6 +95,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   account for the part of a payment and its fee that the shielded notes
   cannot pay. No export changes its signature. Each post-quantum input adds
   11 logical actions to the fee under ZIP 317 Revision 3.
+- `shield` and `preview_shield` include the post-quantum transparent outputs of
+  the account, in one transaction with the legacy ones. That transaction links
+  the post-quantum address to the legacy addresses on chain. Each post-quantum
+  input adds 11 logical actions to the fee, and an output worth less than that
+  fee stays in the wallet. `value_to_shield` is what that one shield moves, and a
+  wallet with many post-quantum outputs needs more than one.
 - The schedule of a `regtest:<schedule>` chain hint accepts the key `nu8`.
   A schedule out of activation order now fails when it is parsed: an upgrade
   below an earlier one, or an upgrade scheduled above one that is `off`.
