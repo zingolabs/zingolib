@@ -22,7 +22,11 @@ let package = Package(
             name: "ZingoBindings",
             dependencies: ["Zingolib"],
             path: "\(builderOutput)/Sources/ZingoBindings",
-            linkerSettings: [.linkedFramework("SystemConfiguration")]
+            linkerSettings: [
+                .linkedFramework("SystemConfiguration"),
+                .linkedFramework("Network"),
+                .linkedLibrary("resolv"),
+            ]
         ),
     ]
 )
