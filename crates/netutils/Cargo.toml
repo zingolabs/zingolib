@@ -1,6 +1,6 @@
 [package]
 name = "zl-netutils"
-version = "7.0.0"
+version = "8.0.0"
 description = "network utility crate. Part of zingolib."
 authors = ["zingo@zingolabs.org"]
 edition = "2024"

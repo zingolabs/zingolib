@@ -84,10 +84,10 @@ mod table_invariants {
         for (command, expected) in [
             (CliCommand::Quit, "quit"),
             (
-                CliCommand::SendAll {
+                CliCommand::SendAllShieldedFunds {
                     args: vec!["a-secret-memo".to_string()],
                 },
-                "send_all",
+                "send_all_shielded_funds",
             ),
             (CliCommand::NewTaddressAllowGap, "new_taddress_allow_gap"),
         ] {
@@ -529,7 +529,12 @@ mod typed_argument_parsing {
     /// at the parse instead of becoming the transaction's memo.
     #[test]
     fn a_flag_after_send_arguments_refuses_at_the_parse() {
-        for family in ["send", "send_all", "quicksend", "max_send_value"] {
+        for family in [
+            "send",
+            "send_all_shielded_funds",
+            "quicksend",
+            "max_send_value",
+        ] {
             assert!(
                 parse(&[family, "zs1exampleaddress", "50000", "--nosync"]).is_err(),
                 "`{family}` must refuse a flag-shaped trailing token"
@@ -1360,10 +1365,10 @@ mod offline_contract {
         }
 
         #[test]
-        fn send_all_proposes_offline() {
+        fn send_all_shielded_funds_proposes_offline() {
             let mut client = funded_offline_client();
             let address = own_unified_address(&mut client);
-            let output = assert_works_offline(&mut client, "send_all", &[&address]);
+            let output = assert_works_offline(&mut client, "send_all_shielded_funds", &[&address]);
             assert!(output.contains("fee"), "{output}");
         }
 
