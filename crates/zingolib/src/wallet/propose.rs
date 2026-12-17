@@ -162,7 +162,7 @@ impl LightWallet {
         .and_then(|proposal| refuse_sapling_deposit(&chain_type, proposal))
     }
 
-    pub(crate) fn create_send_all_proposal(
+    pub(crate) fn create_sendall_shielded_proposal(
         &mut self,
         address: ZcashAddress,
         memo: Option<MemoBytes>,
@@ -404,7 +404,7 @@ mod test {
             .map(|count| (count, synthetic_wallet::fragmented_orchard_wallet(count)))
             .filter_map(|(count, mut wallet)| {
                 librustzcash_sizes_a_send_all(&mut wallet, destination.clone()).then(|| {
-                    let send_all = wallet.create_send_all_proposal(
+                    let send_all = wallet.create_sendall_shielded_proposal(
                         destination.clone(),
                         None,
                         zip32::AccountId::ZERO,
