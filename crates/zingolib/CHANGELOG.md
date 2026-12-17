@@ -189,8 +189,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The dust line and the fee tables read the ZIP 317 Revision 1 marginal fee
   from `wallet::fees`, in place of `zip317::MARGINAL_FEE`, which the cohort
   deprecates. The value, 5,000 zatoshi, is unchanged.
-- **Breaking:** the Zcash stack moves to librustzcash `main` of 2026-12-15,
-  184 commits past the `zcash_protocol-0.12.0` tag, pinned by git revision: `zcash_client_backend` 0.25.0, `zcash_keys` 0.18.0, `zcash_primitives` 0.32.0, `zcash_proofs` 0.32.0, `zcash_protocol` 0.12.0, `zcash_address` 0.15.0, `zcash_transparent` 0.13.0, `zcash_encoding` 0.6.0, `zcash_pool_migration` 0.2.0, `zip321` 0.11.0, `orchard` 0.17.0 and `sapling-crypto` 0.10.0.
+- **Breaking:** the Zcash stack moves to librustzcash `main` of 2026-12-16,
+  287 commits past the `zcash_protocol-0.12.0` tag, pinned by git revision: `zcash_client_backend` 0.25.0, `zcash_keys` 0.18.0, `zcash_primitives` 0.32.0, `zcash_proofs` 0.32.0, `zcash_protocol` 0.12.0, `zcash_address` 0.15.0, `zcash_transparent` 0.13.0, `zcash_encoding` 0.6.0, `zcash_pool_migration` 0.2.0, `zip321` 0.11.0, `orchard` 0.17.0 and `sapling-crypto` 0.10.0.
   `zcash_protocol` 0.12.0 sets the NU8 mainnet activation height, 3,685,000,
   so a mainnet session crosses NU8 on the network's schedule and commits to
   the NU8 branch id `0x42E13092` above it. Every type these crates export
@@ -200,6 +200,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `zcash_keys::keys::transparent`, where 8.0.0 used `zcash_transparent::keys`.
   A regtest chain has no NU8 activation height unless its `LocalNetwork` names
   one.
+- A send, send-all or shield proposal is refused with
+  `ProposalError::TransactionTooLarge` when a transaction of it is estimated
+  above 320,000 bytes, the size ZIP 273 asks nodes to relay. At 8.0.0 the
+  limit was the block size, 2,000,000 bytes, so a proposal between the two was
+  built and then could not be broadcast.
 - **Breaking:** `SelfSendValueTransfer::Refund` is renamed
   `SelfSendValueTransfer::TexDeshield` and displays as `tex-deshield` in place
   of `refund`. The old name read as receiving a refund, where the transfer
