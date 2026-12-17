@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `pq_address` shows the wallet's post-quantum transparent address (ZIP 333):
+  a unified address that holds the post-quantum receiver alone. An account
+  has one such address, and every call shows the same one. The command works
+  on testnet and regtest. A mainnet wallet has no such address yet, so the
+  command fails there.
 - `transactions` prints the account id and scope of each wallet-received
   note, and the account id, scope and address index of each wallet-received
   transparent output.
