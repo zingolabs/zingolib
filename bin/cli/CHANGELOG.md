@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   replaces `continue`, `cadence`, `execute`, `auto`, `windows`, `reconcile` and
   `catchup`. `migration start` takes the plan hash alone. `migration plan` and
   `migration status` print the engine's preparation and transfers.
+- `send_all_shielded_funds` and `max_send_value` work for a wallet with more
+  notes than one transaction holds. They cover the most valuable notes that fit,
+  and the other notes stay in the wallet. Such a wallet needs more than one
+  `send_all_shielded_funds` to send everything. The help of both commands says so.
 - **Breaking.** The `send_all` command is `send_all_shielded_funds`. It sends
   the shielded funds and leaves the transparent funds in the wallet, as
   `send_all` did.

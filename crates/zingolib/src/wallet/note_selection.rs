@@ -1,4 +1,5 @@
-use std::collections::BTreeMap;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pepper_sync::wallet::{IronwoodNote, OrchardNote, OutputId, OutputInterface, SaplingNote};
 use zcash_client_backend::data_api::{MaxSpendMode, TargetValue};
@@ -15,6 +16,43 @@ pub(crate) struct Candidates {
     pub(crate) orchard: Vec<Candidate<OrchardNote>>,
     pub(crate) ironwood: Vec<Candidate<IronwoodNote>>,
     pub(crate) marginal_fee: u64,
+}
+
+type Rank = (Reverse<u64>, ShieldedPool, OutputId);
+
+fn certain_ranks<N: OutputInterface>(
+    pool: ShieldedPool,
+    candidates: &[Candidate<N>],
+) -> impl Iterator<Item = Rank> + '_ {
+    candidates
+        .iter()
+        .filter(|candidate| candidate.certain)
+        .map(move |candidate| rank(pool, candidate))
+}
+
+fn rank<N: OutputInterface>(pool: ShieldedPool, candidate: &Candidate<N>) -> Rank {
+    (
+        Reverse(candidate.note.value()),
+        pool,
+        candidate.note.output_id(),
+    )
+}
+
+impl Candidates {
+    pub(crate) fn most_valuable(mut self, count: usize) -> Self {
+        let ranks: BTreeSet<Rank> = certain_ranks(ShieldedPool::Sapling, &self.sapling)
+            .chain(certain_ranks(ShieldedPool::Orchard, &self.orchard))
+            .chain(certain_ranks(ShieldedPool::Ironwood, &self.ironwood))
+            .collect();
+        let kept: BTreeSet<Rank> = ranks.into_iter().take(count).collect();
+        self.sapling
+            .retain(|candidate| kept.contains(&rank(ShieldedPool::Sapling, candidate)));
+        self.orchard
+            .retain(|candidate| kept.contains(&rank(ShieldedPool::Orchard, candidate)));
+        self.ironwood
+            .retain(|candidate| kept.contains(&rank(ShieldedPool::Ironwood, candidate)));
+        self
+    }
 }
 
 #[derive(Default)]

@@ -139,6 +139,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `lightclient::error::MigrationError` carries `NoMigration`,
   `AlreadyInProgress`, `ConsentStale` and `Engine`, which boxes a
   `wallet::migration::EngineError`.
+- `LightClient::propose_send_all_shielded_funds`, its preview and `max_send_value`
+  no longer fail for a wallet whose notes do not fit one transaction. The proposal
+  spends the most valuable notes that fit the 320,000-byte relay limit of ZIP 273
+  and the action limits of ZIP 218. The other notes stay in the wallet, so such a
+  wallet needs more than one send to empty it, and `max_send_value` is the amount
+  that one send pays.
 - **Breaking:** `LightClient::propose_send_all` is
   `propose_send_all_shielded_funds`, and `LightClient::preview_send_all` is
   `preview_send_all_shielded_funds`. The new names say what the methods always
@@ -206,6 +212,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   above 320,000 bytes, the size ZIP 273 asks nodes to relay. At 8.0.0 the
   limit was the block size, 2,000,000 bytes, so a proposal between the two was
   built and then could not be broadcast.
+- From NU7 activation on, a send proposal is refused with
+  `ProposalError::ShieldedActionLimitExceeded`
+  when no selection of notes keeps its transaction within the shielded action
+  limits of ZIP 218.
 - **Breaking:** `SelfSendValueTransfer::Refund` is renamed
   `SelfSendValueTransfer::TexDeshield` and displays as `tex-deshield` in place
   of `refund`. The old name read as receiving a refund, where the transfer

@@ -98,6 +98,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scheduled height. `reconcile_migration` answers only the actions
   `replan_remainder` and `mark_complete`. `FailureKind::MigrationCadenceFixed` and
   `FailureKind::MigrationSplit` stay in the enum and are no longer produced.
+- `send_all_shielded_funds`, `preview_send_all_shielded_funds` and
+  `get_spendable_balance_with_address` no longer fail for a wallet with more
+  notes than one transaction holds. They cover the most valuable notes that fit,
+  and the other notes stay in the wallet. `amount` is what that one send pays, so
+  a consumer must not tell the user that the send empties the wallet.
 - **Breaking:** `send_all` is `send_all_shielded_funds`, and
   `preview_send_all` is `preview_send_all_shielded_funds`. The new names say
   what the calls always did: they send the shielded funds and leave the
