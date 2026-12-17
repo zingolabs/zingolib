@@ -87,6 +87,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   three proposing calls now say so.
 
 ### Changed
+- The Swift package links the `Network` framework and `libresolv` beside
+  `SystemConfiguration`, because the in-process Nym client reads the device's
+  network interfaces and DNS servers. An app that takes the package needs no
+  change. An app that links `Zingolib.xcframework` by itself must add both.
 - `send_all_shielded_funds`, `preview_send_all_shielded_funds` and
   `get_spendable_balance_with_address` no longer fail for a wallet with more
   notes than one transaction holds. They cover the most valuable notes that fit,
