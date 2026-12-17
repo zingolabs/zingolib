@@ -282,6 +282,42 @@ impl MixnetProxy {
         indexer: http::Uri,
         publisher: StatusPublisher,
     ) -> Result<Self, MixnetProxyError> {
+        Self::attach_gated(
+            socks5_addr,
+            exits,
+            attach_readiness(socks5_addr, indexer),
+            publisher,
+        )
+    }
+
+    /// - Spawns the attached-state driver, whose readiness gate dials the
+    ///   listener at `socks5_addr` and contacts no remote host.
+    /// - Publishes every lifecycle transition into `publisher`.
+    pub(crate) fn attach_listening(
+        socks5_addr: SocketAddr,
+        exits: &[crate::mixnet::ExitNodeId],
+        publisher: StatusPublisher,
+    ) -> Result<Self, MixnetProxyError> {
+        Self::attach_gated(
+            socks5_addr,
+            exits,
+            listener_readiness(socks5_addr),
+            publisher,
+        )
+    }
+
+    /// - Spawns the attached-state driver, which awaits `readiness` before
+    ///   it publishes Ready.
+    /// - Publishes every lifecycle transition into `publisher`.
+    fn attach_gated<Readiness>(
+        socks5_addr: SocketAddr,
+        exits: &[crate::mixnet::ExitNodeId],
+        readiness: Readiness,
+        publisher: StatusPublisher,
+    ) -> Result<Self, MixnetProxyError>
+    where
+        Readiness: Future<Output = Result<(), zl_netutils::diag::NetOpFailure>> + Send + 'static,
+    {
         // Ready means the address AND a bound exit, at every door: an
         // attach that accepted an empty report would mint an exitless Ready
         // that no later announcement can correct.
@@ -295,11 +331,16 @@ impl MixnetProxy {
             bootstrap_detail: Some("validating the attached mixnet endpoint".to_string()),
             death: None,
         }));
-        publish_locked(&state.lock().expect("proxy state mutex"), &publisher);
+        publish_locked(
+            &state
+                .lock()
+                .expect("no holder of the proxy state lock panics"),
+            &publisher,
+        );
         let driver = tokio::spawn(drive_attached_state(
             Arc::clone(&state),
             socks5_addr,
-            attach_readiness(socks5_addr, indexer),
+            readiness,
             move || endpoint_alive(socks5_addr),
             ATTACH_WATCHDOG_INTERVAL,
             publisher,
@@ -423,6 +464,29 @@ pub(crate) async fn health_round_trip(
                 stage, target, &error,
             ))
         }
+    }
+}
+
+/// - Dials the listener at `socks5_addr` up to [`ATTACH_HEALTH_ATTEMPTS`]
+///   times, [`ATTACH_LISTENER_RETRY_PAUSE`] apart.
+async fn listener_readiness(
+    socks5_addr: SocketAddr,
+) -> Result<(), zl_netutils::diag::NetOpFailure> {
+    let mut alive = endpoint_alive(socks5_addr).await;
+    for _retry in 1..ATTACH_HEALTH_ATTEMPTS {
+        if alive {
+            break;
+        }
+        tokio::time::sleep(ATTACH_LISTENER_RETRY_PAUSE).await;
+        alive = endpoint_alive(socks5_addr).await;
+    }
+    match alive {
+        true => Ok(()),
+        false => Err(zl_netutils::diag::NetOpFailure::message(
+            zl_netutils::diag::NetOpStage::LocalProxyConnect,
+            socks5_addr.to_string(),
+            "the attached endpoint accepted no dial",
+        )),
     }
 }
 

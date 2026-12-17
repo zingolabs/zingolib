@@ -234,7 +234,6 @@ pub use zl_netutils::provider::{
 
 pub(crate) struct HostedAcquirer {
     pub(crate) provider: HostedProvider,
-    pub(crate) indexer: http::Uri,
 }
 
 impl TransportAcquirable for HostedAcquirer {
@@ -260,13 +259,8 @@ impl TransportAcquirable for HostedAcquirer {
             .await
             .map_err(|join| TransportError::HostUnavailable(join.to_string()))?
             .map_err(TransportError::HostRefused)?;
-        MixnetProxy::attach(
-            hosted.socks5_addr,
-            &[hosted.exit_node],
-            self.indexer.clone(),
-            publisher,
-        )
-        .map_err(TransportError::from)
+        MixnetProxy::attach_listening(hosted.socks5_addr, &[hosted.exit_node], publisher)
+            .map_err(TransportError::from)
     }
 
     fn rotation_verdict(&self) -> RotationVerdict {
@@ -358,7 +352,6 @@ mod tests {
     fn hosted(host: ScriptedHost) -> HostedAcquirer {
         HostedAcquirer {
             provider: HostedProvider::owned_by(host),
-            indexer: crate::mixnet::test_indexer(),
         }
     }
 
