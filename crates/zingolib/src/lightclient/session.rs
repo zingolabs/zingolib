@@ -240,6 +240,21 @@ mod tests {
         raw.parse().expect("a static test uri")
     }
 
+    fn offers_a_transmitter(session: &Session) -> bool {
+        matches!(session.transmitter(), Some(Ok(_)))
+    }
+
+    #[tokio::test]
+    async fn a_session_without_the_mixnet_offers_no_transmitter_to_a_remote_indexer() {
+        let mut session = Session::offline(None, None);
+        session
+            .connect_to_lazy(uri("https://indexer.test:443"))
+            .expect("a lazy connect to an https URI dials nothing");
+
+        assert!(session.is_online());
+        assert!(!offers_a_transmitter(&session));
+    }
+
     /// Lazy connects only (no dial): URI + indexer move together, a refused URI changes nothing,
     /// offline keeps the URI, no URI = typed refusal
     #[tokio::test]

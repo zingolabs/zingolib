@@ -78,3 +78,37 @@ impl TransmissionClient for GrpcTransmissionClient {
 pub(super) fn host_of(uri: &http::Uri) -> String {
     uri.host().map_or_else(|| uri.to_string(), str::to_string)
 }
+
+#[cfg(all(test, feature = "nym"))]
+mod tests {
+    use zl_netutils::uplink::NymConfig;
+
+    use crate::lightclient::LightClient;
+    use crate::testutils::synthetic_wallet::SyntheticWalletBuilder;
+    use crate::testutils::test_vectors::seeds;
+
+    fn submits_over_the_mixnet(client: &LightClient) -> bool {
+        client
+            .migration_transmission_client()
+            .expect("the session is online and names an indexer")
+            .mixnet
+    }
+
+    #[tokio::test]
+    async fn a_part_keeps_the_route_of_the_running_session_when_the_setting_changes() {
+        let wallet = SyntheticWalletBuilder::new(seeds::HOSPITAL_MUSEUM_SEED).build();
+        let mut client = LightClient::new_for_test(wallet).await;
+        client.set_nym(Some(NymConfig { cache: None }));
+        client
+            .set_indexer_uri_lazy(
+                "https://indexer.test:443"
+                    .parse()
+                    .expect("the literal is a well-formed URI"),
+            )
+            .expect("a lazy connect to an https URI dials nothing");
+
+        client.set_nym(None);
+
+        assert!(submits_over_the_mixnet(&client));
+    }
+}
