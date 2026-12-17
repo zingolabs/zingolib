@@ -2566,3 +2566,196 @@ mod op_return {
         ));
     }
 }
+
+#[cfg(test)]
+mod transparent_dust {
+    use zcash_address::ZcashAddress;
+    use zcash_address::unified::{PqP2shReceiver, PqScheme};
+    use zcash_keys::address::Receiver;
+    use zcash_primitives::transaction::fees::transparent::PQ_OUTPUT_DUST_THRESHOLD;
+    use zcash_protocol::PoolType;
+    use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade, Parameters};
+    use zcash_protocol::local_consensus::LocalNetwork;
+    use zcash_protocol::value::Zatoshis;
+
+    use crate::data::proposal::ProportionalFeeProposal;
+    use crate::lightclient::LightClient;
+    use crate::testutils::lightclient::from_inputs;
+    use crate::testutils::synthetic_wallet::{self, SyntheticWalletBuilder};
+    use crate::wallet::transparent::OpReturnData;
+
+    const ACCOUNT: zip32::AccountId = zip32::AccountId::ZERO;
+    const FUNDS: u64 = 1_000_000;
+    const LEGACY_DUST_LIMIT: Zatoshis = Zatoshis::const_from_u64(54);
+    const ONE_ZATOSHI: Zatoshis = Zatoshis::const_from_u64(1);
+
+    #[derive(Clone, Copy, Debug)]
+    enum Route {
+        TransparentPayment,
+        TexPayment,
+        PostQuantumPayment,
+        SendAll,
+        OpReturnSend,
+    }
+
+    const ROUTES: [Route; 5] = [
+        Route::TransparentPayment,
+        Route::TexPayment,
+        Route::PostQuantumPayment,
+        Route::SendAll,
+        Route::OpReturnSend,
+    ];
+
+    impl Route {
+        fn dust_limit(self) -> Zatoshis {
+            match self {
+                Route::PostQuantumPayment => PQ_OUTPUT_DUST_THRESHOLD,
+                Route::TransparentPayment
+                | Route::TexPayment
+                | Route::SendAll
+                | Route::OpReturnSend => LEGACY_DUST_LIMIT,
+            }
+        }
+    }
+
+    async fn client_after_nu8(funds: u64) -> LightClient {
+        let heights = LocalNetwork::new(&[
+            (NetworkUpgrade::Nu6_3, BlockHeight::from_u32(1)),
+            (NetworkUpgrade::Nu7, BlockHeight::from_u32(2)),
+            (NetworkUpgrade::Nu8, BlockHeight::from_u32(3)),
+        ])
+        .expect("the steps activate the upgrades in order");
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .activation_heights(heights)
+        .ironwood_note(funds)
+        .build();
+        LightClient::new_for_test(wallet).await
+    }
+
+    fn transparent_outputs(proposal: &ProportionalFeeProposal) -> Vec<Zatoshis> {
+        proposal
+            .steps()
+            .iter()
+            .flat_map(|step| {
+                let payments = step.transaction_request().payments();
+                let paid = step
+                    .payment_pools()
+                    .iter()
+                    .filter(|(_, pool)| **pool == PoolType::Transparent)
+                    .filter_map(|(index, _)| payments.get(index)?.amount());
+                let change = step
+                    .balance()
+                    .proposed_change()
+                    .iter()
+                    .filter(|change| change.output_pool() == PoolType::Transparent)
+                    .map(|change| change.value());
+                paid.chain(change).collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    async fn outputs_of_payment(recipient: &str, value: Zatoshis) -> Vec<Zatoshis> {
+        let request = from_inputs::transaction_request_from_send_inputs(vec![(
+            recipient,
+            value.into_u64(),
+            None,
+        )])
+        .expect("the recipient is an encoded address and takes no memo");
+        client_after_nu8(FUNDS)
+            .await
+            .preview_send(request, ACCOUNT)
+            .await
+            .map(|proposal| transparent_outputs(&proposal))
+            .unwrap_or_default()
+    }
+
+    async fn outputs_of_send_all(value: Zatoshis) -> Vec<Zatoshis> {
+        let recipient = synthetic_wallet::external_zcash_address(PoolType::Transparent);
+        let sendable = client_after_nu8(FUNDS)
+            .await
+            .max_send_value(recipient.clone(), ACCOUNT)
+            .await
+            .expect("the note covers the fee");
+        let fee = FUNDS - sendable.into_u64();
+        client_after_nu8(fee + value.into_u64())
+            .await
+            .preview_send_all_shielded_funds(recipient, None, ACCOUNT)
+            .await
+            .map(|proposal| transparent_outputs(&proposal))
+            .unwrap_or_default()
+    }
+
+    async fn outputs_of_op_return_send(value: Zatoshis) -> Vec<Zatoshis> {
+        let data = OpReturnData::new(b"dust".to_vec()).expect("four bytes fit in an OP_RETURN");
+        client_after_nu8(FUNDS)
+            .await
+            .create_op_return_proposal(
+                synthetic_wallet::external_zcash_address(PoolType::Transparent),
+                value,
+                data,
+                ACCOUNT,
+            )
+            .await
+            .map(|proposal| {
+                let mut outputs = transparent_outputs(proposal.deshield());
+                outputs.push(proposal.amount());
+                outputs
+            })
+            .unwrap_or_default()
+    }
+
+    async fn proposed_outputs(route: Route, value: Zatoshis) -> Vec<Zatoshis> {
+        match route {
+            Route::TransparentPayment => {
+                let recipient = synthetic_wallet::external_address(PoolType::Transparent);
+                outputs_of_payment(&recipient, value).await
+            }
+            Route::TexPayment => {
+                outputs_of_payment(&synthetic_wallet::external_tex_address(), value).await
+            }
+            Route::PostQuantumPayment => {
+                let network = client_after_nu8(FUNDS)
+                    .await
+                    .wallet()
+                    .read()
+                    .await
+                    .chain_type()
+                    .network_type();
+                let recipient: ZcashAddress =
+                    Receiver::PqP2sh(PqP2shReceiver::from_parts(PqScheme::BONSAI, [7; 32]))
+                        .to_zcash_address(network);
+                outputs_of_payment(&recipient.encode(), value).await
+            }
+            Route::SendAll => outputs_of_send_all(value).await,
+            Route::OpReturnSend => outputs_of_op_return_send(value).await,
+        }
+    }
+
+    #[tokio::test]
+    async fn no_route_proposes_a_transparent_output_below_the_dust_limit() {
+        let mut dust_outputs = Vec::new();
+        for route in ROUTES {
+            let limit = route.dust_limit();
+            let value = (limit - ONE_ZATOSHI).expect("every dust limit exceeds one zatoshi");
+            dust_outputs.extend(
+                proposed_outputs(route, value)
+                    .await
+                    .into_iter()
+                    .filter(|output| *output < limit)
+                    .map(|output| (route, output)),
+            );
+        }
+        assert!(dust_outputs.is_empty(), "{dust_outputs:?}");
+    }
+
+    #[tokio::test]
+    async fn every_route_proposes_a_transparent_output_at_the_dust_limit() {
+        for route in ROUTES {
+            let limit = route.dust_limit();
+            let outputs = proposed_outputs(route, limit).await;
+            assert!(outputs.contains(&limit), "{route:?}: {outputs:?}");
+        }
+    }
+}
