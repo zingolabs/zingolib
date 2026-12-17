@@ -6,7 +6,6 @@ use pepper_sync::wallet::{
 
 use crate::testutils::mock_indexer::PoolNullifier;
 use crate::wallet::LightWallet;
-use crate::wallet::fees::REVISION_1_MARGINAL_FEE;
 
 /// The reconciliation invariant: no note the wallet counts as spendable has a
 /// nullifier the chain has revealed. `revealed` is the mock chain's ground
@@ -34,6 +33,7 @@ pub fn wallet_reconciliation_violations(
     }
 
     let pending_spends = pepper_sync::pending_spends(&wallet.wallet_transactions);
+    let marginal_fee = wallet.marginal_fee().into_u64();
     let mut violations = Vec::new();
     let Some(account) = wallet.unified_key_store.keys().copied().next() else {
         return violations;
@@ -46,7 +46,7 @@ pub fn wallet_reconciliation_violations(
             let counted = note.spending_transaction().is_none()
                 && !pending_spends.contains_key(&note.output_id())
                 && note.key_id().account_id() == account
-                && note.value() > REVISION_1_MARGINAL_FEE.into_u64()
+                && note.value() > marginal_fee
                 && note
                     .nullifier()
                     .is_some_and(|nullifier| sapling.contains(&nullifier.to_vec()));
@@ -61,7 +61,7 @@ pub fn wallet_reconciliation_violations(
             let counted = note.spending_transaction().is_none()
                 && !pending_spends.contains_key(&note.output_id())
                 && note.key_id().account_id() == account
-                && note.value() > REVISION_1_MARGINAL_FEE.into_u64()
+                && note.value() > marginal_fee
                 && note
                     .nullifier()
                     .is_some_and(|nullifier| orchard.contains(nullifier.to_bytes().as_ref()));
@@ -76,7 +76,7 @@ pub fn wallet_reconciliation_violations(
             let counted = note.spending_transaction().is_none()
                 && !pending_spends.contains_key(&note.output_id())
                 && note.key_id().account_id() == account
-                && note.value() > REVISION_1_MARGINAL_FEE.into_u64()
+                && note.value() > marginal_fee
                 && note
                     .nullifier()
                     .is_some_and(|nullifier| ironwood.contains(nullifier.to_bytes().as_ref()));

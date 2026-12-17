@@ -7,11 +7,13 @@
 //! wallet will send once splitting completes.
 
 use zcash_primitives::transaction::fees::FeeRule as _;
-pub(in crate::wallet::migration) use zcash_primitives::transaction::fees::zip317::FeeRule;
+use zcash_primitives::transaction::fees::zip317::FeeRule;
+use zcash_protocol::consensus::BlockHeight;
 use zcash_protocol::value::Zatoshis;
 
 use super::params::MigrationParams;
 use super::quantize::decompose;
+use crate::config::ChainType;
 use crate::wallet::utils;
 
 /// ZIP-317 marginal fee per logical action, in zatoshis.
@@ -81,31 +83,27 @@ pub(in crate::wallet::migration) fn bundle_actions(
         .expect("the default bundle type permits both spends and outputs")
 }
 
-/// The ZIP-317 conventional fee of a fully-shielded transaction whose bundles
-/// carry the given action counts, from the given rule.
-///
-/// ZIP-317's conventional fee depends on nothing but the action counts, so the
-/// rule ignores the network and target height it is handed and the
-/// placeholders below never reach a decision.
 pub(in crate::wallet::migration) fn zip317_fee(
-    rule: &FeeRule,
+    chain_type: &ChainType,
+    target_height: BlockHeight,
     orchard_actions: usize,
     ironwood_actions: usize,
 ) -> u64 {
     use zcash_primitives::transaction::fees::transparent;
 
-    rule.fee_required(
-        &zcash_protocol::consensus::MAIN_NETWORK,
-        zcash_protocol::consensus::BlockHeight::from_u32(1),
-        std::iter::empty::<transparent::InputSize>(),
-        std::iter::empty::<usize>(),
-        0,
-        0,
-        orchard_actions,
-        ironwood_actions,
-    )
-    .expect("a shielded action count cannot overflow the fee")
-    .into_u64()
+    FeeRule::standard()
+        .fee_required(
+            chain_type,
+            target_height,
+            std::iter::empty::<transparent::InputSize>(),
+            std::iter::empty::<usize>(),
+            0,
+            0,
+            orchard_actions,
+            ironwood_actions,
+        )
+        .expect("a shielded action count cannot overflow the fee")
+        .into_u64()
 }
 
 /// The bundle version of the Orchard bundle a migration transaction spends
@@ -122,13 +120,15 @@ fn orchard_version(post_activation: bool) -> orchard::bundle::BundleVersion {
 /// The ZIP-317 conventional fee for an Orchard-only note-splitting
 /// transaction with `n_in` spends and `n_out` outputs.
 pub(crate) fn note_split_fee(
-    rule: &FeeRule,
+    chain_type: &ChainType,
+    target_height: BlockHeight,
     n_in: usize,
     n_out: usize,
     post_activation: bool,
 ) -> u64 {
     zip317_fee(
-        rule,
+        chain_type,
+        target_height,
         bundle_actions(orchard_version(post_activation), n_in, n_out),
         0,
     )
@@ -280,7 +280,8 @@ pub fn plan_hash(plan: &MigrationPlan) -> [u8; 32] {
 /// `note_split_fee`): pass whether the transactions will confirm at or
 /// after the NU6.3 activation height.
 pub fn plan_migration(
-    rule: &FeeRule,
+    chain_type: &ChainType,
+    target_height: BlockHeight,
     note_values: &[u64],
     post_activation: bool,
     params: &MigrationParams,
@@ -313,8 +314,8 @@ pub fn plan_migration(
                 next.push(group[0]);
                 continue;
             }
-            let merged =
-                group.iter().sum::<u64>() - note_split_fee(rule, group.len(), 1, post_activation);
+            let merged = group.iter().sum::<u64>()
+                - note_split_fee(chain_type, target_height, group.len(), 1, post_activation);
             // Post-activation, a trailing pair of near-floor notes can merge
             // to at most `sweep_min`: a note the residual policy refuses to
             // spend, and one a replan after an interruption would leave as residual.
@@ -354,7 +355,8 @@ pub fn plan_migration(
             }
             let overhead = denominations.len() as u64 * params.part_fee
                 + split_into_fee(
-                    rule,
+                    chain_type,
+                    target_height,
                     pool.len(),
                     denominations.len(),
                     post_activation,
@@ -384,7 +386,14 @@ pub fn plan_migration(
             // The pool never contains part-ready notes (those were diverted
             // into `parts` above), so sizing is always required here.
             let targets: Vec<u64> = denominations.iter().map(|d| d + params.part_fee).collect();
-            split_rounds.extend(split_into(rule, pool, &targets, post_activation, params));
+            split_rounds.extend(split_into(
+                chain_type,
+                target_height,
+                pool,
+                &targets,
+                post_activation,
+                params,
+            ));
             parts.extend(denominations);
         }
     }
@@ -419,7 +428,8 @@ fn merge_group_len(n_in: usize, m: usize, params: &MigrationParams) -> usize {
 /// budget, and consolidating inputs first when spends plus outputs would
 /// exceed the total budget (mirroring [`split_into`]).
 fn split_into_fee(
-    rule: &FeeRule,
+    chain_type: &ChainType,
+    target_height: BlockHeight,
     n_in: usize,
     m: usize,
     post_activation: bool,
@@ -429,10 +439,16 @@ fn split_into_fee(
     if m <= max_notes {
         if n_in + m > params.max_actions_per_split_tx {
             let group_len = merge_group_len(n_in, m, params);
-            note_split_fee(rule, group_len, 1, post_activation)
-                + note_split_fee(rule, n_in - group_len + 1, m, post_activation)
+            note_split_fee(chain_type, target_height, group_len, 1, post_activation)
+                + note_split_fee(
+                    chain_type,
+                    target_height,
+                    n_in - group_len + 1,
+                    m,
+                    post_activation,
+                )
         } else {
-            note_split_fee(rule, n_in, m, post_activation)
+            note_split_fee(chain_type, target_height, n_in, m, post_activation)
         }
     } else {
         // One future transaction per chunk of `max_notes` targets, funded by
@@ -442,10 +458,18 @@ fn split_into_fee(
         let mut remaining = m;
         for _ in 0..chunks {
             let len = remaining.min(max_notes);
-            total += note_split_fee(rule, 1, len, post_activation);
+            total += note_split_fee(chain_type, target_height, 1, len, post_activation);
             remaining -= len;
         }
-        total + split_into_fee(rule, n_in, chunks, post_activation, params)
+        total
+            + split_into_fee(
+                chain_type,
+                target_height,
+                n_in,
+                chunks,
+                post_activation,
+                params,
+            )
     }
 }
 
@@ -460,7 +484,8 @@ fn split_into_fee(
 /// their own, and the sizing transaction spends the consolidated note
 /// beside the survivors.
 fn split_into(
-    rule: &FeeRule,
+    chain_type: &ChainType,
+    target_height: BlockHeight,
     mut inputs: Vec<u64>,
     targets: &[u64],
     post_activation: bool,
@@ -473,8 +498,8 @@ fn split_into(
             let group_len = merge_group_len(inputs.len(), targets.len(), params);
             inputs.sort_unstable();
             let group: Vec<u64> = inputs.drain(..group_len).collect();
-            let merged =
-                group.iter().sum::<u64>() - note_split_fee(rule, group.len(), 1, post_activation);
+            let merged = group.iter().sum::<u64>()
+                - note_split_fee(chain_type, target_height, group.len(), 1, post_activation);
             rounds.push(vec![NoteSplitTx {
                 inputs: group,
                 outputs: vec![merged],
@@ -491,10 +516,18 @@ fn split_into(
     let intermediates: Vec<u64> = chunks
         .iter()
         .map(|chunk| {
-            chunk.iter().sum::<u64>() + note_split_fee(rule, 1, chunk.len(), post_activation)
+            chunk.iter().sum::<u64>()
+                + note_split_fee(chain_type, target_height, 1, chunk.len(), post_activation)
         })
         .collect();
-    let mut rounds = split_into(rule, inputs, &intermediates, post_activation, params);
+    let mut rounds = split_into(
+        chain_type,
+        target_height,
+        inputs,
+        &intermediates,
+        post_activation,
+        params,
+    );
     rounds.push(
         intermediates
             .iter()
@@ -893,9 +926,10 @@ impl crate::wallet::LightWallet {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::ChainType;
     use proptest::prelude::*;
     use zcash_protocol::value::COIN;
+
+    const REVISION_1_HEIGHT: BlockHeight = BlockHeight::from_u32(1);
 
     fn params() -> MigrationParams {
         MigrationParams::provisional(ChainType::Mainnet)
@@ -944,10 +978,18 @@ mod tests {
     /// follows it by asking them. These figures pin the answer.
     #[test]
     fn note_split_fee_follows_the_activation_boundary() {
-        let rule = FeeRule::standard();
-        assert_eq!(note_split_fee(&rule, 1, 1, false), 10_000);
-        assert_eq!(note_split_fee(&rule, 32, 1, false), 160_000);
-        assert_eq!(note_split_fee(&rule, 32, 1, true), 165_000);
+        assert_eq!(
+            note_split_fee(&ChainType::Mainnet, REVISION_1_HEIGHT, 1, 1, false),
+            10_000
+        );
+        assert_eq!(
+            note_split_fee(&ChainType::Mainnet, REVISION_1_HEIGHT, 32, 1, false),
+            160_000
+        );
+        assert_eq!(
+            note_split_fee(&ChainType::Mainnet, REVISION_1_HEIGHT, 32, 1, true),
+            165_000
+        );
     }
 
     #[test]
@@ -960,7 +1002,8 @@ mod tests {
         assert_eq!(
             CANONICAL_PART_FEE,
             zip317_fee(
-                &FeeRule::standard(),
+                &ChainType::Mainnet,
+                REVISION_1_HEIGHT,
                 bundle_actions(BundleVersion::orchard_v3(), 1, 0),
                 bundle_actions(BundleVersion::ironwood_v3(), 0, 1),
             )
@@ -985,7 +1028,13 @@ mod tests {
 
     #[test]
     fn plan_hash_binds_the_plan_content() {
-        let plan = plan_migration(&FeeRule::standard(), &[123_456_789], true, &params());
+        let plan = plan_migration(
+            &ChainType::Mainnet,
+            REVISION_1_HEIGHT,
+            &[123_456_789],
+            true,
+            &params(),
+        );
         let hash = plan_hash(&plan);
         assert_eq!(hash, plan_hash(&plan.clone()));
 
@@ -1011,7 +1060,13 @@ mod tests {
     ) -> MigrationPlan {
         use std::collections::HashMap;
         let max_notes = side_budget(params);
-        let plan = plan_migration(&FeeRule::standard(), notes, post_activation, params);
+        let plan = plan_migration(
+            &ChainType::Mainnet,
+            REVISION_1_HEIGHT,
+            notes,
+            post_activation,
+            params,
+        );
 
         let mut available: HashMap<u64, i64> = HashMap::new();
         for &note in notes {
@@ -1041,7 +1096,8 @@ mod tests {
                     params.max_actions_per_split_tx
                 );
                 let min_fee = note_split_fee(
-                    &FeeRule::standard(),
+                    &ChainType::Mainnet,
+                    REVISION_1_HEIGHT,
                     tx.inputs.len(),
                     tx.outputs.len(),
                     post_activation,
@@ -1143,7 +1199,13 @@ mod tests {
         let mut notes = dust.to_vec();
         notes.extend([params.sweep_min + 1, 2_000_000, 3_000_000]);
         for post_activation in [false, true] {
-            let plan = plan_migration(&FeeRule::standard(), &notes, post_activation, &params);
+            let plan = plan_migration(
+                &ChainType::Mainnet,
+                REVISION_1_HEIGHT,
+                &notes,
+                post_activation,
+                &params,
+            );
             assert_planned_inputs_exceed_sweep_min(&plan, &params);
             assert_eq!(plan.residual, dust.iter().sum::<u64>());
             // The note one zatoshi above the boundary is selected.
@@ -1181,7 +1243,13 @@ mod tests {
         // Post-activation the pair is carried unmerged: the consolidation round
         // merges only the full groups, and the sizing round spends the pair
         // directly.
-        let plan = plan_migration(&FeeRule::standard(), &notes, true, &params);
+        let plan = plan_migration(
+            &ChainType::Mainnet,
+            REVISION_1_HEIGHT,
+            &notes,
+            true,
+            &params,
+        );
         assert_eq!(plan.split_rounds[0].len(), 12);
         assert_eq!(
             plan.split_rounds[1][0]

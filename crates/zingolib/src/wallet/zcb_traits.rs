@@ -1014,6 +1014,7 @@ impl InputSource for LightWallet {
                 &reserved_for_migration,
             )?,
             ironwood: self.note_candidates(anchor_height, account, exclude, &unreserved)?,
+            marginal_fee: self.marginal_fee().into_u64(),
         };
         let notes = match note_selection::select(target_value, sources, candidates) {
             Selection::Sufficient { notes }

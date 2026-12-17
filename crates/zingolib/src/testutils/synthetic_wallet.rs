@@ -30,7 +30,7 @@ use pepper_sync::wallet::{
     IronwoodNote, OrchardNote, OutputId, OutputInterface as _, SaplingNote, SyncState,
     TransactionRecord, TransparentOutput,
 };
-use zcash_primitives::transaction::TxId;
+use zcash_primitives::transaction::{TxId, fees::zip317};
 #[cfg(test)]
 use zcash_protocol::PoolType;
 use zcash_protocol::consensus::BlockHeight;
@@ -51,6 +51,10 @@ use crate::wallet::LightWallet;
 use crate::wallet::keys::unified::ReceiverSelection;
 #[cfg(test)]
 use zcash_address::ZcashAddress;
+
+pub fn marginal_fee() -> Zatoshis {
+    zip317::marginal_fee(&ChainType::DEFAULT_REGTEST, BlockHeight::from_u32(1))
+}
 
 /// Builds an offline [`LightWallet`] whose fabricated orchard funds pass
 /// every spendability gate, so `propose_send` (and balance/summary logic)

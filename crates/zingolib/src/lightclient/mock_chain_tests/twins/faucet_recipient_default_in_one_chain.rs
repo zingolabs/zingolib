@@ -6,7 +6,7 @@ use zcash_protocol::value::Zatoshis;
 use zcash_protocol::{PoolType, ShieldedPool};
 use zip32::AccountId;
 
-use super::{HOSPITAL_MUSEUM, REWARD, REWARD_ZATS, untracked_history, zatoshis};
+use super::{HOSPITAL_MUSEUM, REWARD, REWARD_ZATS, mock_marginal_fee, untracked_history, zatoshis};
 use crate::check_client_balances;
 use crate::lightclient::LightClient;
 use crate::perspective::value_transfer::{
@@ -63,7 +63,12 @@ fn covering_notes(ladder: &[u64], cost: u64) -> Option<Vec<u64>> {
 }
 
 fn send_back_fee() -> u64 {
-    fee_tables::one_to_one(Some(ShieldedPool::Sapling), PoolType::ORCHARD, true)
+    fee_tables::one_to_one(
+        mock_marginal_fee(),
+        Some(ShieldedPool::Sapling),
+        PoolType::ORCHARD,
+        true,
+    )
 }
 
 #[test]
@@ -139,7 +144,12 @@ async fn send_orchard_back_and_forth(
 ) {
     let faucet_to_recipient_amount = 20_000u64;
     let recipient_to_faucet_amount = 10_000u64;
-    let fee = fee_tables::one_to_one(Some(ShieldedPool::Ironwood), PoolType::ORCHARD, true);
+    let fee = fee_tables::one_to_one(
+        mock_marginal_fee(),
+        Some(ShieldedPool::Ironwood),
+        PoolType::ORCHARD,
+        true,
+    );
     // check start state
     faucet
         .sync_and_await()
@@ -304,7 +314,8 @@ async fn sends_to_self_handle_balance_properly(
     // The shield sweeps the whole transparent funding into the Ironwood
     // pool (a V6 shield's change lands in the ironwood bundle), less the
     // ZIP-317 fee.
-    let shielded_value = TRANSPARENT_FUNDING - fee_tables::shield(TRANSPARENT_SHIELD_INPUTS);
+    let shielded_value =
+        TRANSPARENT_FUNDING - fee_tables::shield(mock_marginal_fee(), TRANSPARENT_SHIELD_INPUTS);
     check_client_balances!(recipient, i: shielded_value o: 0 s: UNTOUCHED_SAPLING_NOTE t: 0);
 
     let pre_rescan_summaries = recipient
@@ -337,7 +348,11 @@ async fn sends_to_self_handle_balance_properly(
                         SelfSendValueTransfer::Shield,
                     ))
                     && vt.value == shielded_value
-                    && vt.transaction_fee == Some(fee_tables::shield(TRANSPARENT_SHIELD_INPUTS))
+                    && vt.transaction_fee
+                        == Some(fee_tables::shield(
+                            mock_marginal_fee(),
+                            TRANSPARENT_SHIELD_INPUTS,
+                        ))
                     && vt.pools_sent_from == [PoolType::TRANSPARENT]
                     && vt.pools_received == [PoolType::IRONWOOD]
             })

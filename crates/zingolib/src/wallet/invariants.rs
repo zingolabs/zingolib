@@ -12,7 +12,6 @@ use zl_common::status::ConfirmationStatus;
 
 use super::LightWallet;
 use super::balance::AccountBalance;
-use super::fees::REVISION_1_MARGINAL_FEE;
 
 impl LightWallet {
     /// Every violated invariant, by description. Empty means the wallet holds.
@@ -155,11 +154,12 @@ fn check_balances<Op>(
     let Some(account) = wallet.unified_key_store.keys().copied().next() else {
         return;
     };
+    let marginal_fee = wallet.marginal_fee().into_u64();
     let (mut confirmed, mut unconfirmed) = (0u64, 0u64);
     for transaction in wallet.wallet_transactions.values() {
         for output in Op::transaction_outputs(transaction) {
             if output.key_id().account_id() != account
-                || output.value() <= REVISION_1_MARGINAL_FEE.into_u64()
+                || output.value() <= marginal_fee
                 || output.spending_transaction().is_some()
                 || pending_spends.contains_key(&output.output_id())
             {

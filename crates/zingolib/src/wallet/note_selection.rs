@@ -4,8 +4,6 @@ use pepper_sync::wallet::{IronwoodNote, OrchardNote, OutputId, OutputInterface, 
 use zcash_client_backend::data_api::{MaxSpendMode, TargetValue};
 use zcash_protocol::ShieldedPool;
 
-use super::fees::REVISION_1_MARGINAL_FEE;
-
 pub(crate) struct Candidate<N> {
     pub(crate) note: N,
     pub(crate) certain: bool,
@@ -17,6 +15,7 @@ pub(crate) struct Candidates {
     pub(crate) sapling: Vec<Candidate<SaplingNote>>,
     pub(crate) orchard: Vec<Candidate<OrchardNote>>,
     pub(crate) ironwood: Vec<Candidate<IronwoodNote>>,
+    pub(crate) marginal_fee: u64,
 }
 
 #[derive(Default)]
@@ -125,16 +124,29 @@ fn pick_pool(
     notes: &mut PoolNotes,
     budget: Budget,
 ) -> Budget {
+    let marginal_fee = candidates.marginal_fee;
     match pool {
-        ShieldedPool::Sapling => {
-            pick_into(&mut candidates.sapling, &mut notes.sapling, budget, stage)
-        }
-        ShieldedPool::Orchard => {
-            pick_into(&mut candidates.orchard, &mut notes.orchard, budget, stage)
-        }
-        ShieldedPool::Ironwood => {
-            pick_into(&mut candidates.ironwood, &mut notes.ironwood, budget, stage)
-        }
+        ShieldedPool::Sapling => pick_into(
+            &mut candidates.sapling,
+            &mut notes.sapling,
+            budget,
+            stage,
+            marginal_fee,
+        ),
+        ShieldedPool::Orchard => pick_into(
+            &mut candidates.orchard,
+            &mut notes.orchard,
+            budget,
+            stage,
+            marginal_fee,
+        ),
+        ShieldedPool::Ironwood => pick_into(
+            &mut candidates.ironwood,
+            &mut notes.ironwood,
+            budget,
+            stage,
+            marginal_fee,
+        ),
     }
 }
 
@@ -143,8 +155,9 @@ fn pick_into<N: OutputInterface>(
     notes: &mut Vec<N>,
     budget: Budget,
     stage: Stage,
+    marginal_fee: u64,
 ) -> Budget {
-    let pick = pick(std::mem::take(candidates), budget, stage);
+    let pick = pick(std::mem::take(candidates), budget, stage, marginal_fee);
     *candidates = pick.left;
     notes.extend(pick.taken);
     pick.budget
@@ -160,6 +173,7 @@ fn pick<N: OutputInterface>(
     candidates: Vec<Candidate<N>>,
     mut budget: Budget,
     stage: Stage,
+    marginal_fee: u64,
 ) -> Pick<N> {
     if let Budget::Covered = budget {
         return Pick {
@@ -168,13 +182,13 @@ fn pick<N: OutputInterface>(
             budget,
         };
     }
-    let fee = REVISION_1_MARGINAL_FEE.into_u64();
+
     let (admitted, mut left): (Vec<_>, Vec<_>) = candidates
         .into_iter()
-        .partition(|candidate| stage.admits(candidate) && candidate.note.value() > fee);
+        .partition(|candidate| stage.admits(candidate) && candidate.note.value() > marginal_fee);
     let mut admitted = Admitted::of(admitted);
     let mut taken = Vec::new();
-    while let Some(candidate) = admitted.take(budget) {
+    while let Some(candidate) = admitted.take(budget, marginal_fee) {
         budget = budget.less(candidate.note.value());
         taken.push(candidate.note);
     }
@@ -200,12 +214,12 @@ impl<N: OutputInterface> Admitted<N> {
         Admitted(by_value)
     }
 
-    fn take(&mut self, budget: Budget) -> Option<Candidate<N>> {
+    fn take(&mut self, budget: Budget, marginal_fee: u64) -> Option<Candidate<N>> {
         let value = match budget {
             Budget::Covered => return None,
             Budget::Unbounded => *self.0.keys().next()?,
             Budget::Remaining(still) => {
-                let covering = still + REVISION_1_MARGINAL_FEE.into_u64() + 1;
+                let covering = still + marginal_fee + 1;
                 match self.0.range(covering..).next() {
                     Some((&value, _)) => value,
                     None => *self.0.keys().next_back()?,
@@ -229,7 +243,7 @@ mod tests {
     use zcash_protocol::value::Zatoshis;
 
     use super::*;
-    use crate::testutils::synthetic_wallet::SyntheticWalletBuilder;
+    use crate::testutils::synthetic_wallet::{self, SyntheticWalletBuilder};
     use crate::wallet::LightWallet;
     use crate::wallet::output::OutputRef;
 
@@ -259,6 +273,7 @@ mod tests {
             orchard: wallet
                 .note_candidates(anchor_height, account, &[], &HashSet::new())
                 .expect("the synthetic wallet is synced"),
+            marginal_fee: wallet.marginal_fee().into_u64(),
             ironwood: wallet
                 .note_candidates(anchor_height, account, &[], &HashSet::new())
                 .expect("the synthetic wallet is synced"),
@@ -488,7 +503,12 @@ mod tests {
     fn pick_conserves_the_candidates() {
         let candidates = candidates_of(&ladder_wallet()).orchard;
         let before = candidate_ids(&candidates);
-        let pick = pick(candidates, Budget::toward(100_000), Stage::AnyReserved);
+        let pick = pick(
+            candidates,
+            Budget::toward(100_000),
+            Stage::AnyReserved,
+            synthetic_wallet::marginal_fee().into_u64(),
+        );
         let taken = ids(&pick.taken);
         let left = candidate_ids(&pick.left);
         assert_eq!(taken.len() + left.len(), before.len());
@@ -501,7 +521,12 @@ mod tests {
     fn covered_budget_picks_nothing() {
         let candidates = candidates_of(&ladder_wallet()).orchard;
         let before = candidate_ids(&candidates);
-        let pick = pick(candidates, Budget::Covered, Stage::AnyReserved);
+        let pick = pick(
+            candidates,
+            Budget::Covered,
+            Stage::AnyReserved,
+            synthetic_wallet::marginal_fee().into_u64(),
+        );
         assert!(pick.taken.is_empty());
         assert_eq!(candidate_ids(&pick.left), before);
         assert!(matches!(pick.budget, Budget::Covered));
@@ -510,7 +535,12 @@ mod tests {
     #[test]
     fn unbounded_pick_takes_every_admitted_note_by_rising_value() {
         let candidates = candidates_of(&ladder_wallet()).orchard;
-        let pick = pick(candidates, Budget::Unbounded, Stage::AnyReserved);
+        let pick = pick(
+            candidates,
+            Budget::Unbounded,
+            Stage::AnyReserved,
+            synthetic_wallet::marginal_fee().into_u64(),
+        );
         assert_eq!(values(&pick.taken), [10_000, 30_000, 90_000]);
         assert!(pick.left.is_empty());
         assert!(matches!(pick.budget, Budget::Unbounded));
@@ -534,12 +564,22 @@ mod tests {
         let by_id: Vec<OutputId> = candidate_ids(&candidates).into_iter().collect();
         assert_eq!(by_id.len(), 2);
 
-        let unbounded = pick(candidates, Budget::Unbounded, Stage::AnyReserved);
+        let unbounded = pick(
+            candidates,
+            Budget::Unbounded,
+            Stage::AnyReserved,
+            synthetic_wallet::marginal_fee().into_u64(),
+        );
         assert_eq!(taken_ids(&unbounded.taken), by_id);
         assert!(unbounded.left.is_empty());
 
         let candidates = candidates_of(&twin_wallet()).orchard;
-        let budgeted = pick(candidates, Budget::toward(20_000), Stage::AnyReserved);
+        let budgeted = pick(
+            candidates,
+            Budget::toward(20_000),
+            Stage::AnyReserved,
+            synthetic_wallet::marginal_fee().into_u64(),
+        );
         assert_eq!(taken_ids(&budgeted.taken), by_id[..1]);
         assert_eq!(candidate_ids(&budgeted.left), BTreeSet::from([by_id[1]]));
         assert!(matches!(budgeted.budget, Budget::Covered));
@@ -547,7 +587,7 @@ mod tests {
 
     #[test]
     fn no_selected_note_sits_at_or_below_the_dust_line() {
-        let dust = REVISION_1_MARGINAL_FEE.into_u64();
+        let dust = funded_wallet().marginal_fee().into_u64();
         let Selection::Insufficient { notes } = select(
             at_least(1_000_000),
             &ALL_POOLS,
