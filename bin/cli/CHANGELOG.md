@@ -7,17 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
 ### Changed
-- A `nym` build sends transactions and fetches the price through Nym exits
-  and reads the chain from the indexer directly. A build without `nym`
-  uses clearnet for all of it.
-- A `nym` build keeps the Nym client's keys, gateway registration and
-  topology snapshot under `<data-dir>/nym`. `network status` and
-  `network on` print the indexer link and the Nym client's state, such as
-  `Indexer: Connected, Nym: ready`.
+- `nym` build: sends and price fetches go through Nym exits, chain reads go
+  to the indexer directly.
+- `nym` build: Nym client state is kept under `<data-dir>/nym`, and
+  `network status` prints `Indexer: <state>, Nym: <state>`.
+
+### Deprecated
+
+### Removed
+- **Breaking:** `--nym-proxy`, `ZINGO_NYM_PROXY`, the proxy path argument of
+  `network on`, and `network probe`.
+- The `Mixnet Mode:` line of `network status`.
+
+### Fixed
+
+## [0.6.0] - 2026-12-17
+
+### Added
 - `transactions` prints the account id and scope of each wallet-received
   note, and the account id, scope and address index of each wallet-received
   transparent output.
+
+### Changed
 - `send_all_shielded_funds` and `max_send_value` work for a wallet with more
   notes than one transaction holds. They cover the most valuable notes that fit,
   and the other notes stay in the wallet. Such a wallet needs more than one
@@ -29,8 +43,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   key `transparent_coins` is `transparent_outputs`. `transactions` prints
   `transparent_outputs` and `outgoing_transparent_outputs`, where it printed
   `transparent_coins` and `outgoing_transparent_coins`.
-- BREAKING: moves to the librustzcash revision zingolib pins, which sets the
-  NU8 mainnet activation height, 3,685,000.
+- BREAKING: moves to the librustzcash release cohort zingolib requires, which
+  sets the NU8 mainnet activation height, 3,685,000.
 - **Breaking.** `CommandError::Migration` and `CommandError::Network` hold
   their error in a `Box`. `From<MigrationCommandError>` and
   `From<NetworkCommandError>` still convert into `CommandError`.
@@ -44,14 +58,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   boolean `true` or `false`, where 0.5.0 printed the string `"true"` or
   `"false"`. Every other field is unchanged.
 
-### Deprecated
-
 ### Removed
-- **Breaking.** `--nym-proxy`, `ZINGO_NYM_PROXY`, the proxy path argument of
-  `network on`, and `network probe`. The `nym` build runs its Nym client in
-  process, so no `nym-proxy` binary exists to bundle or name.
-- The `Mixnet Mode:` line of `network status`. The Nym client's state is
-  on the status line.
+- The `network status` line `Mixnet Mode: previously proven this epoch`. A
+  session whose mixnet client is ready reads `Mixnet Mode: ready`.
 
 ### Fixed
 - `value_transfers` lists a memo-to-self with the value of the notes that

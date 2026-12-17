@@ -8,24 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- `network_status()` answers the session's network state as
-  `NetworkStatus { indexer, nym }`, absent while offline.
-  `indexer` is an `UplinkReport { status, label, severity }` for the link
-  that sync reads through: `status` is an `UplinkStatus` (`Connecting`,
-  `Fast`, `Connected`, `Degraded`, `Slow`, `Intermittent`,
-  `ServerOverloaded`, `ServerOffline`, `NoConnection`), `label` its display
-  text, and `severity` an `UplinkSeverity` (`Good`, `Warn`, `Bad`).
-  `nym` is the `NymStatus` of the Nym client that transmissions and price
-  fetches go through: `Starting`, `Ready`,
-  `Reconnecting { attempt, cause }` or `Stopped`, absent with the mixnet
-  off. The library restarts a failed or lost Nym client by itself, so an
-  app shows this state and starts nothing.
-- `os_reported_change()` tells the uplink the host saw the network change.
-  An Android app calls it from its `ConnectivityManager` callback.
-- **Breaking:** `IndexerConnection.nym_cache_dir`, an optional app-private
-  directory. The Nym client keeps its keys, its gateway registration and a
-  topology snapshot there, so a later session starts from them. Without a
-  directory the Nym client starts cold every session.
+- `network_status()` answers `NetworkStatus { indexer, nym }`, absent while
+  offline: `indexer` is an `UplinkReport { status, label, severity }` and
+  `nym` a `NymStatus`. The library restarts a lost Nym client by itself.
+- `os_reported_change()` tells the uplink the host's network changed.
+- **Breaking:** `IndexerConnection.nym_cache_dir`, an optional directory
+  where the Nym client keeps its state between sessions.
 - `get_value_transfers` answers each value transfer with `op_return_data`, the
   UTF-8 text of its transaction's OP_RETURN outputs.
 - `stop_sync()` asks the running session to stop after its next batch, without
@@ -193,9 +181,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whose boundaries sit three times as many blocks apart from NU7 activation,
   and the window times count 25 seconds a block from there (zingo-adrs
   zingolib/0056, amended). Below the activation nothing changes.
-- BREAKING: moves to the librustzcash revision zingolib pins, `main` of
-  2026-12-16 (`zcash_client_backend` 0.25.0, `zcash_keys`
-  0.18.0, `zcash_primitives` 0.32.0, `zcash_protocol` 0.12.0 and
+- BREAKING: moves to the librustzcash release cohort zingolib requires
+  (`zcash_client_backend` 0.26.0, `zcash_keys` 0.18.1,
+  `zcash_primitives` 0.32.1, `zcash_protocol` 0.12.1 and
   their siblings), which sets the NU7 mainnet activation height, 3,543,405,
   and the NU8 mainnet activation height, 3,685,000. The viewing key parser lists a P2SH
   viewing key item as `transparent` beside a P2PKH one, and a shielded
@@ -253,9 +241,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 - **Breaking:** `attach_mixnet`, `enable_mixnet`, `disable_mixnet`,
   `mixnet_indicator`, `mixnet_bootstrap_detail`, `mixnet_fetch`,
-  `ZingolibError.Mixnet`, and the `zingolib-nym-proxy-ffi` feature with the
-  proxy crate's UniFFI surface. The library runs its Nym client in process,
-  so an app hosts no proxy.
+  `ZingolibError.Mixnet`, and the `zingolib-nym-proxy-ffi` feature.
 - BREAKING: `set_broadcast_candidates`. Migration parts go to the Session
   Indexer like every Transmission (zingo-adrs zingolib/0063), so there is no
   dedicated migration transmission endpoint to set.

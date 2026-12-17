@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+
+### Changed
+
+### Deprecated
+
+### Removed
+
+### Fixed
+
+## [0.1.0] - 2026-12-17
+
+### Added
 - The crate holds the types a zingo wallet file stores and a consumer needs
   without the wallet, split out of `zingolib`. `zingolib` re-exports each at
   its old path.
@@ -107,7 +119,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and is not written to the wallet file.
 
 ### Changed
-- **Breaking:** `chain::ChainType::Regtest` holds a `zcash_protocol`
+- **Breaking:** `blockchain::ChainType::Regtest` holds a `zcash_protocol`
   `local_consensus::LocalNetwork`, where it held the `ActivationHeights` of
   `zingo_common_components`. The crate no longer depends on
   `zingo_common_components`. A regtest chain can activate NU8: its heights
@@ -125,26 +137,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `TransparentAddressBook::add_account` adds an account's viewing key, and
   `reserved_count` gives how many receivers of a chain are handed out or
   found in use. `BookError` gains `AccountExists`.
-- **Breaking:** the Zcash stack moves to the librustzcash NU8 cohort:
-  `zcash_keys` 0.18.0, `zcash_primitives` 0.32.0, `zcash_protocol` 0.12.0,
-  `zcash_address` 0.15.0, `zcash_transparent` 0.13.0, `zcash_encoding`
-  0.6.0, `orchard` 0.17.0, `sapling-crypto` 0.10.0, and the unreleased
-  `zcash_client_backend` built beside them, all from upstream main of
-  2026-12-16. Every type these crates export through this crate's API is the
-  type of that cohort.
-- `ChainType` answers `None` for the activation height of
-  `NetworkUpgrade::Nu8` on every chain. Mainnet and testnet name no NU8
-  height, and a regtest chain cannot set one, because
-  `zingo_common_components` 0.4.0 `ActivationHeights` ends at NU7.
+- **Breaking:** the Zcash stack moves to the librustzcash NU8 release
+  cohort on crates.io: `zcash_client_backend` 0.26.0, `zcash_keys` 0.18.1,
+  `zcash_primitives` 0.32.1, `zcash_protocol` 0.12.1, `zcash_address` 0.15.1,
+  `zcash_transparent` 0.13.1, `zcash_encoding` 0.6.0, `orchard` 0.17.0 and
+  `sapling-crypto` 0.10.0. Every type these crates export through this
+  crate's API is the type of that cohort.
+- `ChainType` gives the NU8 activation height that `zcash_protocol` 0.12.1
+  sets: 3,685,000 on mainnet and 4,726,000 on testnet. A regtest chain has one
+  when its `LocalNetwork` names it.
 - The memo codec reads a receiver of typecode `0x04` as
   `Receiver::PqP2sh`, the ZIP 273 post-quantum receiver, where it read
   `Receiver::Unknown`. The bytes written for it are unchanged.
 - A unified spending key that lacks a pool's key converts to
   `KeyError::NoSpendCapability` for that pool.
-
-### Deprecated
-
-### Removed
 
 ### Fixed
 - `SyncState::read` keeps no scan range that holds no block. A wallet file

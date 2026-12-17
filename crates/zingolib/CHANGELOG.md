@@ -8,12 +8,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- `LightClient::network_status` subscribes to the session's
+- `LightClient::network_status`, a watch on
   `netutils::NetworkStatus { indexer, nym }`, `None` while offline.
-  `indexer` is the `UplinkStatus` of the link to the indexer, and `nym` is
-  the `NymStatus` of the Nym client, `None` with the mixnet off.
-  `LightClient::os_reported_change` passes a host's network change to the
-  uplink.
+- `LightClient::os_reported_change`, for a host-reported network change.
+
+### Changed
+- **Breaking:** the `nym` feature builds the in-process nym-sdk 4.0 client in
+  place of the SOCKS5 proxy. `update_current_price` refuses with
+  `PriceError::SenderExposed` unless the uplink sends through Nym.
+
+### Deprecated
+
+### Removed
+- **Breaking:** the `mixnet` module and `LightClient::fetch_over_mixnet`.
+  `netutils::uplink::Uplink` replaces them.
+
+### Fixed
+
+## [9.0.0] - 2026-12-17
+
+### Added
 - `testutils::test_vectors`, under the `testutils` feature, holds the seeds,
   addresses and txid that tests share.
 - `BasicNoteSummary::key_id` and `BasicTransparentOutputSummary::key_id` identify the key
@@ -26,6 +40,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `libtonode-tests` crate. The cells dial the public testnet, spend from
   one shared testnet wallet, and wait for real blocks, so no consumer has
   a reason to turn the feature on.
+- `LightClient::fetch_over_mixnet(url, timeout)` GETs one `https` URL on
+  port 443 over the mixnet and returns `mixnet::fetch::MixnetFetch`: the
+  HTTP status, the body as text, the local SOCKS5 endpoint it traveled
+  through, and the round trip. Every HTTP status is a response, so the
+  caller reads the status. The call makes one attempt and refuses in every
+  mixnet state but ready, with no nakednet leg. A session that can create
+  clients uses a client created for the call. `timeout` is the deadline of
+  the whole call, client creation included. A consumer fetches its own
+  third-party data (a forex table) through it instead of asking this crate
+  for more currencies.
+- `mixnet::fetch::MixnetFetchError` and `LightClientError::MixnetFetch` type
+  the fetch's failures: `Ineligible` for a URL outside the exit policy's
+  shape, `ZeroTimeout`, `DeadlineExceeded` for a deadline that elapsed
+  before the request started, `Transport` for a client that could not be
+  acquired, `Request` for a request that failed at a typed stage, and
+  `BodyTooLarge` for a body over `mixnet::fetch::FETCH_BODY_LIMIT` (1 MiB).
 - `LightWallet::invariant_violations` reports every violated wallet
   invariant: outputs stored under foreign txids, spends recorded on
   transactions that do not carry the input, spends released by failed
@@ -51,7 +81,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `PriceRaceFailure`, `REQUEST_TIMEOUT` and `CONNECT_TIMEOUT`, the ZEC price
   fetch. The items came from the `zl-price` crate (released as
   `zingo-price` 0.3.0), which is retired, so `zingolib` no longer depends on
-  it.
+  it. `zingolib` enables the `socks5-fetch` feature of `zl-netutils`
+  under `nym`.
 - The `GetStandardFee` RPC: at every connect (`go_online`,
   `set_indexer_uri`, and construction against a configured indexer) the
   client fetches the backend's standard fee report once and caches it in
@@ -82,6 +113,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `zl-netutils` types of a send that failed.
   `netutils::Indexer::send_transaction` gives the first, and its variant
   `Rejected` holds the second.
+- `mixnet::ROLE_EXIT_COUNT`, the number of Exit Nodes a boot proves, one
+  for each role.
 - The `runtime-sapling-params` feature reads the Sapling proving parameters
   from a directory the consumer names with `wallet::sapling_params::set_directory`
   and checks each file's length and BLAKE2b digest. A mobile build ships
@@ -107,11 +140,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   receiver that the wallet does not own.
 
 ### Changed
-- **Breaking:** the `nym` feature builds the in-process nym-sdk 4.0 client
-  of `zl-netutils` in place of the SOCKS5 proxy. Every read, transmission
-  and price fetch goes through the session's `Uplink`.
-  `update_current_price` refuses with `PriceError::SenderExposed` unless
-  the uplink sends through Nym.
 - `LightClient::propose_send_all_shielded_funds`, its preview and `max_send_value`
   no longer fail for a wallet whose notes do not fit one transaction. The proposal
   spends the most valuable notes that fit the 320,000-byte relay limit of ZIP 273
@@ -169,13 +197,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The dust line and the fee tables read the ZIP 317 Revision 1 marginal fee
   from `wallet::fees`, in place of `zip317::MARGINAL_FEE`, which the cohort
   deprecates. The value, 5,000 zatoshi, is unchanged.
-- **Breaking:** the Zcash stack moves to librustzcash `main` of 2026-12-16,
-  287 commits past the `zcash_protocol-0.12.0` tag, pinned by git revision: `zcash_client_backend` 0.25.0, `zcash_keys` 0.18.0, `zcash_primitives` 0.32.0, `zcash_proofs` 0.32.0, `zcash_protocol` 0.12.0, `zcash_address` 0.15.0, `zcash_transparent` 0.13.0, `zcash_encoding` 0.6.0, `zcash_pool_migration` 0.2.0, `zip321` 0.11.0, `orchard` 0.17.0 and `sapling-crypto` 0.10.0.
-  `zcash_protocol` 0.12.0 sets the NU8 mainnet activation height, 3,685,000,
+- **Breaking:** the Zcash stack moves to the librustzcash NU8 release
+  cohort on crates.io: `zcash_client_backend` 0.26.0, `zcash_keys` 0.18.1,
+  `zcash_primitives` 0.32.1, `zcash_proofs` 0.32.0, `zcash_protocol` 0.12.1,
+  `zcash_address` 0.15.1, `zcash_transparent` 0.13.1, `zcash_encoding` 0.6.0,
+  `zcash_pool_migration` 0.3.0, `zip321` 0.11.0, `orchard` 0.17.0 and
+  `sapling-crypto` 0.10.0.
+  `zcash_protocol` 0.12.1 sets the NU8 mainnet activation height, 3,685,000,
   so a mainnet session crosses NU8 on the network's schedule and commits to
   the NU8 branch id `0x42E13092` above it. Every type these crates export
-  through zingolib's public API moves with them, so a consumer pins the same
-  revision. The transparent key types (`AccountPrivKey`, `AccountPubKey`,
+  through zingolib's public API moves with them, so a consumer depends on
+  the same cohort. The transparent key types (`AccountPrivKey`, `AccountPubKey`,
   `NonHardenedChildIndex`, `TransparentKeyScope`) are now those of
   `zcash_keys::keys::transparent`, where 8.0.0 used `zcash_transparent::keys`.
   A regtest chain has no NU8 activation height unless its `LocalNetwork` names
@@ -200,6 +232,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with every other transaction of its block. The Indexer learns which block
   holds a wallet transaction and no longer learns which transaction it is. A
   sync makes more transaction requests than at 8.0.0.
+- **Breaking:** `mixnet::Indicator::PreviouslyProvenThisEpoch` is removed,
+  with its wire token `previously_proven_this_epoch`. `Indicator::ALL`
+  holds five states. A client whose transport is ready reads
+  `Indicator::Ready`, and a parser refuses the retired token.
+- The Standing Client's exit is no longer probed when its proof is one Nym
+  epoch old. The Sentinel is probed only after a task through the exit
+  fails.
+- A client birth no longer probes the Sentinel, and no birth trusts an exit
+  that an earlier client proved. The first task of a client proves its
+  exit. For the client that `enable_mixnet` births for the Session Indexer,
+  the first task is a health round trip to that indexer. A later birth
+  opens its round trip to the indexer that the session is bound to at that
+  time. When the session has no indexer, the first task is a Sentinel
+  probe. For a price or `fetch_over_mixnet` client, it is the lookup.
+- The health round trip of a birth makes one attempt. The Sentinel is
+  probed when that attempt fails, or when it has run for
+  `EXIT_ANNOUNCEMENT_GRACE`. An attempt that completes while the Sentinel
+  is probed proves the exit. A Sentinel answer lets the birth stand at
+  once, and Sentinel silence convicts the exit at once.
+- The Sentinel arbitrates a failed task. An answer charges the Destination
+  and leaves the exit unconvicted. A birth logs a warning when it charges
+  the Session Indexer. Silence convicts the exit for one Nym epoch. A
+  failed price run or fetch no longer convicts its exit without that
+  probe. A fetch is arbitrated only when its request failed in transit. A
+  client that has no local address is retired with its exit unconvicted. A birth draws a convicted exit only when no other unissued
+  exit is left.
+- Enabling Mixnet Mode proves two Exit Nodes, one for each role. The
+  spare client that boot proved and held is removed. The client proven for
+  the price fetch stays held until a price fetch takes it. A session whose
+  directory answer holds two Exit Nodes can now enable Mixnet Mode. A role
+  whose exit fails takes one fresh birth, and that birth draws an Exit
+  Node that no client of the session holds.
+- **Breaking:** `mixnet::acquire::ProxyHosting::start_transport` takes one
+  `&ExitNodeId` in place of a slice. A host binds the one Exit Node it is
+  given. The spawned `nym-proxy` child receives one `--exit` argument.
 - **Breaking:** `TransmissionError::TransmissionFailed` holds the fields
   `detail` and `reject`, where it held one `String`. `reject` is a
   `netutils::SendRejection`. Its fields `code` and `message` carry the
@@ -213,14 +280,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reply: its cause reads `code -25: <message>`, where it read as a gRPC
   status with the code `Unknown`. The text of every other failure is the
   same. A caller reads `reject` and does not parse `detail`.
-- Indexer connections and the sync-server probe resolve host names over
-  DNS-over-HTTPS and DNS-over-TLS through `netutils::dns`, where they asked
-  the operating system's resolver. No lookup the wallet makes goes out as
-  plaintext DNS.
+- Indexer connections, the untunneled price fetch and the sync-server
+  probe resolve host names over DNS-over-HTTPS and DNS-over-TLS through
+  `netutils::dns`, where they asked the operating system's resolver. No
+  lookup the wallet makes goes out as plaintext DNS.
 - **Breaking:** the pepper-sync type `WalletTransaction` is renamed to
   `TransactionRecord`, and every zingolib signature that named it names
   `TransactionRecord` now, the `LightWallet::wallet_transactions` field
   included. A consumer replaces the type name; no field or method changes.
+- **Breaking:** `mixnet::speed::WAVE_WIDTH` is
+  `mixnet::speed::MAX_CONCURRENT_REQUESTS`. The value is unchanged: four
+  requests in flight through one Nym client.
 - **Breaking:** `wallet::migration::MigrationState::reserved_output_ids`
   returns a `HashSet<OutputId>` in place of a `Vec<OutputId>`, so note
   selection checks a reservation in constant time. A consumer that indexed
@@ -325,14 +395,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read a version 3 memo, so it shows the bare receiver of a unified address
   paid in the same send as a TEX address. A TEX send made with 8.0.0 keeps
   showing the `t1…` address.
-
-### Deprecated
+- `LightWallet::address_ownership` reports a unified address as the wallet's
+  own only when the wallet owns every receiver in it. One owned shielded
+  receiver was enough before. A wallet that lacks the viewing key of one
+  receiver reports the address as not its own.
+- `LightWallet::address_ownership` reports a unified address that holds only a
+  transparent receiver of the wallet as `AddressOwnership::Transparent`.
+- A payment to an address that the wallet's keys derive, but that the wallet
+  does not store, is a send to self.
 
 ### Removed
-- **Breaking:** the `mixnet` module and everything that drove the Nym
-  SOCKS5 proxy: Mixnet Mode, the transport slot, the probes, the
-  attach calls, and `LightClient::fetch_over_mixnet`. The session's
-  `netutils::uplink::Uplink` replaces them.
 - **Breaking:** `utils::conversion::address_from_str` and
   `wallet::keys::transparent_address_from_encoded`. Parse with
   `zcash_address::ZcashAddress::try_from_encoded`.
@@ -352,6 +424,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `LightWallet::is_wallet_address`, which looked an encoded
   address up in the wallet's stored address lists. The wallet's value
   transfers were its one caller.
+- **Breaking:** `LightWallet::is_orchard_address_in_unified_addresses`,
+  `LightWallet::is_sapling_address_in_unified_addresses`,
+  `LightWallet::is_orchard_address_derived_from_fvks`,
+  `LightWallet::is_sapling_address_derived_from_fvks` and
+  `LightWallet::is_transparent_wallet_address`. Each checked one receiver
+  alone. Use `LightWallet::address_ownership`.
 
 ## [8.0.0] - 2026-10-28
 
@@ -713,12 +791,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
-- **Breaking:** `LightWallet::is_orchard_address_in_unified_addresses`,
-  `LightWallet::is_sapling_address_in_unified_addresses`,
-  `LightWallet::is_orchard_address_derived_from_fvks`,
-  `LightWallet::is_sapling_address_derived_from_fvks` and
-  `LightWallet::is_transparent_wallet_address`. Each checked one receiver
-  alone. Use `LightWallet::address_ownership`.
 - **Breaking:** remove `LightWallet::get_filtered_balance_mut`, which no code called with a mutating filter. Use `LightWallet::get_filtered_balance`, which keeps its `Fn` bound.
 - **Breaking:** remove the `zennies_for_zingo` parameter from `LightClient::propose_send_all` and `LightClient::max_send_value`, since upstream send-max cannot carry a second payment.
 - **Breaking:** remove `mixnet::resolve_route` and `LightClient::mixnet_route`, replaced by the two resolvers above.
@@ -727,14 +799,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `LightWallet::address_ownership` reports a unified address as the wallet's
-  own only when the wallet owns every receiver in it. One owned shielded
-  receiver was enough before. A wallet that lacks the viewing key of one
-  receiver reports the address as not its own.
-- `LightWallet::address_ownership` reports a unified address that holds only a
-  transparent receiver of the wallet as `AddressOwnership::Transparent`.
-- A payment to an address that the wallet's keys derive, but that the wallet
-  does not store, is a send to self.
 - `LightWallet::spendable_balance` and note selection require the anchor's
   shard to be scanned as well as the note's. The witness path's right-hand
   siblings are computed from the anchor's shard up to the anchor, so a note in
