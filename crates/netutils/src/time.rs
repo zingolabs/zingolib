@@ -23,16 +23,39 @@ use std::time::Duration;
 // The in-process Nym client (`nym::NymClient`, one exit per stream)
 // ---------------------------------------------------------------------------
 
-/// One start of the Nym client (both gateway connections + exit discovery); past it = a failed start
+/// One start of the Nym client (directory + gateway connection); past it = a failed start
 ///
-/// - cold start 5–7 s on mainnet (2026-12-16), discovery up to [`DISCOVERY_TIMEOUT`] on top
+/// - cold start 5–7 s on mainnet (2026-12-16), directory up to [`DISCOVERY_TIMEOUT`] on top
 pub const MIXNET_START_ATTEMPT: Duration = Duration::from_secs(60);
 
 /// Pause before a Nym client restart: doubled per consecutive failure, from `MIN` up to `MAX`
 pub const MIXNET_RESTART_BACKOFF_MIN: Duration = Duration::from_secs(1);
 pub const MIXNET_RESTART_BACKOFF_MAX: Duration = Duration::from_secs(30);
 
-/// Exit discovery API query (unbounded otherwise)
+/// `Ready` held this long clears the failure count (a client that flaps keeps its backoff)
+pub const MIXNET_STABLE_AFTER: Duration = Duration::from_secs(60);
+
+/// Self-ping cadence of a running Nym client (a miss is retried at once)
+pub const MIXNET_PING_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Self-ping round trip (3 mix hops + our gateway); past it = one miss
+///
+/// - healthy fetch through an exit and back: median 2.4 s on mainnet (2026-12-17)
+pub const MIXNET_PING_DEADLINE: Duration = Duration::from_secs(10);
+
+/// Consecutive missed self-pings that restart the Nym client
+pub const MIXNET_PING_MISSES: u32 = 2;
+
+/// Gateway socket's `TCP_USER_TIMEOUT`: unacknowledged this long = the kernel drops the connection
+///
+/// - cover traffic never stops, so a half-open socket always holds unacknowledged bytes
+/// - without it: 948 s until the kernel gave up after a NAT rebind (2026-12-17)
+pub const MIXNET_GATEWAY_UNACKED: Duration = Duration::from_secs(20);
+
+/// One Nym client's teardown; past it the client is abandoned (logged)
+pub const MIXNET_TEARDOWN: Duration = Duration::from_secs(10);
+
+/// One nym-api directory query: topology, node descriptions (unbounded otherwise)
 pub const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Stream's first write → exit's first reply; past it the stream moves to the next exit
@@ -75,6 +98,20 @@ pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// would fire. Nothing fails, so nothing reports: a sync in that state stays
 /// "running" with no progress and no error until the process is restarted.
 pub const INDEXER_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Indexer socket's `TCP_USER_TIMEOUT` (Linux + Android): sent bytes unacknowledged this long = the
+/// kernel drops the connection, the channel redials on its next call
+///
+/// - a call's deadline ends the call, never its connection: without this a half-open one failed
+///   every call for 989 s after a NAT rebind (2026-12-17)
+/// - no HTTP/2 keepalive ping instead: grpc-go servers (lightwalletd) close a connection pinged
+///   more than once per 5 min without server traffic (`too_many_pings`)
+pub const INDEXER_TCP_UNACKED: Duration = Duration::from_secs(20);
+
+/// Indexer socket's TCP keepalive: idle `.0` → a probe every `.1`, dead after `.2` unanswered
+/// (the idle half of [`INDEXER_TCP_UNACKED`], which covers only a socket with bytes in flight)
+pub const INDEXER_TCP_KEEPALIVE: (Duration, Duration, u32) =
+    (Duration::from_secs(15), Duration::from_secs(5), 3);
 
 /// Bound on waiting for the next message on a gRPC stream, so a stalled
 /// server ends the wait as a typed timeout rather than hanging the consumer.

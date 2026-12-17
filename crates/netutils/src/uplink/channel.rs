@@ -1,20 +1,21 @@
-//! tonic [`Channel`] whose calls feed a [`Recorder`]
+//! tonic [`Channel`] to one server, its calls feeding that server's [`ServerRecorder`]
 
 use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll, ready};
 use std::time::Instant;
 
+use tokio::sync::watch;
 use tonic::body::Body;
 use tonic::transport::channel::ResponseFuture;
 use tonic::transport::{Channel, Error};
 
-use super::Recorder;
+use super::{ServerRecorder, ServerStatus};
 
 #[derive(Debug, Clone)]
 pub struct IndexerChannel {
     channel: Channel,
-    recorder: Option<Recorder>,
+    recorder: Option<ServerRecorder>,
 }
 
 impl IndexerChannel {
@@ -25,11 +26,16 @@ impl IndexerChannel {
         }
     }
 
-    pub fn observed(channel: Channel, recorder: Recorder) -> Self {
+    pub fn observed(channel: Channel, recorder: ServerRecorder) -> Self {
         Self {
             channel,
             recorder: Some(recorder),
         }
+    }
+
+    /// This channel's server, `None` on an unobserved channel
+    pub fn status(&self) -> Option<watch::Receiver<ServerStatus>> {
+        self.recorder.as_ref().map(ServerRecorder::status)
     }
 }
 
@@ -55,7 +61,7 @@ impl tower::Service<http::Request<Body>> for IndexerChannel {
 pub struct ObservedCall {
     started: Instant,
     call: ResponseFuture,
-    recorder: Option<Recorder>,
+    recorder: Option<ServerRecorder>,
 }
 
 impl Future for ObservedCall {

@@ -3,7 +3,7 @@
 //! Module for fetching ZEC prices.
 //!
 //! - USD only
-//! - every request = one `Uplink::get`, one connection per source (routing policy: the caller's)
+//! - every request = one `NetworkAccess::get`, one connection per source (routing policy: the caller's)
 
 use std::time::Duration;
 
@@ -11,8 +11,9 @@ use futures::StreamExt as _;
 use futures::stream::FuturesUnordered;
 use serde::Deserialize;
 use zl_common::price::Price;
+use zl_netutils::NetworkAccess;
 use zl_netutils::diag::chain_texts;
-use zl_netutils::uplink::{Uplink, UplinkError};
+use zl_netutils::uplink::HttpGetError;
 
 /// Errors with price requests and parsing.
 // TODO: remove unused when historical data is implemented
@@ -20,7 +21,7 @@ use zl_netutils::uplink::{Uplink, UplinkError};
 pub enum PriceError {
     /// The HTTP request failed.
     #[error("price request failed")]
-    RequestFailed(#[from] UplinkError),
+    RequestFailed(#[from] HttpGetError),
     /// The source answered with an HTTP error status.
     #[error("the price source answered {0}")]
     Status(http::StatusCode),
@@ -130,13 +131,13 @@ impl PriceRaceFailure {
     }
 }
 
-/// Every [`RACED_SOURCES`] source at once over `uplink`, one connection each: first quote wins
+/// Every [`RACED_SOURCES`] source at once over `access`, one connection each: first quote wins
 ///
 /// - no answer at all → every source's typed failure
-pub async fn race(uplink: &Uplink) -> Result<RacedPrice, PriceRaceFailure> {
+pub async fn race(access: &NetworkAccess) -> Result<RacedPrice, PriceRaceFailure> {
     let mut running: FuturesUnordered<_> = RACED_SOURCES
         .iter()
-        .map(|&source| async move { (source, get_source_price(source, uplink).await) })
+        .map(|&source| async move { (source, get_source_price(source, access).await) })
         .collect();
     let mut failures = Vec::new();
     while let Some((source, outcome)) = running.next().await {
@@ -550,9 +551,12 @@ fn parse_kucoin_histories(body: &str) -> Result<Price, PriceError> {
     median_price(trades)
 }
 
-/// One source's price over `uplink`, within [`REQUEST_TIMEOUT`]
-pub async fn get_source_price(source: PriceSource, uplink: &Uplink) -> Result<Price, PriceError> {
-    let fetched = uplink.get(http::Uri::from_static(source.url()));
+/// One source's price over `access`, within [`REQUEST_TIMEOUT`]
+pub async fn get_source_price(
+    source: PriceSource,
+    access: &NetworkAccess,
+) -> Result<Price, PriceError> {
+    let fetched = access.get(http::Uri::from_static(source.url()));
     let response = tokio::time::timeout(REQUEST_TIMEOUT, fetched)
         .await
         .map_err(|_| PriceError::TimedOut)??;

@@ -24,8 +24,14 @@ pub enum GetClientError {
     #[error("no indexer uri: nothing to attach to")]
     NoIndexerUri,
 
+    #[error("mixnet off: no Nym client to route through")]
+    MixnetOff,
+
     #[error(transparent)]
     Transport(#[from] tonic::transport::Error),
+
+    #[error("indexer unreachable: {0}")]
+    Unreachable(tonic::Status),
 }
 
 #[cfg(test)]

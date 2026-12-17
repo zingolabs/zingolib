@@ -48,7 +48,10 @@ pub mod offline;
 pub mod propose;
 pub mod save;
 pub mod send;
+mod session;
 pub mod sync;
+
+pub use session::NetworkStatus;
 pub(crate) mod transmit;
 
 pub use save::SaveShutdown;
@@ -116,10 +119,12 @@ pub enum ChooseIndexerError {
     NoDefaultIndexer(#[from] crate::config::NoDefaultIndexer),
     #[error(transparent)]
     Connect(#[from] zl_netutils::GetClientError),
+    #[error(transparent)]
+    Resync(#[from] Box<LightClientError>),
 }
 
 pub struct LightClient {
-    network: zl_netutils::NetworkAccess,
+    network: session::Session,
     wallet: WalletMeta,
     sync_mode: Arc<AtomicU8>,
     sync_handle: Option<JoinHandle<Result<SyncResult, SyncError<WalletError>>>>,
@@ -220,17 +225,13 @@ impl LightClient {
         Self::assemble(
             std::env::temp_dir().join("zingolib-synthetic-wallet"),
             wallet,
-            zl_netutils::NetworkAccess::offline(crate::config::default_indexer_for(&chain_type)),
+            session::Session::offline(crate::config::default_indexer_for(&chain_type), None),
         )
     }
 
     /// Assembles a client over the wallet it holds and the network it
     /// reached, the one field-by-field assembly every constructor shares.
-    fn assemble(
-        wallet_path: PathBuf,
-        wallet: LightWallet,
-        network: zl_netutils::NetworkAccess,
-    ) -> Self {
+    fn assemble(wallet_path: PathBuf, wallet: LightWallet, network: session::Session) -> Self {
         LightClient {
             network,
             wallet: WalletMeta::new(wallet_path, wallet),
@@ -433,13 +434,13 @@ impl LightClient {
 
     async fn network_access_from(
         config: &ClientConfig,
-    ) -> Result<zl_netutils::NetworkAccess, zl_netutils::GetClientError> {
+    ) -> Result<session::Session, zl_netutils::GetClientError> {
         let configured = config.indexer_uri();
         let starts_online = configured.is_some();
-        let mut network = zl_netutils::NetworkAccess::offline(
+        let mut network = session::Session::offline(
             configured.or_else(|| crate::config::default_indexer_for(&config.chain_type())),
+            config.nym().cloned(),
         );
-        network.set_nym(config.nym().cloned());
         if starts_online {
             network.go_online().await?;
         }
@@ -455,16 +456,14 @@ impl LightClient {
     }
 
     /// Indexer link + Nym client state, `None` while offline (one subscription spans reconnects)
-    pub fn network_status(
-        &self,
-    ) -> tokio::sync::watch::Receiver<Option<zl_netutils::NetworkStatus>> {
+    pub fn network_status(&self) -> tokio::sync::watch::Receiver<Option<NetworkStatus>> {
         self.network.status()
     }
 
     /// Host's report of a network change (Android: no route monitor there); no-op while offline
     pub fn os_reported_change(&self) {
-        if let Some(uplink) = self.network.uplink() {
-            uplink.os_reported_change();
+        if let Some(access) = self.network.access() {
+            access.os_reported_change();
         }
     }
 
@@ -490,12 +489,15 @@ impl LightClient {
         self.wallet().read().await.standard_fee()
     }
 
-    pub async fn set_indexer_uri(
-        &mut self,
-        server: http::Uri,
-    ) -> Result<(), zl_netutils::GetClientError> {
+    /// Switches to `server` once it answers (unreachable = an error, nothing changed)
+    /// - running sync stopped after its batch, restarted on `server` (resumes past scanned ranges)
+    pub async fn set_indexer_uri(&mut self, server: http::Uri) -> Result<(), LightClientError> {
         self.network.connect_to(server).await?;
         self.fetch_standard_fee().await;
+        if self.sync_mode() != SyncMode::NotRunning {
+            self.shutdown_sync().await;
+            self.sync().await?;
+        }
         Ok(())
     }
 
@@ -522,7 +524,11 @@ impl LightClient {
                 self.go_offline().await;
                 Ok(())
             }
-            Some(uri) => Ok(self.set_indexer_uri(uri).await?),
+            Some(uri) => match self.set_indexer_uri(uri).await {
+                Ok(()) => Ok(()),
+                Err(LightClientError::ClientError(connect)) => Err(connect.into()),
+                Err(resync) => Err(Box::new(resync).into()),
+            },
         }
     }
 
@@ -587,11 +593,11 @@ impl LightClient {
         use crate::wallet::error::PriceError;
 
         let dispatched = std::time::Instant::now();
-        let uplink = self.network.uplink().ok_or(LightClientError::Offline)?;
+        let access = self.network.access().ok_or(LightClientError::Offline)?;
         if self.network.nym().is_none() {
             return Err(PriceError::SenderExposed.into());
         }
-        let raced = crate::price::race(uplink).await.map_err(PriceError::from)?;
+        let raced = crate::price::race(access).await.map_err(PriceError::from)?;
         Ok(PriceFetch {
             usd: raced.price.price_usd,
             source: raced.source,

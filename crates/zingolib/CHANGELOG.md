@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** the `nym` feature builds the in-process nym-sdk 4.0 client in
   place of the SOCKS5 proxy. `update_current_price` refuses with
   `PriceError::SenderExposed` unless the uplink sends through Nym.
+- **Breaking:** `set_indexer_uri` returns `LightClientError` and restarts a
+  running sync on the new indexer once it answers.
 
 ### Deprecated
 

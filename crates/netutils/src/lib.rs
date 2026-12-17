@@ -49,7 +49,6 @@ pub mod default_indexer;
 pub mod diag;
 pub mod dns;
 pub mod error;
-pub mod network_access;
 pub mod uplink;
 
 pub use crypto::ensure_default_crypto_provider;
@@ -70,9 +69,9 @@ pub mod lightwallet_protocol {
     #[cfg(feature = "testutils")]
     pub use compact_tx_streamer_server::{CompactTxStreamer, CompactTxStreamerServer};
 }
-pub use network_access::{NetworkAccess, NetworkStatus};
 pub use tonic::{Status, Streaming, TimeoutExpired};
 use uplink::IndexerChannel;
+pub use uplink::{NetworkAccess, NetworkStatus};
 
 #[cfg(feature = "globally-public-transparent")]
 mod globally_public;
@@ -111,6 +110,13 @@ fn indexer_connector<R>(resolver: R) -> HttpConnector<R> {
     let mut http = HttpConnector::new_with_resolver(resolver);
     http.enforce_http(false);
     http.set_nodelay(true);
+    // half-open connection (NAT rebind, network left behind) dropped by the kernel, not kept
+    let (idle, interval, retries) = crate::time::INDEXER_TCP_KEEPALIVE;
+    http.set_keepalive(Some(idle));
+    http.set_keepalive_interval(Some(interval));
+    http.set_keepalive_retries(Some(retries));
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    http.set_tcp_user_timeout(Some(crate::time::INDEXER_TCP_UNACKED));
     http
 }
 
@@ -271,11 +277,20 @@ fn indexer_endpoint(
     )
 }
 
-/// Hardened channel to `uri`, dialled before it returns; unobserved (no [`uplink::Uplink`] behind it)
+/// Hardened channel to `uri`, dialled before it returns; unobserved (no [`NetworkAccess`] behind it)
 pub async fn indexer_channel(uri: http::Uri) -> Result<IndexerChannel, GetClientError> {
     let (endpoint, dial) = indexer_endpoint(uri, mozilla_roots(), dns::Resolver::Encrypted)?;
     let channel = endpoint.connect_with_connector(dial).await?;
     Ok(IndexerChannel::unobserved(channel))
+}
+
+/// As [`indexer_channel`], dialled on first use under `resolver`
+#[cfg(test)]
+fn lazy_channel(uri: http::Uri, resolver: dns::Resolver) -> Result<IndexerChannel, GetClientError> {
+    let (endpoint, dial) = indexer_endpoint(uri, mozilla_roots(), resolver)?;
+    Ok(IndexerChannel::unobserved(
+        endpoint.connect_with_connector_lazy(dial),
+    ))
 }
 
 /// As [`indexer_channel`], each connection one `route` call with TLS end to end over it (`https` only)
@@ -520,54 +535,12 @@ impl<V> GrpcIndexer<V> {
 }
 
 impl GrpcIndexer {
-    pub async fn new(uri: http::Uri) -> Result<Self, GetClientError> {
-        Self::new_with_resolver(uri, dns::Resolver::Encrypted).await
-    }
-
-    pub async fn new_with_resolver(
-        uri: http::Uri,
-        resolver: dns::Resolver,
-    ) -> Result<Self, GetClientError> {
-        let (endpoint, dial) = indexer_endpoint(uri, mozilla_roots(), resolver)?;
-        let channel = endpoint.connect_with_connector(dial).await?;
-        Ok(Self::over(IndexerChannel::unobserved(channel)))
-    }
-
-    /// As [`Self::new`], but the underlying channel connects on first use
-    /// instead of eagerly. Useful when the indexer may not be reachable at
-    /// construction time, including offline tests that never issue an RPC.
-    pub fn new_lazy(uri: http::Uri) -> Result<Self, GetClientError> {
-        Self::new_lazy_with_resolver(uri, dns::Resolver::Encrypted)
-    }
-
-    pub fn new_lazy_with_resolver(
-        uri: http::Uri,
-        resolver: dns::Resolver,
-    ) -> Result<Self, GetClientError> {
-        let (endpoint, dial) = indexer_endpoint(uri, mozilla_roots(), resolver)?;
-        let channel = endpoint.connect_with_connector_lazy(dial);
-        Ok(Self::over(IndexerChannel::unobserved(channel)))
-    }
-
-    pub(crate) fn over(channel: IndexerChannel) -> Self {
+    /// Channels: [`NetworkAccess::grpc`], [`NetworkAccess::nym_grpc`], or a bare [`indexer_channel`]
+    pub fn over_channel(channel: IndexerChannel) -> Self {
         Self {
             nakednet_client: CompactTxStreamerClient::new(channel),
             vocabulary: PhantomData,
         }
-    }
-
-    /// Lazy channel to `uri` whose TCP leg is `nym`'s exit path: one fresh exit per connection
-    #[cfg(feature = "nym")]
-    pub fn over_nym(uri: http::Uri, nym: &nym::NymClient) -> Result<Self, GetClientError> {
-        let (endpoint, dial) = indexer_endpoint_over(
-            uri.clone(),
-            mozilla_roots(),
-            nym_indexer_transport(&uri, nym)?,
-            crate::time::ROUTED_CONNECT_TIMEOUT,
-            crate::time::ROUTED_DIAL_ATTEMPT,
-        )?;
-        let channel = endpoint.connect_with_connector_lazy(dial);
-        Ok(Self::over(IndexerChannel::unobserved(channel)))
     }
 }
 
@@ -899,7 +872,8 @@ mod tests {
     #[tokio::test]
     async fn an_indexer_yields_its_nakednet_client_under_any_vocabulary()
     -> Result<(), GetClientError> {
-        let indexer = GrpcIndexer::new_lazy(http::Uri::from_static("https://127.0.0.1:1"))?
+        let uri = http::Uri::from_static("https://127.0.0.1:1");
+        let indexer = GrpcIndexer::over_channel(lazy_channel(uri, dns::Resolver::Encrypted)?)
             .with_vocabulary::<UnderivedVocabulary>();
 
         let _client: CompactTxStreamerClient<IndexerChannel> = indexer.get_nakednet_client().await;
@@ -1132,11 +1106,11 @@ mod tests {
     #[tokio::test]
     async fn rejects_non_http_schemes() {
         let uri: http::Uri = "ftp://example.com:1234".parse().unwrap();
-        let res = GrpcIndexer::new(uri).await;
+        let res = indexer_channel(uri).await;
 
         assert!(
-            res.is_err(),
-            "expected GrpcIndexer::new() to reject non-http(s) schemes, but got Ok"
+            matches!(res, Err(GetClientError::InvalidScheme)),
+            "expected indexer_channel() to reject non-http(s) schemes, got {res:?}"
         );
     }
 
@@ -1334,8 +1308,10 @@ mod tests {
         let uri: http::Uri = format!("http://localhost:{port}")
             .parse()
             .expect("a localhost authority with a bound port is a valid URI");
-        let mut indexer = GrpcIndexer::new_lazy_with_resolver(uri, dns::Resolver::System)
-            .expect("an http URI with an authority passes the endpoint checks");
+        let mut indexer = GrpcIndexer::over_channel(
+            lazy_channel(uri, dns::Resolver::System)
+                .expect("an http URI with an authority passes the endpoint checks"),
+        );
 
         let (accepted, _refused_call) = tokio::join!(
             timeout(LOCAL_TLS_TEST_BOUND, async {
@@ -1376,7 +1352,9 @@ mod tests {
         let uri: http::Uri = format!("https://127.0.0.1:{}", addr.port())
             .parse()
             .expect("uri");
-        let mut indexer = GrpcIndexer::new_lazy(uri).expect("lazy indexer");
+        let mut indexer = GrpcIndexer::over_channel(
+            lazy_channel(uri, dns::Resolver::Encrypted).expect("lazy indexer"),
+        );
 
         let outcome = timeout(
             crate::time::INDEXER_CONNECT_TIMEOUT + Duration::from_secs(10),
@@ -1448,12 +1426,11 @@ mod tests {
 
         let uri: http::Uri = endpoint.parse().expect("bad mainnet indexer URI");
 
-        let response = GrpcIndexer::new(uri)
-            .await
-            .expect("URI to be valid.")
-            .get_lightd_info(LOCAL_TLS_TEST_BOUND)
-            .await
-            .expect("to get info");
+        let response =
+            GrpcIndexer::over_channel(indexer_channel(uri).await.expect("URI to be valid."))
+                .get_lightd_info(LOCAL_TLS_TEST_BOUND)
+                .await
+                .expect("to get info");
         assert!(
             !response.chain_name.is_empty(),
             "chain_name should not be empty"
@@ -1486,7 +1463,7 @@ mod tests {
         let uri: http::Uri = default_indexer::MAINNET_DEFAULT_INDEXER
             .parse()
             .expect("MAINNET_DEFAULT_INDEXER is a literal that parses");
-        let mut indexer = GrpcIndexer::new(uri).await.expect("valid URI");
+        let mut indexer = GrpcIndexer::over_channel(indexer_channel(uri).await.expect("valid URI"));
 
         let tip = indexer
             .get_latest_block(LOCAL_TLS_TEST_BOUND)

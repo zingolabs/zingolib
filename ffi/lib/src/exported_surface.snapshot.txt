@@ -25,7 +25,7 @@ impl ZingolibError::text(&self) -> String
 #[derive(uniffi::Enum)] UplinkSeverity = Good | Warn | Bad
 #[derive(uniffi::Enum)] UplinkStatus = Connecting | Fast | Connected | Degraded | Slow | Intermittent | ServerOverloaded | ServerOffline | NoConnection
 #[derive(uniffi::Record)] UplinkReport { status: UplinkStatus, label: String, severity: UplinkSeverity }
-#[derive(uniffi::Enum)] NymStatus = Starting | Ready | Reconnecting { attempt: u32, cause: String } | Stopped
+#[derive(uniffi::Enum)] NymStatus = Starting | Ready | Stalled | Reconnecting { attempt: u32, cause: String } | Stopped
 #[derive(uniffi::Record)] NetworkStatus { indexer: UplinkReport, nym: Option<NymStatus> }
 init_logging() -> Result<String, ZingolibError>
 init_new(connection: IndexerConnection, birthday: u32) -> Result<String, ZingolibError>

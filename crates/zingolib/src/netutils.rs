@@ -23,7 +23,9 @@
 // GetClientError joins the set deliberately: zingolib-cli's `network on`
 // consent act connects mid-session via `set_indexer_uri` and models the
 // failure as a typed variant rather than a rendered string.
-pub use zl_netutils::{GetClientError, GrpcIndexer, Indexer, ensure_default_crypto_provider};
+pub use zl_netutils::{
+    GetClientError, GrpcIndexer, Indexer, ensure_default_crypto_provider, indexer_channel,
+};
 
 pub use zl_netutils::time;
 
@@ -35,8 +37,8 @@ pub use zl_netutils::dns;
 // it without this, because the funnel is a consumer's only path to the crate.
 pub use zl_netutils::{SendRejection, SendTransactionError, Status, TimeoutExpired};
 
-// Uplink: the session's mixnet setting and its one derived status
-pub use zl_netutils::NetworkStatus;
+// Session network: mixnet setting + the indexer label apps show
+pub use crate::lightclient::NetworkStatus;
 pub use zl_netutils::uplink::{NymConfig, NymStatus, Severity, UplinkStatus};
 
 // In-process Nym client

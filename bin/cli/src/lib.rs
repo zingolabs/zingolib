@@ -1179,9 +1179,10 @@ async fn build_zingo_config(filled_template: &CliConfigTemplate) -> std::io::Res
         eprintln!("Creating a new wallet");
         let chain_height = match filled_template.server.clone() {
             Some(server) => async move {
-                zingolib::netutils::GrpcIndexer::new(server)
+                let channel = zingolib::netutils::indexer_channel(server)
                     .await
-                    .map_err(|e| commands::render_error_chain(&e))?
+                    .map_err(|e| commands::render_error_chain(&e))?;
+                zingolib::netutils::GrpcIndexer::over_channel(channel)
                     .get_latest_block(DEFAULT_REQUEST_TIMEOUT)
                     .await
                     .map(|block_id| block_id.height as u32)

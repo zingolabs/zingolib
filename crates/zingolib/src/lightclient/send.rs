@@ -187,7 +187,7 @@ impl TransmitTarget for IndexerTarget {
     }
 }
 
-/// Wire of one Transmission's pulls = its `Transmitter`'s route
+/// Wire of one Transmission's pulls = the session's transmitter route
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Wire {
     /// Direct connections.
@@ -197,13 +197,6 @@ pub(crate) enum Wire {
 }
 
 impl Wire {
-    pub(crate) fn of(route: zl_netutils::uplink::SendRoute) -> Self {
-        match route {
-            zl_netutils::uplink::SendRoute::NymExit => Wire::Mixnet,
-            zl_netutils::uplink::SendRoute::Clearnet => Wire::Nakednet,
-        }
-    }
-
     fn attempt_route(self) -> AttemptRoute {
         match self {
             Wire::Nakednet => AttemptRoute::Nakednet,
@@ -737,21 +730,23 @@ impl LightClient {
         &mut self,
         calculated_txids: NonEmpty<TxId>,
     ) -> Result<NonEmpty<TransmitReport>, LightClientError> {
-        // wire + target resolved once per send: uplink's sending route, never a fallback (ADR 0011)
-        let (indexer_uri, uplink) = self
+        // wire + target resolved once per send: the session's sending route, never a fallback (ADR 0011)
+        let indexer_uri = self
             .network
             .indexer_uri()
-            .zip(self.network.uplink())
             .ok_or(LightClientError::Offline)?;
         let host = crate::destination::Host::of_uri(indexer_uri);
-        let transmitter = uplink.transmitter().map_err(|unroutable| {
+        let transmitter = self
+            .network
+            .transmitter()
+            .ok_or(LightClientError::Offline)?;
+        let (indexer, wire) = transmitter.map_err(|unroutable| {
             SendError::TransmissionError(TransmissionError::TransmissionFailed {
                 detail: unroutable.to_string(),
                 reject: None,
             })
         })?;
-        let wire = Wire::of(transmitter.route);
-        let target = IndexerTarget(transmitter.indexer);
+        let target = IndexerTarget(indexer);
 
         // Narrate the transmission into the side channel; the scope clears it
         // on every exit so no stale line outlives this call.

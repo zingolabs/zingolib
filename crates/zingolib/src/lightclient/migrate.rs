@@ -952,14 +952,15 @@ impl LightClient {
     fn migration_transmission_client(
         &self,
     ) -> Result<transmission_grpc::GrpcTransmissionClient, LightClientError> {
-        let (uri, uplink) = self
+        let (uri, access) = self
             .network
             .indexer_uri()
-            .zip(self.network.uplink())
+            .zip(self.network.access())
             .ok_or(LightClientError::Offline)?;
         Ok(transmission_grpc::GrpcTransmissionClient::new(
-            uplink.clone(),
+            access.clone(),
             uri.clone(),
+            self.network.nym().is_some(),
         ))
     }
 

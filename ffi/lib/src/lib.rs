@@ -48,6 +48,13 @@ use zingolib::lightclient;
 use zingolib::lightclient::LightClient;
 use zingolib::lightclient::error::{LightClientError, SendError, TransmissionError};
 use zingolib::netutils::{self, GrpcIndexer, Indexer, time};
+
+/// One-shot indexer outside any session, dialled before it returns
+async fn dial_indexer(uri: http::Uri) -> Result<GrpcIndexer, netutils::GetClientError> {
+    netutils::indexer_channel(uri)
+        .await
+        .map(GrpcIndexer::over_channel)
+}
 use zingolib::perspective::sync_progress;
 use zingolib::utils;
 use zingolib::utils::conversion::txid_from_hex_encoded_str;
@@ -787,8 +794,9 @@ pub struct IndexerConnection {
     pub indexer: IndexerChoice,
     pub chain_hint: String,
     pub sync: SyncSettings,
-    /// App-private directory for the Nym client's keys, gateway registration
-    /// and topology snapshot. `None` starts the Nym client cold every session.
+    /// App-private directory for the Nym client's snapshot of the network
+    /// (nodes and exits). It holds no key. `None` starts the Nym client cold
+    /// every session.
     pub nym_cache_dir: Option<String>,
 }
 
@@ -1011,8 +1019,7 @@ pub fn init_new(connection: IndexerConnection, birthday: u32) -> Result<String, 
                 Some(uri) => {
                     let uri = uri.clone();
                     RT.block_on(async move {
-                        let mut indexer =
-                            GrpcIndexer::new(uri).await.map_err(|e| chain_text(&e))?;
+                        let mut indexer = dial_indexer(uri).await.map_err(|e| chain_text(&e))?;
                         indexer
                             .get_latest_block(INDEXER_REQUEST_TIMEOUT)
                             .await
@@ -1961,7 +1968,7 @@ pub fn get_latest_block_server(serveruri: String) -> Result<String, ZingolibErro
             FailureKind::Read.with(format!("failed to parse uri. {}", chain_text(&e)))
         })?;
         RT.block_on(async move {
-            let mut indexer = GrpcIndexer::new(lightwalletd_uri)
+            let mut indexer = dial_indexer(lightwalletd_uri)
                 .await
                 .map_err(chained(FailureKind::Read))?;
             let block_id = indexer
@@ -2072,7 +2079,7 @@ impl Probe {
                 }
             }
         };
-        let mut indexer = match GrpcIndexer::new(uri.clone()).await {
+        let mut indexer = match dial_indexer(uri.clone()).await {
             Ok(indexer) => indexer,
             Err(cause) if timed_out(&cause) => {
                 return Self::NoAnswer {
@@ -2415,7 +2422,7 @@ fn attach_pending_indexer() {
         .and_then(|pending| pending.clone());
     let Some(uri) = pending_uri else { return };
     let reachable = RT.block_on(async {
-        tokio::time::timeout(PENDING_INDEXER_DIAL_TIMEOUT, GrpcIndexer::new(uri.clone())).await
+        tokio::time::timeout(PENDING_INDEXER_DIAL_TIMEOUT, dial_indexer(uri.clone())).await
     });
     if !matches!(reachable, Ok(Ok(_))) {
         return;
@@ -2876,6 +2883,7 @@ pub fn change_server(choice: IndexerChoice) -> Result<String, ZingolibError> {
                         FailureKind::InvalidInput.with(no_default.to_string())
                     }
                     lightclient::ChooseIndexerError::Connect(connect) => ffi_error(connect.into()),
+                    lightclient::ChooseIndexerError::Resync(resync) => ffi_error(*resync),
                 })?;
             // An explicit server choice supersedes any URI left pending by the
             // init fallback.
@@ -4284,12 +4292,17 @@ fn uplink_report(status: zingolib::netutils::UplinkStatus) -> UplinkReport {
 }
 
 /// The Nym client's state. A transmission or a price fetch goes out only
-/// while it is `Ready`; the client restarts itself from every other state
-/// but `Stopped`.
+/// while it is `Ready` or `Stalled`; the client restarts itself from every
+/// state but `Ready` and `Stopped`.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum NymStatus {
     Starting,
+    /// A test message crossed the mixnet and came back within the last 30
+    /// seconds.
     Ready,
+    /// The last test message is overdue. Requests are still sent; the client
+    /// restarts if the next one is missed too.
+    Stalled,
     /// `attempt` consecutive starts have failed or lost their connection,
     /// the last one for `cause`. The next start follows a pause.
     Reconnecting {
@@ -4304,6 +4317,7 @@ fn nym_report(status: zingolib::netutils::NymStatus) -> NymStatus {
     match status {
         Status::Starting => NymStatus::Starting,
         Status::Ready => NymStatus::Ready,
+        Status::Stalled => NymStatus::Stalled,
         Status::Reconnecting { attempt, cause } => NymStatus::Reconnecting { attempt, cause },
         Status::Stopped => NymStatus::Stopped,
     }

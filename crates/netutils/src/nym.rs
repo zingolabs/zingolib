@@ -1,47 +1,58 @@
 //! In-process Nym client: TCP streams to any `host:port` through public exits, kept up by one
 //! supervisor task from [`NymClient::start`] to [`NymClient::disconnect`]
 //!
-//! - one start = session client (keys, gateway registration + topology snapshot on disk), then exit
-//!   client (ephemeral identity, carries every stream) on its topology → [`NymStatus::Ready`]
-//! - either client gone → [`NymStatus::Reconnecting`], both restarted under capped backoff
+//! - one start = directory (cache, else nym-api) → one client, ephemeral identity → its first
+//!   self-ping back → [`NymStatus::Ready`]
+//! - `Ready` kept by self-pings: one missed = [`NymStatus::Stalled`], [`MIXNET_PING_MISSES`] = restart
+//! - client gone, pings missed or network changed → [`NymStatus::Reconnecting`], restarted under
+//!   capped backoff
 
-mod cache;
+mod directory;
 mod exit;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod socket;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use directory::Directory;
+use exit::{ExitClient, Exits};
 pub use exit::{ExitError, ExitFailure, ExitStream};
-use nym_sdk::mixnet::{MixnetClient, MixnetClientBuilder, NymTopology, StoragePaths};
-use tokio::sync::watch;
+use nym_sdk::mixnet::{MixnetClient, MixnetClientBuilder, NymTopology};
+use nym_sdk::{ShutdownToken, ShutdownTracker};
+use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
-use tokio_util::sync::{CancellationToken, DropGuard};
+use tokio::time::{Instant, MissedTickBehavior};
+use tokio_util::sync::CancellationToken;
 
-use crate::time::{MIXNET_RESTART_BACKOFF_MAX, MIXNET_RESTART_BACKOFF_MIN, MIXNET_START_ATTEMPT};
+use crate::time::{
+    MIXNET_PING_DEADLINE, MIXNET_PING_INTERVAL, MIXNET_PING_MISSES, MIXNET_RESTART_BACKOFF_MAX,
+    MIXNET_RESTART_BACKOFF_MIN, MIXNET_STABLE_AFTER, MIXNET_START_ATTEMPT, MIXNET_TEARDOWN,
+};
 
-/// Cache rewritten this often while the client runs (a snapshot of the next rotation on disk well
-/// before the current one's cutoff)
+/// Directory refetched (→ exits, cache) this often while the client runs (the next rotation's
+/// snapshot on disk well before the current one's cutoff)
 const CACHE_REFRESH: Duration = Duration::from_secs(30 * 60);
 
-/// Keys + gateway registration under `NymConfig.cache` (nym-sdk's own on-disk storage)
-const IDENTITY_DIR: &str = "identity";
-
-/// `cache`: directory for keys, gateway registration + topology snapshot (`None` = nothing on disk,
-/// cold start every time)
-#[derive(Debug, Clone, Default)]
+/// `cache`: directory for the topology + exit list snapshot (`None` = both from nym-api at every
+/// start); no key or identity is ever written
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NymConfig {
     pub cache: Option<PathBuf>,
 }
 
-/// `Ready` = a stream opens now; every other state = [`NymClient::open_exit`] waits or fails
+/// `Ready` = a self-ping crossed the mixnet and came back within the last [`MIXNET_PING_INTERVAL`]
 ///
+/// - `Stalled`: the last self-ping is overdue; streams still open, a restart follows the next miss
 /// - `Reconnecting`: `attempt` consecutive failed starts / lost clients, the last one's `cause`
+/// - `Starting`, `Reconnecting`: [`NymClient::open_exit`] waits; `Stopped`: it fails
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NymStatus {
     Starting,
     Ready,
+    Stalled,
     Reconnecting { attempt: u32, cause: String },
     Stopped,
 }
@@ -51,6 +62,7 @@ impl fmt::Display for NymStatus {
         match self {
             Self::Starting => f.write_str("starting"),
             Self::Ready => f.write_str("ready"),
+            Self::Stalled => f.write_str("stalled"),
             Self::Reconnecting { attempt, cause } => {
                 write!(f, "reconnecting, failure {attempt}: {cause}")
             }
@@ -84,155 +96,104 @@ pub enum NymError {
 #[derive(Clone)]
 pub struct NymClient(Arc<Inner>);
 
+impl fmt::Debug for NymClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let status = self.0.status.borrow().clone();
+        f.debug_tuple("NymClient").field(&status).finish()
+    }
+}
+
+/// `exit`: `Some` from a client's first returned self-ping until that client is given up
 struct Inner {
     status: watch::Receiver<NymStatus>,
-    /// `Some` exactly while `Ready`
-    exit: watch::Receiver<Option<exit::ExitClient>>,
+    exit: watch::Receiver<Option<ExitClient>>,
     stop: CancellationToken,
+    network_changed: Arc<Notify>,
     supervisor: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Drop for Inner {
-    /// Last clone gone without [`NymClient::disconnect`]: the supervisor still takes both clients down
+    /// Last clone gone without [`NymClient::disconnect`]: the supervisor still takes the client down
     fn drop(&mut self) {
         self.stop.cancel();
     }
 }
 
-/// Both clients of one start
-struct Up {
-    exit: exit::ExitClient,
-    session: Session,
-}
-
-/// Task owning the session client: `halt` dropped → it disconnects, `gone` = it has (or it died)
-struct Session {
-    halt: DropGuard,
-    gone: CancellationToken,
-}
-
-impl Up {
-    /// Resolves once either client is gone, with which
-    async fn lost(&self) -> &'static str {
-        tokio::select! {
-            () = self.session.gone.cancelled() => "session client stopped",
-            () = self.exit.ended() => "exit client stopped",
-        }
-    }
-
-    async fn disconnect(self) {
-        drop(self.session.halt);
-        self.session.gone.cancelled().await;
-        self.exit.disconnect().await;
-    }
-}
-
-/// Client up: persistent identity under `identity` (`None` = ephemeral), routes from `snapshot`
-/// first (`None` = topology fetched from nym-api)
-async fn connect(
-    identity: Option<&Path>,
-    snapshot: Option<NymTopology>,
-) -> Result<MixnetClient, NymError> {
+/// Ephemeral client routing on `topology` first, its tasks cancelled with `tasks`
+async fn connect(topology: NymTopology, tasks: ShutdownTracker) -> Result<MixnetClient, NymError> {
     let boxed = |error: nym_sdk::Error| NymError::Client(Box::new(error));
-    // one body per storage type (the builder = generic over it)
-    macro_rules! up {
-        ($builder:expr) => {{
-            let mut builder = $builder;
-            if let Some(snapshot) = snapshot {
-                builder = builder.custom_topology_provider(cache::provider(snapshot)?);
-            }
-            builder
-                .build()
-                .map_err(boxed)?
-                .connect_to_mixnet()
-                .await
-                .map_err(boxed)
-        }};
-    }
-    match identity {
-        Some(dir) => {
-            let paths = StoragePaths::new_from_dir(dir).map_err(boxed)?;
-            up!(MixnetClientBuilder::new_with_default_storage(paths)
-                .await
-                .map_err(boxed)?)
-        }
-        None => up!(MixnetClientBuilder::new_ephemeral()),
-    }
+    let builder = MixnetClientBuilder::new_ephemeral()
+        .custom_topology_provider(directory::provider(topology)?)
+        .custom_shutdown(tasks);
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let builder = builder.with_connection_fd_callback(Arc::new(socket::bound_unacknowledged));
+    let client = builder.build().map_err(boxed)?;
+    client.connect_to_mixnet().await.map_err(boxed)
 }
 
-/// One start: cache → session client → exit client on the session client's topology
-async fn bring_up(cache: Option<&Path>) -> Result<Up, NymError> {
-    crate::ensure_default_crypto_provider();
-    let snapshot = match cache {
-        Some(dir) => cache::load(dir).await,
-        None => None,
-    };
-    let identity = cache.map(|dir| dir.join(IDENTITY_DIR));
-    if let Some(dir) = &identity {
-        cache::ensure_dir(dir).await?;
-    }
-    let client = connect(identity.as_deref(), snapshot).await?;
-    let topology = client
-        .read_current_route_provider()
-        .map(|routes| routes.topology);
-    // session client in its task from here on: a failed or dropped start still disconnects it
-    let (halt, gone) = (CancellationToken::new(), CancellationToken::new());
-    tokio::spawn(hold_session(
-        client,
-        cache.map(Path::to_owned),
-        halt.clone(),
-        gone.clone().drop_guard(),
-    ));
-    let session = Session {
-        halt: halt.drop_guard(),
-        gone,
-    };
-    match start_exit(topology).await {
-        Ok(exit) => Ok(Up { exit, session }),
-        Err(error) => {
-            drop(session.halt);
-            session.gone.cancelled().await;
-            Err(error)
-        }
-    }
-}
-
-/// Exit client routing on `topology` (the session client's: no second topology fetch)
-async fn start_exit(topology: Option<Arc<NymTopology>>) -> Result<exit::ExitClient, NymError> {
-    let topology = topology.ok_or(ExitError::NoTopology)?;
-    let client = connect(None, Some((*topology).clone())).await?;
-    Ok(exit::ExitClient::start(client).await?)
-}
-
-/// Owns the session client until `halt` or its own death, then disconnects it and drops `gone`
+/// One start: directory (`cache` while `trust_cache`, else nym-api) → client → reply router
 ///
-/// - `cache` rewritten at once + every [`CACHE_REFRESH`] (detached: a slow nym-api delays nothing)
-async fn hold_session(
-    client: MixnetClient,
-    cache: Option<PathBuf>,
-    halt: CancellationToken,
-    gone: DropGuard,
-) {
-    let died = client.cancellation_token();
-    let mut refresh = tokio::time::interval(CACHE_REFRESH);
+/// - failed or dropped before the client is up: `abandoned` cancels every task it had spawned
+///   (no client to `disconnect` yet)
+async fn bring_up(cache: Option<&Path>, trust_cache: bool) -> Result<ExitClient, NymError> {
+    crate::ensure_default_crypto_provider();
+    let cached = match cache {
+        Some(dir) if trust_cache => directory::load(dir).await,
+        _ => None,
+    };
+    let (directory, fetched) = match cached {
+        Some(directory) => (directory, false),
+        None => (directory::fetch().await?, true),
+    };
+    let exits = Exits::new(directory.exits.clone(), rand::make_rng()).ok_or(ExitError::NoExits)?;
+    let abandoned = CancellationToken::new();
+    let cancelled_with = ShutdownToken::new_from_tokio_token(abandoned.clone());
+    let tasks = ShutdownTracker::new_from_external_shutdown_token(cancelled_with);
+    let abandoned = abandoned.drop_guard();
+    let client = connect(directory.topology.clone(), tasks).await?;
+    abandoned.disarm();
+    let exit = ExitClient::start(client, exits);
+    let unstored = fetched.then_some(directory);
+    tokio::spawn(keep_directory(
+        exit.clone(),
+        cache.map(Path::to_owned),
+        unstored,
+    ));
+    Ok(exit)
+}
+
+/// Until `exit`'s client is gone: `unstored` → `cache` at once, then a refetch (→ `exit`'s exits,
+/// `cache`) every [`CACHE_REFRESH`]
+///
+/// - started from the cache (`unstored` = `None`): first refetch at once (its exits = up to a rotation old)
+async fn keep_directory(exit: ExitClient, cache: Option<PathBuf>, unstored: Option<Directory>) {
+    let mut unstored = unstored;
     loop {
-        tokio::select! {
-            () = halt.cancelled() => break,
-            () = died.cancelled() => break,
-            _ = refresh.tick(), if cache.is_some() => {
-                let topology = client.read_current_route_provider().map(|routes| routes.topology);
-                if let (Some(dir), Some(topology)) = (cache.clone(), topology) {
-                    tokio::spawn(async move {
-                        if let Err(error) = cache::store(&dir, &topology).await {
-                            tracing::debug!(%error, "nym cache not rewritten");
-                        }
-                    });
+        let directory = match unstored.take() {
+            Some(directory) => Some(directory),
+            None => match directory::fetch().await {
+                Ok(directory) => {
+                    if let Some(exits) = Exits::new(directory.exits.clone(), rand::make_rng()) {
+                        exit.set_exits(exits);
+                    }
+                    Some(directory)
                 }
-            }
+                Err(error) => {
+                    tracing::debug!(%error, "nym directory not refetched");
+                    None
+                }
+            },
+        };
+        if let (Some(dir), Some(directory)) = (&cache, &directory)
+            && let Err(error) = directory::store(dir, directory).await
+        {
+            tracing::debug!(%error, "nym cache not rewritten");
+        }
+        tokio::select! {
+            () = exit.ended() => return,
+            () = tokio::time::sleep(CACHE_REFRESH) => {}
         }
     }
-    client.disconnect().await;
-    drop(gone);
 }
 
 /// Pause before the start that follows `failures` consecutive failures
@@ -244,21 +205,111 @@ fn backoff(failures: u32) -> Duration {
         .min(MIXNET_RESTART_BACKOFF_MAX)
 }
 
-/// Until `stop`: `start` → `Ready` → a client lost → `Reconnecting` → [`backoff`] → `start` again
+/// How one client's time under [`hold`] ended; `ready_for` = since its first returned self-ping
+struct Held {
+    ready_for: Option<Duration>,
+    end: End,
+}
+
+enum End {
+    Stopped,
+    NetworkChanged,
+    Lost(String),
+}
+
+/// `up` for as long as it proves a round trip: self-ping at once, then every
+/// [`MIXNET_PING_INTERVAL`], a miss retried at once
+///
+/// - first ping back: `up` → `exit` (streams open from here), `Ready`
+/// - one miss while ready: `Stalled`; [`MIXNET_PING_MISSES`] in a row: lost
+async fn hold(
+    up: &ExitClient,
+    stop: &CancellationToken,
+    network_changed: &Notify,
+    status: &watch::Sender<NymStatus>,
+    exit: &watch::Sender<Option<ExitClient>>,
+) -> Held {
+    let mut ready_since: Option<Instant> = None;
+    let mut misses = 0;
+    let mut pings = tokio::time::interval(MIXNET_PING_INTERVAL);
+    pings.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    // registered once, up front: a change between two pings is not missed (`notify_waiters`)
+    let network_changed = network_changed.notified();
+    tokio::pin!(network_changed);
+    network_changed.as_mut().enable();
+    let end = loop {
+        let pinged = async {
+            pings.tick().await;
+            tokio::time::timeout(MIXNET_PING_DEADLINE, up.ping()).await
+        };
+        let pinged = tokio::select! {
+            () = stop.cancelled() => break End::Stopped,
+            () = up.ended() => break End::Lost("nym client stopped".to_owned()),
+            () = &mut network_changed => break End::NetworkChanged,
+            pinged = pinged => pinged,
+        };
+        match pinged {
+            Ok(Ok(())) => {
+                misses = 0;
+                if ready_since.is_none() {
+                    ready_since = Some(Instant::now());
+                    exit.send_replace(Some(up.clone()));
+                }
+                status.send_if_modified(|status| {
+                    std::mem::replace(status, NymStatus::Ready) != NymStatus::Ready
+                });
+            }
+            Ok(Err(_disconnected)) => break End::Lost("nym client stopped".to_owned()),
+            Err(_overdue) => {
+                misses += 1;
+                if misses >= MIXNET_PING_MISSES {
+                    let waited = MIXNET_PING_DEADLINE;
+                    break End::Lost(format!("{misses} self-pings unanswered, {waited:?} each"));
+                }
+                if ready_since.is_some() {
+                    status.send_replace(NymStatus::Stalled);
+                }
+                pings.reset_immediately();
+            }
+        }
+    };
+    Held {
+        ready_for: ready_since.map(|since| since.elapsed()),
+        end,
+    }
+}
+
+/// Bounded: a client that will not stop is abandoned, its tasks already told to end
+async fn disconnect(client: ExitClient) {
+    if tokio::time::timeout(MIXNET_TEARDOWN, client.disconnect())
+        .await
+        .is_err()
+    {
+        tracing::warn!("nym client still stopping after {MIXNET_TEARDOWN:?}, abandoned");
+    }
+}
+
+/// Until `stop`: `start` → [`hold`] → `Reconnecting` → [`backoff`] → `start` again
 ///
 /// - a failed or timed-out `start` = `Reconnecting` too; nothing here gives up
+/// - `start(trust_cache)`: `false` after a start that never got ready (its directory = suspect)
+/// - failure count cleared by a client ready for [`MIXNET_STABLE_AFTER`], or by a network change
+///   (which also ends a backoff pause)
 async fn supervise<S, F>(
     mut start: S,
     stop: CancellationToken,
+    network_changed: Arc<Notify>,
     status: watch::Sender<NymStatus>,
-    exit: watch::Sender<Option<exit::ExitClient>>,
+    exit: watch::Sender<Option<ExitClient>>,
 ) where
-    S: FnMut() -> F,
-    F: Future<Output = Result<Up, NymError>>,
+    S: FnMut(bool) -> F,
+    F: Future<Output = Result<ExitClient, NymError>>,
 {
     let mut failures = 0;
+    let mut trust_cache = true;
     loop {
-        let starting = tokio::time::timeout(MIXNET_START_ATTEMPT, start());
+        let starting = tokio::time::timeout(MIXNET_START_ATTEMPT, start(trust_cache));
+        trust_cache = false;
         let (cause, lost) = match stop.run_until_cancelled(starting).await {
             None => break,
             Some(Err(_elapsed)) => (
@@ -267,18 +318,27 @@ async fn supervise<S, F>(
             ),
             Some(Ok(Err(error))) => (error.to_string(), None),
             Some(Ok(Ok(up))) => {
-                failures = 0;
-                exit.send_replace(Some(up.exit.clone()));
-                status.send_replace(NymStatus::Ready);
-                let lost = stop.run_until_cancelled(up.lost()).await;
+                let held = hold(&up, &stop, &network_changed, &status, &exit).await;
                 exit.send_replace(None);
-                match lost {
-                    None => {
-                        up.disconnect().await;
+                trust_cache = held.ready_for.is_some();
+                let settled = held.ready_for >= Some(MIXNET_STABLE_AFTER);
+                let cause = match held.end {
+                    End::Stopped => {
+                        disconnect(up).await;
                         break;
                     }
-                    Some(cause) => (cause.to_owned(), Some(up)),
-                }
+                    End::NetworkChanged => {
+                        failures = 0;
+                        "network changed".to_owned()
+                    }
+                    End::Lost(cause) => {
+                        if settled {
+                            failures = 0;
+                        }
+                        cause
+                    }
+                };
+                (cause, Some(up))
             }
         };
         failures += 1;
@@ -288,41 +348,50 @@ async fn supervise<S, F>(
             cause,
         });
         if let Some(up) = lost {
-            up.disconnect().await;
+            disconnect(up).await;
         }
-        let paused = tokio::time::sleep(backoff(failures));
-        if stop.run_until_cancelled(paused).await.is_none() {
-            break;
+        tokio::select! {
+            () = stop.cancelled() => break,
+            () = network_changed.notified() => failures = 0,
+            () = tokio::time::sleep(backoff(failures)) => {}
         }
     }
     status.send_replace(NymStatus::Stopped);
 }
 
 impl NymClient {
-    /// Returns at once (within a tokio runtime): both clients start in the background and are
-    /// restarted whenever one is lost, until [`Self::disconnect`]
+    /// Returns at once (within a tokio runtime): the client starts in the background and is
+    /// restarted whenever it is lost, until [`Self::disconnect`]
     pub fn start(config: NymConfig) -> Self {
         let cache = config.cache;
-        Self::supervised(move || {
+        Self::supervised(move |trust_cache| {
             let cache = cache.clone();
-            async move { bring_up(cache.as_deref()).await }
+            async move { bring_up(cache.as_deref(), trust_cache).await }
         })
     }
 
     fn supervised<S, F>(start: S) -> Self
     where
-        S: FnMut() -> F + Send + 'static,
-        F: Future<Output = Result<Up, NymError>> + Send + 'static,
+        S: FnMut(bool) -> F + Send + 'static,
+        F: Future<Output = Result<ExitClient, NymError>> + Send + 'static,
     {
         let (status_tx, status) = watch::channel(NymStatus::Starting);
         let (exit_tx, exit) = watch::channel(None);
         let stop = CancellationToken::new();
-        let supervisor = tokio::spawn(supervise(start, stop.clone(), status_tx, exit_tx));
+        let network_changed = Arc::new(Notify::new());
+        let supervising = supervise(
+            start,
+            stop.clone(),
+            network_changed.clone(),
+            status_tx,
+            exit_tx,
+        );
         Self(Arc::new(Inner {
             status,
             exit,
             stop,
-            supervisor: Mutex::new(Some(supervisor)),
+            network_changed,
+            supervisor: Mutex::new(Some(tokio::spawn(supervising))),
         }))
     }
 
@@ -340,8 +409,14 @@ impl NymClient {
         }
     }
 
-    /// Running exit client; a start or restart waited out (the caller's deadline bounds the wait)
-    async fn exit(&self) -> Result<exit::ExitClient, NymError> {
+    /// Device moved to another network: the running client's sockets belong to the old one, so it
+    /// is replaced at once (no wait for a missed self-ping), any backoff pause cut short
+    pub fn network_changed(&self) {
+        self.0.network_changed.notify_waiters();
+    }
+
+    /// Proven exit client; a start or restart waited out (the caller's deadline bounds the wait)
+    async fn exit(&self) -> Result<ExitClient, NymError> {
         let mut exit = self.0.exit.clone();
         match exit.wait_for(Option::is_some).await {
             Ok(running) => (*running).clone().ok_or(NymError::Stopped),
@@ -370,7 +445,7 @@ impl NymClient {
         })
     }
 
-    /// Both clients down, status `Stopped`: open streams end, every clone's next stream fails
+    /// Client down, status `Stopped`: open streams end, every clone's next stream fails
     pub async fn disconnect(&self) {
         self.0.stop.cancel();
         let supervisor = self
@@ -396,20 +471,34 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use nym_sdk::mixnet::InputMessage;
     use tokio::sync::mpsc;
-    use tokio_util::sync::CancellationToken;
 
-    use super::{ExitError, NymClient, NymConfig, NymError, NymStatus, Session, Up, backoff};
+    use super::exit::tests::{fake_client, pong};
+    use super::{ExitClient, ExitError, NymClient, NymConfig, NymError, NymStatus, backoff};
+
+    /// Next self-ping a fake client sends (open streams' keepalives skipped)
+    async fn next_ping(requests: &mut mpsc::Receiver<InputMessage>) -> InputMessage {
+        loop {
+            let request = requests.recv().await.expect("fake client's input open");
+            if matches!(request, InputMessage::Regular { .. }) {
+                return request;
+            }
+        }
+    }
 
     /// Supervisor over scripted starts (paused clock, fake clients): the whole life of one client
     ///
-    /// - start never answers → timed out; start fails → retried; client lost → replaced
-    /// - streams: wait out a start, open through the running exit client only, fail once stopped
+    /// - start never answers → timed out; start fails → retried; up ≠ ready until a self-ping returns
+    /// - ready: one missed ping = stalled (streams still open), two = replaced
+    /// - `trusted` = each start's `trust_cache`: off after a start that never got ready
     #[tokio::test(start_paused = true)]
-    async fn a_failed_start_is_retried_and_a_lost_client_replaced_until_disconnect() {
-        let (starts, scripted) = mpsc::unbounded_channel::<Result<Up, NymError>>();
+    async fn ready_is_earned_by_self_pings_and_a_client_that_stops_proving_itself_is_replaced() {
+        let (starts, scripted) = mpsc::unbounded_channel::<Result<ExitClient, NymError>>();
         let scripted = Arc::new(tokio::sync::Mutex::new(scripted));
-        let nym = NymClient::supervised(move || {
+        let (trusts, mut trusted) = mpsc::unbounded_channel::<bool>();
+        let nym = NymClient::supervised(move |trust_cache| {
+            trusts.send(trust_cache).expect("test holds the receiver");
             let scripted = scripted.clone();
             async move {
                 scripted
@@ -439,6 +528,11 @@ mod tests {
                 cause: "nym client not up within 60s".into(),
             }
         );
+        assert_eq!(
+            trusted.recv().await,
+            Some(true),
+            "start 1 may use the cache"
+        );
 
         // start 2: fails
         starts
@@ -453,71 +547,105 @@ mod tests {
                     .into(),
             }
         );
+        assert_eq!(trusted.recv().await, Some(false), "start 2 after a failure");
 
-        // start 3: both clients up
-        let (exit_a, mut requests_a) = super::exit::tests::fake_client(1);
-        let session_a = CancellationToken::new();
-        let up = Up {
-            exit: exit_a,
-            session: Session {
-                halt: session_a.clone().drop_guard(),
-                gone: session_a.clone(),
-            },
-        };
-        starts.send(Ok(up)).expect("supervisor runs");
-        nym.ready().await.expect("ready after start 3");
+        // start 3: client A up, ready only once its first self-ping is back
+        let (exit_a, mut requests_a) = fake_client(1);
+        starts.send(Ok(exit_a.clone())).expect("supervisor runs");
+        let ping = requests_a.recv().await.expect("A's first self-ping");
+        assert!(
+            matches!(*status.borrow(), NymStatus::Reconnecting { attempt: 2, .. }),
+            "up without a returned ping is not ready: {:?}",
+            *status.borrow()
+        );
+        pong(&exit_a, ping);
+        nym.ready().await.expect("ready after A's first pong");
         assert_eq!(*status.borrow_and_update(), NymStatus::Ready);
+        assert_eq!(trusted.recv().await, Some(false), "start 3 after a failure");
         let _stream_a = nym
             .open_exit(uri.clone())
             .await
             .expect("stream while ready");
         assert!(
             requests_a.recv().await.is_some(),
-            "Connect sent through exit client A"
+            "Connect sent through client A"
         );
 
-        // exit client A lost: the surviving session client taken down with it
-        drop(requests_a);
+        // A's next ping unanswered: stalled, streams still open; its retry answered: ready again
+        let _unanswered = next_ping(&mut requests_a).await;
         status.changed().await.expect("supervisor runs");
-        assert_eq!(
-            *status.borrow_and_update(),
-            NymStatus::Reconnecting {
-                attempt: 1,
-                cause: "exit client stopped".into(),
-            }
-        );
-        session_a.cancelled().await;
-
-        // start 4: both clients up again, streams go through the new exit client
-        let (exit_b, mut requests_b) = super::exit::tests::fake_client(2);
-        let session_b = CancellationToken::new();
-        let up = Up {
-            exit: exit_b,
-            session: Session {
-                halt: session_b.clone().drop_guard(),
-                gone: session_b.clone(),
-            },
-        };
-        starts.send(Ok(up)).expect("supervisor runs");
-        nym.ready().await.expect("ready after start 4");
-        assert_eq!(*status.borrow_and_update(), NymStatus::Ready);
-        let _stream_b = nym
+        assert_eq!(*status.borrow_and_update(), NymStatus::Stalled);
+        let retry = next_ping(&mut requests_a).await;
+        let _stalled_stream = nym
             .open_exit(uri.clone())
             .await
-            .expect("stream while ready");
+            .expect("stream while stalled");
         assert!(
-            requests_b.recv().await.is_some(),
-            "Connect sent through exit client B"
+            matches!(
+                requests_a.recv().await,
+                Some(InputMessage::Anonymous { .. })
+            ),
+            "Connect sent through client A"
         );
+        pong(&exit_a, retry);
+        status.changed().await.expect("supervisor runs");
+        assert_eq!(*status.borrow_and_update(), NymStatus::Ready);
 
-        // session client B lost
-        session_b.cancel();
+        // two pings in a row unanswered: A replaced (ready > 60 s before that: failure count cleared)
+        let _unanswered = next_ping(&mut requests_a).await;
+        status.changed().await.expect("supervisor runs");
+        assert_eq!(*status.borrow_and_update(), NymStatus::Stalled);
+        let _unanswered = next_ping(&mut requests_a).await;
         status.changed().await.expect("supervisor runs");
         assert_eq!(
             *status.borrow_and_update(),
             NymStatus::Reconnecting {
                 attempt: 1,
-                cause: "session client stopped".into(),
+                cause: "2 self-pings unanswered, 10s each".into(),
+            }
+        );
+
+        // start 4: client B ready, then gone within the minute: the failure count stands
+        assert_eq!(
+            trusted.recv().await,
+            Some(true),
+            "start 4 after a ready client"
+        );
+        let (exit_b, mut requests_b) = fake_client(2);
+        starts.send(Ok(exit_b.clone())).expect("supervisor runs");
+        let ping = requests_b.recv().await.expect("B's first self-ping");
+        pong(&exit_b, ping);
+        nym.ready().await.expect("ready after B's first pong");
+        assert_eq!(*status.borrow_and_update(), NymStatus::Ready);
+        drop(requests_b);
+        status.changed().await.expect("supervisor runs");
+        assert_eq!(
+            *status.borrow_and_update(),
+            NymStatus::Reconnecting {
+                attempt: 2,
+                cause: "nym client stopped".into(),
+            }
+        );
+
+        // start 5: client C ready, then the network changes: replaced at once, count cleared
+        assert_eq!(
+            trusted.recv().await,
+            Some(true),
+            "start 5 after a ready client"
+        );
+        let (exit_c, mut requests_c) = fake_client(3);
+        starts.send(Ok(exit_c.clone())).expect("supervisor runs");
+        let ping = requests_c.recv().await.expect("C's first self-ping");
+        pong(&exit_c, ping);
+        nym.ready().await.expect("ready after C's first pong");
+        assert_eq!(*status.borrow_and_update(), NymStatus::Ready);
+        nym.network_changed();
+        status.changed().await.expect("supervisor runs");
+        assert_eq!(
+            *status.borrow_and_update(),
+            NymStatus::Reconnecting {
+                attempt: 1,
+                cause: "network changed".into(),
             }
         );
 
@@ -539,29 +667,24 @@ mod tests {
 
     /// Live Nym mainnet (network): one cache directory across two runs
     ///
-    /// - run 1 = cold: identity + gateway registered, topology snapshot + cutoff written
-    /// - run 2 = the same identity keys (read from disk, not regenerated), started from the snapshot
+    /// - run 1 = cold: directory from nym-api, written to the cache; nothing else on disk (no keys)
+    /// - run 2 = started from the cached directory, ready on its own self-ping
     #[tokio::test(flavor = "multi_thread")]
-    async fn live_nym_cache_keeps_the_identity_across_runs() {
+    async fn live_nym_cache_holds_the_directory_and_no_identity() {
         let _one_at_a_time = super::LIVE_TEST.lock().await;
 
         let dir = tempfile::tempdir().expect("temp dir");
         let config = NymConfig {
             cache: Some(dir.path().to_owned()),
         };
-        let public_keys = || {
-            let mut keys: Vec<(std::ffi::OsString, Vec<u8>)> =
-                std::fs::read_dir(dir.path().join("identity"))
-                    .expect("identity directory")
-                    .map(|entry| entry.expect("directory entry"))
-                    .filter(|entry| entry.file_name().to_string_lossy().starts_with("public_"))
-                    .map(|entry| {
-                        let key = std::fs::read(entry.path()).expect("public key file");
-                        (entry.file_name(), key)
-                    })
-                    .collect();
-            keys.sort();
-            keys
+        let on_disk = || {
+            let mut names: Vec<String> = std::fs::read_dir(dir.path())
+                .expect("cache directory")
+                .map(|entry| entry.expect("directory entry").file_name())
+                .map(|name| name.to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
         };
 
         let cold = std::time::Instant::now();
@@ -582,16 +705,15 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(60), written)
             .await
             .expect("cache written within a minute of ready");
-        let cached: Vec<bool> = ["topology.json", "topology.until", "identity"]
-            .map(|name| dir.path().join(name).exists())
-            .to_vec();
-        assert_eq!(cached, [true; 3], "snapshot, cutoff, identity on disk");
-        assert!(
-            super::cache::load(dir.path()).await.is_some(),
-            "snapshot inside its cutoff"
+        assert_eq!(
+            on_disk(),
+            ["exits.json", "topology.json", "topology.until"],
+            "directory snapshot and nothing else"
         );
-        let session = public_keys();
-        assert!(!session.is_empty(), "public keys on disk");
+        assert!(
+            super::directory::load(dir.path()).await.is_some(),
+            "directory inside its cutoff"
+        );
         first.disconnect().await;
         assert_eq!(*first.status().borrow(), NymStatus::Stopped);
 
@@ -599,7 +721,6 @@ mod tests {
         let second = NymClient::start(config);
         second.ready().await.expect("warm start");
         let warm = warm.elapsed();
-        assert_eq!(public_keys(), session, "same identity from the cache");
         second.disconnect().await;
         eprintln!("cold start {cold:?}, warm start {warm:?}");
     }
