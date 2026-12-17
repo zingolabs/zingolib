@@ -619,6 +619,39 @@ mod test {
     }
 
     #[test]
+    fn a_send_all_proposes_for_every_wallet_whose_sizing_fits() {
+        const NOTE_COUNTS_AROUND_THE_SIZE_LIMIT: std::ops::RangeInclusive<u32> = 85..=105;
+        let destination = synthetic_wallet::external_zcash_address(PoolType::Transparent);
+
+        let outcomes: Vec<(u32, bool)> = NOTE_COUNTS_AROUND_THE_SIZE_LIMIT
+            .map(|count| (count, synthetic_wallet::fragmented_orchard_wallet(count)))
+            .filter_map(|(count, mut wallet)| {
+                wallet
+                    .propose_send_max(destination.clone(), None, zip32::AccountId::ZERO)
+                    .ok()?;
+                let send_all = wallet.create_send_all_proposal(
+                    destination.clone(),
+                    None,
+                    zip32::AccountId::ZERO,
+                );
+                Some((count, send_all.is_ok()))
+            })
+            .collect();
+
+        let refused: Vec<u32> = outcomes
+            .iter()
+            .filter(|(_, proposed)| !proposed)
+            .map(|(count, _)| *count)
+            .collect();
+        assert!(!outcomes.is_empty(), "no note count in the range fits");
+        assert_eq!(
+            refused,
+            Vec::<u32>::new(),
+            "note counts whose sizing proposal fits but whose send-all is refused"
+        );
+    }
+
+    #[test]
     fn an_overflowing_change_memo_keeps_the_later_tex_recipient() {
         use zcash_protocol::memo::Memo;
         use zl_common::memo;

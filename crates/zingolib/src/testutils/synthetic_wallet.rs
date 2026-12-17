@@ -207,10 +207,16 @@ impl SyntheticWalletBuilder {
             );
         }
         let mut note_count = self.ironwood_note_values.len();
+        let first_orchard_txid_byte = 0x40.max(note_count + 1);
         for (index, value) in self.orchard_note_values.iter().enumerate() {
             // Txid bytes offset past the ironwood range (which starts at 1)
             // so the two note families never collide in wallet_transactions.
-            let txid = TxId::from_bytes([0x40 + u8::try_from(index).unwrap(); 32]);
+            let txid_byte = first_orchard_txid_byte + index;
+            let txid = TxId::from_bytes(
+                [u8::try_from(txid_byte)
+                    .expect("a synthetic wallet numbers its shielded notes below 256");
+                    32],
+            );
             let crypto_note = OrchardCryptoNoteBuilder::default()
                 .recipient(orchard_recipient)
                 .value(NoteValue::from_raw(*value))
@@ -359,6 +365,22 @@ impl SyntheticWalletBuilder {
 
         wallet
     }
+}
+
+#[cfg(test)]
+pub(crate) const FRAGMENTED_NOTE_VALUE: u64 = 1_000_000;
+
+#[cfg(test)]
+pub(crate) fn fragmented_orchard_wallet(note_count: u32) -> LightWallet {
+    (0..note_count)
+        .fold(
+            SyntheticWalletBuilder::new(
+                crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+            )
+            .tip(note_count + 2),
+            |builder, _| builder.orchard_note(FRAGMENTED_NOTE_VALUE),
+        )
+        .build()
 }
 
 #[cfg(test)]
