@@ -1451,7 +1451,7 @@ mod proposal_shape {
         });
     }
 
-    fn first_step_note_values(proposal: &ProportionalFeeProposal) -> Vec<u64> {
+    pub(super) fn first_step_note_values(proposal: &ProportionalFeeProposal) -> Vec<u64> {
         proposal
             .steps()
             .first()
@@ -2557,5 +2557,178 @@ mod op_return {
             client.wallet().write().await.take_proposal(),
             Some(ZingoProposal::OpReturn(_))
         ));
+    }
+}
+
+#[cfg(test)]
+mod send_all_within_the_transaction_limits {
+    use std::collections::BTreeSet;
+
+    use pepper_sync::wallet::{OutputId, OutputInterface as _};
+    use zcash_client_backend::data_api::error::Error as ProposalError;
+    use zcash_client_backend::proposal::MaxTransactionSize;
+    use zcash_primitives::transaction::TxId;
+    use zcash_protocol::PoolType;
+    use zcash_protocol::value::Zatoshis;
+
+    use super::proposal_shape::first_step_note_values;
+    use crate::data::proposal::ProportionalFeeProposal;
+    use crate::lightclient::LightClient;
+    use crate::testutils::mock_activation_heights;
+    use crate::testutils::synthetic_wallet::{
+        self, FRAGMENTED_NOTE_VALUE, SyntheticWalletBuilder, fragmented_orchard_wallet,
+    };
+    use crate::testutils::test_vectors::seeds;
+    use crate::wallet::LightWallet;
+    use crate::wallet::error::ProposeSendError;
+    use crate::wallet::propose::recipient_amount;
+
+    const ORCHARD_NOTES_BEYOND_THE_SIZE_LIMIT: u32 = 150;
+    const SAPLING_NOTES_BEYOND_THE_ACTION_LIMIT: u32 = 400;
+    const SPENDING_TXID: TxId = TxId::from_bytes([9; 32]);
+
+    fn send_all(wallet: &mut LightWallet) -> Result<ProportionalFeeProposal, ProposeSendError> {
+        wallet.create_send_all_proposal(
+            synthetic_wallet::external_zcash_address(PoolType::IRONWOOD),
+            None,
+            zip32::AccountId::ZERO,
+        )
+    }
+
+    fn assert_within_the_limits(proposal: &ProportionalFeeProposal, wallet: &LightWallet) {
+        let chain_type = wallet.chain_type();
+        let size =
+            proposal.check_transaction_size(&chain_type, MaxTransactionSize::ZIP_273_DEFAULT);
+        assert!(size.is_ok(), "{size:?}");
+        let actions = proposal.check_shielded_action_limits(&chain_type);
+        assert!(actions.is_ok(), "{actions:?}");
+    }
+
+    #[test]
+    fn a_send_all_of_many_orchard_notes_fits_the_relay_limit() {
+        let mut wallet = fragmented_orchard_wallet(ORCHARD_NOTES_BEYOND_THE_SIZE_LIMIT);
+
+        let proposal = send_all(&mut wallet).expect("the largest notes that fit cover the fee");
+
+        assert_within_the_limits(&proposal, &wallet);
+    }
+
+    #[test]
+    fn a_send_all_of_many_sapling_notes_fits_the_action_limits() {
+        let mut wallet = (0..SAPLING_NOTES_BEYOND_THE_ACTION_LIMIT)
+            .fold(
+                SyntheticWalletBuilder::new(seeds::HOSPITAL_MUSEUM_SEED)
+                    .activation_heights(mock_activation_heights())
+                    .tip(SAPLING_NOTES_BEYOND_THE_ACTION_LIMIT + 2),
+                |builder, _| builder.sapling_note(FRAGMENTED_NOTE_VALUE),
+            )
+            .build();
+
+        let proposal = send_all(&mut wallet).expect("the largest notes that fit cover the fee");
+
+        assert_within_the_limits(&proposal, &wallet);
+    }
+
+    fn estimated_size_of_a_send_all(note_count: u32) -> usize {
+        let mut wallet = fragmented_orchard_wallet(note_count);
+        send_all(&mut wallet)
+            .expect("a few notes fit one transaction")
+            .estimated_serialized_size(&wallet.chain_type())
+    }
+
+    #[test]
+    fn a_send_all_spends_the_largest_notes_until_one_more_would_not_fit() {
+        const FEW_NOTES: u32 = 20;
+        let ascending: Vec<u64> = (1..=u64::from(ORCHARD_NOTES_BEYOND_THE_SIZE_LIMIT))
+            .map(|rank| rank * FRAGMENTED_NOTE_VALUE)
+            .collect();
+        let mut wallet = ascending
+            .iter()
+            .fold(
+                SyntheticWalletBuilder::new(seeds::HOSPITAL_MUSEUM_SEED)
+                    .tip(ORCHARD_NOTES_BEYOND_THE_SIZE_LIMIT + 2),
+                |builder, value| builder.orchard_note(*value),
+            )
+            .build();
+
+        let proposal = send_all(&mut wallet).expect("the largest notes that fit cover the fee");
+
+        let mut spent = first_step_note_values(&proposal);
+        spent.sort_unstable();
+        let largest: Vec<u64> = ascending[ascending.len() - spent.len()..].to_vec();
+        assert_eq!(spent, largest);
+
+        let one_more_note =
+            estimated_size_of_a_send_all(FEW_NOTES + 1) - estimated_size_of_a_send_all(FEW_NOTES);
+        let size = proposal.estimated_serialized_size(&wallet.chain_type());
+        assert!(
+            size + one_more_note > MaxTransactionSize::ZIP_273_DEFAULT.bytes(),
+            "{} notes take {size} bytes and leave room for {one_more_note} more",
+            spent.len()
+        );
+    }
+
+    #[tokio::test]
+    async fn the_max_send_value_is_the_amount_the_send_all_pays() {
+        let client = LightClient::new_for_test(fragmented_orchard_wallet(
+            ORCHARD_NOTES_BEYOND_THE_SIZE_LIMIT,
+        ))
+        .await;
+        let max = client
+            .max_send_value(
+                synthetic_wallet::external_zcash_address(PoolType::IRONWOOD),
+                zip32::AccountId::ZERO,
+            )
+            .await
+            .expect("the largest notes that fit cover the fee");
+
+        let proposal = send_all(&mut *client.wallet().write().await)
+            .expect("the largest notes that fit cover the fee");
+
+        assert!(max > Zatoshis::ZERO);
+        assert_eq!(max, recipient_amount(&proposal));
+    }
+
+    fn spend_the_inputs(wallet: &mut LightWallet, proposal: &ProportionalFeeProposal) -> usize {
+        let spent: BTreeSet<OutputId> = proposal
+            .steps()
+            .first()
+            .shielded_inputs()
+            .expect("a send-all spends shielded notes")
+            .notes()
+            .iter()
+            .map(|note| note.internal_note_id().output_id())
+            .collect();
+        synthetic_wallet::mark_orchard_notes_spent(wallet, SPENDING_TXID, |note| {
+            spent.contains(&note.output_id())
+        });
+        spent.len()
+    }
+
+    #[test]
+    fn repeated_send_alls_spend_every_note() {
+        let mut wallet = fragmented_orchard_wallet(ORCHARD_NOTES_BEYOND_THE_SIZE_LIMIT);
+        let mut notes_spent = 0;
+
+        for _ in 0..ORCHARD_NOTES_BEYOND_THE_SIZE_LIMIT {
+            match send_all(&mut wallet) {
+                Ok(proposal) => {
+                    assert_within_the_limits(&proposal, &wallet);
+                    notes_spent += spend_the_inputs(&mut wallet, &proposal);
+                }
+                Err(ProposeSendError::Proposal(refusal))
+                    if matches!(*refusal, ProposalError::InsufficientFunds { .. }) =>
+                {
+                    break;
+                }
+                Err(refusal) => panic!("{refusal:?} after {notes_spent} notes"),
+            }
+        }
+
+        assert_eq!(
+            notes_spent,
+            usize::try_from(ORCHARD_NOTES_BEYOND_THE_SIZE_LIMIT)
+                .expect("a test's note count fits usize")
+        );
     }
 }
