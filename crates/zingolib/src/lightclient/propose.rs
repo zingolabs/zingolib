@@ -90,7 +90,7 @@ impl LightClient {
         let result = {
             let mut wallet = self.wallet().write().await;
             wallet
-                .create_send_all_proposal(address, memo, account_id)
+                .create_sendall_shielded_proposal(address, memo, account_id)
                 .inspect(|proposal| {
                     wallet.store_proposal(ZingoProposal::Send {
                         proposal: proposal.clone(),
@@ -276,7 +276,7 @@ impl LightClient {
         memo: Option<zcash_protocol::memo::MemoBytes>,
         account_id: zip32::AccountId,
     ) -> Result<ProportionalFeeProposal, ProposeSendError> {
-        self.preview(|wallet| wallet.create_send_all_proposal(address, memo, account_id))
+        self.preview(|wallet| wallet.create_sendall_shielded_proposal(address, memo, account_id))
             .await
     }
 
