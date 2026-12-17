@@ -435,12 +435,12 @@ fn preview_send_refuses_beside_a_held_read_guard() {
 }
 
 #[test]
-fn preview_send_all_refuses_beside_a_held_read_guard() {
+fn preview_send_all_shielded_funds_refuses_beside_a_held_read_guard() {
     let _serial = serialized();
     init_offline_wallet();
     let outcome = outcome_under_held_read_lock(|| {
         let address = get_developer_donation_address().expect("static address");
-        preview_send_all(address, String::new())
+        preview_send_all_shielded_funds(address, String::new())
     });
     assert!(
         outcome

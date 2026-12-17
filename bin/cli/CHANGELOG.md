@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   transparent output.
 
 ### Changed
+- **Breaking.** The `send_all` command is `send_all_shielded_funds`. It sends
+  the shielded funds and leaves the transparent funds in the wallet, as
+  `send_all` did.
 - **Breaking.** The `coins` command is `transparent_outputs`, and its JSON
   key `transparent_coins` is `transparent_outputs`. `transactions` prints
   `transparent_outputs` and `outgoing_transparent_outputs`, where it printed

@@ -78,19 +78,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `FailureKind::WalletChainMismatch`: `init_from_bytes` returns a failure of
   this kind, in place of `Initialization`, when the wallet bytes were written
   for another chain.
-- `preview_send(send_json)`, `preview_send_all(address, memo)` and
-  `preview_shield()` answer exactly what `send`, `send_all` and `shield`
-  answer, without storing a proposal or pausing sync. They are the calls for
+- `preview_send(send_json)`, `preview_send_all_shielded_funds(address, memo)`
+  and `preview_shield()` answer exactly what `send`,
+  `send_all_shielded_funds` and `shield` answer, without storing a proposal or pausing sync. They are the calls for
   a screen that shows a fee while the user is still deciding. A proposal
   made only to show a fee held a continuous sync session paused with nothing
   to resume it (zingolib#3104). They answer on the read lock.
-- `decline()` drops the proposal `send`, `send_all` or `shield` stored,
-  without transmitting it, and lets sync resume: the counterpart of
+- `decline()` drops the proposal `send`, `send_all_shielded_funds` or
+  `shield` stored, without transmitting it, and lets sync resume: the counterpart of
   `confirm`. It succeeds with no proposal stored. A stored proposal holds
   sync paused until `confirm` or `decline` settles it, and the docs of the
   three proposing calls now say so.
 
 ### Changed
+- **Breaking:** `send_all` is `send_all_shielded_funds`, and
+  `preview_send_all` is `preview_send_all_shielded_funds`. The new names say
+  what the calls always did: they send the shielded funds and leave the
+  transparent funds in the wallet. The arguments and the answers are
+  unchanged.
 - The schedule of a `regtest:<schedule>` chain hint accepts the key `nu8`.
   A schedule out of activation order now fails when it is parsed: an upgrade
   below an earlier one, or an upgrade scheduled above one that is `off`.
