@@ -90,7 +90,7 @@ impl LightClient {
         let result = {
             let mut wallet = self.wallet().write().await;
             wallet
-                .create_send_all_proposal(address, memo, account_id)
+                .create_sendall_shielded_proposal(address, memo, account_id)
                 .inspect(|proposal| {
                     wallet.store_proposal(ZingoProposal::Send {
                         proposal: proposal.clone(),
@@ -276,7 +276,7 @@ impl LightClient {
         memo: Option<zcash_protocol::memo::MemoBytes>,
         account_id: zip32::AccountId,
     ) -> Result<ProportionalFeeProposal, ProposeSendError> {
-        self.preview(|wallet| wallet.create_send_all_proposal(address, memo, account_id))
+        self.preview(|wallet| wallet.create_sendall_shielded_proposal(address, memo, account_id))
             .await
     }
 
@@ -725,11 +725,15 @@ mod send_all {
     async fn send_all_proposes_for_a_wallet_with_more_notes_than_one_transaction_spends() {
         let client = client_with_more_notes_than_one_transaction_spends().await;
 
-        let send_all = client.wallet().write().await.create_send_all_proposal(
-            synthetic_wallet::external_zcash_address(PoolType::IRONWOOD),
-            None,
-            zip32::AccountId::ZERO,
-        );
+        let send_all = client
+            .wallet()
+            .write()
+            .await
+            .create_sendall_shielded_proposal(
+                synthetic_wallet::external_zcash_address(PoolType::IRONWOOD),
+                None,
+                zip32::AccountId::ZERO,
+            );
 
         assert!(send_all.is_ok(), "{send_all:?}");
     }
