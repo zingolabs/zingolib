@@ -188,11 +188,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `zcash_keys::keys::transparent`, where 8.0.0 used `zcash_transparent::keys`.
   A regtest chain has no NU8 activation height unless its `LocalNetwork` names
   one.
-- A send, send-all or shield proposal is refused with
-  `ProposalError::TransactionTooLarge` when a transaction of it is estimated
-  above 320,000 bytes, the size ZIP 273 asks nodes to relay. At 8.0.0 the
-  limit was the block size, 2,000,000 bytes, so a proposal between the two was
-  built and then could not be broadcast.
+- A send proposal is refused with `ProposalError::TransactionTooLarge` when no
+  selection of notes keeps each of its transactions within an estimated 320,000
+  bytes, the size ZIP 273 asks nodes to relay. At 8.0.0 the limit was the block
+  size, 2,000,000 bytes, so a proposal between the two was built and then could
+  not be broadcast.
 - From NU7 activation on, a send proposal is refused with
   `ProposalError::ShieldedActionLimitExceeded`
   when no selection of notes keeps its transaction within the shielded action
