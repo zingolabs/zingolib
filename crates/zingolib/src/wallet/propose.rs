@@ -355,11 +355,77 @@ pub(crate) fn recipient_amount(proposal: &ProportionalFeeProposal) -> Zatoshis {
 
 #[cfg(test)]
 mod test {
+    use zcash_address::ZcashAddress;
+    use zcash_client_backend::data_api::MaxSpendMode;
+    use zcash_client_backend::data_api::wallet::input_selection::LockedInputPolicy;
+    use zcash_client_backend::data_api::wallet::{ConfirmationsPolicy, propose_send_max_transfer};
+    use zcash_client_backend::proposal::MaxTransactionSize;
+    use zcash_primitives::transaction::fees::zip317;
     use zcash_protocol::{PoolType, ShieldedPool};
 
+    use crate::config::ChainType;
     use crate::testutils::lightclient::from_inputs::transaction_request_from_send_inputs;
     use crate::testutils::synthetic_wallet::{self, SyntheticWalletBuilder};
+    use crate::wallet::LightWallet;
+    use crate::wallet::error::WalletError;
     use crate::wallet::keys::unified::ReceiverSelection;
+
+    fn librustzcash_sizes_a_send_all(wallet: &mut LightWallet, destination: ZcashAddress) -> bool {
+        let chain_type = wallet.chain_type();
+        let confirmations =
+            ConfirmationsPolicy::new_symmetrical(wallet.wallet_settings.min_confirmations, false);
+        propose_send_max_transfer::<LightWallet, ChainType, zip317::FeeRule, WalletError>(
+            wallet,
+            &chain_type,
+            zip32::AccountId::ZERO,
+            &[
+                ShieldedPool::Ironwood,
+                ShieldedPool::Orchard,
+                ShieldedPool::Sapling,
+            ],
+            &zip317::FeeRule::standard(),
+            destination,
+            None,
+            MaxSpendMode::MaxSpendable,
+            confirmations,
+            &LockedInputPolicy::Exclude,
+            MaxTransactionSize::ZIP_273_DEFAULT,
+            None,
+        )
+        .is_ok()
+    }
+
+    #[test]
+    fn a_send_all_proposes_for_every_wallet_whose_sizing_fits() {
+        const NOTE_COUNTS_AROUND_THE_SIZE_LIMIT: std::ops::RangeInclusive<u32> = 85..=105;
+        let destination = synthetic_wallet::external_zcash_address(PoolType::Transparent);
+
+        let outcomes: Vec<(u32, bool)> = NOTE_COUNTS_AROUND_THE_SIZE_LIMIT
+            .map(|count| (count, synthetic_wallet::fragmented_orchard_wallet(count)))
+            .filter_map(|(count, mut wallet)| {
+                librustzcash_sizes_a_send_all(&mut wallet, destination.clone()).then(|| {
+                    let send_all = wallet.create_send_all_proposal(
+                        destination.clone(),
+                        None,
+                        zip32::AccountId::ZERO,
+                    );
+                    (count, send_all.is_ok())
+                })
+            })
+            .collect();
+
+        let refused: Vec<u32> = outcomes
+            .iter()
+            .filter(|(_, proposed)| !proposed)
+            .map(|(count, _)| *count)
+            .collect();
+        assert!(!outcomes.is_empty(), "no note count in the range fits");
+        assert_eq!(
+            refused,
+            Vec::<u32>::new(),
+            "note counts that librustzcash sizes but whose send-all is refused"
+        );
+    }
 
     /// Paying a unified address must target its best receiver: Orchard
     /// whenever the UA carries an orchard receiver, Sapling only when that
