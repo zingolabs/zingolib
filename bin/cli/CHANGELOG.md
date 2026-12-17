@@ -24,8 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   key `transparent_coins` is `transparent_outputs`. `transactions` prints
   `transparent_outputs` and `outgoing_transparent_outputs`, where it printed
   `transparent_coins` and `outgoing_transparent_coins`.
-- BREAKING: moves to the librustzcash revision zingolib pins, which sets the
-  NU8 mainnet activation height, 3,685,000.
+- BREAKING: moves to the librustzcash release cohort zingolib requires, which
+  sets the NU8 mainnet activation height, 3,685,000.
 - **Breaking.** `CommandError::Migration` and `CommandError::Network` hold
   their error in a `Box`. `From<MigrationCommandError>` and
   `From<NetworkCommandError>` still convert into `CommandError`.
