@@ -21,7 +21,7 @@
 //! |---|---|
 //! | `globally-public-transparent` | `TransparentIndexer` sub-trait for t-address balance, transaction history, and UTXO queries. Pulls in `tokio-stream`. |
 //! | `ping-very-insecure` | `Indexer::ping` method. Name mirrors the server-side `--ping-very-insecure` CLI flag. Testing only. |
-//! | `nym` | [`nym::NymClient`]: in-process Nym client (nym-sdk 4.0): TCP streams through public exits; Nym transports of [`uplink::Uplink`]. |
+//! | `nym` | [`nym::NymClient`]: in-process Nym client (nym-sdk 4.0): TCP streams through public exits; Nym transports of [`uplink::NetworkAccess`]. |
 //!
 
 use std::fmt;

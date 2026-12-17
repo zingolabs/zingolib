@@ -21,6 +21,24 @@ pub use record::{PathRecorder, ServerRecorder};
 
 /// Samples kept per recorder (older ones no longer describe the path or the server)
 const WINDOW: usize = 8;
+
+fn push_within_window<Event>(events: &mut VecDeque<Event>, event: Event) {
+    if events.len() == WINDOW {
+        events.pop_front();
+    }
+    events.push_back(event);
+}
+
+pub(crate) fn fmt_with_status<Status: fmt::Debug>(
+    formatter: &mut fmt::Formatter<'_>,
+    name: &str,
+    status: &tokio::sync::watch::Receiver<Status>,
+) -> fmt::Result {
+    formatter
+        .debug_tuple(name)
+        .field(&*status.borrow())
+        .finish()
+}
 /// Server contacts failed in a row, path proven each time = server gone
 const OFFLINE_AFTER: usize = 3;
 /// Share of failed reference dials that makes a path lossy
@@ -195,18 +213,11 @@ impl PathObservations {
     }
 
     pub fn proven(&mut self) {
-        self.push(PathEvent::Proven);
+        push_within_window(&mut self.events, PathEvent::Proven);
     }
 
     pub fn reference(&mut self, outcome: Dial) {
-        self.push(PathEvent::Reference(outcome));
-    }
-
-    fn push(&mut self, event: PathEvent) {
-        if self.events.len() == WINDOW {
-            self.events.pop_front();
-        }
-        self.events.push_back(event);
+        push_within_window(&mut self.events, PathEvent::Reference(outcome));
     }
 
     pub fn status(&self) -> PathStatus {
@@ -266,18 +277,11 @@ impl ServerObservations {
     }
 
     pub fn dial(&mut self, outcome: Dial) {
-        self.push(ServerEvent::Dial(outcome));
+        push_within_window(&mut self.events, ServerEvent::Dial(outcome));
     }
 
     pub fn call(&mut self, call: Call) {
-        self.push(ServerEvent::Call(call));
-    }
-
-    fn push(&mut self, event: ServerEvent) {
-        if self.events.len() == WINDOW {
-            self.events.pop_front();
-        }
-        self.events.push_back(event);
+        push_within_window(&mut self.events, ServerEvent::Call(call));
     }
 
     pub fn status(&self) -> ServerStatus {

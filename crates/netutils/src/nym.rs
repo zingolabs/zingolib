@@ -98,8 +98,7 @@ pub struct NymClient(Arc<Inner>);
 
 impl fmt::Debug for NymClient {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let status = self.0.status.borrow().clone();
-        f.debug_tuple("NymClient").field(&status).finish()
+        crate::uplink::fmt_with_status(f, "NymClient", &self.0.status)
     }
 }
 

@@ -4,7 +4,7 @@
 //! - no timed hold on a status (`WINDOW` + `OFFLINE_AFTER` already damp single samples; held label = stale label)
 
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use tokio::sync::watch;
@@ -14,6 +14,12 @@ use super::{
     Call, Dial, Limits, PathChange, PathObservations, PathStatus, ServerObservations, ServerStatus,
     diagnostics,
 };
+
+fn lock_samples<Samples>(samples: &Mutex<Samples>) -> MutexGuard<'_, Samples> {
+    samples
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 #[derive(Debug, Clone)]
 pub struct PathRecorder(Arc<PathShared>);
@@ -57,7 +63,7 @@ impl PathRecorder {
     }
 
     fn rtt(&self) -> Option<Duration> {
-        self.lock().rtt
+        lock_samples(&self.0.samples).rtt
     }
 
     /// Was the path up for a contact that went unanswered at `unanswered`? `true` = its server's fault
@@ -82,13 +88,8 @@ impl PathRecorder {
         up
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, PathObservations> {
-        let samples = self.0.samples.lock();
-        samples.unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
     fn record(&self, sample: impl FnOnce(&mut PathObservations)) {
-        let mut samples = self.lock();
+        let mut samples = lock_samples(&self.0.samples);
         sample(&mut samples);
         let status = samples.status();
         self.0
@@ -162,7 +163,9 @@ impl ServerRecorder {
         match answer {
             Err(_) => {
                 // failed dial already handled by `dialled`
-                let dial_failed = self.lock().dial_failed.is_some_and(|at| at >= started);
+                let dial_failed = lock_samples(&self.0.samples)
+                    .dial_failed
+                    .is_some_and(|at| at >= started);
                 if !dial_failed {
                     self.charge_if_path_up(now, |server| server.call(Call::Failed));
                 }
@@ -197,13 +200,8 @@ impl ServerRecorder {
         });
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, ServerSamples> {
-        let samples = self.0.samples.lock();
-        samples.unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
     fn record(&self, sample: impl FnOnce(&mut ServerSamples)) {
-        let mut samples = self.lock();
+        let mut samples = lock_samples(&self.0.samples);
         sample(&mut samples);
         let status = samples.observations.status();
         self.0

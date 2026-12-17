@@ -141,6 +141,7 @@ impl Session {
     }
 
     /// As [`Self::connect_to`], dialling on first use; a retired access's shutdown not awaited
+    #[cfg(any(test, feature = "testutils"))]
     pub(crate) fn connect_to_lazy(&mut self, uri: Uri) -> Result<(), GetClientError> {
         let (access, fresh) = self.access_for_setting();
         let channel = match access.grpc(uri.clone()) {

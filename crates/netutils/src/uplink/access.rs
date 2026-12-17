@@ -87,8 +87,7 @@ pub struct NetworkAccess(Arc<Inner>);
 
 impl std::fmt::Debug for NetworkAccess {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let status = self.0.status.borrow().clone();
-        f.debug_tuple("NetworkAccess").field(&status).finish()
+        super::fmt_with_status(f, "NetworkAccess", &self.0.status)
     }
 }
 
