@@ -177,6 +177,15 @@ impl Session {
         indexer: GrpcIndexer,
         server: Option<watch::Receiver<ServerStatus>>,
     ) -> Option<NetworkAccess> {
+        // online ⇒ `Some` at once (not after the forwarder's first poll)
+        let shared = access.status().borrow().clone();
+        let server_now = server
+            .as_ref()
+            .map_or(ServerStatus::Unknown, |server| *server.borrow());
+        self.status.send_replace(Some(NetworkStatus {
+            indexer: UplinkStatus::of(shared.path, server_now, Limits::CLEARNET),
+            nym: shared.nym,
+        }));
         let forward = forward_status(access.status(), server, self.status.clone());
         let forward = tokio::spawn(forward).abort_handle();
         let online = Online {
