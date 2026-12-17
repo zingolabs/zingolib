@@ -720,15 +720,13 @@ mod send_all {
 
     #[tokio::test]
     async fn send_all_proposes_for_a_wallet_with_more_notes_than_one_transaction_spends() {
-        let mut client = client_with_more_notes_than_one_transaction_spends().await;
+        let client = client_with_more_notes_than_one_transaction_spends().await;
 
-        let send_all = client
-            .propose_send_all(
-                synthetic_wallet::external_zcash_address(PoolType::IRONWOOD),
-                None,
-                zip32::AccountId::ZERO,
-            )
-            .await;
+        let send_all = client.wallet().write().await.create_send_all_proposal(
+            synthetic_wallet::external_zcash_address(PoolType::IRONWOOD),
+            None,
+            zip32::AccountId::ZERO,
+        );
 
         assert!(send_all.is_ok(), "{send_all:?}");
     }
