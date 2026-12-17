@@ -1,35 +1,52 @@
-//! Uplink: the wallet's link to its servers, and one derived status for it
+//! Network status, attributed: the device's path ([`PathStatus`], shared by every channel) and
+//! each server ([`ServerStatus`], one per observed channel)
 //!
-//! - samples in (OS path events, dial timing, call outcomes) → `Path` + `Server` → [`UplinkStatus`]
-//! - path judged first (a bad local link never blames the server)
-//! - failed server contact = ambiguous alone: [`Recorder::server_failed`] → a [`Target::Reference`] dial
+//! - channel's failed contact = ambiguous alone: charged to its server only once a reference dial
+//!   proves the path ([`PathRecorder::verify`]), else to the path
+//! - [`UplinkStatus::of`]: the two as the one label a user reads (path judged first)
 
 use std::collections::VecDeque;
 use std::fmt;
 use std::time::Duration;
 
+mod access;
 mod channel;
 mod diagnostics;
-mod link;
 mod record;
 pub mod watch;
 
+pub use access::{HttpGetError, HttpResponse, NetworkAccess, NetworkStatus, NymConfig, NymStatus};
 pub use channel::{IndexerChannel, ObservedCall};
-pub use link::{
-    HttpResponse, NymConfig, NymStatus, SendRoute, Transmitter, Uplink, UplinkConfig, UplinkError,
-};
-pub use record::Recorder;
+pub use record::{PathRecorder, ServerRecorder};
 
-/// Samples kept (older ones no longer describe the link)
+/// Samples kept per recorder (older ones no longer describe the path or the server)
 const WINDOW: usize = 8;
-/// Server contacts failed in a row, path proven meanwhile = server gone
+
+fn push_within_window<Event>(events: &mut VecDeque<Event>, event: Event) {
+    if events.len() == WINDOW {
+        events.pop_front();
+    }
+    events.push_back(event);
+}
+
+pub(crate) fn fmt_with_status<Status: fmt::Debug>(
+    formatter: &mut fmt::Formatter<'_>,
+    name: &str,
+    status: &tokio::sync::watch::Receiver<Status>,
+) -> fmt::Result {
+    formatter
+        .debug_tuple(name)
+        .field(&*status.borrow())
+        .finish()
+}
+/// Server contacts failed in a row, path proven each time = server gone
 const OFFLINE_AFTER: usize = 3;
 /// Share of failed reference dials that makes a path lossy
 const LOSSY_DIALS: (usize, usize) = (1, 4);
 
 /// - `slow_rtt`: path round trip (transport dial time)
 /// - `slow_think`: server time per answer (first byte − path round trip) = overloaded
-/// - `fast_answer`: path round trip + server time under which an answering uplink is fast
+/// - `fast_answer`: path round trip + server time under which an answering server is fast
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     slow_rtt: Duration,
@@ -45,6 +62,27 @@ impl Limits {
     };
 }
 
+/// The device's network, whatever it talks to
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PathStatus {
+    Unknown,
+    Down,
+    Lossy,
+    Slow,
+    Good { rtt: Option<Duration> },
+}
+
+/// One server, from contacts made while the path was proven
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ServerStatus {
+    Unknown,
+    Offline,
+    Overloaded,
+    Degraded,
+    Answering { think: Duration },
+}
+
+/// [`PathStatus`] + one [`ServerStatus`] as a single label
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UplinkStatus {
     Connecting,
@@ -66,6 +104,25 @@ pub enum Severity {
 }
 
 impl UplinkStatus {
+    /// Path verdict first (a bad local link never blames the server), then the server's
+    pub fn of(path: PathStatus, server: ServerStatus, limits: Limits) -> Self {
+        match (path, server) {
+            (PathStatus::Down, _) => Self::NoConnection,
+            (PathStatus::Lossy, _) => Self::Intermittent,
+            (PathStatus::Slow, _) => Self::Slow,
+            (_, ServerStatus::Unknown) => Self::Connecting,
+            (_, ServerStatus::Offline) => Self::ServerOffline,
+            (_, ServerStatus::Overloaded) => Self::ServerOverloaded,
+            (_, ServerStatus::Degraded) => Self::Degraded,
+            (PathStatus::Good { rtt: Some(rtt) }, ServerStatus::Answering { think })
+                if rtt + think < limits.fast_answer =>
+            {
+                Self::Fast
+            }
+            (_, ServerStatus::Answering { .. }) => Self::Connected,
+        }
+    }
+
     pub fn severity(self) -> Severity {
         match self {
             Self::Fast | Self::Connected => Severity::Good,
@@ -99,13 +156,6 @@ pub enum PathChange {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Target {
-    Server,
-    /// Host independent of the server (another operator, the mixnet entry gateway)
-    Reference,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dial {
     Connected,
     Failed,
@@ -122,69 +172,24 @@ pub enum Call {
     Failed,
 }
 
+/// - `Proven`: anything came back from any server
+/// - `Reference`: dial to a host independent of every server (another operator)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Event {
-    Dial(Target, Dial),
-    Call(Call),
+enum PathEvent {
+    Proven,
+    Reference(Dial),
 }
 
-impl Event {
-    /// Anything coming back proves the local path
-    fn proves_path(self) -> bool {
-        !matches!(self, Self::Dial(_, Dial::Failed) | Self::Call(Call::Failed))
-    }
-
-    fn server_contact(self) -> bool {
-        !matches!(self, Self::Dial(Target::Reference, _))
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Path {
-    Unknown,
-    Down,
-    Lossy,
-    Slow,
-    Good { rtt: Option<Duration> },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Server {
-    Unknown,
-    Offline,
-    Overloaded,
-    Degraded,
-    Answering { think: Duration },
-}
-
-fn derive(path: Path, server: Server, limits: Limits) -> UplinkStatus {
-    match (path, server) {
-        (Path::Down, _) => UplinkStatus::NoConnection,
-        (Path::Lossy, _) => UplinkStatus::Intermittent,
-        (Path::Slow, _) => UplinkStatus::Slow,
-        (_, Server::Unknown) => UplinkStatus::Connecting,
-        (_, Server::Offline) => UplinkStatus::ServerOffline,
-        (_, Server::Overloaded) => UplinkStatus::ServerOverloaded,
-        (_, Server::Degraded) => UplinkStatus::Degraded,
-        (Path::Good { rtt: Some(rtt) }, Server::Answering { think })
-            if rtt + think < limits.fast_answer =>
-        {
-            UplinkStatus::Fast
-        }
-        (_, Server::Answering { .. }) => UplinkStatus::Connected,
-    }
-}
-
-/// Rolling samples of one uplink
+/// Rolling samples of the device's path
 #[derive(Debug, Clone)]
-pub struct Observations {
+pub struct PathObservations {
     limits: Limits,
     os: Option<PathChange>,
     rtt: Option<Duration>,
-    events: VecDeque<Event>,
+    events: VecDeque<PathEvent>,
 }
 
-impl Observations {
+impl PathObservations {
     pub fn new(limits: Limits) -> Self {
         Self {
             limits,
@@ -202,100 +207,116 @@ impl Observations {
         }
     }
 
-    /// Path round trip: time to dial the transport (TCP connect, or a mixnet exit's open)
+    /// Path round trip: time to dial a transport (TCP connect)
     pub fn rtt(&mut self, rtt: Duration) {
         self.rtt = Some(rtt);
     }
 
-    pub fn dial(&mut self, to: Target, outcome: Dial) {
-        self.push(Event::Dial(to, outcome));
+    pub fn proven(&mut self) {
+        push_within_window(&mut self.events, PathEvent::Proven);
     }
 
-    pub fn call(&mut self, call: Call) {
-        self.push(Event::Call(call));
+    pub fn reference(&mut self, outcome: Dial) {
+        push_within_window(&mut self.events, PathEvent::Reference(outcome));
     }
 
-    fn push(&mut self, event: Event) {
-        if self.events.len() == WINDOW {
-            self.events.pop_front();
-        }
-        self.events.push_back(event);
-    }
-
-    pub fn status(&self) -> UplinkStatus {
-        derive(self.path(), self.server(), self.limits)
-    }
-
-    fn path(&self) -> Path {
+    pub fn status(&self) -> PathStatus {
+        let answered = |event: &PathEvent| *event != PathEvent::Reference(Dial::Failed);
         // traffic since the OS report outranks it (interface list ≠ reachability)
-        let proven = self.events.iter().any(|event| event.proves_path());
-        if self.os == Some(PathChange::Unavailable) && !proven {
-            return Path::Down;
+        if self.os == Some(PathChange::Unavailable) && !self.events.iter().any(answered) {
+            return PathStatus::Down;
         }
-        let unanswered = self
-            .events
-            .iter()
-            .rev()
-            .take_while(|event| !event.proves_path());
-        let (reference_failed, server_failed) =
-            unanswered.fold((false, false), |(reference, server), event| {
-                match event.server_contact() {
-                    true => (reference, true),
-                    false => (true, server),
-                }
-            });
-        if reference_failed && server_failed {
-            return Path::Down;
+        // reference dialled only after a server went silent: both unanswered, nothing since
+        if self.events.back() == Some(&PathEvent::Reference(Dial::Failed)) {
+            return PathStatus::Down;
         }
         let reference_dials = self.events.iter().filter_map(|event| match event {
-            Event::Dial(Target::Reference, outcome) => Some(*outcome),
-            _ => None,
+            PathEvent::Reference(outcome) => Some(*outcome),
+            PathEvent::Proven => None,
         });
         let (dials, failed) = reference_dials.fold((0, 0), |(dials, failed), outcome| {
             (dials + 1, failed + usize::from(outcome == Dial::Failed))
         });
         let (numerator, denominator) = LOSSY_DIALS;
         if dials > 0 && failed * denominator >= dials * numerator {
-            return Path::Lossy;
+            return PathStatus::Lossy;
         }
         match self.rtt {
-            Some(rtt) if rtt >= self.limits.slow_rtt => Path::Slow,
-            None if self.events.is_empty() => Path::Unknown,
-            rtt => Path::Good { rtt },
+            Some(rtt) if rtt >= self.limits.slow_rtt => PathStatus::Slow,
+            None if self.events.is_empty() => PathStatus::Unknown,
+            rtt => PathStatus::Good { rtt },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ServerEvent {
+    Dial(Dial),
+    Call(Call),
+}
+
+impl ServerEvent {
+    fn failed(self) -> bool {
+        matches!(self, Self::Dial(Dial::Failed) | Self::Call(Call::Failed))
+    }
+}
+
+/// Rolling contacts with one server; a failure belongs here only if the path was proven around it
+#[derive(Debug, Clone)]
+pub struct ServerObservations {
+    limits: Limits,
+    events: VecDeque<ServerEvent>,
+}
+
+impl ServerObservations {
+    pub fn new(limits: Limits) -> Self {
+        Self {
+            limits,
+            events: VecDeque::with_capacity(WINDOW),
         }
     }
 
-    fn server(&self) -> Server {
-        let contacts = self
+    pub fn dial(&mut self, outcome: Dial) {
+        push_within_window(&mut self.events, ServerEvent::Dial(outcome));
+    }
+
+    pub fn call(&mut self, call: Call) {
+        push_within_window(&mut self.events, ServerEvent::Call(call));
+    }
+
+    pub fn status(&self) -> ServerStatus {
+        let recent: Vec<ServerEvent> = self
             .events
             .iter()
             .rev()
-            .filter(|event| event.server_contact());
-        let recent: Vec<Event> = contacts.clone().take(OFFLINE_AFTER).copied().collect();
-        let failed = |event: &Event| !event.proves_path();
+            .take(OFFLINE_AFTER)
+            .copied()
+            .collect();
         if recent.is_empty() {
-            return Server::Unknown;
+            return ServerStatus::Unknown;
         }
-        if recent.len() == OFFLINE_AFTER && recent.iter().all(failed) {
-            return Server::Offline;
+        if recent.len() == OFFLINE_AFTER && recent.iter().all(|event| event.failed()) {
+            return ServerStatus::Offline;
         }
-        let mut thinks: Vec<Duration> = contacts
+        let mut thinks: Vec<Duration> = self
+            .events
+            .iter()
             .filter_map(|event| match event {
-                Event::Call(Call::Answered { think }) => Some(*think),
+                ServerEvent::Call(Call::Answered { think }) => Some(*think),
                 _ => None,
             })
             .collect();
         thinks.sort();
         let think = thinks.get(thinks.len() / 2).copied();
-        let refused = recent.contains(&Event::Call(Call::Overloaded));
+        let refused = recent.contains(&ServerEvent::Call(Call::Overloaded));
         if refused || think.is_some_and(|think| think >= self.limits.slow_think) {
-            return Server::Overloaded;
+            return ServerStatus::Overloaded;
         }
-        match (think, recent.iter().any(failed)) {
-            (Some(think), false) => Server::Answering { think },
+        match (think, recent.iter().any(|event| event.failed())) {
+            (Some(think), false) => ServerStatus::Answering { think },
             // dialled, nothing answered yet
-            (None, false) => Server::Unknown,
-            (_, true) => Server::Degraded,
+            (None, false) => ServerStatus::Unknown,
+            (_, true) => ServerStatus::Degraded,
         }
     }
 }

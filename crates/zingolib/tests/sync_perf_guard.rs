@@ -116,9 +116,10 @@ async fn syncing_the_top_window_holds_this_machines_baseline() {
 
 /// The pinned indexer's current chain height over nakednet.
 async fn query_tip(indexer: http::Uri) -> u32 {
-    let mut grpc = zl_netutils::GrpcIndexer::new(indexer)
+    let channel = zl_netutils::indexer_channel(indexer)
         .await
         .expect("the indexer client builds");
+    let mut grpc = zl_netutils::GrpcIndexer::over_channel(channel);
     let block = grpc
         .get_latest_block(Duration::from_secs(TIP_QUERY_SECS))
         .await

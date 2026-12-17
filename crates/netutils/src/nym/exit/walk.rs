@@ -8,7 +8,7 @@ use rand::rngs::StdRng;
 use rand::seq::SliceRandom as _;
 
 #[derive(Debug)]
-pub(super) struct Exits {
+pub(in crate::nym) struct Exits {
     order: Vec<Recipient>,
     next: usize,
     rng: StdRng,
@@ -16,7 +16,7 @@ pub(super) struct Exits {
 
 impl Exits {
     /// `None` for an empty list
-    pub(super) fn new(mut order: Vec<Recipient>, mut rng: StdRng) -> Option<Self> {
+    pub(in crate::nym) fn new(mut order: Vec<Recipient>, mut rng: StdRng) -> Option<Self> {
         if order.is_empty() {
             return None;
         }

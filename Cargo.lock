@@ -5112,7 +5112,6 @@ dependencies = [
  "nym-nonexhaustive-delayqueue",
  "nym-pemstore",
  "nym-sphinx",
- "nym-sqlcipher",
  "nym-statistics-common",
  "nym-task",
  "nym-topology",
@@ -5166,7 +5165,6 @@ dependencies = [
  "nym-crypto",
  "nym-gateway-client",
  "nym-gateway-requests",
- "nym-sqlcipher",
  "rand 0.10.2",
  "serde",
  "sqlx",
@@ -5187,9 +5185,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "dashmap",
- "nym-crypto",
  "nym-sphinx",
- "nym-sqlcipher",
  "nym-task",
  "sqlx",
  "thiserror 2.0.19",
@@ -5318,13 +5314,10 @@ checksum = "9a5f7078e7cbc761da27a98b9bd521dfffc0199c6d07e7ac4388fd4b1ba23e81"
 dependencies = [
  "anyhow",
  "async-trait",
- "bincode",
  "log",
  "nym-compact-ecash",
  "nym-credentials",
  "nym-ecash-time",
- "nym-sqlcipher",
- "serde",
  "sqlx",
  "thiserror 2.0.19",
  "time",
@@ -6097,7 +6090,6 @@ dependencies = [
  "nym-http-api-client",
  "nym-network-defaults",
  "nym-sphinx",
- "nym-sqlcipher",
  "nym-statistics-common",
  "nym-task",
  "nym-topology",
@@ -6317,22 +6309,6 @@ checksum = "00633552747c113faa13f4bbae67bbadf70f9fe75da6ee33dd3b3f1f09f31f73"
 dependencies = [
  "sphinx-packet",
  "thiserror 2.0.19",
-]
-
-[[package]]
-name = "nym-sqlcipher"
-version = "4.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cde71736fa8edc77360237d7d806156b421805aedc33be7332b411538a4d14db"
-dependencies = [
- "hex",
- "libsqlite3-sys",
- "rand 0.10.2",
- "sqlx",
- "thiserror 2.0.19",
- "tokio",
- "tracing",
- "zeroize",
 ]
 
 [[package]]
@@ -8903,7 +8879,6 @@ dependencies = [
  "sha2 0.11.0",
  "smallvec",
  "thiserror 2.0.19",
- "time",
  "tokio",
  "tokio-stream",
  "tracing",
@@ -8972,7 +8947,6 @@ dependencies = [
  "sha2 0.11.0",
  "sqlx-core",
  "thiserror 2.0.19",
- "time",
  "tracing",
 ]
 
@@ -9007,7 +8981,6 @@ dependencies = [
  "sqlx-core",
  "stringprep",
  "thiserror 2.0.19",
- "time",
  "tracing",
  "whoami",
 ]
@@ -9032,7 +9005,6 @@ dependencies = [
  "serde",
  "sqlx-core",
  "thiserror 2.0.19",
- "time",
  "tracing",
  "url",
 ]
@@ -11450,6 +11422,7 @@ dependencies = [
  "rustls-pemfile",
  "serde",
  "serde_json",
+ "socket2",
  "tempfile",
  "thiserror 2.0.19",
  "tokio",

@@ -19,6 +19,18 @@ const CONNECTION_ERROR: u8 = 2;
 /// `closed (1) || conn_id (8) || seq (8)` (response order; requests put `conn_id` first)
 const DATA_HEADER_LEN: usize = 17;
 
+/// Self-ping `PING || nonce (8)`: first byte under `INTERFACE_VERSION` = never a reply's prefix
+const PING: [u8; 4] = *b"\0zlp";
+
+pub(super) fn ping(nonce: u64) -> Vec<u8> {
+    [PING.as_slice(), &nonce.to_be_bytes()].concat()
+}
+
+pub(super) fn ping_nonce(bytes: &[u8]) -> Option<u64> {
+    let nonce = bytes.strip_prefix(&PING)?;
+    Some(u64::from_be_bytes(nonce.try_into().ok()?))
+}
+
 /// Decoded exit → client message for one stream
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Reply {

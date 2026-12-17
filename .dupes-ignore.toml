@@ -223,10 +223,6 @@ fingerprint = "dd90c94728b5d786"
 reason = "baseline at 639986655: exact group of 3, first member zingolib/src/lightclient.rs:752"
 
 [[ignore]]
-fingerprint = "ded031ee1e74ed39"
-reason = "baseline at 639986655: exact group of 2, first member zingolib/src/lightclient/sync.rs:164"
-
-[[ignore]]
 fingerprint = "df498cccc0fe573d"
 reason = "baseline at 639986655: exact group of 2, first member pepper-sync/src/wallet/serialization.rs:1165"
 

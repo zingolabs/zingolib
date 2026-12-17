@@ -60,6 +60,10 @@ async-trait = { version = "0.1", optional = true }
 serde_json = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
 
+# `nym` feature: `TCP_USER_TIMEOUT` on the gateway socket (no such option off Linux + Android)
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+socket2 = { version = "0.6", features = ["all"], optional = true }
+
 [features]
 globally-public-transparent = ["dep:tokio-stream"]
 ping-very-insecure = []
@@ -75,9 +79,8 @@ nym = [
     "dep:tokio-stream",
     "dep:tokio-util",
     "dep:tracing",
-    # keys + gateway registration on disk (`NymConfig.cache`)
-    "nym-sdk/fs-storage",
-    # topology snapshot + its key rotation's cutoff
+    "dep:socket2",
+    # directory snapshot (`NymConfig.cache`) + its key rotation's cutoff
     "dep:nym-http-api-client",
     "dep:nym-validator-client",
     "dep:async-trait",

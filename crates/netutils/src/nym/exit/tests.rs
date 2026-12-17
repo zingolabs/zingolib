@@ -11,7 +11,8 @@ use tokio::sync::mpsc;
 
 use super::frame::{self, FrameError, Reply};
 use super::{
-    Conns, EXIT_ATTEMPTS, ExitClient, ExitError, ExitFailure, Exits, lock, remote_address, route,
+    Conns, EXIT_ATTEMPTS, ExitClient, ExitError, ExitFailure, Exits, Pings, lock, remote_address,
+    route,
 };
 use crate::time::{EXIT_FIRST_REPLY_DEADLINE, MIXNET_KEEPALIVE_INTERVAL};
 
@@ -37,11 +38,24 @@ pub(in crate::nym) fn fake_client(seed: u64) -> (ExitClient, mpsc::Receiver<Inpu
     (mixnet, requests)
 }
 
+/// Supervisor tests' mixnet: `ping` (a request of [`fake_client`]) delivered back to `mixnet`
+pub(in crate::nym) fn pong(mixnet: &ExitClient, ping: InputMessage) {
+    let InputMessage::Regular { data, .. } = ping else {
+        panic!("expected a self-ping, got {ping:?}");
+    };
+    let message = ReconstructedMessage {
+        message: data,
+        sender_tag: None,
+    };
+    route(&mixnet.0.conns, &mixnet.0.pings, message);
+}
+
 fn fake_mixnet(seed: u64) -> (ExitClient, mpsc::Receiver<InputMessage>, Conns) {
     let (outbound, requests) = mpsc::channel(64);
     let conns = Conns::default();
     let walk = Exits::new(exits(), StdRng::seed_from_u64(seed)).expect("non-empty");
-    let mixnet = ExitClient::from_parts(outbound, conns.clone(), walk, None);
+    let (address, pings) = (exits()[0], Pings::default());
+    let mixnet = ExitClient::from_parts(address, outbound, conns.clone(), pings, walk, None);
     (mixnet, requests, conns)
 }
 
@@ -122,24 +136,19 @@ async fn next_request(requests: &mut mpsc::Receiver<InputMessage>) -> Seen {
 
 fn data(conns: &Conns, conn_id: u64, seq: u64, closed: bool, bytes: &[u8]) {
     let message = network_data(conn_id, seq, closed, bytes);
-    route(
-        conns,
-        ReconstructedMessage {
-            message,
-            sender_tag: None,
-        },
-    );
+    let message = ReconstructedMessage {
+        message,
+        sender_tag: None,
+    };
+    route(conns, &Pings::default(), message);
 }
 
 fn refuse(conns: &Conns, conn_id: u64, reason: &str) {
-    let message = connection_error(conn_id, reason);
-    route(
-        conns,
-        ReconstructedMessage {
-            message,
-            sender_tag: None,
-        },
-    );
+    let message = ReconstructedMessage {
+        message: connection_error(conn_id, reason),
+        sender_tag: None,
+    };
+    route(conns, &Pings::default(), message);
 }
 
 fn conn_of(seen: &Seen) -> u64 {
@@ -330,20 +339,16 @@ async fn concurrent_streams_through_distinct_exits_are_demuxed() {
 
     let tagged = network_data(conn_a, 0, false, b"tagged");
     let sender_tag = Some(AnonymousSenderTag::from_bytes([7; 16]));
-    route(
-        &conns,
-        ReconstructedMessage {
-            message: tagged,
-            sender_tag,
-        },
-    );
-    route(
-        &conns,
-        ReconstructedMessage {
-            message: b"junk".to_vec(),
-            sender_tag: None,
-        },
-    );
+    let tagged = ReconstructedMessage {
+        message: tagged,
+        sender_tag,
+    };
+    route(&conns, &Pings::default(), tagged);
+    let junk = ReconstructedMessage {
+        message: b"junk".to_vec(),
+        sender_tag: None,
+    };
+    route(&conns, &Pings::default(), junk);
     data(&conns, conn_a ^ conn_b, 0, false, b"stray conn_id");
 
     data(&conns, conn_b, 0, false, b"for b");
@@ -484,17 +489,18 @@ fn exit_walk_is_a_fresh_permutation_every_round() {
 #[tokio::test(flavor = "multi_thread")]
 async fn live_nym_grpc_indexer_reaches_the_default_indexer_through_two_exits() {
     use crate::default_indexer::MAINNET_DEFAULT_INDEXER;
-    use crate::nym::{NymClient, NymConfig};
+    use crate::nym::NymConfig;
     use crate::time::ROUTED_RPC_TIMEOUT;
-    use crate::{GrpcIndexer, Indexer as _};
+    use crate::{GrpcIndexer, Indexer as _, NetworkAccess};
 
     let _one_at_a_time = crate::nym::LIVE_TEST.lock().await;
-    let nym = NymClient::start(NymConfig::default());
+    let access = NetworkAccess::start(Some(NymConfig::default()));
     let uri: http::Uri = MAINNET_DEFAULT_INDEXER.parse().expect("valid uri");
 
     let mut answers = Vec::new();
     for _ in 0..2 {
-        let mut indexer = GrpcIndexer::over_nym(uri.clone(), &nym).expect("https uri");
+        let channel = access.nym_grpc(uri.clone()).expect("https uri");
+        let mut indexer = GrpcIndexer::over_channel(channel);
         let info = indexer
             .get_lightd_info(ROUTED_RPC_TIMEOUT)
             .await
@@ -506,5 +512,5 @@ async fn live_nym_grpc_indexer_reaches_the_default_indexer_through_two_exits() {
         answers,
         [("main".to_string(), true), ("main".to_string(), true)]
     );
-    nym.disconnect().await;
+    access.shutdown().await;
 }

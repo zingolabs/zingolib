@@ -3,8 +3,8 @@
 //! - own ephemeral identity, new at every client start (nothing of the exit path kept on disk)
 //! - each stream = the next exit of a shuffled walk ([`walk`]), Connect sent anonymously with reply
 //!   SURBs (exit never learns our address, replies carry no tag)
-//! - exits: network requesters whose gateway is in the client's topology at start (no per-exit
-//!   `ExitPolicy` query: a policy refusal = `ConnectionError` → next exit)
+//! - exits = the directory's ([`super::directory`]), replaced whenever it is refetched
+//! - [`ExitClient::ping`]: a message to our own address, the client's proof of a live round trip
 
 mod frame;
 mod stream;
@@ -21,15 +21,14 @@ use nym_sdk::mixnet::{
     InputMessage, MixnetClient, MixnetMessageSender as _, Recipient, ReconstructedMessage,
     TransmissionLane,
 };
-use nym_validator_client::nym_api::NymApiClientExt as _;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_stream::StreamExt as _;
 
-use crate::time::{DISCOVERY_TIMEOUT, EXIT_FIRST_REPLY_DEADLINE, ROUTED_CONNECT_TIMEOUT};
+use crate::time::{EXIT_FIRST_REPLY_DEADLINE, ROUTED_CONNECT_TIMEOUT};
 use frame::{ConnectionId, Reply};
 pub use stream::ExitStream;
-use walk::Exits;
+pub(super) use walk::Exits;
 
 /// Exits one stream may try before [`ExitError::Exit`] (≈ half of drawn exits dead live)
 pub(crate) const EXIT_ATTEMPTS: u32 = 5;
@@ -94,12 +93,28 @@ impl From<ExitError> for std::io::Error {
 }
 
 type Conns = Arc<Mutex<HashMap<ConnectionId, mpsc::UnboundedSender<Reply>>>>;
+/// Self-pings in flight, by nonce
+type Pings = Arc<Mutex<HashMap<u64, oneshot::Sender<()>>>>;
 
 struct Inner {
+    address: Recipient,
     outbound: mpsc::Sender<InputMessage>,
     conns: Conns,
+    pings: Pings,
     exits: Mutex<Exits>,
     client: Mutex<Option<ClientTask>>,
+}
+
+/// Dropped (returned, or its wait abandoned) = the ping no longer awaited
+struct AwaitedPing<'a> {
+    pings: &'a Pings,
+    nonce: u64,
+}
+
+impl Drop for AwaitedPing<'_> {
+    fn drop(&mut self) {
+        lock(self.pings).remove(&self.nonce);
+    }
 }
 
 /// Owns the nym client: routes replies, stops (→ disconnect) on signal or when [`Inner`] drops
@@ -109,25 +124,38 @@ struct ClientTask {
 }
 
 impl ExitClient {
-    /// Exit discovery on `client` (connected), then its reply router
-    pub(super) async fn start(client: MixnetClient) -> Result<Self, ExitError> {
-        let exits = match discover(&client).await {
-            Ok(exits) => exits,
-            Err(error) => {
-                client.disconnect().await;
-                return Err(error);
-            }
-        };
+    /// Reply router on `client` (connected), streams through `exits`
+    pub(super) fn start(client: MixnetClient, exits: Exits) -> Self {
+        let address = *client.nym_address();
         let (outbound, outbound_rx) = mpsc::channel(OUTBOUND_QUEUE);
-        let conns = Conns::default();
+        let (conns, pings) = (Conns::default(), Pings::default());
         let (stop, stopped) = oneshot::channel();
-        let task = tokio::spawn(drive(client, outbound_rx, conns.clone(), stopped));
-        Ok(Self::from_parts(
-            outbound,
-            conns,
-            exits,
-            Some(ClientTask { stop, task }),
-        ))
+        let driving = drive(client, outbound_rx, conns.clone(), pings.clone(), stopped);
+        let task = tokio::spawn(driving);
+        let client = Some(ClientTask { stop, task });
+        Self::from_parts(address, outbound, conns, pings, exits, client)
+    }
+
+    /// One message to our own address: out through the gateway, three mix hops, back in through
+    /// the gateway. Resolves on its return (the caller's deadline bounds the wait)
+    pub(super) async fn ping(&self) -> Result<(), ExitError> {
+        let nonce = rand::random();
+        let (returns, returned) = oneshot::channel();
+        lock(&self.0.pings).insert(nonce, returns);
+        let _awaited = AwaitedPing {
+            pings: &self.0.pings,
+            nonce,
+        };
+        let lane = TransmissionLane::General;
+        let ping = InputMessage::new_regular(self.0.address, frame::ping(nonce), lane, None);
+        let sent = self.0.outbound.send(ping).await;
+        sent.map_err(|_| ExitError::Disconnected)?;
+        returned.await.map_err(|_| ExitError::Disconnected)
+    }
+
+    /// Later streams walk `exits` (open streams keep the exit they have)
+    pub(super) fn set_exits(&self, exits: Exits) {
+        *lock(&self.0.exits) = exits;
     }
 
     /// Resolves once the nym client behind this exit path is gone (stopped or died)
@@ -147,14 +175,18 @@ impl ExitClient {
     }
 
     fn from_parts(
+        address: Recipient,
         outbound: mpsc::Sender<InputMessage>,
         conns: Conns,
+        pings: Pings,
         exits: Exits,
         client: Option<ClientTask>,
     ) -> Self {
         Self(Arc::new(Inner {
+            address,
             outbound,
             conns,
+            pings,
             exits: Mutex::new(exits),
             client: Mutex::new(client),
         }))
@@ -240,31 +272,11 @@ fn remote_address(uri: &http::Uri) -> Option<String> {
     (remote.len() <= usize::from(u16::MAX)).then_some(remote)
 }
 
-/// Network requesters on exit-policy whose gateway the client can route to now
-async fn discover(client: &MixnetClient) -> Result<Exits, ExitError> {
-    let routes = client
-        .read_current_route_provider()
-        .ok_or(ExitError::NoTopology)?;
-    let directory =
-        super::cache::nym_api().map_err(|error| ExitError::Directory(error.to_string()))?;
-    let nodes = tokio::time::timeout(DISCOVERY_TIMEOUT, directory.get_all_described_nodes_v2())
-        .await
-        .map_err(|_| ExitError::DirectoryTimeout(DISCOVERY_TIMEOUT))?
-        .map_err(|error| ExitError::Directory(error.to_string()))?;
-    let exits = nodes
-        .into_iter()
-        .filter_map(|node| node.description.network_requester)
-        .filter(|requester| requester.uses_exit_policy)
-        .filter_map(|requester| requester.address.parse::<Recipient>().ok())
-        .filter(|exit| routes.egress_by_identity(exit.gateway()).is_ok())
-        .collect();
-    Exits::new(exits, rand::make_rng()).ok_or(ExitError::NoExits)
-}
-
 async fn drive(
     mut client: MixnetClient,
     mut outbound: mpsc::Receiver<InputMessage>,
     conns: Conns,
+    pings: Pings,
     mut stop: oneshot::Receiver<()>,
 ) {
     let sender = client.split_sender();
@@ -283,20 +295,28 @@ async fn drive(
             () = died.cancelled() => break,
             _ = &mut forward => break,
             message = client.next() => match message {
-                Some(message) => route(&conns, message),
+                Some(message) => route(&conns, &pings, message),
                 None => break,
             },
         }
     }
     forward.abort();
     lock(&conns).clear();
+    lock(&pings).clear();
     client.disconnect().await;
 }
 
-/// Reconstructed message → its stream by `conn_id` (exit replies ride SURBs: `sender_tag` = None)
-fn route(conns: &Conns, message: ReconstructedMessage) {
+/// Reconstructed message → its stream by `conn_id` (exit replies ride SURBs: `sender_tag` = None),
+/// or the self-ping it returns
+fn route(conns: &Conns, pings: &Pings, message: ReconstructedMessage) {
     if message.sender_tag.is_some() {
         tracing::debug!("dropped a repliable message (exits answer over SURBs only)");
+        return;
+    }
+    if let Some(nonce) = frame::ping_nonce(&message.message) {
+        if let Some(returns) = lock(pings).remove(&nonce) {
+            let _ = returns.send(());
+        }
         return;
     }
     match frame::decode(&message.message) {
