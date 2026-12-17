@@ -23,10 +23,10 @@ resolver = "2"
 
 [workspace.dependencies]
 ### Workspace
-pepper-sync = { version = "0.7.0", path = "crates/pepper-sync" }
+pepper-sync = { version = "0.8.0", path = "crates/pepper-sync" }
 zl-common = { version = "0.1.0", path = "crates/common", default-features = false }
 zl-file-format = { version = "0.1.0", path = "crates/file-format", default-features = false }
-zingolib = { version = "8.0.0", path = "crates/zingolib" }
+zingolib = { version = "9.0.0", path = "crates/zingolib" }
 
 ### Tests and Integration Tests
 portpicker = "0.1"
@@ -48,7 +48,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 ### Zingo-common
-zl-netutils = { version = "7.0.0", path = "crates/netutils", features = [
+zl-netutils = { version = "8.0.0", path = "crates/netutils", features = [
   "globally-public-transparent",
 ] }
 zingolib-nym-proxy-ffi = { version = "0.1.0", path = "crates/netutils/nym-proxy-ffi" }
@@ -59,13 +59,13 @@ incrementalmerkletree = "0.9.2"
 orchard = "0.17.0"
 sapling-crypto = "0.10.0"
 shardtree = "0.8.2"
-zcash_address = "0.15.0"
-zcash_client_backend = { version = "=0.25.0", features = [
+zcash_address = "0.15.1"
+zcash_client_backend = { version = "=0.26.0", features = [
   "orchard",
   "transparent-inputs",
 ] }
 zcash_encoding = "0.6.0"
-zcash_keys = { version = "0.18.0", features = [
+zcash_keys = { version = "0.18.1", features = [
   "transparent-inputs",
   "sapling",
   "orchard",
@@ -73,13 +73,13 @@ zcash_keys = { version = "0.18.0", features = [
 zcash_note_encryption = "0.5.1"
 # non-standard-fees: exposes `fees::fixed`, used to pin the exact planned fee
 # on Ironwood migration transactions.
-zcash_primitives = { version = "0.32.0", features = [
+zcash_primitives = { version = "0.32.1", features = [
   "non-standard-fees",
 ] }
 zcash_proofs = "0.32.0"
-zcash_protocol = { version = "0.12.0", features = ["local-consensus"] } # public API (TODO: remove from public API)
+zcash_protocol = { version = "0.12.1", features = ["local-consensus"] } # public API (TODO: remove from public API)
 zcash_script = { version = "0.7.1", default-features = false }
-zcash_transparent = "0.13.0"
+zcash_transparent = "0.13.1"
 
 ### Blockchain Protocol
 bip0039 = { version = "0.14", features = ["rand"] }
@@ -204,19 +204,3 @@ opt-level = "z"
 # crate.
 [patch.crates-io]
 rustls-platform-verifier = { path = "crates/netutils/webpki-verifier-shim" }
-
-# NU8 stack: every librustzcash crate → one upstream rev (cargo keys packages by source)
-# - rev = upstream main of 2026-12-16 (PQ spending #3673, move to PQ #3679, PQ shielding #3706, PCZT v3 #3674)
-# - zcash_client_backend, zcash_pool_migration, zip321, pczt: no registry release on the NU8 line
-equihash = { git = "https://github.com/zcash/librustzcash", rev = "45ab7f82c0ed4756f197d2ac6da5668631b2ef11" }
-f4jumble = { git = "https://github.com/zcash/librustzcash", rev = "45ab7f82c0ed4756f197d2ac6da5668631b2ef11" }
-zcash_address = { git = "https://github.com/zcash/librustzcash", rev = "45ab7f82c0ed4756f197d2ac6da5668631b2ef11" }
-zcash_client_backend = { git = "https://github.com/zcash/librustzcash", rev = "45ab7f82c0ed4756f197d2ac6da5668631b2ef11" }
-zcash_encoding = { git = "https://github.com/zcash/librustzcash", rev = "45ab7f82c0ed4756f197d2ac6da5668631b2ef11" }
-zcash_keys = { git = "https://github.com/zcash/librustzcash", rev = "45ab7f82c0ed4756f197d2ac6da5668631b2ef11" }
-zcash_pool_migration = { git = "https://github.com/zcash/librustzcash", rev = "45ab7f82c0ed4756f197d2ac6da5668631b2ef11" }
-zcash_primitives = { git = "https://github.com/zcash/librustzcash", rev = "45ab7f82c0ed4756f197d2ac6da5668631b2ef11" }
-zcash_proofs = { git = "https://github.com/zcash/librustzcash", rev = "45ab7f82c0ed4756f197d2ac6da5668631b2ef11" }
-zcash_protocol = { git = "https://github.com/zcash/librustzcash", rev = "45ab7f82c0ed4756f197d2ac6da5668631b2ef11" }
-zcash_transparent = { git = "https://github.com/zcash/librustzcash", rev = "45ab7f82c0ed4756f197d2ac6da5668631b2ef11" }
-zip321 = { git = "https://github.com/zcash/librustzcash", rev = "45ab7f82c0ed4756f197d2ac6da5668631b2ef11" }

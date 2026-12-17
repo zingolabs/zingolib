@@ -8,8 +8,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- `testutils::test_vectors`, under the `testutils` feature, holds the seeds,
-  addresses and txid that tests share.
 - `LightWallet::post_quantum_address` gives the one post-quantum address of
   an account: a unified address that
   holds the receiver of ZIP 333 key index 0 alone. Each call returns the same
@@ -24,6 +22,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or shield them yet: that arrives with post-quantum spending in
   `zcash_client_backend` (zcash/librustzcash#3540). The ZIP 333 key
   derivation is provisional, so an address may change when the ZIP is final.
+
+### Changed
+- **Breaking:** The transparent gap limit is a `wallet::GapLimit`, from 1 to
+  100, where it was a `u8`. `GapLimit::new` returns `None` outside those
+  bounds. A wallet file that stores 0 or more than 100 loads with the nearest
+  bound, so a wallet always looks at least one transparent receiver ahead in
+  each scope it searches.
+- A wallet that holds its seed derives the ZIP 333 post-quantum receiver of
+  key index 0 of each account on testnet and regtest, and keeps it in its
+  transparent address book. It derives none
+  on mainnet, where zingolib keeps post-quantum receiving disabled.
+
+### Deprecated
+
+### Removed
+
+### Fixed
+
+## [9.0.0] - 2026-12-17
+
+### Added
+- `testutils::test_vectors`, under the `testutils` feature, holds the seeds,
+  addresses and txid that tests share.
 - `BasicNoteSummary::key_id` and `BasicTransparentOutputSummary::key_id` identify the key
   each wallet-received output of a `TransactionSummary` belongs to: account
   and scope for a note, and account, scope and address index for a transparent output.
@@ -134,11 +155,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   receiver that the wallet does not own.
 
 ### Changed
-- **Breaking:** The transparent gap limit is a `wallet::GapLimit`, from 1 to
-  100, where it was a `u8`. `GapLimit::new` returns `None` outside those
-  bounds. A wallet file that stores 0 or more than 100 loads with the nearest
-  bound, so a wallet always looks at least one transparent receiver ahead in
-  each scope it searches.
 - `LightClient::propose_send_all_shielded_funds`, its preview and `max_send_value`
   no longer fail for a wallet whose notes do not fit one transaction. The proposal
   spends the most valuable notes that fit the 320,000-byte relay limit of ZIP 273
@@ -183,10 +199,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `LightClient::propose_send_with_op_return` and
   `quick_send_with_op_return` take the recipient as a
   `zcash_address::ZcashAddress`, where they took a string.
-- A wallet that holds its seed derives the ZIP 333 post-quantum receiver of
-  key index 0 of each account on testnet and regtest, and keeps it in its
-  transparent address book. It derives none
-  on mainnet, where zingolib keeps post-quantum receiving disabled.
 - **Breaking:** `ProposeSendError::Proposal`, `ProposeShieldError::Component`
   and `CalculateTransactionError::Calculation` hold the
   `zcash_client_backend` error in a `Box`. The alignment of that error rose
@@ -200,13 +212,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The dust line and the fee tables read the ZIP 317 Revision 1 marginal fee
   from `wallet::fees`, in place of `zip317::MARGINAL_FEE`, which the cohort
   deprecates. The value, 5,000 zatoshi, is unchanged.
-- **Breaking:** the Zcash stack moves to librustzcash `main` of 2026-12-16,
-  287 commits past the `zcash_protocol-0.12.0` tag, pinned by git revision: `zcash_client_backend` 0.25.0, `zcash_keys` 0.18.0, `zcash_primitives` 0.32.0, `zcash_proofs` 0.32.0, `zcash_protocol` 0.12.0, `zcash_address` 0.15.0, `zcash_transparent` 0.13.0, `zcash_encoding` 0.6.0, `zcash_pool_migration` 0.2.0, `zip321` 0.11.0, `orchard` 0.17.0 and `sapling-crypto` 0.10.0.
-  `zcash_protocol` 0.12.0 sets the NU8 mainnet activation height, 3,685,000,
+- **Breaking:** the Zcash stack moves to the librustzcash NU8 release
+  cohort on crates.io: `zcash_client_backend` 0.26.0, `zcash_keys` 0.18.1,
+  `zcash_primitives` 0.32.1, `zcash_proofs` 0.32.0, `zcash_protocol` 0.12.1,
+  `zcash_address` 0.15.1, `zcash_transparent` 0.13.1, `zcash_encoding` 0.6.0,
+  `zcash_pool_migration` 0.3.0, `zip321` 0.11.0, `orchard` 0.17.0 and
+  `sapling-crypto` 0.10.0.
+  `zcash_protocol` 0.12.1 sets the NU8 mainnet activation height, 3,685,000,
   so a mainnet session crosses NU8 on the network's schedule and commits to
   the NU8 branch id `0x42E13092` above it. Every type these crates export
-  through zingolib's public API moves with them, so a consumer pins the same
-  revision. The transparent key types (`AccountPrivKey`, `AccountPubKey`,
+  through zingolib's public API moves with them, so a consumer depends on
+  the same cohort. The transparent key types (`AccountPrivKey`, `AccountPubKey`,
   `NonHardenedChildIndex`, `TransparentKeyScope`) are now those of
   `zcash_keys::keys::transparent`, where 8.0.0 used `zcash_transparent::keys`.
   A regtest chain has no NU8 activation height unless its `LocalNetwork` names
@@ -394,8 +410,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read a version 3 memo, so it shows the bare receiver of a unified address
   paid in the same send as a TEX address. A TEX send made with 8.0.0 keeps
   showing the `t1…` address.
-
-### Deprecated
+- `LightWallet::address_ownership` reports a unified address as the wallet's
+  own only when the wallet owns every receiver in it. One owned shielded
+  receiver was enough before. A wallet that lacks the viewing key of one
+  receiver reports the address as not its own.
+- `LightWallet::address_ownership` reports a unified address that holds only a
+  transparent receiver of the wallet as `AddressOwnership::Transparent`.
+- A payment to an address that the wallet's keys derive, but that the wallet
+  does not store, is a send to self.
 
 ### Removed
 - **Breaking:** `utils::conversion::address_from_str` and
@@ -417,6 +439,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `LightWallet::is_wallet_address`, which looked an encoded
   address up in the wallet's stored address lists. The wallet's value
   transfers were its one caller.
+- **Breaking:** `LightWallet::is_orchard_address_in_unified_addresses`,
+  `LightWallet::is_sapling_address_in_unified_addresses`,
+  `LightWallet::is_orchard_address_derived_from_fvks`,
+  `LightWallet::is_sapling_address_derived_from_fvks` and
+  `LightWallet::is_transparent_wallet_address`. Each checked one receiver
+  alone. Use `LightWallet::address_ownership`.
 
 ## [8.0.0] - 2026-10-28
 
@@ -778,12 +806,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
-- **Breaking:** `LightWallet::is_orchard_address_in_unified_addresses`,
-  `LightWallet::is_sapling_address_in_unified_addresses`,
-  `LightWallet::is_orchard_address_derived_from_fvks`,
-  `LightWallet::is_sapling_address_derived_from_fvks` and
-  `LightWallet::is_transparent_wallet_address`. Each checked one receiver
-  alone. Use `LightWallet::address_ownership`.
 - **Breaking:** remove `LightWallet::get_filtered_balance_mut`, which no code called with a mutating filter. Use `LightWallet::get_filtered_balance`, which keeps its `Fn` bound.
 - **Breaking:** remove the `zennies_for_zingo` parameter from `LightClient::propose_send_all` and `LightClient::max_send_value`, since upstream send-max cannot carry a second payment.
 - **Breaking:** remove `mixnet::resolve_route` and `LightClient::mixnet_route`, replaced by the two resolvers above.
@@ -792,14 +814,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `LightWallet::address_ownership` reports a unified address as the wallet's
-  own only when the wallet owns every receiver in it. One owned shielded
-  receiver was enough before. A wallet that lacks the viewing key of one
-  receiver reports the address as not its own.
-- `LightWallet::address_ownership` reports a unified address that holds only a
-  transparent receiver of the wallet as `AddressOwnership::Transparent`.
-- A payment to an address that the wallet's keys derive, but that the wallet
-  does not store, is a send to self.
 - `LightWallet::spendable_balance` and note selection require the anchor's
   shard to be scanned as well as the note's. The witness path's right-hand
   siblings are computed from the anchor's shard up to the anchor, so a note in
