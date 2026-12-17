@@ -183,9 +183,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   first, each with the confirmations the wallet asks of a note, and the
   transaction is version 7 with shielded change. Each post-quantum input
   costs 11 logical actions under ZIP 317 Revision 3. A send spends no legacy
-  transparent output. `CalculateTransactionError` has the new variant
+  transparent output, and a send-all spends shielded notes alone.
+  `CalculateTransactionError` has the new variant
   `PostQuantumSigner`, which holds the new `PostQuantumSignerError`, and
   `WalletError` has the new variant `PostQuantumInputFee`.
+- A send or a shield spends a transparent output only once the wallet has
+  scanned every block range above it that may hold its spend. At 8.0.0 a
+  shield during a sync could select an output whose spend the wallet had not
+  scanned yet.
 - **Breaking:** `ProposeSendError::Proposal`, `ProposeShieldError::Component`
   and `CalculateTransactionError::Calculation` hold the
   `zcash_client_backend` error in a `Box`. The alignment of that error rose

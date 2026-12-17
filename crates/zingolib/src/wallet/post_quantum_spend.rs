@@ -116,7 +116,7 @@ impl LightWallet {
         coinbase_filter: CoinbaseFilter,
     ) -> Vec<PostQuantumInput> {
         let mut inputs: Vec<PostQuantumInput> = Vec::new();
-        for output in self.spendable_transparent_outputs(target_height, false, false) {
+        for output in self.spendable_transparent_outputs(target_height, false) {
             if output.key_id().account_id() != account_id {
                 continue;
             }

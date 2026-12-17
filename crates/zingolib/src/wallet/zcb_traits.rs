@@ -1094,7 +1094,6 @@ impl InputSource for LightWallet {
                 target_height.into(),
                 spend_purpose == SpendPurpose::Shielding
                     && confirmations_policy.allow_zero_conf_shielding(),
-                false,
             )
             .into_iter()
             .filter(|&output| output.address().as_ref() == address.legacy())

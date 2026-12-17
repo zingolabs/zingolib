@@ -377,7 +377,6 @@ impl LightWallet {
         &self,
         target_height: BlockHeight,
         allow_zero_conf_shielding: bool,
-        include_potentially_spent_transparent_outputs: bool,
     ) -> Vec<&TransparentOutput> {
         // TODO: add support for zero conf shielding
         assert!(
@@ -399,23 +398,22 @@ impl LightWallet {
                     0
                 };
 
-                if transaction
-                    .status()
-                    .is_confirmed_before_or_at(&(target_height - additional_confirmations))
+                // checks all ranges with `FoundNote` priority or higher above the transparent output height are
+                // scanned as all relevant transactions containing transparent spends are known and
+                // targetted before scanning begins.
+                let every_spend_is_known =
+                    transaction.status().get_height() >= spend_evidence_floor;
+
+                if every_spend_is_known
+                    && transaction
+                        .status()
+                        .is_confirmed_before_or_at(&(target_height - additional_confirmations))
                 {
                     TransparentOutput::transaction_outputs(transaction)
                         .iter()
                         .filter(move |&transparent_output| {
                             transparent_output.spending_transaction().is_none()
                                 && !pending_spends.contains_key(&transparent_output.output_id())
-                                && if include_potentially_spent_transparent_outputs {
-                                    // checks all ranges with `FoundNote` priority or higher above the transparent output height are
-                                    // scanned as all relevant transactions containing transparent spends are known and
-                                    // targetted before scanning begins.
-                                    transaction.status().get_height() >= spend_evidence_floor
-                                } else {
-                                    true
-                                }
                         })
                         .collect()
                 } else {

@@ -134,6 +134,19 @@ impl LightWallet {
         account_id: zip32::AccountId,
         later_tex_recipients: Vec<TexHash>,
     ) -> Result<ProportionalFeeProposal, ProposeSendError> {
+        // post-quantum outputs fund what the shielded notes cannot (no legacy transparent output is spent)
+        let spend_policy = SpendPolicy::default()
+            .with_transparent(TransparentSpendPolicy::any_account_pq_receiver());
+        self.create_proposal_under_policy(request, account_id, later_tex_recipients, &spend_policy)
+    }
+
+    fn create_proposal_under_policy(
+        &mut self,
+        request: TransactionRequest,
+        account_id: zip32::AccountId,
+        later_tex_recipients: Vec<TexHash>,
+        spend_policy: &SpendPolicy,
+    ) -> Result<ProportionalFeeProposal, ProposeSendError> {
         let memo = self.change_memo_from_transaction_request(&request, later_tex_recipients);
         let input_selector = GreedyInputSelector::new();
         let chain_height = self.sync_state.last_known_chain_height().ok_or_else(|| {
@@ -167,9 +180,7 @@ impl LightWallet {
             request,
             // TODO: replace wallet min_confirmations field with confirmation policy to unify for all proposals
             ConfirmationsPolicy::new_symmetrical(self.wallet_settings.min_confirmations, false),
-            // post-quantum outputs fund what the shielded notes cannot (no legacy transparent output is spent)
-            &SpendPolicy::default()
-                .with_transparent(TransparentSpendPolicy::any_account_pq_receiver()),
+            spend_policy,
             MaxTransactionSize::ZIP_273_DEFAULT,
             None,
             None,
@@ -180,11 +191,6 @@ impl LightWallet {
 
     /// Creates a proposal that sends the whole shielded spendable balance,
     /// less the fee, to `address`.
-    ///
-    /// A send-max proposal over every spendable note sizes the send. The
-    /// proposal returned comes from [`Self::create_send_proposal`], the
-    /// path a plain send of the same amount takes, so the two agree on the
-    /// fee and the send-all keeps the change memo.
     ///
     /// Sizing prices step 0 with no change output, while the send path
     /// always writes one, so the sized amount can overshoot what the
@@ -211,7 +217,12 @@ impl LightWallet {
         };
 
         for _ in 0..SEND_ALL_PROPOSAL_ATTEMPTS {
-            let attempt = self.create_send_proposal(request(amount)?, account_id);
+            let attempt = self.create_proposal_under_policy(
+                request(amount)?,
+                account_id,
+                Vec::new(),
+                &SpendPolicy::default(),
+            );
             let Err(ProposeSendError::Proposal(refusal)) = &attempt else {
                 return attempt;
             };

@@ -171,7 +171,7 @@ impl LightWallet {
         target_height: BlockHeight,
     ) -> Result<Vec<SpendableOutput>, WalletError> {
         let mut spendable = Vec::new();
-        for output in self.spendable_transparent_outputs(target_height, false, false) {
+        for output in self.spendable_transparent_outputs(target_height, false) {
             if KeyIdInterface::account_id(&output.key_id()) != account_id {
                 continue;
             }
