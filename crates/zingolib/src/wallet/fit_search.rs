@@ -14,17 +14,18 @@ impl FitBounds {
         (gap > 1).then_some(self.fits + gap / 2)
     }
 
-    pub(crate) fn with_fitting(self, trial: usize) -> Self {
-        FitBounds {
-            fits: self.fits.max(trial),
-            ..self
-        }
-    }
-
-    pub(crate) fn with_exceeding(self, trial: usize) -> Self {
-        FitBounds {
-            exceeds: self.exceeds.min(trial),
-            ..self
+    pub(crate) fn narrowed_by(self, trial: usize, trial_fits: bool) -> Self {
+        let FitBounds { fits, exceeds } = self;
+        if trial_fits {
+            FitBounds {
+                fits: fits.max(trial),
+                exceeds,
+            }
+        } else {
+            FitBounds {
+                fits,
+                exceeds: exceeds.min(trial),
+            }
         }
     }
 }
@@ -38,11 +39,7 @@ mod tests {
         let mut trials = 0;
         while let Some(trial) = bounds.next_trial() {
             trials += 1;
-            bounds = if trial <= capacity {
-                bounds.with_fitting(trial)
-            } else {
-                bounds.with_exceeding(trial)
-            };
+            bounds = bounds.narrowed_by(trial, trial <= capacity);
         }
         (bounds.fits, trials)
     }
@@ -68,7 +65,9 @@ mod tests {
 
     #[test]
     fn crossed_bounds_end_the_search() {
-        let crossed = FitBounds::below(1).with_fitting(5).with_exceeding(0);
+        let crossed = FitBounds::below(1)
+            .narrowed_by(5, true)
+            .narrowed_by(0, false);
         assert_eq!(crossed.next_trial(), None);
         assert_eq!(FitBounds::below(0).next_trial(), None);
     }

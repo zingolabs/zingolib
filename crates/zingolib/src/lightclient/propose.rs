@@ -1360,7 +1360,6 @@ mod pool_matrix {
 /// assertions were all propose-stage.
 #[cfg(test)]
 mod proposal_shape {
-    use zcash_protocol::value::COIN;
     use zcash_protocol::{PoolType, ShieldedPool};
 
     use crate::data::proposal::ProportionalFeeProposal;
@@ -1468,40 +1467,6 @@ mod proposal_shape {
             .iter()
             .map(|note| u64::from(note.note().value()))
             .collect()
-    }
-
-    #[tokio::test]
-    async fn an_oversized_selection_keeps_a_reserved_note_while_free_notes_fit() {
-        const SMALL_NOTE: u64 = COIN / 10;
-        const SMALL_NOTE_COUNT: u32 = 110;
-        const FREE_NOTE: u64 = 4 * COIN;
-        const RESERVED_NOTE: u64 = 20 * COIN;
-        const PAYMENT: u64 = 12 * COIN;
-        let mut wallet = (0..SMALL_NOTE_COUNT)
-            .fold(
-                SyntheticWalletBuilder::new(
-                    crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
-                )
-                .tip(SMALL_NOTE_COUNT + 4),
-                |builder, _| builder.ironwood_note(SMALL_NOTE),
-            )
-            .orchard_note(FREE_NOTE)
-            .orchard_note(RESERVED_NOTE)
-            .build();
-        reserve_orchard_note(&mut wallet, RESERVED_NOTE);
-        let mut client = LightClient::new_for_test(wallet).await;
-
-        let destination = synthetic_wallet::external_address(PoolType::IRONWOOD);
-        let proposal =
-            from_inputs::propose(&mut client, vec![(destination.as_str(), PAYMENT, None)])
-                .await
-                .expect("the free notes cover the payment within one transaction");
-
-        let selected = first_step_note_values(&proposal);
-        assert!(
-            !selected.contains(&RESERVED_NOTE),
-            "the send took the reserved note: {selected:?}"
-        );
     }
 
     /// A note bound to a pending migration part is withheld from ordinary

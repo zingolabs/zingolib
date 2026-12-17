@@ -193,6 +193,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   above 320,000 bytes, the size ZIP 273 asks nodes to relay. At 8.0.0 the
   limit was the block size, 2,000,000 bytes, so a proposal between the two was
   built and then could not be broadcast.
+- From NU7 activation on, a send proposal is refused with
+  `ProposalError::ShieldedActionLimitExceeded`
+  when no selection of notes keeps its transaction within the shielded action
+  limits of ZIP 218.
 - **Breaking:** `SelfSendValueTransfer::Refund` is renamed
   `SelfSendValueTransfer::TexDeshield` and displays as `tex-deshield` in place
   of `refund`. The old name read as receiving a refund, where the transfer

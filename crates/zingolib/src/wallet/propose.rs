@@ -191,10 +191,9 @@ impl LightWallet {
             let attempt = self.offering_at_most(trial, |wallet| {
                 wallet.attempt_sendall_shielded_proposal(address.clone(), memo.clone(), account_id)
             });
-            if notes_beyond_a_limit(&attempt).is_some() {
-                bounds = bounds.with_exceeding(trial);
-            } else {
-                bounds = bounds.with_fitting(trial);
+            let fits = notes_beyond_a_limit(&attempt).is_none();
+            bounds = bounds.narrowed_by(trial, fits);
+            if fits {
                 best = attempt;
             }
         }
