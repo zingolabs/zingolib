@@ -412,9 +412,18 @@ fn read_items<R: Read, T>(
     Vector::read(reader, |mut r| {
         let typecode: usize = CompactSize::read_t(&mut r)?;
         let len: usize = CompactSize::read_t(&mut r)?;
-        let mut data = vec![0; len];
-        r.read_exact(&mut data)?;
-        decode(typecode, data)
+        // The sender of a memo chooses `len`, so the buffer grows only as
+        // bytes arrive.
+        let mut data = Vec::new();
+        r.by_ref().take(len as u64).read_to_end(&mut data)?;
+        if data.len() == len {
+            decode(typecode, data)
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "an item is shorter than its length",
+            ))
+        }
     })
 }
 
@@ -783,6 +792,41 @@ mod tests {
             parse_zingo_memo(fit_memo(framed)?)?.into_tex_recipients(),
             [TEX_RECIPIENT, OTHER_TEX_RECIPIENT]
         );
+        Ok(())
+    }
+
+    /// A reader that keeps the length of the largest buffer it is asked to fill.
+    struct LargestRequest<R> {
+        inner: R,
+        largest: usize,
+    }
+
+    impl<R: Read> Read for LargestRequest<R> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.largest = self.largest.max(buf.len());
+            self.inner.read(buf)
+        }
+    }
+
+    /// A record that claims more bytes than the memo field holds is refused,
+    /// and the reader is never asked for a buffer of the claimed length.
+    #[test]
+    fn a_record_longer_than_the_memo_field_is_refused() -> io::Result<()> {
+        let claimed = zcash_encoding::MAX_COMPACT_SIZE as usize;
+        let mut framed = Vec::new();
+        Vector::write(&mut framed, &[RECORD_TEX], |w, typecode| {
+            CompactSize::write(&mut *w, *typecode as usize)?;
+            CompactSize::write(w, claimed)
+        })?;
+        let field = fit_memo(framed)?;
+        let mut reader = LargestRequest {
+            inner: field.as_slice(),
+            largest: 0,
+        };
+        let error = read_items(&mut reader, decode_record)
+            .expect_err("the memo field holds fewer bytes than the record claims");
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        assert!(reader.largest < claimed);
         Ok(())
     }
 

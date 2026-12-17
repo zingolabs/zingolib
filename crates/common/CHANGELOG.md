@@ -48,7 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ParsedMemo::into_tex_recipients`, `TexHash` and `TEX_HASH_LEN`.
   `create_wallet_internal_memo` takes a list of `Recipient` in place of a
   list of unified addresses, and writes version 3 when the list holds a TEX
-  address.
+  address. Reading a memo allocates each item's bytes as they arrive, where
+  `zingo-memo` 0.3.0 allocated the length the item claimed before reading it.
 - `price` module: `Price` and `PriceList` with the codec of the price list,
   which were part of `zingo-price` 0.3.0. The price fetch is the
   `price` module of `zingolib`, built with its `nym` feature.
