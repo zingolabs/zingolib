@@ -122,6 +122,13 @@ pub fn paid_actions(fee: Zatoshis) -> usize {
         .expect("a fee within the money range pays fewer actions than usize holds")
 }
 
+/// Reprices a fee from this table, which charges Revision 1's marginal fee, at `marginal_fee`.
+#[must_use]
+pub fn repriced(revision_1_fee: Zatoshis, marginal_fee: Zatoshis) -> Zatoshis {
+    (marginal_fee * paid_actions(revision_1_fee))
+        .expect("a transaction's action count keeps its fee within the money range")
+}
+
 #[cfg(test)]
 mod tests {
     use zcash_primitives::transaction::fees::zip317;
@@ -133,6 +140,19 @@ mod tests {
 
     fn revision_1_minimum_fee() -> u64 {
         zip317::minimum_fee(&MAIN_NETWORK, BlockHeight::from_u32(1)).into_u64()
+    }
+
+    #[test]
+    fn a_repriced_fee_charges_the_given_marginal_fee_for_the_same_actions() {
+        let transparent_outputs = 2;
+        let revision_2_marginal_fee = Zatoshis::const_from_u64(1_000);
+        assert_eq!(
+            fee_tables::repriced(
+                Zatoshis::const_from_u64(fee_tables::deshield(transparent_outputs)),
+                revision_2_marginal_fee
+            ),
+            Zatoshis::const_from_u64(4_000)
+        );
     }
 
     #[test]
