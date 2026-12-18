@@ -17,7 +17,7 @@ use zcash_protocol::consensus::BlockHeight;
 /// session's policy after the fact. Mirrors the send path's `TransmitRoute`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TransmissionRoute {
-    /// Nakednet submission to this endpoint's host: a clearnet transport.
+    /// Nakednet submission to this endpoint's host.
     Nakednet {
         /// The endpoint's host.
         endpoint: String,

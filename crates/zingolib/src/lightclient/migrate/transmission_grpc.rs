@@ -25,7 +25,7 @@ pub struct GrpcTransmissionClient {
 }
 
 impl GrpcTransmissionClient {
-    /// Submits to `uri` through `access` (`mixnet` = a fresh Nym exit per part, never clearnet)
+    /// Submits to `uri` through `access` (`mixnet` = a fresh Nym exit per part, never nakednet)
     pub fn new(access: NetworkAccess, uri: http::Uri, mixnet: bool) -> Self {
         GrpcTransmissionClient {
             access,
