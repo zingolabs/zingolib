@@ -17,6 +17,57 @@ publish workflow recorded them from `cargo metadata`; each section names them
 in its `Audited` line. A change in another crate of this repository appears
 only where one of those changelogs records it.
 
+## c50a0bdf1c393eca7a7b9431d723c273582206e2
+
+Since 1b088d2c63fb798e92799186a2061bcae17260d1.
+
+Audited `zingolib-ffi`, `zingolib`.
+
+### zingolib-ffi
+
+#### [Unreleased]
+
+##### Added
+- `network_status()` answers `NetworkStatus { indexer, nym }`, absent while
+  offline: `indexer` is an `UplinkReport { status, label, severity }` and
+  `nym` a `NymStatus`. The library restarts a lost Nym client by itself.
+- `os_reported_change()` tells the uplink the host's network changed.
+- **Breaking:** `IndexerConnection.nym_cache_dir`, an optional directory
+  where the Nym client keeps its state between sessions.
+
+##### Changed
+- The Swift package links the `Network` framework and `libresolv` beside
+  `SystemConfiguration`, because the in-process Nym client reads the device's
+  network interfaces and DNS servers. An app that takes the package needs no
+  change. An app that links `Zingolib.xcframework` by itself must add both.
+- **Breaking:** the package is `zingolib-ffi`, renamed from `zingo`.
+- The iOS Prebuilt Bundle ships one archive, `Zingolib.xcframework`, and
+
+##### Removed
+- **Breaking:** `attach_mixnet`, `enable_mixnet`, `disable_mixnet`,
+  `mixnet_indicator`, `mixnet_bootstrap_detail`, `mixnet_fetch`,
+  `ZingolibError.Mixnet`, and the `zingolib-nym-proxy-ffi` feature.
+
+### zingolib
+
+#### [Unreleased]
+
+##### Added
+- `LightClient::network_status`, a watch on
+  `netutils::NetworkStatus { indexer, nym }`, `None` while offline.
+- `LightClient::os_reported_change`, for a host-reported network change.
+
+##### Changed
+- **Breaking:** the `nym` feature builds the in-process nym-sdk 4.0 client in
+  place of the SOCKS5 proxy. `update_current_price` refuses with
+  `PriceError::SenderExposed` unless the uplink sends through Nym.
+- **Breaking:** `set_indexer_uri` returns `LightClientError` and restarts a
+  running sync on the new indexer once it answers.
+
+##### Removed
+- **Breaking:** the `mixnet` module and `LightClient::fetch_over_mixnet`.
+  `netutils::uplink::Uplink` replaces them.
+
 ## 1b088d2c63fb798e92799186a2061bcae17260d1
 
 Since 0d1c32abfb7055814a7fe30e151b4e1d82ca3081.
