@@ -17,12 +17,12 @@ use zcash_keys::encoding::AddressCodec;
 use zingolib::PerformanceLevel;
 
 use zcash_address::unified::{Container, Encoding, Ufvk};
-use zcash_keys::address::Address;
 use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_protocol::TxId;
 use zcash_protocol::consensus::NetworkType;
 use zcash_protocol::value::Zatoshis;
 
+use zingolib::data::parsed_address::parse_address_json;
 use zingolib::data::{PollReport, proposal};
 use zingolib::lightclient::migrate::{
     ImmediateMigrationPhase, ImmediateMigrationStatus, PartSendResult, SplitOutcome, SplitPhase,
@@ -973,86 +973,7 @@ async fn wallet_kind(lightclient: &mut LightClient) -> Result<String, CommandErr
 }
 
 fn parse_address(address: &str) -> Result<String, CommandError> {
-    fn make_decoded_chain_pair(
-        address: &str,
-    ) -> Option<(
-        zcash_client_backend::address::Address,
-        zingolib::config::ChainType,
-    )> {
-        [
-            zingolib::config::ChainType::Mainnet,
-            zingolib::config::ChainType::Testnet,
-            zingolib::config::ChainType::DEFAULT_REGTEST,
-        ]
-        .iter()
-        .find_map(|chain| Address::decode(chain, address).zip(Some(*chain)))
-    }
-    Ok(
-        if let Some((recipient_address, chain_name)) = make_decoded_chain_pair(address) {
-            #[allow(unreachable_patterns)]
-            let chain_name_string = match chain_name {
-                zingolib::config::ChainType::Mainnet => "main",
-                zingolib::config::ChainType::Testnet => "test",
-                zingolib::config::ChainType::Regtest(_) => "regtest",
-                _ => unreachable!("Invalid chain type"),
-            };
-            match recipient_address {
-                Address::Sapling(_) => object! {
-                    "status" => "success",
-                    "chain_name" => chain_name_string,
-                    "address_kind" => "sapling",
-                }
-                .to_string(),
-                Address::Transparent(_) => object! {
-                    "status" => "success",
-                    "chain_name" => chain_name_string,
-                    "address_kind" => "transparent",
-                }
-                .to_string(),
-                Address::Tex(_) => object! {
-                    "status" => "success",
-                    "chain_name" => chain_name_string,
-                    "address_kind" => "tex",
-                }
-                .to_string(),
-                Address::Unified(ua) => {
-                    let mut receivers_available = vec![];
-                    if ua.sapling().is_some() {
-                        receivers_available.push("sapling");
-                    }
-                    if ua.transparent().is_some() {
-                        receivers_available.push("transparent");
-                    }
-                    if ua.orchard().is_some() {
-                        receivers_available.push("orchard");
-                        object! {
-                        "status" => "success",
-                        "chain_name" => chain_name_string,
-                        "address_kind" => "unified",
-                        "receivers_available" => receivers_available,
-                        "only_orchard_ua" => zcash_keys::address::UnifiedAddress::from_receivers(ua.orchard().copied(), None, None, None, None).expect("To construct UA").encode(&chain_name),
-                    }
-                    .to_string()
-                    } else {
-                        object! {
-                            "status" => "success",
-                            "chain_name" => chain_name_string,
-                            "address_kind" => "unified",
-                            "receivers_available" => receivers_available,
-                        }
-                        .to_string()
-                    }
-                }
-            }
-        } else {
-            object! {
-                "status" => "Invalid address",
-                "chain_name" => json::JsonValue::Null,
-                "address_kind" => json::JsonValue::Null,
-            }
-            .to_string()
-        },
-    )
+    Ok(parse_address_json(address).to_string())
 }
 
 fn parse_viewkey(viewkey: &str) -> Result<String, CommandError> {
