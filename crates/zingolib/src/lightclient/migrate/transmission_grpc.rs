@@ -7,10 +7,10 @@
 
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::consensus::BlockHeight;
-use zl_netutils::Indexer as _;
 use zl_netutils::lightwallet_protocol::RawTransaction;
-use zl_netutils::{GrpcIndexer, NetworkAccess};
+use zl_netutils::{GetClientError, NetworkAccess};
 
+use crate::lightclient::send::{SendTarget, Wire};
 use crate::wallet::migration::transmission::{
     PartTransmissionError, TransmissionClient, TransmissionReceipt, TransmissionRoute,
 };
@@ -21,17 +21,17 @@ pub(super) use zl_netutils::time::MIGRATION_SUBMIT_TIMEOUT;
 pub struct GrpcTransmissionClient {
     access: NetworkAccess,
     uri: http::Uri,
-    mixnet: bool,
 }
 
 impl GrpcTransmissionClient {
-    /// Submits to `uri` through `access` (`mixnet` = a fresh Nym exit per part, never nakednet)
-    pub fn new(access: NetworkAccess, uri: http::Uri, mixnet: bool) -> Self {
-        GrpcTransmissionClient {
-            access,
-            uri,
-            mixnet,
-        }
+    pub(super) fn new(access: NetworkAccess, uri: http::Uri) -> Result<Self, GetClientError> {
+        SendTarget::to(&access, uri.clone())?;
+        Ok(GrpcTransmissionClient { access, uri })
+    }
+
+    #[cfg(test)]
+    fn submits_over_the_mixnet(&self) -> bool {
+        self.access.nym().is_some()
     }
 }
 
@@ -41,23 +41,17 @@ impl TransmissionClient for GrpcTransmissionClient {
         raw_tx: Vec<u8>,
         expiry_height: BlockHeight,
     ) -> Result<TransmissionReceipt, PartTransmissionError> {
-        let channel = match self.mixnet {
-            true => self.access.nym_grpc(self.uri.clone()),
-            false => self.access.grpc(self.uri.clone()),
+        let transaction = RawTransaction {
+            data: raw_tx,
+            height: u64::from(u32::from(expiry_height)),
         };
-        let channel = channel.map_err(|e| PartTransmissionError::Transport(e.to_string()))?;
-        let txid_hex = GrpcIndexer::over_channel(channel)
-            .send_transaction(
-                RawTransaction {
-                    data: raw_tx,
-                    height: u64::from(u32::from(expiry_height)),
-                },
-                MIGRATION_SUBMIT_TIMEOUT,
-            )
-            .await
-            .map_err(|failure| {
-                PartTransmissionError::Rejected(zl_netutils::Status::from(failure).to_string())
-            })?;
+        let target = SendTarget::to(&self.access, self.uri.clone())
+            .map_err(|e| PartTransmissionError::Transport(e.to_string()))?;
+        let wire = target.wire();
+        let submitted = target.send(transaction, MIGRATION_SUBMIT_TIMEOUT).await;
+        let txid_hex = submitted.map_err(|failure| {
+            PartTransmissionError::Rejected(zl_netutils::Status::from(failure).to_string())
+        })?;
         let txid: TxId =
             crate::utils::conversion::txid_from_hex_encoded_str(&txid_hex).map_err(|e| {
                 PartTransmissionError::Rejected(format!("endpoint returned an invalid txid: {e}"))
@@ -65,9 +59,9 @@ impl TransmissionClient for GrpcTransmissionClient {
         let host = host_of(&self.uri);
         Ok(TransmissionReceipt {
             txid,
-            route: match self.mixnet {
-                true => TransmissionRoute::Mixnet { destination: host },
-                false => TransmissionRoute::Nakednet { endpoint: host },
+            route: match wire {
+                Wire::Mixnet => TransmissionRoute::Mixnet { destination: host },
+                Wire::Nakednet => TransmissionRoute::Nakednet { endpoint: host },
             },
         })
     }
@@ -77,4 +71,32 @@ impl TransmissionClient for GrpcTransmissionClient {
 /// when it carries no host.
 pub(super) fn host_of(uri: &http::Uri) -> String {
     uri.host().map_or_else(|| uri.to_string(), str::to_string)
+}
+
+#[cfg(all(test, feature = "nym"))]
+mod tests {
+    use zl_netutils::uplink::NymConfig;
+
+    use crate::lightclient::LightClient;
+    use crate::testutils::synthetic_wallet::SyntheticWalletBuilder;
+    use crate::testutils::test_vectors::seeds;
+
+    #[tokio::test]
+    async fn a_part_keeps_the_route_of_the_running_session_when_the_setting_changes() {
+        let wallet = SyntheticWalletBuilder::new(seeds::HOSPITAL_MUSEUM_SEED).build();
+        let mut client = LightClient::new_for_test(wallet).await;
+        client.set_nym(Some(NymConfig { cache: None }));
+        client
+            .set_indexer_uri_lazy(
+                "https://indexer.test:443"
+                    .parse()
+                    .expect("the literal is a well-formed URI"),
+            )
+            .expect("a lazy connect to an https URI dials nothing");
+
+        client.set_nym(None);
+
+        let part_client = client.migration_transmission_client();
+        assert!(part_client.is_ok_and(|part_client| part_client.submits_over_the_mixnet()));
+    }
 }

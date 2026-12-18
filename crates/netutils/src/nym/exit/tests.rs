@@ -499,7 +499,11 @@ async fn live_nym_grpc_indexer_reaches_the_default_indexer_through_two_exits() {
 
     let mut answers = Vec::new();
     for _ in 0..2 {
-        let channel = access.nym_grpc(uri.clone()).expect("https uri");
+        let channel = access
+            .nym()
+            .expect("the access was started with a Nym configuration")
+            .exit_channel(uri.clone())
+            .expect("the default indexer URI has the https scheme");
         let mut indexer = GrpcIndexer::over_channel(channel);
         let info = indexer
             .get_lightd_info(ROUTED_RPC_TIMEOUT)

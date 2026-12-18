@@ -273,7 +273,7 @@ async fn a_failed_contact_is_charged_to_the_server_only_while_the_reference_answ
     use tokio::net::TcpListener;
     use tokio::task::JoinSet;
 
-    use super::{HttpGetError, NetworkAccess};
+    use super::NetworkAccess;
     use crate::Indexer as _;
 
     let overloaded = Arc::new(AtomicBool::new(false));
@@ -371,14 +371,7 @@ async fn a_failed_contact_is_charged_to_the_server_only_while_the_reference_answ
         "path proven by the reference: {path:?}"
     );
 
-    assert!(matches!(
-        access.get(indexer_uri.clone()).await,
-        Err(HttpGetError::NotHttps)
-    ));
-    assert!(matches!(
-        access.nym_grpc(indexer_uri.clone()),
-        Err(crate::GetClientError::MixnetOff)
-    ));
+    assert!(access.nym().is_none());
     access.shutdown().await;
 
     drop(reference);
@@ -406,7 +399,7 @@ async fn a_failed_contact_is_charged_to_the_server_only_while_the_reference_answ
 /// Live: zec.global over nakednet
 #[tokio::test]
 async fn access_reports_a_good_status_for_the_default_indexer() {
-    use super::{HttpGetError, NetworkAccess};
+    use super::NetworkAccess;
     use crate::Indexer as _;
     use crate::default_indexer::MAINNET_DEFAULT_INDEXER;
 
@@ -429,11 +422,7 @@ async fn access_reports_a_good_status_for_the_default_indexer() {
     );
     assert_eq!(label.severity(), Severity::Good, "{label}");
 
-    let page = access.get(uri).await;
-    assert!(
-        matches!(page, Err(HttpGetError::SenderExposed)),
-        "mixnet off = no GET: {page:?}"
-    );
+    assert!(access.nym().is_none());
     access.shutdown().await;
 }
 
@@ -450,7 +439,12 @@ async fn live_nym_access_reaches_the_indexer_and_fetches_through_exits() {
     let uri: http::Uri = MAINNET_DEFAULT_INDEXER.parse().expect("uri");
     let access = NetworkAccess::start(Some(NymConfig::default()));
 
-    let channel = access.nym_grpc(uri.clone()).expect("https URI");
+    let nym = access
+        .nym()
+        .expect("the access was started with a Nym configuration");
+    let channel = nym
+        .exit_channel(uri.clone())
+        .expect("the default indexer URI has the https scheme");
     assert!(channel.status().is_none(), "exit channels unobserved");
     let info = crate::GrpcIndexer::over_channel(channel)
         .get_lightd_info(ROUTED_RPC_TIMEOUT)
@@ -460,7 +454,7 @@ async fn live_nym_access_reaches_the_indexer_and_fetches_through_exits() {
         "main"
     );
 
-    let page = access.get(uri).await;
+    let page = nym.get(uri).await;
     assert!(page.is_ok(), "GET through a fresh exit: {page:?}");
     access.shutdown().await;
 }

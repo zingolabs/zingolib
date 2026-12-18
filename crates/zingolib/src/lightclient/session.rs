@@ -7,7 +7,7 @@ use tokio::task::AbortHandle;
 use zl_netutils::uplink::{Limits, NymConfig, NymStatus, ServerStatus, UplinkStatus};
 use zl_netutils::{GetClientError, GrpcIndexer, Indexer as _, NetworkAccess};
 
-use super::send::Wire;
+use super::send::SendTarget;
 
 /// Indexer label (path + the indexer's own status) and the Nym client (`None` = mixnet off)
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,18 +76,10 @@ impl Session {
         self.status.subscribe()
     }
 
-    /// Client for one transmission + its wire: mixnet on = a fresh exit channel, never nakednet
-    /// (ADR 0011); `None` = offline
-    pub(crate) fn transmitter(&self) -> Option<Result<(GrpcIndexer, Wire), GetClientError>> {
+    pub(crate) fn transmitter(&self) -> Option<Result<SendTarget, GetClientError>> {
         let online = self.online.as_ref()?;
         let uri = self.indexer_uri.clone()?;
-        Some(match online.nym {
-            Some(_) => {
-                let channel = online.access.nym_grpc(uri);
-                channel.map(|channel| (GrpcIndexer::over_channel(channel), Wire::Mixnet))
-            }
-            None => Ok((online.indexer.clone(), Wire::Nakednet)),
-        })
+        Some(SendTarget::to(&online.access, uri))
     }
 
     pub(crate) async fn go_online(&mut self) -> Result<Uri, GetClientError> {
@@ -238,6 +230,21 @@ mod tests {
 
     fn uri(raw: &str) -> Uri {
         raw.parse().expect("a static test uri")
+    }
+
+    fn offers_a_transmitter(session: &Session) -> bool {
+        matches!(session.transmitter(), Some(Ok(_)))
+    }
+
+    #[tokio::test]
+    async fn a_session_without_the_mixnet_transmits_only_in_a_build_with_the_nakednet_feature() {
+        let mut session = Session::offline(None, None);
+        session
+            .connect_to_lazy(uri("https://indexer.test:443"))
+            .expect("a lazy connect to an https URI dials nothing");
+
+        assert!(session.is_online());
+        assert_eq!(offers_a_transmitter(&session), zl_netutils::NAKEDNET_SENDS);
     }
 
     /// Lazy connects only (no dial): URI + indexer move together, a refused URI changes nothing,

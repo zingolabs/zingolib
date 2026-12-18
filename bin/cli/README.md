@@ -361,7 +361,7 @@ you the corrected invocation.)
 | Feature | Default | Effect on launch |
 | --- | --- | --- |
 | `nym` | **on** | Compiles in the mixnet transport, so a session can go online. Opting out (`makers run-cli --nakednet`) builds without the transport, which makes **Offline Mode the only mode**: the online consent acts refuse loudly and a stored standing consent is reported as inert. |
-| `nakednet-test-mode` | off | Suspends the go-online refusal of a build without the mixnet, so a measurement can run an Online session with no mixnet beside it. A deliberate, review-gated test build — never for ordinary use. |
+| `nakednet` | on | A session that runs no Nym client transmits over a direct connection, for a user who reaches an indexer of their own over a tailnet, a VPN or a local network. A build without `nym` goes online only with this feature. Formerly `nakednet-test-mode`. |
 
 The [build procedure](#the-build-procedure) selects features through its
 launcher flags, for example:

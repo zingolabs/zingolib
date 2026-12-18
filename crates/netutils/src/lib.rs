@@ -364,13 +364,6 @@ pub trait Indexer {
         timeout: Duration,
     ) -> impl Future<Output = Result<BlockId, tonic::Status>> + Send;
 
-    /// - Sends one `SendTransaction` request to the indexer.
-    fn send_transaction(
-        &mut self,
-        tx: RawTransaction,
-        timeout: Duration,
-    ) -> impl Future<Output = Result<String, SendTransactionError>> + Send;
-
     /// Fetch the note commitment tree state for the given block.
     ///
     /// Returns Sapling and Orchard commitment tree frontiers as of the
@@ -496,8 +489,18 @@ pub trait Indexer {
     ) -> impl Future<Output = Result<PingResponse, tonic::Status>> + Send;
 }
 
+/// ```compile_fail
+/// # use zl_netutils::lightwallet_protocol::RawTransaction;
+/// # use zl_netutils::{GetClientError, GrpcIndexer, Indexer as _, NetworkAccess};
+/// # async fn send(access: NetworkAccess, uri: http::Uri) -> Result<(), GetClientError> {
+/// let nakednet = GrpcIndexer::over_channel(access.grpc(uri)?);
+/// let transaction = RawTransaction { data: vec![], height: 0 };
+/// let _ = nakednet.clone().send_transaction(transaction, std::time::Duration::ZERO).await;
+/// # Ok(())
+/// # }
+/// ```
 pub struct GrpcIndexer<V = wire::Generated> {
-    nakednet_client: CompactTxStreamerClient<IndexerChannel>,
+    nakednet_client: CompactTxStreamerClient<uplink::Observed>,
     vocabulary: PhantomData<fn() -> V>,
 }
 
@@ -528,19 +531,61 @@ impl<V> GrpcIndexer<V> {
             vocabulary: PhantomData,
         }
     }
-
-    pub async fn get_nakednet_client(&self) -> CompactTxStreamerClient<IndexerChannel> {
-        self.nakednet_client.clone()
-    }
 }
 
 impl GrpcIndexer {
-    /// Channels: [`NetworkAccess::grpc`], [`NetworkAccess::nym_grpc`], or a bare [`indexer_channel`]
+    /// Channels: [`NetworkAccess::grpc`] or a bare [`indexer_channel`]
     pub fn over_channel(channel: IndexerChannel) -> Self {
         Self {
-            nakednet_client: CompactTxStreamerClient::new(channel),
+            nakednet_client: CompactTxStreamerClient::new(channel.0),
             vocabulary: PhantomData,
         }
+    }
+}
+
+pub const NAKEDNET_SENDS: bool = cfg!(feature = "nakednet");
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransmitterRoute {
+    Mixnet,
+    Nakednet,
+}
+
+#[derive(Debug, Clone)]
+pub struct Transmitter(GrpcIndexer, TransmitterRoute);
+
+impl Transmitter {
+    pub(crate) fn over(channel: IndexerChannel, route: TransmitterRoute) -> Self {
+        Self(GrpcIndexer::over_channel(channel), route)
+    }
+
+    pub fn route(&self) -> TransmitterRoute {
+        self.1
+    }
+
+    /// - Sends one `SendTransaction` request to the indexer.
+    pub async fn send_transaction(
+        &mut self,
+        tx: RawTransaction,
+        timeout: Duration,
+    ) -> Result<String, SendTransactionError> {
+        let sendresponse = rpc::call(tx, timeout, |request| {
+            self.0.nakednet_client.send_transaction(request)
+        })
+        .await?;
+        Ok(parse_send_response(
+            sendresponse.error_code,
+            sendresponse.error_message,
+        )?)
+    }
+
+    /// - Sends one `GetTransaction` request to the indexer.
+    pub async fn get_transaction(
+        &mut self,
+        filter: TxFilter,
+        timeout: Duration,
+    ) -> Result<RawTransaction, tonic::Status> {
+        self.0.get_transaction(filter, timeout).await
     }
 }
 
@@ -578,9 +623,9 @@ impl From<SendTransactionError> for tonic::Status {
 /// Interpret a lightwalletd `SendResponse`: `error_code` 0 means the
 /// transaction was accepted and `error_message` carries the txid (sometimes
 /// quote-wrapped, which is stripped). Any other code is a rejection carrying
-/// both fields. The single definition shared by the nakednet
-/// [`GrpcIndexer::send_transaction`] and the Nym transmit path.
-pub(crate) fn parse_send_response(
+/// both fields. The single definition that [`Transmitter::send_transaction`]
+/// reads a reply with.
+pub fn parse_send_response(
     error_code: i32,
     error_message: String,
 ) -> Result<String, SendRejection> {
@@ -668,21 +713,6 @@ impl<V: wire::Vocabulary> Indexer for GrpcIndexer<V> {
             self.nakednet_client.get_latest_block(request)
         })
         .await
-    }
-
-    async fn send_transaction(
-        &mut self,
-        tx: RawTransaction,
-        timeout: Duration,
-    ) -> Result<String, SendTransactionError> {
-        let sendresponse = rpc::call(tx, timeout, |request| {
-            self.nakednet_client.send_transaction(request)
-        })
-        .await?;
-        Ok(parse_send_response(
-            sendresponse.error_code,
-            sendresponse.error_message,
-        )?)
     }
 
     async fn get_tree_state(
@@ -867,18 +897,6 @@ mod tests {
     #[test]
     fn an_indexer_is_clone_and_debug_for_a_vocabulary_that_is_neither() {
         require_clone_and_debug::<GrpcIndexer<UnderivedVocabulary>>();
-    }
-
-    #[tokio::test]
-    async fn an_indexer_yields_its_nakednet_client_under_any_vocabulary()
-    -> Result<(), GetClientError> {
-        let uri = http::Uri::from_static("https://127.0.0.1:1");
-        let indexer = GrpcIndexer::over_channel(lazy_channel(uri, dns::Resolver::Encrypted)?)
-            .with_vocabulary::<UnderivedVocabulary>();
-
-        let _client: CompactTxStreamerClient<IndexerChannel> = indexer.get_nakednet_client().await;
-
-        Ok(())
     }
 
     #[test]

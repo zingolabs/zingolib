@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 ### Changed
+- **Breaking:** the `nakednet-test-mode` feature is renamed `nakednet`. It is
+  now a default and turns on zingolib's `nakednet` feature, so a session that
+  runs no Nym client transmits over a direct connection.
 - `nym` build: sends and price fetches go through Nym exits, chain reads go
   to the indexer directly.
 - `nym` build: Nym client state is kept under `<data-dir>/nym`, and
