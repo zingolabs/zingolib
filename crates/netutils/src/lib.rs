@@ -612,8 +612,8 @@ impl From<SendTransactionError> for tonic::Status {
 /// Interpret a lightwalletd `SendResponse`: `error_code` 0 means the
 /// transaction was accepted and `error_message` carries the txid (sometimes
 /// quote-wrapped, which is stripped). Any other code is a rejection carrying
-/// both fields. The single definition shared by the nakednet
-/// [`GrpcIndexer::send_transaction`] and the Nym transmit path.
+/// both fields. The single definition that [`Transmitter::send_transaction`]
+/// reads a reply with.
 pub fn parse_send_response(
     error_code: i32,
     error_message: String,
