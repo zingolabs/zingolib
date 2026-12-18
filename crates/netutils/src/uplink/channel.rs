@@ -23,33 +23,36 @@ use super::{ServerRecorder, ServerStatus};
 /// # }
 /// ```
 #[derive(Debug, Clone)]
-pub struct IndexerChannel {
+pub struct IndexerChannel(pub(crate) Observed);
+
+#[derive(Debug, Clone)]
+pub(crate) struct Observed {
     channel: Channel,
     recorder: Option<ServerRecorder>,
 }
 
 impl IndexerChannel {
     pub(crate) fn unobserved(channel: Channel) -> Self {
-        Self {
+        Self(Observed {
             channel,
             recorder: None,
-        }
+        })
     }
 
     pub fn observed(channel: Channel, recorder: ServerRecorder) -> Self {
-        Self {
+        Self(Observed {
             channel,
             recorder: Some(recorder),
-        }
+        })
     }
 
     /// This channel's server, `None` on an unobserved channel
     pub fn status(&self) -> Option<watch::Receiver<ServerStatus>> {
-        self.recorder.as_ref().map(ServerRecorder::status)
+        self.0.recorder.as_ref().map(ServerRecorder::status)
     }
 }
 
-impl tower::Service<http::Request<Body>> for IndexerChannel {
+impl tower::Service<http::Request<Body>> for Observed {
     type Response = http::Response<Body>;
     type Error = Error;
     type Future = ObservedCall;

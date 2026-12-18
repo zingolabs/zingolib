@@ -7,9 +7,11 @@
 
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::consensus::BlockHeight;
-use zl_netutils::Indexer as _;
 use zl_netutils::lightwallet_protocol::RawTransaction;
-use zl_netutils::{GrpcIndexer, NetworkAccess};
+use zl_netutils::uplink::NymClient;
+
+#[cfg(any(test, feature = "testutils"))]
+use crate::testutils::mock_indexer::InProcessIndexer;
 
 use crate::wallet::migration::transmission::{
     PartTransmissionError, TransmissionClient, TransmissionReceipt, TransmissionRoute,
@@ -19,19 +21,24 @@ pub(super) use zl_netutils::time::MIGRATION_SUBMIT_TIMEOUT;
 
 /// Submits parts over gRPC and can do nothing else.
 pub struct GrpcTransmissionClient {
-    access: NetworkAccess,
+    route: PartRoute,
     uri: http::Uri,
-    mixnet: bool,
+}
+
+pub(super) enum PartRoute {
+    Mixnet(NymClient),
+    #[cfg(any(test, feature = "testutils"))]
+    InProcess(InProcessIndexer),
 }
 
 impl GrpcTransmissionClient {
-    /// Submits to `uri` through `access` (`mixnet` = a fresh Nym exit per part, never nakednet)
-    pub fn new(access: NetworkAccess, uri: http::Uri, mixnet: bool) -> Self {
-        GrpcTransmissionClient {
-            access,
-            uri,
-            mixnet,
-        }
+    pub(super) fn new(route: PartRoute, uri: http::Uri) -> Self {
+        GrpcTransmissionClient { route, uri }
+    }
+
+    #[cfg(test)]
+    fn submits_over_the_mixnet(&self) -> bool {
+        matches!(self.route, PartRoute::Mixnet(_))
     }
 }
 
@@ -41,23 +48,27 @@ impl TransmissionClient for GrpcTransmissionClient {
         raw_tx: Vec<u8>,
         expiry_height: BlockHeight,
     ) -> Result<TransmissionReceipt, PartTransmissionError> {
-        let channel = match self.mixnet {
-            true => self.access.nym_grpc(self.uri.clone()),
-            false => self.access.grpc(self.uri.clone()),
+        let transaction = RawTransaction {
+            data: raw_tx,
+            height: u64::from(u32::from(expiry_height)),
         };
-        let channel = channel.map_err(|e| PartTransmissionError::Transport(e.to_string()))?;
-        let txid_hex = GrpcIndexer::over_channel(channel)
-            .send_transaction(
-                RawTransaction {
-                    data: raw_tx,
-                    height: u64::from(u32::from(expiry_height)),
-                },
-                MIGRATION_SUBMIT_TIMEOUT,
-            )
-            .await
-            .map_err(|failure| {
-                PartTransmissionError::Rejected(zl_netutils::Status::from(failure).to_string())
-            })?;
+        let submitted = match &self.route {
+            PartRoute::Mixnet(nym) => {
+                nym.transmitter(self.uri.clone())
+                    .map_err(|e| PartTransmissionError::Transport(e.to_string()))?
+                    .send_transaction(transaction, MIGRATION_SUBMIT_TIMEOUT)
+                    .await
+            }
+            #[cfg(any(test, feature = "testutils"))]
+            PartRoute::InProcess(indexer) => {
+                indexer
+                    .send_transaction(transaction, MIGRATION_SUBMIT_TIMEOUT)
+                    .await
+            }
+        };
+        let txid_hex = submitted.map_err(|failure| {
+            PartTransmissionError::Rejected(zl_netutils::Status::from(failure).to_string())
+        })?;
         let txid: TxId =
             crate::utils::conversion::txid_from_hex_encoded_str(&txid_hex).map_err(|e| {
                 PartTransmissionError::Rejected(format!("endpoint returned an invalid txid: {e}"))
@@ -65,9 +76,10 @@ impl TransmissionClient for GrpcTransmissionClient {
         let host = host_of(&self.uri);
         Ok(TransmissionReceipt {
             txid,
-            route: match self.mixnet {
-                true => TransmissionRoute::Mixnet { destination: host },
-                false => TransmissionRoute::Nakednet { endpoint: host },
+            route: match self.route {
+                PartRoute::Mixnet(_) => TransmissionRoute::Mixnet { destination: host },
+                #[cfg(any(test, feature = "testutils"))]
+                PartRoute::InProcess(_) => TransmissionRoute::Nakednet { endpoint: host },
             },
         })
     }
@@ -87,13 +99,6 @@ mod tests {
     use crate::testutils::synthetic_wallet::SyntheticWalletBuilder;
     use crate::testutils::test_vectors::seeds;
 
-    fn submits_over_the_mixnet(client: &LightClient) -> bool {
-        client
-            .migration_transmission_client()
-            .expect("the session is online and names an indexer")
-            .mixnet
-    }
-
     #[tokio::test]
     async fn a_part_keeps_the_route_of_the_running_session_when_the_setting_changes() {
         let wallet = SyntheticWalletBuilder::new(seeds::HOSPITAL_MUSEUM_SEED).build();
@@ -109,6 +114,7 @@ mod tests {
 
         client.set_nym(None);
 
-        assert!(submits_over_the_mixnet(&client));
+        let part_client = client.migration_transmission_client();
+        assert!(part_client.is_ok_and(|part_client| part_client.submits_over_the_mixnet()));
     }
 }

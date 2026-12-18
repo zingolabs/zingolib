@@ -61,6 +61,7 @@ use crate::wallet::migration::{
 
 pub mod transmission_grpc;
 
+use zl_netutils::GetClientError;
 use zl_netutils::time::CONFIRMATION_POLL_INTERVAL;
 /// Give up waiting for a note-splitting round after this many polls.
 const MAX_CONFIRMATION_POLLS: usize = 720;
@@ -841,6 +842,7 @@ impl LightClient {
             .into_iter()
             .next()
             .expect("unsplit plan has at least one round");
+        let target = self.preflight_transmit()?;
         let txids = self
             .build_transactions(&round, &(), |wallet, planned| {
                 wallet.build_note_split_transaction(account, planned)
@@ -866,6 +868,7 @@ impl LightClient {
 
         let transmitted = self
             .transmit_transactions(
+                target,
                 NonEmpty::from_vec(txids.clone()).expect("planned rounds are never empty"),
             )
             .await;
@@ -957,10 +960,17 @@ impl LightClient {
             .indexer_uri()
             .zip(self.network.access())
             .ok_or(LightClientError::Offline)?;
+        #[cfg(any(test, feature = "testutils"))]
+        if let Some(indexer) = crate::testutils::mock_indexer::InProcessIndexer::serving(uri) {
+            return Ok(transmission_grpc::GrpcTransmissionClient::new(
+                transmission_grpc::PartRoute::InProcess(indexer),
+                uri.clone(),
+            ));
+        }
+        let nym = access.nym().ok_or(GetClientError::MixnetOff)?;
         Ok(transmission_grpc::GrpcTransmissionClient::new(
-            access.clone(),
+            transmission_grpc::PartRoute::Mixnet(nym.clone()),
             uri.clone(),
-            self.network.nym().is_some(),
         ))
     }
 
@@ -1938,6 +1948,7 @@ impl LightClient {
         progress: &impl BuildProgressSink,
         build: impl Fn(&mut LightWallet, &T) -> Result<TxId, WalletError>,
     ) -> Result<Vec<TxId>, LightClientError> {
+        let target = self.preflight_transmit()?;
         let txids = self.build_transactions(planned, progress, build).await?;
 
         // Build is done; the transmit loop below publishes "sent i/N". No-op
@@ -1947,6 +1958,7 @@ impl LightClient {
 
         let transmitted = self
             .transmit_transactions(
+                target,
                 NonEmpty::from_vec(txids.clone()).expect("planned batches are never empty"),
             )
             .await;

@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `Transmitter`, the one value that sends a transaction. Its only constructor
+  is `NymClient::transmitter`, so a transaction leaves through a Nym exit or
+  not at all. It also asks the indexer for a transaction by id.
+- `NetworkAccess::nym`, the Nym client that the access started, or `None`.
+- `NymClient::get`, a `GET` through a fresh Nym exit.
+- `parse_send_response` is public.
 - `NetworkAccess`: `start(nym)`, `grpc(uri)`, `nym_grpc(uri)`, `get(url)`,
   `status()`, `os_reported_change()`, `shutdown()`. One per session, any
   number of servers, one Nym client.
@@ -26,6 +32,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 
 ### Removed
+- BREAKING: `Indexer::send_transaction`. Send with a `Transmitter`.
+- BREAKING: `NetworkAccess::nym_grpc` and `NetworkAccess::get`. Use
+  `NymClient::transmitter` and `NymClient::get` on `NetworkAccess::nym`.
+- BREAKING: `GrpcIndexer::get_nakednet_client`. `IndexerChannel` is no longer
+  a `tower::Service`, so no generated client can be built over one.
+- BREAKING: `HttpGetError::SenderExposed`. Without a Nym client there is no
+  value to call `get` on.
 - BREAKING: `GrpcIndexer::{new, new_with_resolver, new_lazy,
   new_lazy_with_resolver, over_nym}`. Use `GrpcIndexer::over_channel` with
   a channel from `NetworkAccess` or `indexer_channel`.

@@ -16,8 +16,8 @@ use tower::{Service, ServiceExt};
 use super::diagnostics::REFERENCES;
 use super::watch::PathWatch;
 use super::{Dial, IndexerChannel, Limits, PathRecorder, PathStatus, ServerRecorder};
-use crate::GetClientError;
 use crate::time::INDEXER_CONNECT_TIMEOUT;
+use crate::{GetClientError, Transmitter};
 
 const GET_BODY_LIMIT: usize = 1 << 20;
 
@@ -28,6 +28,49 @@ pub use crate::nym::{NymClient, NymConfig, NymStatus};
 #[cfg(not(feature = "nym"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NymConfig {}
+
+#[cfg(not(feature = "nym"))]
+#[derive(Debug, Clone)]
+pub struct NymClient(std::convert::Infallible);
+
+#[cfg(not(feature = "nym"))]
+impl NymClient {
+    pub fn transmitter(&self, _uri: Uri) -> Result<Transmitter, GetClientError> {
+        match self.0 {}
+    }
+
+    pub async fn get(&self, _url: Uri) -> Result<HttpResponse, HttpGetError> {
+        match self.0 {}
+    }
+}
+
+#[cfg(feature = "nym")]
+impl NymClient {
+    pub fn transmitter(&self, uri: Uri) -> Result<Transmitter, GetClientError> {
+        self.exit_channel(uri).map(Transmitter::over)
+    }
+
+    pub(crate) fn exit_channel(&self, uri: Uri) -> Result<IndexerChannel, GetClientError> {
+        let (endpoint, dial) = crate::indexer_endpoint_over(
+            uri.clone(),
+            crate::mozilla_roots(),
+            crate::nym_indexer_transport(&uri, self)?,
+            crate::time::ROUTED_CONNECT_TIMEOUT,
+            crate::time::ROUTED_DIAL_ATTEMPT,
+        )?;
+        let channel = endpoint.connect_with_connector_lazy(dial);
+        Ok(IndexerChannel::unobserved(channel))
+    }
+
+    /// - Opens one fresh Nym exit and sends one `GET` request through it.
+    pub async fn get(&self, url: Uri) -> Result<HttpResponse, HttpGetError> {
+        if url.scheme_str() != Some("https") {
+            return Err(HttpGetError::NotHttps);
+        }
+        let deadline = crate::time::ROUTED_CONNECT_TIMEOUT;
+        fetch(crate::nym_transport(self), url, deadline).await
+    }
+}
 
 /// Uninhabited: a build without `nym` has no mixnet to report on
 #[cfg(not(feature = "nym"))]
@@ -59,8 +102,6 @@ pub struct HttpResponse {
 pub enum HttpGetError {
     #[error("only https URLs are fetched")]
     NotHttps,
-    #[error("GET refused: mixnet off, the host would see the wallet's IP")]
-    SenderExposed,
     #[error("invalid request: {0}")]
     Request(#[from] http::Error),
     #[error("fetch: {0}")]
@@ -165,37 +206,12 @@ impl NetworkAccess {
         Ok(IndexerChannel::observed(channel, server))
     }
 
-    /// Lazy channel to `uri` (`https` only) through the Nym client: one fresh exit per connection
-    /// - unobserved (mixnet timings say nothing of the server); mixnet off = `MixnetOff`
-    #[cfg_attr(not(feature = "nym"), expect(unused_variables))]
-    pub fn nym_grpc(&self, uri: Uri) -> Result<IndexerChannel, GetClientError> {
+    pub fn nym(&self) -> Option<&NymClient> {
         #[cfg(feature = "nym")]
-        if let Some(nym) = &self.0.nym {
-            let (endpoint, dial) = crate::indexer_endpoint_over(
-                uri.clone(),
-                crate::mozilla_roots(),
-                crate::nym_indexer_transport(&uri, nym)?,
-                crate::time::ROUTED_CONNECT_TIMEOUT,
-                crate::time::ROUTED_DIAL_ATTEMPT,
-            )?;
-            let channel = endpoint.connect_with_connector_lazy(dial);
-            return Ok(IndexerChannel::unobserved(channel));
-        }
-        Err(GetClientError::MixnetOff)
-    }
-
-    /// `GET url` through a fresh Nym exit per call (calls stay unlinkable)
-    /// - mixnet off: refused (the host would see the wallet's IP)
-    pub async fn get(&self, url: Uri) -> Result<HttpResponse, HttpGetError> {
-        if url.scheme_str() != Some("https") {
-            return Err(HttpGetError::NotHttps);
-        }
-        #[cfg(feature = "nym")]
-        if let Some(nym) = &self.0.nym {
-            let deadline = crate::time::ROUTED_CONNECT_TIMEOUT;
-            return fetch(crate::nym_transport(nym), url, deadline).await;
-        }
-        Err(HttpGetError::SenderExposed)
+        let nym = self.0.nym.as_ref();
+        #[cfg(not(feature = "nym"))]
+        let nym = None;
+        nym
     }
 
     /// Host's report of a network change (Android `ConnectivityManager`: no route monitor there)
