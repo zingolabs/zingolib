@@ -17,7 +17,7 @@ use super::diagnostics::REFERENCES;
 use super::watch::PathWatch;
 use super::{Dial, IndexerChannel, Limits, PathRecorder, PathStatus, ServerRecorder};
 use crate::time::INDEXER_CONNECT_TIMEOUT;
-use crate::{GetClientError, Transmitter};
+use crate::{GetClientError, NAKEDNET_SENDS, Transmitter, TransmitterRoute};
 
 const GET_BODY_LIMIT: usize = 1 << 20;
 
@@ -33,6 +33,11 @@ pub enum NymConfig {}
 #[derive(Debug, Clone)]
 pub struct NymClient(std::convert::Infallible);
 
+enum Sending<'a> {
+    Mixnet(&'a NymClient),
+    Nakednet,
+}
+
 #[cfg(not(feature = "nym"))]
 impl NymClient {
     pub fn transmitter(&self, _uri: Uri) -> Result<Transmitter, GetClientError> {
@@ -47,7 +52,8 @@ impl NymClient {
 #[cfg(feature = "nym")]
 impl NymClient {
     pub fn transmitter(&self, uri: Uri) -> Result<Transmitter, GetClientError> {
-        self.exit_channel(uri).map(Transmitter::over)
+        let channel = self.exit_channel(uri)?;
+        Ok(Transmitter::over(channel, TransmitterRoute::Mixnet))
     }
 
     pub(crate) fn exit_channel(&self, uri: Uri) -> Result<IndexerChannel, GetClientError> {
@@ -64,9 +70,6 @@ impl NymClient {
 
     /// - Opens one fresh Nym exit and sends one `GET` request through it.
     pub async fn get(&self, url: Uri) -> Result<HttpResponse, HttpGetError> {
-        if url.scheme_str() != Some("https") {
-            return Err(HttpGetError::NotHttps);
-        }
         let deadline = crate::time::ROUTED_CONNECT_TIMEOUT;
         fetch(crate::nym_transport(self), url, deadline).await
     }
@@ -102,6 +105,8 @@ pub struct HttpResponse {
 pub enum HttpGetError {
     #[error("only https URLs are fetched")]
     NotHttps,
+    #[error("GET refused: mixnet off, the host would see the wallet's IP")]
+    SenderExposed,
     #[error("invalid request: {0}")]
     Request(#[from] http::Error),
     #[error("fetch: {0}")]
@@ -204,6 +209,40 @@ impl NetworkAccess {
         });
         let channel = endpoint.connect_with_connector_lazy(dial);
         Ok(IndexerChannel::observed(channel, server))
+    }
+
+    fn sending(&self) -> Option<Sending<'_>> {
+        match self.nym() {
+            Some(nym) => Some(Sending::Mixnet(nym)),
+            None if NAKEDNET_SENDS => Some(Sending::Nakednet),
+            None => None,
+        }
+    }
+
+    pub fn can_send(&self) -> bool {
+        self.sending().is_some()
+    }
+
+    pub fn transmitter(&self, uri: Uri) -> Result<Transmitter, GetClientError> {
+        match self.sending().ok_or(GetClientError::MixnetOff)? {
+            Sending::Mixnet(nym) => nym.transmitter(uri),
+            Sending::Nakednet => {
+                let channel = self.grpc(uri)?;
+                Ok(Transmitter::over(channel, TransmitterRoute::Nakednet))
+            }
+        }
+    }
+
+    /// - Opens one connection and sends one `GET` request: through a fresh Nym exit when the
+    ///   access runs a Nym client, otherwise direct.
+    pub async fn get(&self, url: Uri) -> Result<HttpResponse, HttpGetError> {
+        match self.sending().ok_or(HttpGetError::SenderExposed)? {
+            Sending::Mixnet(nym) => nym.get(url).await,
+            Sending::Nakednet => {
+                let direct = tcp_timing_dns(Arc::new(OnceLock::new()));
+                fetch(direct, url, INDEXER_CONNECT_TIMEOUT).await
+            }
+        }
     }
 
     pub fn nym(&self) -> Option<&NymClient> {
@@ -327,7 +366,6 @@ fn tcp_timing_dns(
     }))
 }
 
-#[cfg(feature = "nym")]
 async fn fetch<C>(transport: C, url: Uri, deadline: Duration) -> Result<HttpResponse, HttpGetError>
 where
     hyper_rustls::HttpsConnector<C>:
@@ -338,6 +376,9 @@ where
     use hyper_util::client::legacy::Client;
     use hyper_util::rt::TokioExecutor;
 
+    if url.scheme_str() != Some("https") {
+        return Err(HttpGetError::NotHttps);
+    }
     let https = HttpsConnectorBuilder::new()
         .with_tls_config(crate::client_tls_config(crate::mozilla_roots()))
         .https_only()

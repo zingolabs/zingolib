@@ -778,8 +778,8 @@ pub(crate) enum Communications {
 }
 
 /// Whether this build may hold an Online session: with the mixnet, or with
-/// `nakednet-test-mode` suspending the refusal for a measurement (ADR 0026).
-pub(crate) const ONLINE_CAPABLE: bool = cfg!(any(feature = "nym", feature = "nakednet-test-mode"));
+/// `nakednet` suspending the refusal for a measurement (ADR 0026).
+pub(crate) const ONLINE_CAPABLE: bool = cfg!(any(feature = "nym", feature = "nakednet"));
 
 /// `nym` builds: transmissions + price through Nym exits, never a fallback (ADR 0011)
 /// - Nym keys, gateway registration + topology snapshot kept under `<data_dir>/nym`
@@ -798,10 +798,10 @@ fn session_nym(data_dir: &std::path::Path) -> Option<zingolib::netutils::NymConf
 #[cfg(feature = "nym")]
 const NYM_CACHE_DIR: &str = "nym";
 
-/// The minted launch notice for a `nakednet-test-mode` session that went
+/// The minted launch notice for a `nakednet` session that went
 /// online, naming what the build suspended and what it costs its user.
-#[cfg(all(not(feature = "nym"), feature = "nakednet-test-mode"))]
-const NAKEDNET_TEST_MODE_NOTICE: &str = "WARNING: this build carries `nakednet-test-mode`, so it went online with NO \
+#[cfg(all(not(feature = "nym"), feature = "nakednet"))]
+const NAKEDNET_NOTICE: &str = "WARNING: this build carries `nakednet`, so it went online with NO \
      mixnet. Every request — sync, and anything else this session makes — \
      travels nakednet, and the indexer sees this machine's IP address. This \
      feature exists to measure the mixnet's cost against its absence and is \
@@ -954,8 +954,8 @@ fn get_communications(matches: &clap::ArgMatches) -> std::io::Result<Communicati
             Communications::UnconsentedOffline
         }
         ConnectivityDecision::Online { store } => {
-            #[cfg(all(not(feature = "nym"), feature = "nakednet-test-mode"))]
-            eprintln!("{NAKEDNET_TEST_MODE_NOTICE}");
+            #[cfg(all(not(feature = "nym"), feature = "nakednet"))]
+            eprintln!("{NAKEDNET_NOTICE}");
             if store {
                 zingolib::connectivity::store_standing_online(&data_dir)?;
                 eprintln!(
