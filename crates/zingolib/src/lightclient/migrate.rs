@@ -61,7 +61,6 @@ use crate::wallet::migration::{
 
 pub mod transmission_grpc;
 
-use zl_netutils::GetClientError;
 use zl_netutils::time::CONFIRMATION_POLL_INTERVAL;
 /// Give up waiting for a note-splitting round after this many polls.
 const MAX_CONFIRMATION_POLLS: usize = 720;
@@ -960,18 +959,10 @@ impl LightClient {
             .indexer_uri()
             .zip(self.network.access())
             .ok_or(LightClientError::Offline)?;
-        #[cfg(any(test, feature = "testutils"))]
-        if let Some(indexer) = crate::testutils::mock_indexer::InProcessIndexer::serving(uri) {
-            return Ok(transmission_grpc::GrpcTransmissionClient::new(
-                transmission_grpc::PartRoute::InProcess(indexer),
-                uri.clone(),
-            ));
-        }
-        let nym = access.nym().ok_or(GetClientError::MixnetOff)?;
         Ok(transmission_grpc::GrpcTransmissionClient::new(
-            transmission_grpc::PartRoute::Mixnet(nym.clone()),
+            access.clone(),
             uri.clone(),
-        ))
+        )?)
     }
 
     /// Materializes and transmits every part whose bucket window is open.

@@ -11,6 +11,7 @@ use zcash_client_backend::zip321::TransactionRequest;
 use zcash_primitives::transaction::{TxId, fees::zip317};
 use zcash_protocol::consensus::{BlockHeight, BranchId};
 use zl_common::status::ConfirmationStatus;
+use zl_netutils::TransmitterRoute;
 use zl_netutils::lightwallet_protocol::RawTransaction;
 use zl_netutils::request;
 
@@ -145,17 +146,45 @@ fn retarget_for_offline_signing<NoteRef: Clone>(
 
 #[derive(Clone, Debug)]
 pub(crate) enum SendTarget {
-    Mixnet(zl_netutils::Transmitter),
+    Network(zl_netutils::Transmitter),
     #[cfg(any(test, feature = "testutils"))]
     InProcess(InProcessIndexer),
 }
 
 impl SendTarget {
-    fn wire(&self) -> Wire {
+    pub(crate) fn to(
+        access: &zl_netutils::NetworkAccess,
+        uri: http::Uri,
+    ) -> Result<Self, zl_netutils::GetClientError> {
+        #[cfg(any(test, feature = "testutils"))]
+        if let Some(indexer) = InProcessIndexer::serving(&uri) {
+            return Ok(SendTarget::InProcess(indexer));
+        }
+        access.transmitter(uri).map(SendTarget::Network)
+    }
+
+    pub(crate) async fn send(
+        self,
+        transaction: RawTransaction,
+        timeout: std::time::Duration,
+    ) -> Result<String, zl_netutils::SendTransactionError> {
         match self {
-            SendTarget::Mixnet(_) => Wire::Mixnet,
+            SendTarget::Network(mut transmitter) => {
+                transmitter.send_transaction(transaction, timeout).await
+            }
             #[cfg(any(test, feature = "testutils"))]
-            SendTarget::InProcess(_) => Wire::InProcess,
+            SendTarget::InProcess(indexer) => indexer.send_transaction(transaction, timeout).await,
+        }
+    }
+
+    pub(crate) fn wire(&self) -> Wire {
+        match self {
+            SendTarget::Network(transmitter) => match transmitter.route() {
+                TransmitterRoute::Mixnet => Wire::Mixnet,
+                TransmitterRoute::Nakednet => Wire::Nakednet,
+            },
+            #[cfg(any(test, feature = "testutils"))]
+            SendTarget::InProcess(_) => Wire::Nakednet,
         }
     }
 
@@ -184,21 +213,7 @@ impl TransmitTarget for SendTarget {
             data: raw_tx.to_vec(),
             height,
         };
-        async move {
-            match target {
-                SendTarget::Mixnet(mut transmitter) => {
-                    transmitter
-                        .send_transaction(transaction, DEFAULT_REQUEST_TIMEOUT)
-                        .await
-                }
-                #[cfg(any(test, feature = "testutils"))]
-                SendTarget::InProcess(indexer) => {
-                    indexer
-                        .send_transaction(transaction, DEFAULT_REQUEST_TIMEOUT)
-                        .await
-                }
-            }
-        }
+        target.send(transaction, DEFAULT_REQUEST_TIMEOUT)
     }
 
     fn knows_transaction(&self, txid: &TxId) -> impl Future<Output = bool> + Send {
@@ -206,7 +221,7 @@ impl TransmitTarget for SendTarget {
         let filter = request::tx_filter(txid.as_ref().to_vec());
         async move {
             match target {
-                SendTarget::Mixnet(mut transmitter) => transmitter
+                SendTarget::Network(mut transmitter) => transmitter
                     .get_transaction(filter, DEFAULT_REQUEST_TIMEOUT)
                     .await
                     .is_ok(),
@@ -220,27 +235,25 @@ impl TransmitTarget for SendTarget {
 /// Wire of one Transmission's pulls = the session's transmitter route
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Wire {
+    /// Direct connections.
+    Nakednet,
     /// A Nym exit per transmission.
     Mixnet,
-    #[cfg(any(test, feature = "testutils"))]
-    InProcess,
 }
 
 impl Wire {
     fn attempt_route(self) -> AttemptRoute {
         match self {
+            Wire::Nakednet => AttemptRoute::Nakednet,
             Wire::Mixnet => AttemptRoute::Mixnet,
-            #[cfg(any(test, feature = "testutils"))]
-            Wire::InProcess => AttemptRoute::Nakednet,
         }
     }
 
     fn route_to(self, destination: &crate::destination::Host) -> TransmitRoute {
         let destination = destination.to_string();
         match self {
+            Wire::Nakednet => TransmitRoute::Nakednet { destination },
             Wire::Mixnet => TransmitRoute::Mixnet { destination },
-            #[cfg(any(test, feature = "testutils"))]
-            Wire::InProcess => TransmitRoute::Nakednet { destination },
         }
     }
 }
@@ -909,8 +922,7 @@ mod transmit_error_seam {
         let host = crate::destination::Host::of_host_str("node.example");
         let destination = "node.example".to_string();
         assert_eq!(
-            [Wire::InProcess, Wire::Mixnet]
-                .map(|wire| (wire.attempt_route(), wire.route_to(&host))),
+            [Wire::Nakednet, Wire::Mixnet].map(|wire| (wire.attempt_route(), wire.route_to(&host))),
             [
                 (
                     AttemptRoute::Nakednet,

@@ -8,11 +8,9 @@
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::consensus::BlockHeight;
 use zl_netutils::lightwallet_protocol::RawTransaction;
-use zl_netutils::uplink::NymClient;
+use zl_netutils::{GetClientError, NetworkAccess};
 
-#[cfg(any(test, feature = "testutils"))]
-use crate::testutils::mock_indexer::InProcessIndexer;
-
+use crate::lightclient::send::{SendTarget, Wire};
 use crate::wallet::migration::transmission::{
     PartTransmissionError, TransmissionClient, TransmissionReceipt, TransmissionRoute,
 };
@@ -21,24 +19,19 @@ pub(super) use zl_netutils::time::MIGRATION_SUBMIT_TIMEOUT;
 
 /// Submits parts over gRPC and can do nothing else.
 pub struct GrpcTransmissionClient {
-    route: PartRoute,
+    access: NetworkAccess,
     uri: http::Uri,
 }
 
-pub(super) enum PartRoute {
-    Mixnet(NymClient),
-    #[cfg(any(test, feature = "testutils"))]
-    InProcess(InProcessIndexer),
-}
-
 impl GrpcTransmissionClient {
-    pub(super) fn new(route: PartRoute, uri: http::Uri) -> Self {
-        GrpcTransmissionClient { route, uri }
+    pub(super) fn new(access: NetworkAccess, uri: http::Uri) -> Result<Self, GetClientError> {
+        SendTarget::to(&access, uri.clone())?;
+        Ok(GrpcTransmissionClient { access, uri })
     }
 
     #[cfg(test)]
     fn submits_over_the_mixnet(&self) -> bool {
-        matches!(self.route, PartRoute::Mixnet(_))
+        self.access.nym().is_some()
     }
 }
 
@@ -52,20 +45,10 @@ impl TransmissionClient for GrpcTransmissionClient {
             data: raw_tx,
             height: u64::from(u32::from(expiry_height)),
         };
-        let submitted = match &self.route {
-            PartRoute::Mixnet(nym) => {
-                nym.transmitter(self.uri.clone())
-                    .map_err(|e| PartTransmissionError::Transport(e.to_string()))?
-                    .send_transaction(transaction, MIGRATION_SUBMIT_TIMEOUT)
-                    .await
-            }
-            #[cfg(any(test, feature = "testutils"))]
-            PartRoute::InProcess(indexer) => {
-                indexer
-                    .send_transaction(transaction, MIGRATION_SUBMIT_TIMEOUT)
-                    .await
-            }
-        };
+        let target = SendTarget::to(&self.access, self.uri.clone())
+            .map_err(|e| PartTransmissionError::Transport(e.to_string()))?;
+        let wire = target.wire();
+        let submitted = target.send(transaction, MIGRATION_SUBMIT_TIMEOUT).await;
         let txid_hex = submitted.map_err(|failure| {
             PartTransmissionError::Rejected(zl_netutils::Status::from(failure).to_string())
         })?;
@@ -76,10 +59,9 @@ impl TransmissionClient for GrpcTransmissionClient {
         let host = host_of(&self.uri);
         Ok(TransmissionReceipt {
             txid,
-            route: match self.route {
-                PartRoute::Mixnet(_) => TransmissionRoute::Mixnet { destination: host },
-                #[cfg(any(test, feature = "testutils"))]
-                PartRoute::InProcess(_) => TransmissionRoute::Nakednet { endpoint: host },
+            route: match wire {
+                Wire::Mixnet => TransmissionRoute::Mixnet { destination: host },
+                Wire::Nakednet => TransmissionRoute::Nakednet { endpoint: host },
             },
         })
     }

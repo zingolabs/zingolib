@@ -8,8 +8,6 @@ use zl_netutils::uplink::{Limits, NymConfig, NymStatus, ServerStatus, UplinkStat
 use zl_netutils::{GetClientError, GrpcIndexer, Indexer as _, NetworkAccess};
 
 use super::send::SendTarget;
-#[cfg(any(test, feature = "testutils"))]
-use crate::testutils::mock_indexer::InProcessIndexer;
 
 /// Indexer label (path + the indexer's own status) and the Nym client (`None` = mixnet off)
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,14 +79,7 @@ impl Session {
     pub(crate) fn transmitter(&self) -> Option<Result<SendTarget, GetClientError>> {
         let online = self.online.as_ref()?;
         let uri = self.indexer_uri.clone()?;
-        #[cfg(any(test, feature = "testutils"))]
-        if let Some(indexer) = InProcessIndexer::serving(&uri) {
-            return Some(Ok(SendTarget::InProcess(indexer)));
-        }
-        Some(match online.access.nym() {
-            Some(nym) => nym.transmitter(uri).map(SendTarget::Mixnet),
-            None => Err(GetClientError::MixnetOff),
-        })
+        Some(SendTarget::to(&online.access, uri))
     }
 
     pub(crate) async fn go_online(&mut self) -> Result<Uri, GetClientError> {
@@ -246,14 +237,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_session_without_the_mixnet_offers_no_transmitter_to_a_remote_indexer() {
+    async fn a_session_without_the_mixnet_transmits_only_in_a_build_with_the_nakednet_feature() {
         let mut session = Session::offline(None, None);
         session
             .connect_to_lazy(uri("https://indexer.test:443"))
             .expect("a lazy connect to an https URI dials nothing");
 
         assert!(session.is_online());
-        assert!(!offers_a_transmitter(&session));
+        assert_eq!(offers_a_transmitter(&session), zl_netutils::NAKEDNET_SENDS);
     }
 
     /// Lazy connects only (no dial): URI + indexer move together, a refused URI changes nothing,

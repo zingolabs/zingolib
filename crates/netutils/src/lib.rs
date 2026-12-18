@@ -543,13 +543,24 @@ impl GrpcIndexer {
     }
 }
 
+pub const NAKEDNET_SENDS: bool = cfg!(feature = "nakednet");
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransmitterRoute {
+    Mixnet,
+    Nakednet,
+}
+
 #[derive(Debug, Clone)]
-pub struct Transmitter(GrpcIndexer);
+pub struct Transmitter(GrpcIndexer, TransmitterRoute);
 
 impl Transmitter {
-    #[cfg_attr(not(feature = "nym"), expect(dead_code))]
-    pub(crate) fn over(channel: IndexerChannel) -> Self {
-        Self(GrpcIndexer::over_channel(channel))
+    pub(crate) fn over(channel: IndexerChannel, route: TransmitterRoute) -> Self {
+        Self(GrpcIndexer::over_channel(channel), route)
+    }
+
+    pub fn route(&self) -> TransmitterRoute {
+        self.1
     }
 
     /// - Sends one `SendTransaction` request to the indexer.
