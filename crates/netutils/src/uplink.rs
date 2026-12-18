@@ -55,7 +55,7 @@ pub struct Limits {
 }
 
 impl Limits {
-    pub const CLEARNET: Self = Self {
+    pub const NAKEDNET: Self = Self {
         slow_rtt: Duration::from_millis(400),
         slow_think: Duration::from_millis(1500),
         fast_answer: Duration::from_millis(300),
