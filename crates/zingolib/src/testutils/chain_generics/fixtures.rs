@@ -15,7 +15,6 @@ use crate::testutils::timed;
 use crate::testutils::timestamped_test_log;
 
 const DESHIELD_PAYMENTS: [u64; 2] = [100_000, 4_000];
-const SHIELDABLE_TRANSPARENT_OUTPUTS: usize = 1;
 
 fn zatoshis(value: u64) -> Zatoshis {
     Zatoshis::from_u64(value).expect("fee-table values stay within the money range")
@@ -154,6 +153,16 @@ where
     )
     .await;
 
+    let marginal_fee = environment.marginal_fee();
+    let chain_fee =
+        |revision_1_fee: u64| fee_tables::repriced(zatoshis(revision_1_fee), marginal_fee);
+
+    // A shield leaves behind a transparent output that is worth no more than the marginal fee of spending it.
+    let shieldable_payments: Vec<u64> = DESHIELD_PAYMENTS
+        .into_iter()
+        .filter(|value| *value > marginal_fee.into_u64())
+        .collect();
+
     for cycle in 0..n {
         timed(
             format!("send_shield_cycle::cycle[{cycle}]").as_str(),
@@ -176,7 +185,7 @@ where
                 assert_eq!(
                     (recorded_fee, recorded_value, recorded_change),
                     (
-                        zatoshis(fee_tables::deshield(DESHIELD_PAYMENTS.len())),
+                        chain_fee(fee_tables::deshield(DESHIELD_PAYMENTS.len())),
                         recorded_value,
                         recorded_change
                     )
@@ -195,8 +204,8 @@ where
                 assert_eq!(
                     (recorded_fee, recorded_value),
                     (
-                        zatoshis(fee_tables::shield(SHIELDABLE_TRANSPARENT_OUTPUTS)),
-                        Option::unwrap(Zatoshis::from_u64(100_000).unwrap() - recorded_fee)
+                        chain_fee(fee_tables::shield(shieldable_payments.len())),
+                        Option::unwrap(zatoshis(shieldable_payments.iter().sum()) - recorded_fee)
                     )
                 );
 
@@ -220,7 +229,7 @@ where
                 assert_eq!(
                     (recorded_fee, recorded_value, recorded_change),
                     (
-                        zatoshis(fee_tables::one_to_one(
+                        chain_fee(fee_tables::one_to_one(
                             Some(ShieldedPool::Ironwood),
                             PoolType::ORCHARD,
                             true

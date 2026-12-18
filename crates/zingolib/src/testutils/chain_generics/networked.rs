@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use http::Uri;
 
 use zcash_protocol::consensus::BlockHeight;
+use zcash_protocol::value::Zatoshis;
 
 use zl_netutils::Indexer as _;
 
@@ -19,6 +20,7 @@ use crate::testutils::lightclient::from_inputs;
 use crate::testutils::{default_test_wallet_settings, tempfile, timed, timestamped_test_log};
 use crate::wallet::LightWallet;
 use crate::wallet::disk::testing::examples;
+use crate::wallet::fees::revision_parameters;
 
 pub const TESTNET_INDEXER: &str = "https://testnet.zec.rocks:443";
 const FAUCET: examples::NetworkSeedVersion =
@@ -369,6 +371,13 @@ impl ConductChain for NetworkedTestEnvironment {
 
     fn lightserver_uri(&self) -> Option<Uri> {
         Some(self.indexer_uri.clone())
+    }
+
+    /// - Reads the revision in force at the chain tip that setup read, which on testnet is Revision 2 since NU7.
+    fn marginal_fee(&self) -> Zatoshis {
+        let (marginal_fee, _weight_ratio_cap) =
+            revision_parameters(&ChainType::Testnet, self.latest_known_server_height);
+        Zatoshis::from_u64(marginal_fee).expect("a marginal fee stays within the money range")
     }
 
     fn confirmation_patience_blocks(&self) -> usize {

@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `LightClient::network_status`, a watch on
   `netutils::NetworkStatus { indexer, nym }`, `None` while offline.
 - `LightClient::os_reported_change`, for a host-reported network change.
+- `testutils::chain_generics::conduct_chain::ConductChain::marginal_fee`, the
+  ZIP 317 marginal fee a wallet pays on the chain. It defaults to 5,000
+  zatoshis, and the testnet environment answers 1,000.
+- `testutils::fee_tables::repriced`, which prices a fee from the table at
+  another marginal fee.
 
 ### Changed
 - **Breaking:** the `nym` feature builds the in-process nym-sdk 4.0 client in
@@ -26,6 +31,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `netutils::uplink::Uplink` replaces them.
 
 ### Fixed
+- `testutils::chain_generics::with_assertions` no longer waits forever when a
+  client whose wallet file stores continuous sync sends with the mempool check
+  on.
+- `testutils::chain_generics::with_assertions` accepts a send that confirms
+  later than the block after it was sent. The recipient is checked against the
+  height the sender saw.
+- `testutils::chain_generics::fixtures::send_shield_cycle` expects the fees of
+  the chain it runs on, and shields every transparent output that is worth more
+  than the fee of spending it. It expected 5,000 zatoshis per action on testnet,
+  which charges 1,000.
 
 ## [9.0.0] - 2026-12-17
 
