@@ -3,8 +3,6 @@ uniffi::setup_scaffolding!();
 #[macro_use]
 extern crate lazy_static;
 extern crate android_logger;
-#[cfg(feature = "zingolib-nym-proxy-ffi")]
-extern crate zingo_nym_proxy_ffi;
 
 #[cfg(target_os = "android")]
 use android_logger::{Config, FilterBuilder};
@@ -50,6 +48,13 @@ use zingolib::lightclient;
 use zingolib::lightclient::LightClient;
 use zingolib::lightclient::error::{LightClientError, SendError, TransmissionError};
 use zingolib::netutils::{self, GrpcIndexer, Indexer, time};
+
+/// One-shot indexer outside any session, dialled before it returns
+async fn dial_indexer(uri: http::Uri) -> Result<GrpcIndexer, netutils::GetClientError> {
+    netutils::indexer_channel(uri)
+        .await
+        .map(GrpcIndexer::over_channel)
+}
 use zingolib::perspective::sync_progress;
 use zingolib::utils;
 use zingolib::utils::conversion::txid_from_hex_encoded_str;
@@ -303,7 +308,6 @@ impl ZingolibError {
 /// fails compilation here instead of degrading to prose in the data channel.
 fn ffi_error(e: LightClientError) -> ZingolibError {
     use zingolib::lightclient::error::MigrationError;
-    use zingolib::mixnet::fetch::MixnetFetchError;
     let detail = chain_text(&e);
     match e {
         LightClientError::SyncLaunchError
@@ -352,17 +356,6 @@ fn ffi_error(e: LightClientError) -> ZingolibError {
         LightClientError::WalletError(_) => FailureKind::Wallet.with(detail),
         LightClientError::Offline => ZingolibError::Offline,
         LightClientError::PriceError(_) => FailureKind::Read.with(detail),
-        LightClientError::MixnetNotReady(_) => FailureKind::Mixnet.with(detail),
-        LightClientError::IneligibleProbeTarget(_) => FailureKind::Indexer.with(detail),
-        LightClientError::MixnetFetch(inner) => match inner {
-            MixnetFetchError::Ineligible(_) | MixnetFetchError::ZeroTimeout => {
-                FailureKind::InvalidInput.with(detail)
-            }
-            MixnetFetchError::DeadlineExceeded { .. }
-            | MixnetFetchError::Transport(_)
-            | MixnetFetchError::Request(_)
-            | MixnetFetchError::BodyTooLarge { .. } => FailureKind::Mixnet.with(detail),
-        },
         LightClientError::MigrationError(inner) => match inner {
             MigrationError::NoMigration => ZingolibError::MigrationNotInProgress,
             MigrationError::AlreadyInProgress => ZingolibError::MigrationAlreadyInProgress,
@@ -801,6 +794,10 @@ pub struct IndexerConnection {
     pub indexer: IndexerChoice,
     pub chain_hint: String,
     pub sync: SyncSettings,
+    /// App-private directory for the Nym client's snapshot of the network
+    /// (nodes and exits). It holds no key. `None` starts the Nym client cold
+    /// every session.
+    pub nym_cache_dir: Option<String>,
 }
 
 #[cfg(test)]
@@ -823,6 +820,7 @@ pub(crate) fn test_connection(
             performance_level: performance_level.to_string(),
             min_confirmations: 1,
         },
+        nym_cache_dir: None,
     }
 }
 
@@ -870,6 +868,7 @@ struct ConnectionParams {
     chain_type: ChainType,
     wallet_settings: WalletSettings,
     lightwalletd_uri: Option<http::Uri>,
+    nym_cache_dir: Option<PathBuf>,
 }
 
 fn chain_type_from_hint(hint: &str) -> Result<ChainType, ZingolibError> {
@@ -933,6 +932,7 @@ fn build_connection_params(
         chain_type,
         wallet_settings,
         lightwalletd_uri,
+        nym_cache_dir: connection.nym_cache_dir.map(PathBuf::from),
     })
 }
 
@@ -940,8 +940,13 @@ fn build_client_config(
     params: &ConnectionParams,
     wallet_config: WalletConfig,
 ) -> Result<ClientConfig, ZingolibError> {
+    // Transmissions and price leave through Nym exits, never a fallback (ADR 0011)
+    let nym = Some(zingolib::netutils::NymConfig {
+        cache: params.nym_cache_dir.clone(),
+    });
     let builder = ClientConfig::builder()
         .set_chain_type(params.chain_type)
+        .set_nym(nym)
         .set_wallet_dir(PathBuf::new())
         .set_wallet_config(wallet_config);
     // Offline (no uri) → leave the client Indexerless. Only configure the
@@ -1014,8 +1019,7 @@ pub fn init_new(connection: IndexerConnection, birthday: u32) -> Result<String, 
                 Some(uri) => {
                     let uri = uri.clone();
                     RT.block_on(async move {
-                        let mut indexer =
-                            GrpcIndexer::new(uri).await.map_err(|e| chain_text(&e))?;
+                        let mut indexer = dial_indexer(uri).await.map_err(|e| chain_text(&e))?;
                         indexer
                             .get_latest_block(INDEXER_REQUEST_TIMEOUT)
                             .await
@@ -1215,53 +1219,10 @@ pub fn save_wallet_bytes() -> Result<Option<Vec<u8>>, ZingolibError> {
 
 /// The classification seam contract (#1229): the app routes send failures
 /// by our own error variants' display prefixes, so each zingolib failure
-/// must land in the variant whose routing verdict it deserves. A mixnet
-/// refusal is never-retry.
+/// must land in the variant whose routing verdict it deserves.
 #[cfg(test)]
 mod ffi_error_routing_tests {
     use super::*;
-
-    #[test]
-    fn a_mixnet_refusal_maps_to_the_owned_mixnet_marker() {
-        let mapped = ffi_error(LightClientError::MixnetNotReady(
-            zingolib::mixnet::MixnetNotReady::Bootstrapping,
-        ));
-        assert!(
-            failed_as(&mapped, FailureKind::Mixnet),
-            "a refusal must carry the owned mixnet marker: {mapped:?}"
-        );
-        assert!(mapped.to_string().starts_with("Error: mixnet:"));
-    }
-
-    #[test]
-    fn a_fetch_the_caller_asked_wrongly_is_invalid_input_and_a_failed_one_is_mixnet() {
-        use zingolib::mixnet::fetch::MixnetFetchError;
-
-        let plain_http: http::Uri = "http://rates.test/latest".parse().expect("static uri");
-        for inner in [
-            MixnetFetchError::Ineligible(plain_http),
-            MixnetFetchError::ZeroTimeout,
-        ] {
-            let mapped = ffi_error(LightClientError::MixnetFetch(inner));
-            assert!(
-                failed_as(&mapped, FailureKind::InvalidInput),
-                "the caller corrects its own argument: {mapped:?}"
-            );
-        }
-
-        for inner in [
-            MixnetFetchError::DeadlineExceeded {
-                timeout: std::time::Duration::from_secs(5),
-            },
-            MixnetFetchError::BodyTooLarge { limit: 8 },
-        ] {
-            let mapped = ffi_error(LightClientError::MixnetFetch(inner));
-            assert!(
-                failed_as(&mapped, FailureKind::Mixnet),
-                "a fetch that ran and failed is a mixnet error: {mapped:?}"
-            );
-        }
-    }
 
     #[test]
     fn a_refused_vault_address_is_invalid_input_not_a_send_failure() {
@@ -1379,19 +1340,6 @@ mod cause_chain_tests {
         assert!(
             !text.contains(".:"),
             "a layer's sentence period must not collide with the separator: {text}"
-        );
-    }
-
-    #[test]
-    fn a_transparent_wrapper_does_not_repeat_its_cause() {
-        let mapped = ffi_error(LightClientError::MixnetNotReady(
-            zingolib::mixnet::MixnetNotReady::Bootstrapping,
-        ));
-        let text = mapped.to_string();
-        assert_eq!(
-            text.matches("bootstrapping").count(),
-            1,
-            "`#[error(transparent)]` already prints its source: {text}"
         );
     }
 
@@ -1560,6 +1508,7 @@ mod regtest_activation_heights_tests {
                 performance_level: "Medium".to_string(),
                 min_confirmations: 1,
             },
+            nym_cache_dir: None,
         }) {
             Err(error) => error,
             Ok(_) => panic!("an unknown chain hint must be rejected"),
@@ -2019,7 +1968,7 @@ pub fn get_latest_block_server(serveruri: String) -> Result<String, ZingolibErro
             FailureKind::Read.with(format!("failed to parse uri. {}", chain_text(&e)))
         })?;
         RT.block_on(async move {
-            let mut indexer = GrpcIndexer::new(lightwalletd_uri)
+            let mut indexer = dial_indexer(lightwalletd_uri)
                 .await
                 .map_err(chained(FailureKind::Read))?;
             let block_id = indexer
@@ -2130,7 +2079,7 @@ impl Probe {
                 }
             }
         };
-        let mut indexer = match GrpcIndexer::new(uri.clone()).await {
+        let mut indexer = match dial_indexer(uri.clone()).await {
             Ok(indexer) => indexer,
             Err(cause) if timed_out(&cause) => {
                 return Self::NoAnswer {
@@ -2473,7 +2422,7 @@ fn attach_pending_indexer() {
         .and_then(|pending| pending.clone());
     let Some(uri) = pending_uri else { return };
     let reachable = RT.block_on(async {
-        tokio::time::timeout(PENDING_INDEXER_DIAL_TIMEOUT, GrpcIndexer::new(uri.clone())).await
+        tokio::time::timeout(PENDING_INDEXER_DIAL_TIMEOUT, dial_indexer(uri.clone())).await
     });
     if !matches!(reachable, Ok(Ok(_))) {
         return;
@@ -2934,6 +2883,7 @@ pub fn change_server(choice: IndexerChoice) -> Result<String, ZingolibError> {
                         FailureKind::InvalidInput.with(no_default.to_string())
                     }
                     lightclient::ChooseIndexerError::Connect(connect) => ffi_error(connect.into()),
+                    lightclient::ChooseIndexerError::Resync(resync) => ffi_error(*resync),
                 })?;
             // An explicit server choice supersedes any URI left pending by the
             // init fallback.
@@ -3207,33 +3157,6 @@ pub fn zec_price() -> Result<String, ZingolibError> {
     Ok(object! { "current_price" => usd }.pretty(2))
 }
 
-/// Sends an HTTPS GET request to `url` over the mixnet. Returns a JSON
-/// object with `status`, `body`, `via_socks5` and `rtt_ms`.
-///
-/// `url` must be `https` on port 443. `timeout_ms` is the deadline of the
-/// whole call. The caller must check `status`.
-#[uniffi::export]
-pub fn mixnet_fetch(url: String, timeout_ms: u64) -> Result<String, ZingolibError> {
-    let fetch = with_initialized_lightclient_read(|lightclient| {
-        let url = url
-            .parse::<http::Uri>()
-            .map_err(|error| FailureKind::InvalidInput.with(format!("url: {error}")))?;
-        RT.block_on(async move {
-            lightclient
-                .fetch_over_mixnet(url, std::time::Duration::from_millis(timeout_ms))
-                .await
-                .map_err(ffi_error)
-        })
-    })?;
-    Ok(object! {
-        "status" => fetch.status,
-        "body" => fetch.body,
-        "via_socks5" => fetch.via_socks5,
-        "rtt_ms" => u64::try_from(fetch.round_trip.as_millis()).unwrap_or(u64::MAX),
-    }
-    .pretty(2))
-}
-
 #[derive(Debug)]
 enum Removal {
     Removed,
@@ -3269,7 +3192,7 @@ wallet_report!(pub fn remove_transaction(txid: String) => report_wallet_mut_with
 /// The most the wallet can show as sendable to `address`. Display only:
 /// zingolib sizes it with a send-max proposal, whose amount an ordinary
 /// `send` request can still be refused for. A send of this amount travels
-/// through `send_all`, never through `send`.
+/// through `send_all_shielded_funds`, never through `send`.
 ///
 /// A wallet whose sync has never run holds no scan range, so zingolib knows
 /// no chain height and refuses to size anything (`ScanRequired`). That is a
@@ -3719,7 +3642,7 @@ fn send_request_from_json(send_json: &str) -> Result<TransactionRequest, Zingoli
         .map_err(in_context(FailureKind::InvalidInput, "request error"))
 }
 
-/// The arguments `send_all` and `preview_send_all` take: the recipient, and
+/// The arguments `send_all_shielded_funds` and `preview_send_all_shielded_funds` take: the recipient, and
 /// a memo that is none for the empty string.
 fn send_all_request(
     address: String,
@@ -3753,7 +3676,7 @@ fn send_answer(
     .pretty(2))
 }
 
-/// The answer `send_all` and `preview_send_all` share: `send`'s, plus the
+/// The answer `send_all_shielded_funds` and `preview_send_all_shielded_funds` share: `send`'s, plus the
 /// amount the recipient receives.
 fn send_all_answer(
     proposed: Result<ProportionalFeeProposal, ProposeSendError>,
@@ -3822,8 +3745,9 @@ pub fn preview_send(send_json: String) -> Result<String, ZingolibError> {
     })
 }
 
-/// Proposes a transfer of the whole shielded spendable balance to
-/// `address`, for `confirm` to transmit. The propose phase of a MAX send:
+/// Proposes a transfer of the shielded spendable balance, or of the most
+/// valuable notes that fit one transaction, to `address`, for `confirm` to
+/// transmit. The propose phase of a MAX send:
 /// `send` cannot carry it, because the amount `get_spendable_balance_with_address`
 /// reports is sized by a send-max proposal that an ordinary send request can
 /// be refused for (zingolib's `max_send_value` is display-only).
@@ -3833,22 +3757,33 @@ pub fn preview_send(send_json: String) -> Result<String, ZingolibError> {
 /// the figure shown is the figure sent.
 ///
 /// The stored proposal holds sync paused until `confirm` or `decline`
-/// settles it, as `send`'s does; `preview_send_all` shows the same figures
+/// settles it, as `send`'s does; `preview_send_all_shielded_funds` shows the same figures
 /// without proposing.
 #[uniffi::export]
-pub fn send_all(address: String, memo: String) -> Result<String, ZingolibError> {
+pub fn send_all_shielded_funds(address: String, memo: String) -> Result<String, ZingolibError> {
     let (address, memo) = send_all_request(address, memo)?;
     with_initialized_lightclient(|lightclient| {
-        send_all_answer(RT.block_on(lightclient.propose_send_all(address, memo, AccountId::ZERO)))
+        send_all_answer(RT.block_on(lightclient.propose_send_all_shielded_funds(
+            address,
+            memo,
+            AccountId::ZERO,
+        )))
     })
 }
 
-/// `send_all`'s answer, without storing a proposal or pausing sync.
+/// `send_all_shielded_funds`'s answer, without storing a proposal or pausing sync.
 #[uniffi::export]
-pub fn preview_send_all(address: String, memo: String) -> Result<String, ZingolibError> {
+pub fn preview_send_all_shielded_funds(
+    address: String,
+    memo: String,
+) -> Result<String, ZingolibError> {
     let (address, memo) = send_all_request(address, memo)?;
     with_initialized_lightclient_read(|lightclient| {
-        send_all_answer(RT.block_on(lightclient.preview_send_all(address, memo, AccountId::ZERO)))
+        send_all_answer(RT.block_on(lightclient.preview_send_all_shielded_funds(
+            address,
+            memo,
+            AccountId::ZERO,
+        )))
     })
 }
 
@@ -3910,7 +3845,7 @@ pub fn confirm() -> Result<String, ZingolibError> {
     with_initialized_lightclient(|lightclient| RT.block_on(transmit_stored_proposal(lightclient)))
 }
 
-/// Drops the proposal `send`, `send_all` or `shield` stored, without
+/// Drops the proposal `send`, `send_all_shielded_funds` or `shield` stored, without
 /// transmitting it, and lets sync resume. The counterpart of `confirm`.
 /// Succeeds with no proposal stored.
 #[uniffi::export]
@@ -4306,149 +4241,198 @@ pub fn cancel_ironwood_migration() -> Result<String, ZingolibError> {
     })
 }
 
-/// The Mixnet Mode indicator as the strings the app layer shows.
-fn mixnet_indicator_string(indicator: zingolib::mixnet::Indicator) -> &'static str {
-    match indicator {
-        zingolib::mixnet::Indicator::Bootstrapping => "bootstrapping",
-        zingolib::mixnet::Indicator::Ready => "ready",
-        // The deliberate switch-off is the one state the app must NOT recover
-        // from: it is the user's own act (going Offline), so it earns its own
-        // string and reads as a resting mode rather than as trouble.
-        zingolib::mixnet::Indicator::SwitchedOff => "off",
-        // A never-attached or unconsented-loss transport is not consent to
-        // nakednet; report it as `died` so the app fails closed and reconnects
-        // rather than opening the mixnet-only surfaces.
-        zingolib::mixnet::Indicator::Died | zingolib::mixnet::Indicator::Unattached => "died",
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum UplinkStatus {
+    Connecting,
+    Fast,
+    Connected,
+    Degraded,
+    Slow,
+    Intermittent,
+    ServerOverloaded,
+    ServerOffline,
+    NoConnection,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum UplinkSeverity {
+    Good,
+    Warn,
+    Bad,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct UplinkReport {
+    pub status: UplinkStatus,
+    pub label: String,
+    pub severity: UplinkSeverity,
+}
+
+fn uplink_report(status: zingolib::netutils::UplinkStatus) -> UplinkReport {
+    use zingolib::netutils::{Severity, UplinkStatus as Status};
+    UplinkReport {
+        status: match status {
+            Status::Connecting => UplinkStatus::Connecting,
+            Status::Fast => UplinkStatus::Fast,
+            Status::Connected => UplinkStatus::Connected,
+            Status::Degraded => UplinkStatus::Degraded,
+            Status::Slow => UplinkStatus::Slow,
+            Status::Intermittent => UplinkStatus::Intermittent,
+            Status::ServerOverloaded => UplinkStatus::ServerOverloaded,
+            Status::ServerOffline => UplinkStatus::ServerOffline,
+            Status::NoConnection => UplinkStatus::NoConnection,
+        },
+        label: status.to_string(),
+        severity: match status.severity() {
+            Severity::Good => UplinkSeverity::Good,
+            Severity::Warn => UplinkSeverity::Warn,
+            Severity::Bad => UplinkSeverity::Bad,
+        },
     }
 }
 
-/// The wallet's current Mixnet Mode indicator as the JSON reply of a transport act.
-fn mixnet_indicator_json(lightclient: &LightClient) -> String {
-    object! { "mixnet_indicator" => mixnet_indicator_string(lightclient.read_mixnet_indicator()) }
-        .pretty(2)
+/// The Nym client's state. A transmission or a price fetch goes out only
+/// while it is `Ready` or `Stalled`; the client restarts itself from every
+/// state but `Ready` and `Stopped`.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum NymStatus {
+    Starting,
+    /// A test message crossed the mixnet and came back within the last 30
+    /// seconds.
+    Ready,
+    /// The last test message is overdue. Requests are still sent; the client
+    /// restarts if the next one is missed too.
+    Stalled,
+    /// `attempt` consecutive starts have failed or lost their connection,
+    /// the last one for `cause`. The next start follows a pause.
+    Reconnecting {
+        attempt: u32,
+        cause: String,
+    },
+    Stopped,
 }
 
-/// Attach Mixnet Mode to an already-running, platform-hosted SOCKS5 endpoint
-/// (the UniFFI proxy shim's address) that bound `exit_node`. Readiness is
-/// validated by a data round trip; poll [`mixnet_indicator`] for
-/// `bootstrapping` -> `ready`, or `died`.
+fn nym_report(status: zingolib::netutils::NymStatus) -> NymStatus {
+    use zingolib::netutils::NymStatus as Status;
+    match status {
+        Status::Starting => NymStatus::Starting,
+        Status::Ready => NymStatus::Ready,
+        Status::Stalled => NymStatus::Stalled,
+        Status::Reconnecting { attempt, cause } => NymStatus::Reconnecting { attempt, cause },
+        Status::Stopped => NymStatus::Stopped,
+    }
+}
+
+/// The session's network state: `indexer` is the link to the indexer that
+/// sync reads through, and `nym` is the Nym client that transmissions and
+/// price fetches go through, `None` with the mixnet off.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct NetworkStatus {
+    pub indexer: UplinkReport,
+    pub nym: Option<NymStatus>,
+}
+
+fn network_report(status: zingolib::netutils::NetworkStatus) -> NetworkStatus {
+    NetworkStatus {
+        indexer: uplink_report(status.indexer),
+        nym: status.nym.map(nym_report),
+    }
+}
+
+/// The session's current network state, `None` while the client is offline.
+/// Read under the read lock, so it answers while a sync or a save runs.
 #[uniffi::export]
-pub fn attach_mixnet(socks5_addr: String, exit_node: String) -> Result<String, ZingolibError> {
-    with_initialized_lightclient(|lightclient| {
-        let exit = zingolib::mixnet::ExitNodeId::parse(&exit_node).map_err(in_context(
-            FailureKind::Mixnet,
-            "the shim reported no exit node",
-        ))?;
-        RT.block_on(async move {
-            lightclient
-                .attach_mixnet(&socks5_addr, &[exit])
-                .await
-                .map_err(chained(FailureKind::Mixnet))?;
-            Ok(mixnet_indicator_json(lightclient))
-        })
+pub fn network_status() -> Result<Option<NetworkStatus>, ZingolibError> {
+    with_initialized_lightclient_read(|lightclient| {
+        Ok(lightclient
+            .network_status()
+            .borrow()
+            .clone()
+            .map(network_report))
     })
 }
 
-/// Enable Mixnet Mode by spawning the bundled nym-proxy binary at
-/// `proxy_path` (the exec fallback; Android-attached and iOS builds use
-/// [`attach_mixnet`] instead).
+/// Tells the uplink the host saw the network change (Android's
+/// `ConnectivityManager` callback; other platforms watch the route themselves).
 #[uniffi::export]
-pub fn enable_mixnet(proxy_path: String) -> Result<String, ZingolibError> {
-    with_initialized_lightclient(|lightclient| {
-        RT.block_on(async move {
-            lightclient
-                .enable_mixnet(std::path::Path::new(&proxy_path))
-                .await
-                .map_err(chained(FailureKind::Mixnet))?;
-            Ok(mixnet_indicator_json(lightclient))
-        })
+pub fn os_reported_change() -> Result<(), ZingolibError> {
+    with_initialized_lightclient_read(|lightclient| {
+        lightclient.os_reported_change();
+        Ok(())
     })
 }
 
-/// The indicator wire contract (zingo-mobile#1427): the app layer switches on
-/// these strings, and the one distinction that matters to it is deliberate
-/// versus unconsented. A switch-off the app cannot tell apart from a death is
-/// a reconnect chasing the user's own choice to go Offline.
 #[cfg(test)]
-mod mixnet_indicator_wire_tests {
+mod uplink_report_tests {
     use super::*;
 
     #[test]
-    fn a_deliberate_switch_off_is_its_own_string() {
-        assert_eq!(
-            mixnet_indicator_string(zingolib::mixnet::Indicator::SwitchedOff),
-            "off"
-        );
-    }
-
-    #[test]
-    fn an_unconsented_loss_and_a_never_attached_transport_both_fail_closed() {
-        for indicator in [
-            zingolib::mixnet::Indicator::Died,
-            zingolib::mixnet::Indicator::Unattached,
-        ] {
-            assert_eq!(
-                mixnet_indicator_string(indicator),
-                "died",
-                "{indicator:?} must fail closed rather than read as a resting mode"
-            );
-        }
-    }
-
-    #[test]
-    fn a_ready_transport_reads_as_ready() {
-        assert_eq!(
-            mixnet_indicator_string(zingolib::mixnet::Indicator::Ready),
-            "ready"
-        );
-    }
-}
-
-/// Switch Mixnet Mode off deliberately, shutting the wallet's side of the
-/// transport down and landing `off` — the one indicator the app never
-/// recovers from on its own. The wallet half of the go-offline moment: the
-/// host stops the proxy it owns, and the slot is vacated here FIRST so the
-/// standing watchdog cannot report the death we are causing on purpose.
-///
-/// A transport act only (the transmit policy is untouched), so the
-/// mixnet-only surfaces keep refusing afterwards.
-#[uniffi::export]
-pub fn disable_mixnet() -> Result<String, ZingolibError> {
-    with_initialized_lightclient(|lightclient| {
-        RT.block_on(async move {
-            lightclient.disable_mixnet().await;
-            Ok(mixnet_indicator_json(lightclient))
-        })
-    })
-}
-
-/// Reports the Mixnet Mode indicator (`bootstrapping`, `ready` with its SOCKS5
-/// address, `off` after [`disable_mixnet`], or `died`) under the read lock,
-/// which lets it run beside other readers but still waits for any writer, such
-/// as a sync, a save, or [`attach_mixnet`].
-#[uniffi::export]
-pub fn mixnet_indicator() -> Result<String, ZingolibError> {
-    with_initialized_lightclient_read(|lightclient| {
-        let mut status = object! {
-            "mixnet_indicator" => mixnet_indicator_string(lightclient.read_mixnet_indicator()),
+    fn a_network_status_carries_the_indexer_report_and_the_nym_state() {
+        let reconnecting = zingolib::netutils::NetworkStatus {
+            indexer: zingolib::netutils::UplinkStatus::Connected,
+            nym: Some(zingolib::netutils::NymStatus::Reconnecting {
+                attempt: 3,
+                cause: "exit client stopped".to_string(),
+            }),
         };
-        if let Some(addr) = lightclient.mixnet_socks5_addr() {
-            status["socks5_addr"] = addr.to_string().into();
-        }
-        Ok(status.pretty(2))
-    })
-}
+        assert_eq!(
+            network_report(reconnecting),
+            NetworkStatus {
+                indexer: UplinkReport {
+                    status: UplinkStatus::Connected,
+                    label: "Connected".to_string(),
+                    severity: UplinkSeverity::Good,
+                },
+                nym: Some(NymStatus::Reconnecting {
+                    attempt: 3,
+                    cause: "exit client stopped".to_string(),
+                }),
+            }
+        );
 
-/// The proxy's latest bootstrap progress line while Mixnet Mode is
-/// bootstrapping, so the app can narrate the connect race; empty otherwise.
-///
-/// Read under the read lock, like [`mixnet_indicator`]: the coordinator fetches
-/// this narration on the same tick, so parking it behind a write would stall
-/// the very progress line it exists to report.
-#[uniffi::export]
-pub fn mixnet_bootstrap_detail() -> Result<String, ZingolibError> {
-    with_initialized_lightclient_read(|lightclient| {
-        let detail = lightclient.mixnet_bootstrap_detail().unwrap_or_default();
-        Ok(object! { "detail" => detail }.pretty(2))
-    })
+        let mixnet_off = zingolib::netutils::NetworkStatus {
+            indexer: zingolib::netutils::UplinkStatus::Slow,
+            nym: None,
+        };
+        assert_eq!(
+            network_report(mixnet_off),
+            NetworkStatus {
+                indexer: UplinkReport {
+                    status: UplinkStatus::Slow,
+                    label: "Slow".to_string(),
+                    severity: UplinkSeverity::Warn,
+                },
+                nym: None,
+            }
+        );
+    }
+
+    #[test]
+    fn a_report_carries_the_typed_status_its_label_and_its_severity() {
+        assert_eq!(
+            [
+                zingolib::netutils::UplinkStatus::Connected,
+                zingolib::netutils::UplinkStatus::Slow,
+                zingolib::netutils::UplinkStatus::ServerOffline,
+            ]
+            .map(uplink_report),
+            [
+                UplinkReport {
+                    status: UplinkStatus::Connected,
+                    label: "Connected".to_string(),
+                    severity: UplinkSeverity::Good,
+                },
+                UplinkReport {
+                    status: UplinkStatus::Slow,
+                    label: "Slow".to_string(),
+                    severity: UplinkSeverity::Warn,
+                },
+                UplinkReport {
+                    status: UplinkStatus::ServerOffline,
+                    label: "Server Offline".to_string(),
+                    severity: UplinkSeverity::Bad,
+                },
+            ]
+        );
+    }
 }

@@ -85,15 +85,14 @@ Reproduce the latest failing or incomplete nextest run:
 Run ignored tests explicitly:
   makers run-ignored
 
-Launch the wallet CLI with the mixnet transport compiled in and
-nym-proxy bundled beside the binary. The CLI itself boots the proxy
-only at an Online session's start (Mixnet Mode forced on, ADR 0024);
-an offline session boots no proxy, and the session is offline unless a
-Connectivity Consent stored by a previous run takes it online
+Launch the wallet CLI with the mixnet transport compiled in. The CLI
+starts its in-process Nym client only at an Online session's start
+(ADR 0024); an offline session starts none, and the session is offline
+unless a Connectivity Consent stored by a previous run takes it online
 (ADR 0025). Other args are forwarded to zingolib-cli:
   makers run-cli
 
-Opt out of the mixnet default — plain build, nothing bundled:
+Opt out of the mixnet default — plain build:
   makers run-cli --nakednet
 
 Install cargo-make if these commands are unavailable:
@@ -369,6 +368,9 @@ live_filter=""
 for pkg in "${live_packages[@]}"; do
   live_filter+="${live_filter:+|}package(${pkg})"
 done
+# Tests named `live_nym` reach the real Nym network from a hermetic
+# package, so they ride the live phase by name.
+live_filter+="|test(~live_nym)"
 
 set_args=()
 if [[ "$#" -gt 0 ]]; then
@@ -452,22 +454,8 @@ args = [
   "${@}",
 ]
 
-[tasks.bundle-nym-proxy]
-description = "Build the nym-proxy binary behind the nym feature of zl-netutils. Cargo writes it beside the target/<profile>/ wallet binaries, where the CLI finds it with no configuration (ADR 0011). Pass --release for a release build, or --dest <dir> to copy it elsewhere."
-command = "cargo"
-args = [
-  "run",
-  "-q",
-  "--manifest-path",
-  "tools/workbench/Cargo.toml",
-  "--bin",
-  "bundle-nym-proxy",
-  "--",
-  "${@}",
-]
-
 [tasks.run-cli]
-description = "Build and launch zingolib-cli with the mixnet transport compiled in and nym-proxy bundled beside the binary. The proxy is never launched here: the CLI spawns it only at an Online session's go-online moment (ADR 0024), and an offline session boots no proxy. The session starts offline and goes online only through a Connectivity Consent — one stored by a previous run, or an explicit consent act in the forwarded arguments (ADR 0025); launching never implies consent. Pass --nakednet to opt out of the mixnet default (plain build, nothing bundled); the build is a release build unless --debug asks otherwise. Pass --features <list> to name extra cargo features, which reach the build and not the CLI, and --build-only to stop after the build and the bundling without launching a session. Every other argument is forwarded to zingolib-cli."
+description = "Build and launch zingolib-cli with the mixnet transport compiled in. The CLI starts its in-process Nym client only at an Online session's go-online moment (ADR 0024), and an offline session starts none. The session starts offline and goes online only through a Connectivity Consent — one stored by a previous run, or an explicit consent act in the forwarded arguments (ADR 0025); launching never implies consent. Pass --nakednet to opt out of the mixnet default (plain build); the build is a release build unless --debug asks otherwise. Pass --features <list> to name extra cargo features, which reach the build and not the CLI, and --build-only to stop after the build without launching a session. Every other argument is forwarded to zingolib-cli."
 command = "cargo"
 args = [
   "run",
@@ -481,7 +469,7 @@ args = [
 ]
 
 [tasks.sync-bench]
-description = "Time sync inside a real run-cli --online session, so the mixnet boot load is present. Drives the CLI, starts the clock at the sync launch, and stops it when the prompt reports the wallet synced. Requires --birthday <height>; both arms of an A/B must pass the same one so they scan the same window. Builds the release CLI once before the runs, so no session's clock carries a compile and no core-second is an unoptimized one. Reports the wallet's and the proxy's core-seconds over the boot and over the span beside the times. Takes --nakednet to run the nakednet arm alone, --compare to alternate both arms round by round so machine load falls on each equally, --label <text> to stamp the arm, and --runs <n> for the sessions per arm. Each arm builds into its own directory under target/sync-bench/builds, so alternating costs no rebuild but two release builds sit on disk."
+description = "Time sync inside a real run-cli --online session, so the session's boot load is present. Drives the CLI, starts the clock at the sync launch, and stops it when the prompt reports the wallet synced. Requires --birthday <height>; both arms of an A/B must pass the same one so they scan the same window. Builds the release CLI once before the runs, so no session's clock carries a compile and no core-second is an unoptimized one. Reports the wallet's and the proxy's core-seconds over the boot and over the span beside the times. Takes --nakednet to run the nakednet arm alone, --compare to alternate both arms round by round so machine load falls on each equally, --label <text> to stamp the arm, and --runs <n> for the sessions per arm. Each arm builds into its own directory under target/sync-bench/builds, so alternating costs no rebuild but two release builds sit on disk."
 command = "cargo"
 args = [
   "run",
