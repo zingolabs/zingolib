@@ -7,7 +7,9 @@ use tokio::task::AbortHandle;
 use zl_netutils::uplink::{Limits, NymConfig, NymStatus, ServerStatus, UplinkStatus};
 use zl_netutils::{GetClientError, GrpcIndexer, Indexer as _, NetworkAccess};
 
-use super::send::Wire;
+use super::send::SendTarget;
+#[cfg(any(test, feature = "testutils"))]
+use crate::testutils::mock_indexer::InProcessIndexer;
 
 /// Indexer label (path + the indexer's own status) and the Nym client (`None` = mixnet off)
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,17 +78,16 @@ impl Session {
         self.status.subscribe()
     }
 
-    /// Client for one transmission + its wire: mixnet on = a fresh exit channel, never nakednet
-    /// (ADR 0011); `None` = offline
-    pub(crate) fn transmitter(&self) -> Option<Result<(GrpcIndexer, Wire), GetClientError>> {
+    pub(crate) fn transmitter(&self) -> Option<Result<SendTarget, GetClientError>> {
         let online = self.online.as_ref()?;
         let uri = self.indexer_uri.clone()?;
-        Some(match online.nym {
-            Some(_) => {
-                let channel = online.access.nym_grpc(uri);
-                channel.map(|channel| (GrpcIndexer::over_channel(channel), Wire::Mixnet))
-            }
-            None => Ok((online.indexer.clone(), Wire::Nakednet)),
+        #[cfg(any(test, feature = "testutils"))]
+        if let Some(indexer) = InProcessIndexer::serving(&uri) {
+            return Some(Ok(SendTarget::InProcess(indexer)));
+        }
+        Some(match online.access.nym() {
+            Some(nym) => nym.transmitter(uri).map(SendTarget::Mixnet),
+            None => Err(GetClientError::MixnetOff),
         })
     }
 

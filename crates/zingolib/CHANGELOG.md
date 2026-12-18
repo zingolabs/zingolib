@@ -20,6 +20,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `parse_address` commands.
 
 ### Changed
+- **Breaking:** a transaction leaves through the mixnet or not at all. A
+  session that is online without a Nym client refuses a send, a shield and a
+  migration part with `GetClientError::MixnetOff`, where it transmitted over
+  nakednet. A send, a shield and a stored-proposal confirm are refused before
+  any transaction is built and before the stored proposal is taken. A
+  consumer that never calls `set_nym` can no longer transmit.
+- **Breaking:** `price::race` and `price::get_source_price` take a
+  `NymClient` in place of a `NetworkAccess`.
+- **Breaking:** `GrpcTransmissionClient::new` is no longer public.
 - **Breaking:** the `nym` feature builds the in-process nym-sdk 4.0 client in
   place of the SOCKS5 proxy. `update_current_price` refuses with
   `PriceError::SenderExposed` unless the uplink sends through Nym.
@@ -36,6 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A send to a transparent-only unified address (`tu`) with a P2PKH or P2SH
   receiver names that address in its value transfer, read from the change
   memo, where it named the bare transparent address.
+- A migration part and the price fetch take their route from the running
+  session, as a send does. After `LightClient::set_nym(None)` on a session
+  that ran the mixnet, a part went over nakednet while a send still used a
+  Nym exit.
 
 ## [9.0.0] - 2026-12-17
 

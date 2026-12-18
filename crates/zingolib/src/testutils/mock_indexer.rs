@@ -1968,6 +1968,67 @@ fn stream_with_fault<T: Send + 'static>(items: Vec<T>, fault: Option<Fault>) -> 
     Box::pin(tokio_stream::iter(items))
 }
 
+static SERVED_IN_PROCESS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<http::Uri, Arc<RwLock<MockChain>>>>,
+> = std::sync::LazyLock::new(Default::default);
+
+#[derive(Clone)]
+pub struct InProcessIndexer(Arc<RwLock<MockChain>>);
+
+impl std::fmt::Debug for InProcessIndexer {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("InProcessIndexer").finish()
+    }
+}
+
+impl InProcessIndexer {
+    /// - Takes the lock of the registry of mock chains served in this process.
+    pub(crate) fn serving(uri: &http::Uri) -> Option<Self> {
+        SERVED_IN_PROCESS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(uri)
+            .cloned()
+            .map(Self)
+    }
+
+    /// - Takes the lock of the registry of mock chains served in this process.
+    fn serve(uri: http::Uri, chain: Arc<RwLock<MockChain>>) {
+        SERVED_IN_PROCESS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(uri, chain);
+    }
+
+    /// - Takes the write lock of the mock chain and submits the transaction to it.
+    pub(crate) async fn send_transaction(
+        &self,
+        transaction: RawTransaction,
+        timeout: std::time::Duration,
+    ) -> Result<String, zl_netutils::SendTransactionError> {
+        let service = MockIndexerService::new(self.0.clone());
+        let answered =
+            tokio::time::timeout(timeout, service.send_transaction(Request::new(transaction)))
+                .await
+                .unwrap_or_else(|_elapsed| {
+                    Err(Status::deadline_exceeded("the mock chain did not answer"))
+                });
+        let reply = answered?.into_inner();
+        Ok(zl_netutils::parse_send_response(
+            reply.error_code,
+            reply.error_message,
+        )?)
+    }
+
+    /// - Takes the read lock of the mock chain.
+    pub(crate) async fn knows_transaction(&self, filter: TxFilter) -> bool {
+        MockIndexerService::new(self.0.clone())
+            .get_transaction(Request::new(filter))
+            .await
+            .is_ok()
+    }
+}
+
 /// Serves a [`MockChain`] over the `CompactTxStreamer` protocol.
 pub struct MockIndexerService {
     chain: Arc<RwLock<MockChain>>,
@@ -2590,6 +2651,7 @@ impl MockNet {
         let indexer_uri: http::Uri = format!("{scheme}://127.0.0.1:{}", addr.port())
             .parse()
             .expect("a localhost uri parses");
+        InProcessIndexer::serve(indexer_uri.clone(), chain.clone());
         Self {
             chain,
             chain_type,

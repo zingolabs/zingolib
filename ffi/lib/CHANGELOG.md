@@ -93,6 +93,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   three proposing calls now say so.
 
 ### Changed
+- A send, a shield or a migration part on a session without the mixnet
+  fails, where it transmitted over nakednet. The Binding Layer always sets
+  the mixnet, so a session it builds is not affected.
 - The Swift package links the `Network` framework and `libresolv` beside
   `SystemConfiguration`, because the in-process Nym client reads the device's
   network interfaces and DNS servers. An app that takes the package needs no
