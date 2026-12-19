@@ -20,6 +20,10 @@ use crate::GetClientError;
 use crate::time::INDEXER_CONNECT_TIMEOUT;
 
 const GET_BODY_LIMIT: usize = 1 << 20;
+/// Тело POST-запроса: JSON-RPC ZNS умещается с запасом, больше — ошибка вызывающего
+pub const POST_REQUEST_LIMIT: usize = 64 << 10;
+/// Ответ на POST и потолок `max_bytes` у [`NetworkAccess::get_with_timeout`]
+pub const RESPONSE_LIMIT: usize = GET_BODY_LIMIT;
 
 #[cfg(feature = "nym")]
 pub use crate::nym::{NymClient, NymConfig, NymStatus};
@@ -52,6 +56,8 @@ pub struct NetworkStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpResponse {
     pub status: http::StatusCode,
+    /// `Content-Type` as sent (`None` = absent or not visible ASCII)
+    pub content_type: Option<String>,
     pub body: Bytes,
 }
 
@@ -67,6 +73,12 @@ pub enum HttpGetError {
     Fetch(#[from] hyper_util::client::legacy::Error),
     #[error("response body unreadable or over {GET_BODY_LIMIT} bytes")]
     Body,
+    #[error("request body over {0} bytes")]
+    RequestTooLarge(usize),
+    #[error("response body over {0} bytes")]
+    BodyTooLarge(usize),
+    #[error("redirect ({0}) refused")]
+    Redirect(http::StatusCode),
     #[error("no answer within {0:?}")]
     Deadline(Duration),
 }
@@ -193,7 +205,57 @@ impl NetworkAccess {
         #[cfg(feature = "nym")]
         if let Some(nym) = &self.0.nym {
             let deadline = crate::time::ROUTED_CONNECT_TIMEOUT;
-            return fetch(crate::nym_transport(nym), url, deadline).await;
+            let request = request(http::Method::GET, url, Bytes::new(), None)?;
+            return fetch(crate::nym_transport(nym), request, GET_BODY_LIMIT, deadline).await;
+        }
+        Err(HttpGetError::SenderExposed)
+    }
+
+    /// [`Self::get`] with the caller's `deadline` and body cap (`max_bytes`, at most
+    /// [`RESPONSE_LIMIT`]); any 3xx = [`HttpGetError::Redirect`]
+    #[cfg_attr(not(feature = "nym"), expect(unused_variables))]
+    pub async fn get_with_timeout(
+        &self,
+        url: Uri,
+        deadline: Duration,
+        max_bytes: usize,
+    ) -> Result<HttpResponse, HttpGetError> {
+        if url.scheme_str() != Some("https") {
+            return Err(HttpGetError::NotHttps);
+        }
+        #[cfg(feature = "nym")]
+        if let Some(nym) = &self.0.nym {
+            let request = request(http::Method::GET, url, Bytes::new(), None)?;
+            let limit = max_bytes.min(RESPONSE_LIMIT);
+            let response = fetch(crate::nym_transport(nym), request, limit, deadline).await?;
+            return refuse_redirect(response);
+        }
+        Err(HttpGetError::SenderExposed)
+    }
+
+    /// `POST url` (`body` ≤ [`POST_REQUEST_LIMIT`], answer ≤ [`RESPONSE_LIMIT`]) through a fresh
+    /// Nym exit per call; any 3xx = [`HttpGetError::Redirect`]
+    /// - mixnet off: refused (the host would see the wallet's IP)
+    #[cfg_attr(not(feature = "nym"), expect(unused_variables))]
+    pub async fn post_with_timeout(
+        &self,
+        url: Uri,
+        body: Bytes,
+        content_type: &str,
+        deadline: Duration,
+    ) -> Result<HttpResponse, HttpGetError> {
+        if url.scheme_str() != Some("https") {
+            return Err(HttpGetError::NotHttps);
+        }
+        if body.len() > POST_REQUEST_LIMIT {
+            return Err(HttpGetError::RequestTooLarge(POST_REQUEST_LIMIT));
+        }
+        #[cfg(feature = "nym")]
+        if let Some(nym) = &self.0.nym {
+            let request = request(http::Method::POST, url, body, Some(content_type))?;
+            let response =
+                fetch(crate::nym_transport(nym), request, RESPONSE_LIMIT, deadline).await?;
+            return refuse_redirect(response);
         }
         Err(HttpGetError::SenderExposed)
     }
@@ -311,13 +373,70 @@ fn tcp_timing_dns(
     }))
 }
 
+/// hyper не следует за редиректами сам; 3xx отвергаем, чтобы вызывающий не пошёл по `Location`
+/// на хост вне своего allowlist
 #[cfg(feature = "nym")]
-async fn fetch<C>(transport: C, url: Uri, deadline: Duration) -> Result<HttpResponse, HttpGetError>
+fn refuse_redirect(response: HttpResponse) -> Result<HttpResponse, HttpGetError> {
+    match response.status.is_redirection() {
+        true => Err(HttpGetError::Redirect(response.status)),
+        false => Ok(response),
+    }
+}
+
+#[cfg(feature = "nym")]
+fn request(
+    method: http::Method,
+    url: Uri,
+    body: Bytes,
+    content_type: Option<&str>,
+) -> Result<http::Request<http_body_util::Full<Bytes>>, http::Error> {
+    let mut request = http::Request::builder().method(method).uri(url);
+    if let Some(content_type) = content_type {
+        request = request.header(http::header::CONTENT_TYPE, content_type);
+    }
+    request.body(http_body_util::Full::new(body))
+}
+
+/// `response` → [`HttpResponse`], its body cut off past `limit` ([`HttpGetError::BodyTooLarge`])
+#[cfg(feature = "nym")]
+async fn read<B>(response: http::Response<B>, limit: usize) -> Result<HttpResponse, HttpGetError>
+where
+    B: hyper::body::Body,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    use http_body_util::{BodyExt, LengthLimitError, Limited};
+
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get(http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let body = Limited::new(response.into_body(), limit).collect().await;
+    let body = body
+        .map_err(|error| match error.is::<LengthLimitError>() {
+            true => HttpGetError::BodyTooLarge(limit),
+            false => HttpGetError::Body,
+        })?
+        .to_bytes();
+    Ok(HttpResponse {
+        status,
+        content_type,
+        body,
+    })
+}
+
+#[cfg(feature = "nym")]
+async fn fetch<C>(
+    transport: C,
+    request: http::Request<http_body_util::Full<Bytes>>,
+    limit: usize,
+    deadline: Duration,
+) -> Result<HttpResponse, HttpGetError>
 where
     hyper_rustls::HttpsConnector<C>:
         hyper_util::client::legacy::connect::Connect + Clone + Send + Sync + 'static,
 {
-    use http_body_util::{BodyExt, Empty, Limited};
     use hyper_rustls::HttpsConnectorBuilder;
     use hyper_util::client::legacy::Client;
     use hyper_util::rt::TokioExecutor;
@@ -329,14 +448,83 @@ where
         .enable_http2()
         .wrap_connector(transport);
     let client = Client::builder(TokioExecutor::new()).build(https);
-    let request = http::Request::get(url).body(Empty::<Bytes>::new())?;
-    let answer = async {
-        let response = client.request(request).await?;
-        let status = response.status();
-        let body = Limited::new(response.into_body(), GET_BODY_LIMIT).collect();
-        let body = body.await.map_err(|_| HttpGetError::Body)?.to_bytes();
-        Ok(HttpResponse { status, body })
-    };
+    let answer = async { read(client.request(request).await?, limit).await };
     let answered = tokio::time::timeout(deadline, answer).await;
     answered.map_err(|_| HttpGetError::Deadline(deadline))?
+}
+
+#[cfg(all(test, feature = "nym"))]
+mod tests {
+    use http_body_util::Full;
+    use hyper::body::Bytes;
+
+    use super::{HttpGetError, RESPONSE_LIMIT, read, refuse_redirect, request};
+    #[tokio::test]
+    async fn a_post_carries_its_method_type_and_body() {
+        use http_body_util::BodyExt;
+
+        let url: http::Uri = "https://light.zcash.me/zns-testnet".parse().expect("uri");
+        let body = Bytes::from_static(br#"{"jsonrpc":"2.0","method":"status","id":1}"#);
+        let built = request(
+            http::Method::POST,
+            url.clone(),
+            body.clone(),
+            Some("application/json"),
+        )
+        .expect("valid request");
+        assert_eq!(built.method(), http::Method::POST);
+        assert_eq!(built.uri(), &url);
+        assert_eq!(
+            built.headers()[http::header::CONTENT_TYPE],
+            "application/json"
+        );
+        let sent = built.into_body().collect().await.expect("infallible");
+        assert_eq!(sent.to_bytes(), body);
+    }
+
+    #[test]
+    fn a_content_type_with_a_line_break_is_refused() {
+        let url: http::Uri = "https://zcash.me/".parse().expect("uri");
+        let built = request(
+            http::Method::POST,
+            url,
+            Bytes::new(),
+            Some("text/plain\r\nX-Injected: 1"),
+        );
+        assert!(built.is_err(), "header injection refused");
+    }
+
+    #[tokio::test]
+    async fn an_answer_over_the_limit_is_too_large_and_one_at_it_is_read_whole() {
+        let at_limit = http::Response::builder()
+            .header(http::header::CONTENT_TYPE, "image/png")
+            .body(Full::new(Bytes::from(vec![0x89; RESPONSE_LIMIT])))
+            .expect("response");
+        let read_whole = read(at_limit, RESPONSE_LIMIT).await.expect("at the limit");
+        assert_eq!(read_whole.body.len(), RESPONSE_LIMIT);
+        assert_eq!(read_whole.content_type.as_deref(), Some("image/png"));
+
+        let over = http::Response::new(Full::new(Bytes::from(vec![0; RESPONSE_LIMIT + 1])));
+        assert!(matches!(
+            read(over, RESPONSE_LIMIT).await,
+            Err(HttpGetError::BodyTooLarge(RESPONSE_LIMIT))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_redirect_is_refused() {
+        let moved = http::Response::builder()
+            .status(http::StatusCode::FOUND)
+            .header(http::header::LOCATION, "https://evil.example/")
+            .body(Full::new(Bytes::new()))
+            .expect("response");
+        let moved = read(moved, RESPONSE_LIMIT).await.expect("read");
+        assert!(matches!(
+            refuse_redirect(moved),
+            Err(HttpGetError::Redirect(http::StatusCode::FOUND))
+        ));
+        let ok = http::Response::new(Full::new(Bytes::new()));
+        let ok = read(ok, RESPONSE_LIMIT).await.expect("read");
+        assert!(refuse_redirect(ok).is_ok());
+    }
 }
