@@ -15,16 +15,23 @@ const UPSTREAMS: [config::ServerGroup<'static>; 2] = [config::CLOUDFLARE, config
 
 const URI_PORT: u16 = 0;
 
+/// F-07: Windows Teredo route ::/0 = IPv6 black hole; a server that never answers costs this, not
+/// the whole connect timeout
+const QUERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+/// F-07: queries in parallel, so a silent IPv6 server never stands alone in front of an IPv4 one
+const CONCURRENT_QUERIES: usize = 4;
+
 static RESOLVER: sync::OnceLock<Result<hickory_resolver::TokioResolver, resolver_net::NetError>> =
     sync::OnceLock::new();
 
+/// - IPv4 upstreams first (F-07), each family keeping the DoH-then-DoT order
 fn resolver_config() -> config::ResolverConfig {
-    config::ResolverConfig::from_name_servers(
-        UPSTREAMS
-            .iter()
-            .flat_map(|group| group.https().chain(group.tls()))
-            .collect(),
-    )
+    let mut servers: Vec<_> = UPSTREAMS
+        .iter()
+        .flat_map(|group| group.https().chain(group.tls()))
+        .collect();
+    servers.sort_by_key(|server| server.ip.is_ipv6());
+    config::ResolverConfig::from_name_servers(servers)
 }
 
 /// - reads the system hosts file
@@ -32,12 +39,14 @@ fn build_resolver(
     config: config::ResolverConfig,
     tls: rustls::ClientConfig,
 ) -> Result<hickory_resolver::TokioResolver, resolver_net::NetError> {
-    hickory_resolver::TokioResolver::builder_with_config(
+    let mut builder = hickory_resolver::TokioResolver::builder_with_config(
         config,
         runtime::TokioRuntimeProvider::default(),
-    )
-    .with_tls_config(tls)
-    .build()
+    );
+    let options = builder.options_mut();
+    options.timeout = QUERY_TIMEOUT;
+    options.num_concurrent_reqs = CONCURRENT_QUERIES;
+    builder.with_tls_config(tls).build()
 }
 
 /// - first call: installs the process crypto provider, builds the shared resolver
@@ -246,6 +255,29 @@ mod tests {
             plaintext_upstreams.is_empty(),
             "upstreams must be DoH/DoT only, found {plaintext_upstreams:?}"
         );
+    }
+
+    #[test]
+    fn ipv4_upstreams_come_first_and_none_is_lost() {
+        let config = resolver_config();
+        let families: Vec<bool> = config
+            .name_servers()
+            .iter()
+            .map(|server| server.ip.is_ipv6())
+            .collect();
+        let first_v6 = families.iter().position(|&v6| v6);
+        assert!(first_v6.is_some_and(|at| at > 0), "{families:?}");
+        assert!(
+            families[first_v6.unwrap_or_default()..]
+                .iter()
+                .all(|&v6| v6),
+            "no IPv4 upstream after an IPv6 one: {families:?}"
+        );
+        let all: usize = UPSTREAMS
+            .iter()
+            .map(|group| group.https().chain(group.tls()).count())
+            .sum();
+        assert_eq!(families.len(), all);
     }
 
     fn host_of(indexer: &str) -> String {
