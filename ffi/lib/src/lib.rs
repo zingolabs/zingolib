@@ -21,7 +21,6 @@ use json::object;
 use once_cell::sync::Lazy;
 
 use zcash_address::unified::{Container, Encoding, Ufvk};
-use zcash_keys::address::Address;
 use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_protocol::consensus::{NetworkType, NetworkUpgrade, Parameters, UPGRADES_IN_ORDER};
 use zip32::AccountId;
@@ -41,6 +40,7 @@ use zingolib::config::{
 };
 use zingolib::data;
 use zingolib::data::PollReport;
+use zingolib::data::parsed_address::parse_address_json;
 use zingolib::data::proposal::{ProportionalFeeProposal, ProportionalFeeShieldProposal, total_fee};
 use zingolib::data::receivers::Receivers;
 use zingolib::data::receivers::transaction_request_from_receivers;
@@ -2947,79 +2947,7 @@ pub fn parse_address(address: String) -> Result<String, ZingolibError> {
         if address.is_empty() {
             Err(FailureKind::InvalidInput.with("the address is empty"))
         } else {
-            fn make_decoded_chain_pair(
-                address: &str,
-            ) -> Option<(zcash_client_backend::address::Address, ChainType)> {
-                [
-                    ChainType::Mainnet,
-                    ChainType::Testnet,
-                    ChainType::DEFAULT_REGTEST,
-                ]
-                .iter()
-                .find_map(|chain| Address::decode(chain, address).zip(Some(*chain)))
-            }
-            if let Some((recipient_address, chain_name)) = make_decoded_chain_pair(&address) {
-                let chain_name_string = match chain_name {
-                    ChainType::Mainnet => "main",
-                    ChainType::Testnet => "test",
-                    ChainType::Regtest(_) => "regtest",
-                };
-                Ok(match recipient_address {
-                    Address::Sapling(_) => object! {
-                        "status" => "success",
-                        "chain_name" => chain_name_string,
-                        "address_kind" => "sapling",
-                    }
-                    .pretty(2),
-                    Address::Transparent(_) => object! {
-                        "status" => "success",
-                        "chain_name" => chain_name_string,
-                        "address_kind" => "transparent",
-                    }
-                    .pretty(2),
-                    Address::Tex(_) => object! {
-                        "status" => "success",
-                        "chain_name" => chain_name_string,
-                        "address_kind" => "tex",
-                    }
-                    .pretty(2),
-                    Address::Unified(ua) => {
-                        let mut receivers_available = vec![];
-                        if ua.sapling().is_some() {
-                            receivers_available.push("sapling")
-                        }
-                        if ua.transparent().is_some() {
-                            receivers_available.push("transparent")
-                        }
-                        if ua.orchard().is_some() {
-                            receivers_available.push("orchard");
-                            object! {
-                                "status" => "success",
-                                "chain_name" => chain_name_string,
-                                "address_kind" => "unified",
-                                "receivers_available" => receivers_available,
-                                "shielded_only_ua" => zcash_keys::address::UnifiedAddress::from_receivers(ua.orchard().cloned(), None, None, None, None).expect("To construct UA").encode(&chain_name),
-                            }
-                            .pretty(2)
-                        } else {
-                            object! {
-                                "status" => "success",
-                                "chain_name" => chain_name_string,
-                                "address_kind" => "unified",
-                                "receivers_available" => receivers_available,
-                            }
-                            .pretty(2)
-                        }
-                    }
-                })
-            } else {
-                Ok(object! {
-                    "status" => "Invalid address",
-                    "chain_name" => json::JsonValue::Null,
-                    "address_kind" => json::JsonValue::Null,
-                }
-                .pretty(2))
-            }
+            Ok(parse_address_json(&address).pretty(2))
         }
     })
 }

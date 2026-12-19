@@ -12,6 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   offline: `indexer` is an `UplinkReport { status, label, severity }` and
   `nym` a `NymStatus`. The library restarts a lost Nym client by itself.
 - `os_reported_change()` tells the uplink the host's network changed.
+- `parse_address` answers `can_receive_memo` for every address and
+  `transparent_receiver` (`p2pkh`, `p2sh` or `pq_p2sh`) for a transparent
+  address, a TEX address and a unified address that holds one. A unified
+  address also carries `revision` (`r0` or `r2`), `unknown_receivers`,
+  `expiry_height` and `expiry_time`, the last two null when the address has
+  no expiry.
 - **Breaking:** `IndexerConnection.nym_cache_dir`, an optional directory
   where the Nym client keeps its state between sessions.
 - `get_value_transfers` answers each value transfer with `op_return_data`, the
