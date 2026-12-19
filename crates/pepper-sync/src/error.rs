@@ -198,7 +198,8 @@ impl ServerError {
             // A re-org lowered the chain height or the server is behind the
             // chain tip. Syncing again starts from the server's chain height
             // and verifies the wallet against its chain.
-            ServerError::ChainHeightBelowScanRange { .. } => {
+            ServerError::ChainHeightBelowScanRange { .. }
+            | ServerError::ChainHeightBelowWallet { .. } => {
                 SyncRecoveryObservables::MaybeRecoverableServer
             }
             // Network weather is transient. The same server may answer the
@@ -425,9 +426,8 @@ pub enum ServerError {
     // TODO: add more info
     #[error("server returned invalid subtree root.")]
     InvalidSubtreeRoot,
-    /// Server returned blocks that could not be verified against wallet block data. Exceeded max verification window.
     #[error(
-        "server returned blocks that could not be verified against wallet block data. exceeded max verification window. wallet data has been cleared as shard tree data cannot be truncated further. wallet rescan required."
+        "server returned blocks that could not be verified against wallet block data. the wallet shares no block with the server within the re-org allowance. wallet data is kept. sync with a different server."
     )]
     ChainVerificationError,
     /// Fetcher task was dropped.
@@ -466,6 +466,13 @@ pub enum ServerError {
         chain_height: BlockHeight,
         /// The height of the last block in the scan range.
         scan_range_end: BlockHeight,
+    },
+    #[error(
+        "server chain height {chain_height} is below the wallet's chain height {wallet_height}, and the server's blocks differ from none the wallet holds. wallet data is kept. sync again once the server has caught up."
+    )]
+    ChainHeightBelowWallet {
+        chain_height: BlockHeight,
+        wallet_height: BlockHeight,
     },
 }
 
@@ -699,6 +706,19 @@ mod tests {
                 let e: TestSyncError = ServerError::ChainHeightBelowScanRange {
                     chain_height: BlockHeight::from_u32(99),
                     scan_range_end: BlockHeight::from_u32(100),
+                }
+                .into();
+                assert_eq!(
+                    e.recovery_recommendation(),
+                    SyncRecoveryObservables::MaybeRecoverableServer
+                );
+            }
+
+            #[test]
+            fn chain_height_below_wallet() {
+                let e: TestSyncError = ServerError::ChainHeightBelowWallet {
+                    chain_height: BlockHeight::from_u32(99),
+                    wallet_height: BlockHeight::from_u32(100),
                 }
                 .into();
                 assert_eq!(

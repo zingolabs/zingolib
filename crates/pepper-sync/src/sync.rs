@@ -53,6 +53,7 @@ use crate::witness::{ANCHOR_RETENTION_INTERVALS, LocatedTreeData};
 
 use crate::witness;
 
+pub(crate) mod reorg;
 pub(crate) mod spend;
 pub(crate) mod state;
 pub(crate) mod transparent;
@@ -343,7 +344,7 @@ where
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     'continuous_sync: loop {
         continuous_sync_interval.reset();
-        let mut reorg_occured = false;
+        let mut rewound: Option<reorg::Rewound> = None;
         scanner.state.reverify();
         tracing::debug!("Sync stage: requesting the chain height.");
         // every server request made before scanning begins is abandoned when shutdown is requested, so a stop is
@@ -362,6 +363,24 @@ where
         }
 
         let mut wallet_guard = wallet.write().await;
+        if let Some(evidence) = evidence_below_wallet_tip(&mut *wallet_guard, chain_height)
+            .map_err(SyncError::WalletError)?
+        {
+            drop(wallet_guard);
+            tracing::debug!("Sync stage: comparing the wallet's blocks with the server's.");
+            let Some(evidence) =
+                unless_shutdown(&sync_mode, evidence.collect(fetch_request_sender.clone())).await?
+            else {
+                break 'continuous_sync;
+            };
+            let evidence = evidence?;
+            wallet_guard = wallet.write().await;
+            rewound = Some(respond_below_wallet_tip(
+                &mut *wallet_guard,
+                &evidence,
+                chain_height,
+            )?);
+        }
         let last_known_chain_height =
             checked_wallet_height(&mut *wallet_guard, chain_height, consensus_parameters)?;
         let new_blocks_mined = chain_height > last_known_chain_height;
@@ -435,65 +454,59 @@ where
                         VerifyEnd::VerifyLowest,
                     );
             } else {
-                // in this case, no blocks have been mined since last sync session but a re-org may have occured
-                let Some(chain_height_server_block) = unless_shutdown(
-                    &sync_mode,
-                    client::get_compact_block(fetch_request_sender.clone(), chain_height),
+                let evidence = reorg::Evidence::of_wallet(
+                    &mut *wallet.write().await,
+                    chain_height,
+                    chain_height,
+                    chain_height,
+                    MAX_REORG_ALLOWANCE,
                 )
-                .await?
+                .map_err(SyncError::WalletError)?;
+                let Some(evidence) =
+                    unless_shutdown(&sync_mode, evidence.collect(fetch_request_sender.clone()))
+                        .await?
                 else {
                     break 'continuous_sync;
                 };
-                let chain_height_server_block = chain_height_server_block?;
-                let chain_height_wallet_block = wallet
-                    .read()
-                    .await
-                    .get_wallet_block(chain_height)
-                    .map_err(SyncError::WalletError)?;
-                if chain_height_wallet_block.block_hash().0.to_vec()
-                    != chain_height_server_block.hash
-                {
-                    tracing::info!("Re-org detected.");
-                    reorg_occured = true;
-                    let mut wallet_guard = wallet.write().await;
-                    let scan_range_to_verify = wallet_guard
-                        .get_sync_state_mut()
-                        .map_err(SyncError::WalletError)?
-                        .set_verify_scan_range(chain_height, VerifyEnd::VerifyHighest);
-                    initial_reorg_detection_start_height_opt =
-                        Some(scan_range_to_verify.block_range().start);
-                    truncate_wallet_data(
-                        &mut *wallet_guard,
-                        initial_reorg_detection_start_height_opt
-                            .expect("value must exist in this scope")
-                            - 1,
-                    )?;
-                    // the re-orged block at the chain height is truncated, so its tree sizes are fetched. the wallet
-                    // lock is released for the request as it is above.
-                    let tree_bounds_source =
-                        state::TreeBoundsSource::read(&*wallet_guard, chain_height)
-                            .map_err(SyncError::WalletError)?;
-                    drop(wallet_guard);
-                    let Some(tree_bounds) = unless_shutdown(
-                        &sync_mode,
-                        state::fetch_tree_bounds(
-                            consensus_parameters,
-                            fetch_request_sender.clone(),
-                            tree_bounds_source,
-                        ),
-                    )
-                    .await?
-                    else {
-                        break 'continuous_sync;
-                    };
-                    state::set_initial_state(
-                        &mut *wallet.write().await,
-                        chain_height,
-                        tree_bounds?,
-                    )?;
-                } else {
-                    // there are no new blocks to verify and no re-org has occured
-                    scanner.state.verified();
+                match evidence?.response(MAX_REORG_ALLOWANCE) {
+                    reorg::Response::Rewind(rewind_to) => {
+                        let mut wallet_guard = wallet.write().await;
+                        let rewound_below_the_tip = reorg::rewind(&mut *wallet_guard, rewind_to)?;
+                        tracing::info!(
+                            "The server's blocks differ from the wallet's above block {}. Wallet rewound.",
+                            rewound_below_the_tip.to()
+                        );
+                        rewound = Some(rewound_below_the_tip);
+                        let tree_bounds_source =
+                            state::TreeBoundsSource::read(&*wallet_guard, chain_height)
+                                .map_err(SyncError::WalletError)?;
+                        drop(wallet_guard);
+                        let Some(tree_bounds) = unless_shutdown(
+                            &sync_mode,
+                            state::fetch_tree_bounds(
+                                consensus_parameters,
+                                fetch_request_sender.clone(),
+                                tree_bounds_source,
+                            ),
+                        )
+                        .await?
+                        else {
+                            break 'continuous_sync;
+                        };
+                        state::set_initial_state(
+                            &mut *wallet.write().await,
+                            chain_height,
+                            tree_bounds?,
+                        )?;
+                    }
+                    reorg::Response::Contradicted { .. } => {
+                        return Err(ServerError::ChainVerificationError.into());
+                    }
+                    reorg::Response::Agrees
+                    | reorg::Response::Unconfirmed { .. }
+                    | reorg::Response::NothingComparable => {
+                        scanner.state.verified();
+                    }
                 }
             }
         } else {
@@ -535,7 +548,7 @@ where
             drop(wallet_guard);
         }
 
-        if new_blocks_mined || reorg_occured || !first_verification_complete {
+        if new_blocks_mined || rewound.is_some() || !first_verification_complete {
             // subtree roots are always updated on the first continuous sync loop, even if no new blocks have been mined,
             // so they are added before any note commitments are inserted into the shard trees by scanning.
             // the shard store fills every shard below an inserted shard with an empty shard, and the shard tree resumes
@@ -593,7 +606,7 @@ where
             .map_err(SyncError::WalletError)?;
         }
 
-        if new_blocks_mined || reorg_occured {
+        if new_blocks_mined || rewound.is_some() {
             expire_transactions(&mut *wallet.write().await)?;
 
             repin_anchor_checkpoints(consensus_parameters, &mut *wallet.write().await)?;
@@ -804,21 +817,65 @@ where
     })
 }
 
-/// This ensures that the wallet height used to calculate the lower bound for scan range creation is valid.
-/// The comparison takes two input heights and uses several constants to select the correct height.
-///
-/// The input parameter heights are:
-///
-///   (1) chain_height:
-///       * the best block-height reported by the indexer
-///   (2) last_known_chain_height
-///       * the last max height the wallet recorded from earlier scans
-///
-/// The constants are:
-///   (1) MAX_REORG_ALLOWANCE:
-///       * the maximum number of blocks the wallet can truncate during re-org detection
-///   (2) Sapling Activation Height:
-///       * the lower bound on the wallet birthday
+fn evidence_below_wallet_tip<W>(
+    wallet: &mut W,
+    chain_height: BlockHeight,
+) -> Result<Option<reorg::Evidence>, W::Error>
+where
+    W: SyncWallet + SyncBlocks,
+{
+    let Some(wallet_tip) = wallet.get_sync_state()?.last_known_chain_height() else {
+        return Ok(None);
+    };
+    if wallet_tip <= chain_height || wallet_tip - chain_height >= MAX_REORG_ALLOWANCE {
+        return Ok(None);
+    }
+
+    reorg::Evidence::of_wallet(
+        wallet,
+        wallet_tip,
+        chain_height,
+        chain_height,
+        MAX_REORG_ALLOWANCE,
+    )
+    .map(Some)
+}
+
+/// - Rewinds the wallet to the highest block it shares with the server and removes the scan ranges above
+///   `chain_height`, when the server's blocks differ from the wallet's above an agreement.
+fn respond_below_wallet_tip<W>(
+    wallet: &mut W,
+    evidence: &reorg::Evidence,
+    chain_height: BlockHeight,
+) -> Result<reorg::Rewound, SyncError<W::Error>>
+where
+    W: SyncWallet + SyncBlocks + SyncTransactions + SyncNullifiers + SyncOutPoints + SyncShardTrees,
+{
+    match evidence.response(MAX_REORG_ALLOWANCE) {
+        reorg::Response::Rewind(rewind_to) => {
+            let rewound = reorg::rewind(wallet, rewind_to)?;
+            tracing::info!(
+                "The server's blocks differ from the wallet's above block {}. Wallet rewound.",
+                rewound.to()
+            );
+            wallet
+                .get_sync_state_mut()
+                .map_err(SyncError::WalletError)?
+                .truncate_scan_ranges(chain_height);
+
+            Ok(rewound)
+        }
+        reorg::Response::Contradicted { .. } => Err(ServerError::ChainVerificationError.into()),
+        reorg::Response::Agrees
+        | reorg::Response::Unconfirmed { .. }
+        | reorg::Response::NothingComparable => Err(ServerError::ChainHeightBelowWallet {
+            chain_height,
+            wallet_height: evidence.wallet_tip(),
+        }
+        .into()),
+    }
+}
+
 fn checked_wallet_height<W, P>(
     wallet: &mut W,
     chain_height: BlockHeight,
@@ -841,20 +898,11 @@ where
                     u32::from(chain_height),
                 ));
             }
-            // The wallet reported height is above the current proxy height
-            // reset to the proxy height.
-            truncate_wallet_data(wallet, chain_height)?;
-            let sync_state = wallet
-                .get_sync_state_mut()
-                .map_err(SyncError::WalletError)?;
-            sync_state.truncate_scan_ranges(chain_height);
-            // the truncated blocks are scanned again when the chain extends. transparent address discovery is only
-            // performed at the start of the sync session so the compact block transparent data of these blocks must
-            // be scanned.
-            sync_state.lower_transparent_scan_floor(chain_height);
-            sync_state.clear_caught_up_height_above(chain_height);
-            wallet.set_save_flag().map_err(SyncError::WalletError)?;
-            return Ok(chain_height);
+            return Err(ServerError::ChainHeightBelowWallet {
+                chain_height,
+                wallet_height: last_known_chain_height,
+            }
+            .into());
         }
         // The last wallet reported height is equal or below the proxy height.
         Ok(last_known_chain_height)
@@ -1257,15 +1305,11 @@ struct ProcessedScanResults {
     reorg_detection_start_height: Option<BlockHeight>,
 }
 
-/// Applies the scan results of one load to the wallet and returns the transparent addresses the scan found, after a
-/// re-org recovery truncates the wallet, and after stale results are discarded with their part of the scan range
-/// reset.
-///
-/// `previous_chain_height` is the chain height the wallet's scanned state was formed against: the chain tip of
-/// the previous session, or the one before the blocks a continuous session found newly mined. The validator
-/// finalizes every block more than the re-org allowance below its tip, so a hash that disagrees that far below
-/// it is a different chain and clears the wallet with the chain error, as a re-org deeper than the allowance
-/// does.
+/// - Writes the scan results of one load to the wallet, or resets the load's part of the scan range when the results
+///   are stale.
+/// - Requests blocks from the server to compare with the wallet's when a `Verify` range fails the continuity check
+///   at its first block, and rewinds the wallet to the highest block the two share.
+/// - Requests tree states from the server after a rewind and when the load's block bounds are missing.
 #[allow(clippy::too_many_arguments)]
 async fn process_scan_results<W>(
     consensus_parameters: &(impl consensus::Parameters + Sync),
@@ -1572,60 +1616,47 @@ where
             if height == scan_range.block_range().start
                 && scan_range.priority() == ScanPriority::Verify
             {
-                tracing::info!("Re-org detected.");
-                let sync_state = wallet
-                    .get_sync_state_mut()
-                    .map_err(SyncError::WalletError)?;
-                let last_known_chain_height = sync_state
+                let server_tip = wallet
+                    .get_sync_state()
+                    .map_err(SyncError::WalletError)?
                     .last_known_chain_height()
-                    .expect("scan ranges should be non-empty in this scope");
-
-                sync_state.reset_verify_scan_range(scan_range.block_range());
-
-                // extend verification range to VERIFY_BLOCK_RANGE_SIZE blocks below current verification range
-                let current_reorg_detection_start_height = sync_state
-                    .set_verify_scan_range(height - 1, state::VerifyEnd::VerifyHighest)
-                    .block_range()
-                    .start;
-                sync_state.merge_scan_ranges(ScanPriority::Verify);
-
-                // a block more than the allowance below the chain height the wallet's state was formed against is
-                // final on the wallet's chain, whatever its highest scanned block, so a disagreement there is a
-                // different chain rather than a re-org to truncate
-                if previous_chain_height - current_reorg_detection_start_height
-                    > MAX_REORG_ALLOWANCE
-                {
-                    clear_wallet_data(wallet)?;
-
+                    .expect(
+                        "the scan ranges hold the range whose scan results are being processed",
+                    );
+                let evidence = reorg::Evidence::of_wallet(
+                    wallet,
+                    previous_chain_height,
+                    server_tip,
+                    height - 1,
+                    MAX_REORG_ALLOWANCE,
+                )
+                .map_err(SyncError::WalletError)?
+                .collect(fetch_request_sender.clone())
+                .await?;
+                let reorg::Response::Rewind(rewind_to) = evidence.response(MAX_REORG_ALLOWANCE)
+                else {
                     return Err(ServerError::ChainVerificationError.into());
-                }
+                };
 
-                let reorg_truncate_height = current_reorg_detection_start_height - 1;
-                truncate_wallet_data(wallet, reorg_truncate_height)?;
-                let sync_state = wallet
+                wallet
                     .get_sync_state_mut()
-                    .map_err(SyncError::WalletError)?;
-                // truncation removes the wallet data of every block above the truncation height. the verification
-                // range is scanned again, and so is any scanned range above it.
-                sync_state.reopen_scan_ranges_inner(current_reorg_detection_start_height);
-                // transparent address discovery is not performed again during this sync session so the compact block
-                // transparent data of the re-orged blocks must be scanned.
-                sync_state.lower_transparent_scan_floor(reorg_truncate_height);
-                sync_state.clear_caught_up_height_above(reorg_truncate_height);
+                    .map_err(SyncError::WalletError)?
+                    .reset_verify_scan_range(scan_range.block_range());
+                let rewound = reorg::rewind(wallet, rewind_to)?;
+                tracing::info!(
+                    "The server's blocks differ from the wallet's above block {}. Wallet rewound.",
+                    rewound.to()
+                );
 
-                // the truncated wallet with its scan ranges reopened is complete as it is. the requests made here
-                // only feed the initial sync state, which reports the progress of this session and is calculated
-                // again at the start of the next one, so a failed request costs nothing that lasts.
-                let tree_bounds_source =
-                    state::TreeBoundsSource::read(&*wallet, last_known_chain_height)
-                        .map_err(SyncError::WalletError)?;
+                let tree_bounds_source = state::TreeBoundsSource::read(&*wallet, server_tip)
+                    .map_err(SyncError::WalletError)?;
                 let tree_bounds = state::fetch_tree_bounds(
                     consensus_parameters,
                     fetch_request_sender.clone(),
                     tree_bounds_source,
                 )
                 .await?;
-                state::set_initial_state(wallet, last_known_chain_height, tree_bounds)?;
+                state::set_initial_state(wallet, server_tip, tree_bounds)?;
 
                 Ok(ProcessedScanResults::default())
             } else if height == scan_range.block_range().start {
@@ -4340,10 +4371,20 @@ mod test {
         }
 
         mod last_known_chain_height {
+            use zcash_primitives::block::BlockHash;
+
             use crate::engine::SyncStateOps;
             use crate::{
-                sync::{MAX_REORG_ALLOWANCE, ScanRange},
-                wallet::{SyncState, traits::SyncWallet as _},
+                error::ServerError,
+                mocks,
+                sync::{
+                    MAX_REORG_ALLOWANCE, ScanRange, evidence_below_wallet_tip, reorg,
+                    respond_below_wallet_tip,
+                },
+                wallet::{
+                    SyncState,
+                    traits::{SyncBlocks as _, SyncWallet as _},
+                },
             };
             const DEFAULT_START_HEIGHT: BlockHeight = BlockHeight::from_u32(1);
             const _DEFAULT_LAST_KNOWN_HEIGHT: BlockHeight = BlockHeight::from_u32(102);
@@ -4378,63 +4419,163 @@ mod test {
                     panic!()
                 }
             }
-            #[tokio::test]
-            async fn above_chain_height_below_allowance() {
-                // The hain_height is received from the proxy
-                // truncate uses the wallet scan start height
-                // as a
-                let lkch = vec![ScanRange::from_parts(
-                    BlockHeight::from_u32(6)..BlockHeight::from_u32(10),
+            const LAST_KNOWN_HEIGHT: u32 = 110;
+            const SERVER_TIP: u32 = 105;
+            const AGREEMENT: u32 = 103;
+            const LOWEST_HELD: u32 = 100;
+            const WALLET_HASH: BlockHash = BlockHash([0; mocks::BLOCK_HASH_BYTES]);
+            const OTHER_HASH: BlockHash = BlockHash([1; mocks::BLOCK_HASH_BYTES]);
+
+            fn scanned_ranges() -> Vec<ScanRange> {
+                vec![ScanRange::from_parts(
+                    DEFAULT_START_HEIGHT..BlockHeight::from_u32(LAST_KNOWN_HEIGHT + 1),
                     crate::sync::ScanPriority::Scanned,
-                )];
-                let state = SyncState::new_for_test(lkch);
-                let builder = crate::mocks::MockWalletBuilder::new();
-                let mut test_wallet = builder.sync_state(state).create_mock_wallet();
-                let chain_height = BlockHeight::from_u32(4);
-                // This will trigger a call to truncate_wallet_data with
-                // chain_height and start_height inferred from the wallet.
-                // chain must be greater than by this time which hits the Greater cmp
-                // match
-                let res = checked_wallet_height(&mut test_wallet, chain_height, &LOCAL_NETWORK);
-                assert_eq!(res.unwrap(), BlockHeight::from_u32(4));
+                )]
             }
-            /// Blocks above the chain height are truncated and scanned again when the chain extends. Transparent
-            /// address discovery only covers the blocks at or below the transparent scan floor, and is not performed
-            /// again during the sync session, so a floor above the chain height is lowered to it for the compact block
-            /// transparent data of the truncated blocks to be scanned. A floor at or below the chain height still
-            /// covers every block the wallet keeps.
+
+            fn scanned_wallet(transparent_scan_floor: u32) -> mocks::MockWallet {
+                let mut state = SyncState::new_for_test(scanned_ranges());
+                state.set_transparent_scan_floor(BlockHeight::from_u32(transparent_scan_floor));
+
+                mocks::MockWalletBuilder::new()
+                    .birthday(DEFAULT_START_HEIGHT)
+                    .sync_state(state)
+                    .wallet_blocks(
+                        (LOWEST_HELD..=LAST_KNOWN_HEIGHT)
+                            .map(|height| mocks::wallet_block(height, WALLET_HASH))
+                            .collect(),
+                    )
+                    .create_mock_wallet()
+            }
+
+            async fn evidence_below_the_wallet_tip(
+                wallet: &mut mocks::MockWallet,
+                server_hash_at: fn(BlockHeight) -> BlockHash,
+            ) -> reorg::Evidence {
+                evidence_below_wallet_tip(wallet, BlockHeight::from_u32(SERVER_TIP))
+                    .expect("the mock wallet serves its sync state and blocks")
+                    .expect("LAST_KNOWN_HEIGHT is above SERVER_TIP by less than the allowance")
+                    .collect(mocks::spawn_block_fetcher(server_hash_at))
+                    .await
+                    .expect("the mock fetcher answers every block request")
+            }
+
             #[tokio::test]
-            async fn above_chain_height_lowers_transparent_scan_floor() {
-                const LAST_KNOWN_HEIGHT: BlockHeight = BlockHeight::from_u32(110);
-                const CHAIN_HEIGHT: BlockHeight = BlockHeight::from_u32(105);
-                const FLOOR_ABOVE_CHAIN_HEIGHT: BlockHeight = BlockHeight::from_u32(108);
-                const FLOOR_BELOW_CHAIN_HEIGHT: BlockHeight = BlockHeight::from_u32(100);
+            async fn above_chain_height_below_allowance_is_refused_without_evidence() {
+                let mut test_wallet = scanned_wallet(LAST_KNOWN_HEIGHT);
+
+                let result = checked_wallet_height(
+                    &mut test_wallet,
+                    BlockHeight::from_u32(SERVER_TIP),
+                    &LOCAL_NETWORK,
+                );
+
+                assert!(matches!(
+                    result,
+                    Err(SyncError::ServerError(ServerError::ChainHeightBelowWallet {
+                        chain_height,
+                        wallet_height,
+                    })) if chain_height == BlockHeight::from_u32(SERVER_TIP)
+                        && wallet_height == BlockHeight::from_u32(LAST_KNOWN_HEIGHT)
+                ));
+            }
+
+            #[tokio::test]
+            async fn a_server_tip_that_agrees_below_the_wallet_tip_keeps_the_wallet() {
+                fn server_hash_at(_height: BlockHeight) -> BlockHash {
+                    WALLET_HASH
+                }
+                let mut test_wallet = scanned_wallet(LAST_KNOWN_HEIGHT);
+                let evidence =
+                    evidence_below_the_wallet_tip(&mut test_wallet, server_hash_at).await;
+
+                let result = respond_below_wallet_tip(
+                    &mut test_wallet,
+                    &evidence,
+                    BlockHeight::from_u32(SERVER_TIP),
+                );
+
+                assert!(matches!(
+                    result,
+                    Err(SyncError::ServerError(ServerError::ChainHeightBelowWallet {
+                        chain_height,
+                        wallet_height,
+                    })) if chain_height == BlockHeight::from_u32(SERVER_TIP)
+                        && wallet_height == BlockHeight::from_u32(LAST_KNOWN_HEIGHT)
+                ));
+                let sync_state = test_wallet
+                    .get_sync_state()
+                    .expect("the mock wallet holds a sync state");
+                assert_eq!(sync_state.scan_ranges(), scanned_ranges());
+                assert_eq!(
+                    sync_state.transparent_scan_floor(),
+                    Some(BlockHeight::from_u32(LAST_KNOWN_HEIGHT))
+                );
+                assert!(
+                    test_wallet
+                        .get_wallet_block(BlockHeight::from_u32(LAST_KNOWN_HEIGHT))
+                        .is_ok()
+                );
+            }
+
+            #[tokio::test]
+            async fn server_blocks_that_differ_below_the_wallet_tip_rewind_to_the_agreement() {
+                const FLOOR_ABOVE_THE_AGREEMENT: u32 = 108;
+                const FLOOR_BELOW_THE_AGREEMENT: u32 = 101;
+                fn server_hash_at(height: BlockHeight) -> BlockHash {
+                    if height <= BlockHeight::from_u32(AGREEMENT) {
+                        WALLET_HASH
+                    } else {
+                        OTHER_HASH
+                    }
+                }
 
                 for (floor, expected_floor) in [
-                    (FLOOR_ABOVE_CHAIN_HEIGHT, CHAIN_HEIGHT),
-                    (CHAIN_HEIGHT, CHAIN_HEIGHT),
-                    (FLOOR_BELOW_CHAIN_HEIGHT, FLOOR_BELOW_CHAIN_HEIGHT),
+                    (FLOOR_ABOVE_THE_AGREEMENT, AGREEMENT),
+                    (AGREEMENT, AGREEMENT),
+                    (FLOOR_BELOW_THE_AGREEMENT, FLOOR_BELOW_THE_AGREEMENT),
                 ] {
-                    let mut state = SyncState::new_for_test(vec![ScanRange::from_parts(
-                        DEFAULT_START_HEIGHT..LAST_KNOWN_HEIGHT + 1,
-                        crate::sync::ScanPriority::Scanned,
-                    )]);
-                    state.set_transparent_scan_floor(floor);
-                    let mut test_wallet = crate::mocks::MockWalletBuilder::new()
-                        .sync_state(state)
-                        .create_mock_wallet();
+                    let mut test_wallet = scanned_wallet(floor);
+                    let evidence =
+                        evidence_below_the_wallet_tip(&mut test_wallet, server_hash_at).await;
 
-                    let last_known_chain_height =
-                        checked_wallet_height(&mut test_wallet, CHAIN_HEIGHT, &LOCAL_NETWORK)
-                            .unwrap();
+                    let rewound = respond_below_wallet_tip(
+                        &mut test_wallet,
+                        &evidence,
+                        BlockHeight::from_u32(SERVER_TIP),
+                    )
+                    .expect(
+                        "the wallet and the server share block AGREEMENT, within the allowance",
+                    );
 
-                    assert_eq!(last_known_chain_height, CHAIN_HEIGHT);
+                    assert_eq!(rewound.to(), BlockHeight::from_u32(AGREEMENT));
+                    let sync_state = test_wallet
+                        .get_sync_state()
+                        .expect("the mock wallet holds a sync state");
                     assert_eq!(
+                        sync_state.scan_ranges(),
+                        [
+                            ScanRange::from_parts(
+                                DEFAULT_START_HEIGHT..BlockHeight::from_u32(AGREEMENT + 1),
+                                crate::sync::ScanPriority::Scanned,
+                            ),
+                            ScanRange::from_parts(
+                                BlockHeight::from_u32(AGREEMENT + 1)
+                                    ..BlockHeight::from_u32(SERVER_TIP + 1),
+                                crate::sync::ScanPriority::Verify,
+                            ),
+                        ],
+                        "floor {floor}"
+                    );
+                    assert_eq!(
+                        sync_state.transparent_scan_floor(),
+                        Some(BlockHeight::from_u32(expected_floor)),
+                        "floor {floor}"
+                    );
+                    assert!(
                         test_wallet
-                            .get_sync_state()
-                            .expect("the mock wallet holds a sync state")
-                            .transparent_scan_floor(),
-                        Some(expected_floor),
+                            .get_wallet_block(BlockHeight::from_u32(AGREEMENT + 1))
+                            .is_err(),
                         "floor {floor}"
                     );
                 }
@@ -5711,7 +5852,6 @@ mod test {
 
     /// A scan fails the continuity check when the first block of its scan range does not follow the block below it.
     mod hash_discontinuity {
-        use crate::engine::{WalletBlockOps, WalletBlockParts};
         use std::collections::{BTreeMap, HashMap};
 
         use zcash_primitives::block::BlockHash;
@@ -5719,19 +5859,23 @@ mod test {
 
         use crate::{
             config::PerformanceLevel,
-            error::{ContinuityError, ScanError, SyncError},
+            error::{ContinuityError, ScanError, ServerError, SyncError},
             mocks::{self, MockWallet, MockWalletBuilder, MockWalletError},
             scan::task::{ScanLoad, TaskId},
             sync::{ProcessedScanResults, ScanPriority, ScanRange, process_scan_results},
-            wallet::{SyncState, TreeBounds, WalletBlock, traits::SyncWallet as _},
+            wallet::{
+                SyncState,
+                traits::{SyncBlocks as _, SyncWallet as _},
+            },
         };
 
         use super::NETWORK;
         const BIRTHDAY: u32 = 1;
-        /// The first block of the scan range that fails the continuity check.
         const SCAN_RANGE_START: u32 = 21;
         const SCAN_RANGE_END: u32 = 41;
         const VERIFY_BLOCK_RANGE_SIZE: u32 = zl_common::engine::VERIFY_BLOCK_RANGE_SIZE;
+        const WALLET_HASH: BlockHash = BlockHash([0; mocks::BLOCK_HASH_BYTES]);
+        const OTHER_HASH: BlockHash = BlockHash([1; mocks::BLOCK_HASH_BYTES]);
 
         fn scan_range(start: u32, end: u32, priority: ScanPriority) -> ScanRange {
             ScanRange::from_parts(
@@ -5740,41 +5884,33 @@ mod test {
             )
         }
 
-        fn block(height: u32) -> (BlockHeight, WalletBlock) {
-            (
-                BlockHeight::from_u32(height),
-                WalletBlock::from_parts(WalletBlockParts {
-                    block_height: BlockHeight::from_u32(height),
-                    block_hash: BlockHash([0; 32]),
-                    prev_hash: BlockHash([0; 32]),
-                    time: 0,
-                    txids: Vec::new(),
-                    tree_bounds: TreeBounds {
-                        sapling_initial_tree_size: 0,
-                        sapling_final_tree_size: 0,
-                        orchard_initial_tree_size: 0,
-                        orchard_final_tree_size: 0,
-                        ironwood_initial_tree_size: 0,
-                        ironwood_final_tree_size: 0,
-                    },
-                }),
-            )
-        }
-
         fn wallet(scan_ranges: Vec<ScanRange>, blocks: Vec<u32>) -> MockWallet {
             MockWalletBuilder::new()
                 .birthday(BlockHeight::from_u32(BIRTHDAY))
                 .sync_state(SyncState::new_for_test(scan_ranges))
-                .wallet_blocks(blocks.into_iter().map(block).collect::<BTreeMap<_, _>>())
+                .wallet_blocks(
+                    blocks
+                        .into_iter()
+                        .map(|height| mocks::wallet_block(height, WALLET_HASH))
+                        .collect::<BTreeMap<_, _>>(),
+                )
                 .create_mock_wallet()
         }
 
-        /// Processes the failed scan of `scan_range`, with the continuity check failing at `height`.
+        fn the_wallets_hash_at_every_height(_height: BlockHeight) -> BlockHash {
+            WALLET_HASH
+        }
+
+        fn another_hash_at_every_height(_height: BlockHeight) -> BlockHash {
+            OTHER_HASH
+        }
+
         async fn process_hash_discontinuity(
             wallet: &mut MockWallet,
             scan_range: ScanRange,
             height: u32,
             previous_chain_height: BlockHeight,
+            server_hash_at: fn(BlockHeight) -> BlockHash,
         ) -> Result<ProcessedScanResults, SyncError<MockWalletError>> {
             let task_id = TaskId::first();
             let in_flight_tasks = BTreeMap::from([(task_id, scan_range.clone())]);
@@ -5782,7 +5918,7 @@ mod test {
             process_scan_results(
                 &NETWORK,
                 wallet,
-                mocks::spawn_tree_state_fetcher(mocks::empty_trees),
+                mocks::spawn_tree_state_and_block_fetcher(mocks::empty_trees, server_hash_at),
                 &HashMap::new(),
                 ScanLoad {
                     task_id,
@@ -5822,6 +5958,7 @@ mod test {
                 scan_range(SCAN_RANGE_START, SCAN_RANGE_END, ScanPriority::ChainTip),
                 SCAN_RANGE_START,
                 BlockHeight::from_u32(SCAN_RANGE_END - 1),
+                the_wallets_hash_at_every_height,
             )
             .await
             .unwrap();
@@ -5863,6 +6000,7 @@ mod test {
                 scan_range(SCAN_RANGE_START, SCAN_RANGE_END, ScanPriority::ChainTip),
                 SCAN_RANGE_START + 1,
                 BlockHeight::from_u32(SCAN_RANGE_END - 1),
+                the_wallets_hash_at_every_height,
             )
             .await;
 
@@ -5875,83 +6013,120 @@ mod test {
             assert_eq!(wallet.get_sync_state().unwrap().scan_ranges(), scan_ranges);
         }
 
-        /// A re-org detected by a `Verify` scan range truncates the wallet to below the extended verification range,
-        /// which removes the wallet data of every block above it. A scanned range above the verification range is
-        /// reopened to be scanned again.
-        #[tokio::test]
-        async fn reorg_reopens_scanned_ranges_above_the_verification_range() {
-            const VERIFY_END: u32 = SCAN_RANGE_START + VERIFY_BLOCK_RANGE_SIZE;
-            const TRUNCATE_HEIGHT: u32 = SCAN_RANGE_START - VERIFY_BLOCK_RANGE_SIZE - 1;
+        const VERIFY_END: u32 = SCAN_RANGE_START + VERIFY_BLOCK_RANGE_SIZE;
+        const LOWEST_HELD: u32 = SCAN_RANGE_START - VERIFY_BLOCK_RANGE_SIZE;
+        const AGREEMENT: u32 = SCAN_RANGE_START - 4;
 
-            let mut wallet = wallet(
-                vec![
-                    scan_range(BIRTHDAY, SCAN_RANGE_START, ScanPriority::Scanned),
-                    scan_range(SCAN_RANGE_START, VERIFY_END, ScanPriority::Scanning),
-                    scan_range(VERIFY_END, SCAN_RANGE_END, ScanPriority::Scanned),
-                ],
-                // the bounds of the range that is still scanned after truncation
-                vec![BIRTHDAY, TRUNCATE_HEIGHT],
+        fn scanned_wallet_with_a_scanning_verify_range() -> (MockWallet, Vec<ScanRange>) {
+            let scan_ranges = vec![
+                scan_range(BIRTHDAY, SCAN_RANGE_START, ScanPriority::Scanned),
+                scan_range(SCAN_RANGE_START, VERIFY_END, ScanPriority::Scanning),
+                scan_range(VERIFY_END, SCAN_RANGE_END, ScanPriority::Scanned),
+            ];
+            let wallet = wallet(
+                scan_ranges.clone(),
+                std::iter::once(BIRTHDAY)
+                    .chain(LOWEST_HELD..SCAN_RANGE_START)
+                    .collect(),
             );
 
-            let processed = process_hash_discontinuity(
-                &mut wallet,
+            (wallet, scan_ranges)
+        }
+
+        async fn process_discontinuity_of_the_verify_range(
+            wallet: &mut MockWallet,
+            server_hash_at: fn(BlockHeight) -> BlockHash,
+        ) -> Result<ProcessedScanResults, SyncError<MockWalletError>> {
+            process_hash_discontinuity(
+                wallet,
                 scan_range(SCAN_RANGE_START, VERIFY_END, ScanPriority::Verify),
                 SCAN_RANGE_START,
                 BlockHeight::from_u32(SCAN_RANGE_END - 1),
+                server_hash_at,
             )
             .await
-            .unwrap();
+        }
+
+        fn wallet_is_as_it_was(wallet: &MockWallet, scan_ranges: &[ScanRange]) -> bool {
+            wallet
+                .get_sync_state()
+                .is_ok_and(|sync_state| sync_state.scan_ranges() == scan_ranges)
+                && wallet
+                    .get_wallet_block(BlockHeight::from_u32(SCAN_RANGE_START - 1))
+                    .is_ok()
+        }
+
+        #[tokio::test]
+        async fn server_blocks_that_differ_above_an_agreement_rewind_the_wallet_to_the_agreement() {
+            fn server_hash_at(height: BlockHeight) -> BlockHash {
+                if height <= BlockHeight::from_u32(AGREEMENT) {
+                    WALLET_HASH
+                } else {
+                    OTHER_HASH
+                }
+            }
+            let (mut wallet, _scan_ranges) = scanned_wallet_with_a_scanning_verify_range();
+
+            let processed = process_discontinuity_of_the_verify_range(&mut wallet, server_hash_at)
+                .await
+                .expect("the wallet and the server share block AGREEMENT, within the allowance");
 
             assert_eq!(processed.reorg_detection_start_height, None);
             assert_eq!(
-                wallet.get_sync_state().unwrap().scan_ranges(),
+                wallet
+                    .get_sync_state()
+                    .expect("the mock wallet holds a sync state")
+                    .scan_ranges(),
                 [
-                    scan_range(BIRTHDAY, TRUNCATE_HEIGHT + 1, ScanPriority::Scanned),
-                    scan_range(TRUNCATE_HEIGHT + 1, VERIFY_END, ScanPriority::Verify),
+                    scan_range(BIRTHDAY, AGREEMENT + 1, ScanPriority::Scanned),
+                    scan_range(AGREEMENT + 1, VERIFY_END, ScanPriority::Verify),
                     scan_range(VERIFY_END, SCAN_RANGE_END, ScanPriority::Historic),
                 ]
             );
+            assert!(
+                wallet
+                    .get_wallet_block(BlockHeight::from_u32(AGREEMENT))
+                    .is_ok()
+            );
+            assert!(
+                wallet
+                    .get_wallet_block(BlockHeight::from_u32(AGREEMENT + 1))
+                    .is_err()
+            );
         }
 
-        /// A discontinuity more than the re-org allowance below the chain height the wallet's state was formed
-        /// against is on a different chain: the block is final on the wallet's chain, so the wallet is cleared
-        /// and the chain error returned, with no truncation attempted. A wallet stopped between the loads of a
-        /// task meets this when the next session's server disagrees below where it stopped.
         #[tokio::test]
-        async fn a_discontinuity_below_the_allowance_of_the_previous_chain_height_is_the_chain_error()
-         {
-            const PREVIOUS_CHAIN_HEIGHT: u32 =
-                SCAN_RANGE_START + crate::sync::MAX_REORG_ALLOWANCE + VERIFY_BLOCK_RANGE_SIZE;
-            let mut wallet = wallet(
-                vec![
-                    scan_range(BIRTHDAY, SCAN_RANGE_START, ScanPriority::Scanned),
-                    scan_range(
-                        SCAN_RANGE_START,
-                        PREVIOUS_CHAIN_HEIGHT + 1,
-                        ScanPriority::Scanning,
-                    ),
-                ],
-                vec![BIRTHDAY, SCAN_RANGE_START - 1],
-            );
+        async fn server_blocks_that_differ_at_every_held_height_keep_the_wallet() {
+            let (mut wallet, scan_ranges) = scanned_wallet_with_a_scanning_verify_range();
 
-            let result = process_hash_discontinuity(
+            let result = process_discontinuity_of_the_verify_range(
                 &mut wallet,
-                scan_range(SCAN_RANGE_START, SCAN_RANGE_END, ScanPriority::Verify),
-                SCAN_RANGE_START,
-                BlockHeight::from_u32(PREVIOUS_CHAIN_HEIGHT),
+                another_hash_at_every_height,
             )
             .await;
 
             assert!(matches!(
                 result,
-                Err(SyncError::ServerError(
-                    crate::error::ServerError::ChainVerificationError
-                ))
+                Err(SyncError::ServerError(ServerError::ChainVerificationError))
             ));
-            assert!(
-                wallet.get_sync_state().unwrap().scan_ranges().is_empty(),
-                "the wallet is cleared"
-            );
+            assert!(wallet_is_as_it_was(&wallet, &scan_ranges));
+        }
+
+        #[tokio::test]
+        async fn a_discontinuity_the_server_does_not_repeat_keeps_the_wallet() {
+            let (mut wallet, scan_ranges) = scanned_wallet_with_a_scanning_verify_range();
+
+            let result = process_discontinuity_of_the_verify_range(
+                &mut wallet,
+                the_wallets_hash_at_every_height,
+            )
+            .await;
+
+            assert!(matches!(
+                result,
+                Err(SyncError::ServerError(ServerError::ChainVerificationError))
+            ));
+            assert!(wallet_is_as_it_was(&wallet, &scan_ranges));
         }
     }
 
