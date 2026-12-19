@@ -375,6 +375,11 @@ async fn a_failed_contact_is_charged_to_the_server_only_while_the_reference_answ
         access.get(indexer_uri.clone()).await,
         Err(HttpGetError::NotHttps)
     ));
+    let plain_post = http::Request::post(indexer_uri.clone()).body(Bytes::from_static(b"{}"));
+    assert!(matches!(
+        access.request(plain_post.expect("request")).await,
+        Err(HttpGetError::NotHttps)
+    ));
     assert!(matches!(
         access.nym_grpc(indexer_uri.clone()),
         Err(crate::GetClientError::MixnetOff)
@@ -429,10 +434,16 @@ async fn access_reports_a_good_status_for_the_default_indexer() {
     );
     assert_eq!(label.severity(), Severity::Good, "{label}");
 
-    let page = access.get(uri).await;
+    let page = access.get(uri.clone()).await;
     assert!(
         matches!(page, Err(HttpGetError::SenderExposed)),
         "mixnet off = no GET: {page:?}"
+    );
+    let post = http::Request::post(uri).body(hyper::body::Bytes::from_static(b"{}"));
+    let answer = access.request(post.expect("request")).await;
+    assert!(
+        matches!(answer, Err(HttpGetError::SenderExposed)),
+        "mixnet off = no POST: {answer:?}"
     );
     access.shutdown().await;
 }
@@ -460,7 +471,10 @@ async fn live_nym_access_reaches_the_indexer_and_fetches_through_exits() {
         "main"
     );
 
-    let page = access.get(uri).await;
+    let page = access.get(uri.clone()).await;
     assert!(page.is_ok(), "GET through a fresh exit: {page:?}");
+    let post = http::Request::post(uri).body(hyper::body::Bytes::from_static(b"{}"));
+    let answer = access.request(post.expect("request")).await;
+    assert!(answer.is_ok(), "POST through a fresh exit: {answer:?}");
     access.shutdown().await;
 }

@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `LightClient::network_status`, a watch on
   `netutils::NetworkStatus { indexer, nym }`, `None` while offline.
+- `LightClient::network_access`, the session's `netutils::NetworkAccess`,
+  `None` while offline.
 - `LightClient::os_reported_change`, for a host-reported network change.
 - `data::parsed_address::ParsedAddress` implements `FromStr` and reads an
   encoded address into its chain and its `ParsedAddressKind`. A unified
