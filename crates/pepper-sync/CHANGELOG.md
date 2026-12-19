@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `pending_spends` reports the wallet's outputs that its pending transactions
   spend, derived from each pending transaction's inputs every time it is
   called.
+- `last_mineable_height` returns the highest block that can mine a
+  transaction, from its expiry height and from the end of the consensus
+  branch it commits to.
 - `wallet::serialization::write_string`.
 - `vocabulary::Zcash`, the `zl_netutils::wire::Vocabulary` whose tree state
   is `zl_common::blockchain::TreeStateReply`.
@@ -137,6 +140,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   enables it through `zl-common/serialization`.
 
 ### Fixed
+- A pending transaction becomes `Failed`, and its notes spendable again, once
+  a network upgrade ends the consensus branch it commits to. It stayed
+  pending until its expiry height, though no block could mine it.
 - A fetch of a block range that holds no block sends no request. The fetcher
   computed the last block as the end height minus one and did not compare it
   with the start, so an empty range such as `5..5` asked the indexer for

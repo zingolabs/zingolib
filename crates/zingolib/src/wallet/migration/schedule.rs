@@ -18,7 +18,7 @@
 
 use pepper_sync::wallet::PoolActivation;
 use zcash_protocol::consensus::{
-    BlockHeight, NU7_POW_TARGET_SPACING_RATIO, NetworkUpgrade, Parameters as _,
+    BlockHeight, BranchId, NU7_POW_TARGET_SPACING_RATIO, NetworkUpgrade, Parameters as _,
 };
 use zcash_protocol::zip318::{AnchorGrid, BlockSpacing};
 
@@ -250,22 +250,16 @@ impl BucketGrid {
 /// the block after the window's boundary, which selects the consensus branch
 /// the transaction commits to.
 ///
-/// The last bucket below the NU7 activation runs past it, since the grid's
-/// next boundary is the first multiple of `3·M` at or above the activation,
-/// so a part transmitting in that window after the chain has crossed the
-/// activation would commit to the branch the network no longer validates.
-/// Once `now_height` is at or above the activation the target is the
-/// activation itself, the lowest height on the branch that validates the
-/// transaction; below it the window's boundary stands, and a part signed
-/// before the activation and still untransmitted when it passes is rebuilt
-/// by reconciliation, as any part whose transaction the network refuses.
+/// A network upgrade can activate inside a window, and the block after the
+/// boundary then lies on a branch the network no longer validates. The target
+/// is therefore never below the activation of the branch in force at the next
+/// block, the earliest that can mine the transaction.
 #[must_use]
 pub fn transmission_target(window: u64, now_height: BlockHeight, grid: &BucketGrid) -> BlockHeight {
     let target = grid.boundary_of(window) + 1;
-    match grid.nu7_activation {
-        Some(activation) if now_height >= activation && target < activation => activation,
-        _ => target,
-    }
+    BranchId::for_height(&grid.chain, now_height + 1)
+        .height_bounds(&grid.chain)
+        .map_or(target, |(activation, _)| target.max(activation))
 }
 
 /// The canonical ZIP 318 expiry for a transfer scheduled to transmit at
@@ -1403,22 +1397,41 @@ mod tests {
         }
 
         /// The last bucket below the activation runs past it. A part
-        /// transmitting there targets the window's boundary while the chain
-        /// is below the activation, and the activation itself once the chain
-        /// has crossed it; every other window targets its boundary.
+        /// transmitting there targets the window's boundary while the next
+        /// block is below the activation, and the activation itself from
+        /// then on; a window that opens later targets its own boundary.
         #[test]
-        fn a_window_straddling_the_activation_targets_it_once_crossed() {
+        fn a_window_straddling_the_activation_targets_it_once_the_next_block_activates() {
             let grid = BucketGrid::new(144, chain_activating_nu7_at(Some(1_000)));
             // Bucket 6 opens at 864 and closes at 1_296, across the activation.
             let h = BlockHeight::from_u32;
-            assert_eq!(transmission_target(6, h(999), &grid), h(865));
-            assert_eq!(transmission_target(6, h(1_000), &grid), h(1_000));
+            assert_eq!(transmission_target(6, h(998), &grid), h(865));
+            assert_eq!(transmission_target(6, h(999), &grid), h(1_000));
             assert_eq!(transmission_target(6, h(1_295), &grid), h(1_000));
             assert_eq!(transmission_target(5, h(1_000), &grid), h(1_000));
             assert_eq!(transmission_target(7, h(1_000), &grid), h(1_297));
             assert_eq!(transmission_target(7, h(2_000), &grid), h(1_297));
             let uniform = BucketGrid::new(144, chain_activating_nu7_at(None));
             assert_eq!(transmission_target(6, h(5_000), &uniform), h(865));
+        }
+
+        /// The mainnet window that NU8 activates in.
+        #[test]
+        fn a_window_straddling_nu8_targets_it_once_the_next_block_activates() {
+            const NU8_ACTIVATION: u32 = 3_685_000;
+            const WINDOW_BOUNDARY: u32 = 3_684_960;
+            let h = BlockHeight::from_u32;
+            let grid = MigrationParams::provisional(ChainType::Mainnet).grid(ChainType::Mainnet);
+            let window = grid.index_of(h(NU8_ACTIVATION));
+            assert_eq!(grid.boundary_of(window), h(WINDOW_BOUNDARY));
+            assert_eq!(
+                transmission_target(window, h(NU8_ACTIVATION - 2), &grid),
+                h(WINDOW_BOUNDARY + 1)
+            );
+            assert_eq!(
+                transmission_target(window, h(NU8_ACTIVATION - 1), &grid),
+                h(NU8_ACTIVATION)
+            );
         }
 
         /// A uniform index between the activation and the first scaled

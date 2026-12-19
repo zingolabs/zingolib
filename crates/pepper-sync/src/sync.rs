@@ -17,7 +17,7 @@ use incrementalmerkletree::{Marking, Retention};
 use orchard::tree::MerkleHashOrchard;
 use shardtree::store::ShardStore;
 use zcash_keys::keys::UnifiedFullViewingKey;
-use zcash_primitives::transaction::{Transaction, TxId};
+use zcash_primitives::transaction::{Transaction, TxId, TxVersion};
 use zcash_protocol::consensus::{self, BlockHeight};
 use zcash_protocol::{PoolType, ShieldedPool};
 use zip32::AccountId;
@@ -594,7 +594,7 @@ where
         }
 
         if new_blocks_mined || reorg_occured {
-            expire_transactions(&mut *wallet.write().await)?;
+            expire_transactions(consensus_parameters, &mut *wallet.write().await)?;
 
             repin_anchor_checkpoints(consensus_parameters, &mut *wallet.write().await)?;
         }
@@ -640,7 +640,7 @@ where
                                     }),
                             );
                         }
-                        expire_transactions(&mut *wallet_guard)?;
+                        expire_transactions(consensus_parameters, &mut *wallet_guard)?;
                         publish_sync_status(&*wallet_guard, &progress).await?;
                         wallet_guard.set_save_flag().map_err(SyncError::WalletError)?;
                         drop(wallet_guard);
@@ -725,7 +725,7 @@ where
         }
     }
 
-    expire_transactions(&mut *wallet.write().await)?;
+    expire_transactions(consensus_parameters, &mut *wallet.write().await)?;
 
     tracing::debug!("Sync stage: the scan loop ended, stopping the workers.");
     // shutdown workers and loader
@@ -2776,15 +2776,40 @@ where
     Ok(())
 }
 
-/// Transaction status will be set to `Failed` if it's still unconfirmed when the wallet's fully scanned height
-/// reaches its expiry height.
+/// Returns the highest block that can mine `transaction`, the lower of its expiry height and the last block of the
+/// consensus branch it commits to, or `None` if neither bounds it.
 ///
-/// Transactions with an expiry height of 0 never expire (ZIP-203).
+/// - An expiry height of 0 never expires (ZIP-203).
+/// - A transaction below version 5 does not encode its consensus branch, so its expiry height alone bounds it.
+pub fn last_mineable_height(
+    consensus_parameters: &impl consensus::Parameters,
+    transaction: &Transaction,
+) -> Option<BlockHeight> {
+    let expiry_height =
+        Some(transaction.expiry_height()).filter(|height| *height > BlockHeight::from_u32(0));
+    let branch_end = match transaction.version() {
+        TxVersion::Sprout(_) | TxVersion::V3 | TxVersion::V4 => None,
+        _ => transaction
+            .consensus_branch_id()
+            .height_bounds(consensus_parameters)
+            .and_then(|(_, next_activation)| next_activation)
+            .map(|next_activation| next_activation - 1),
+    };
+
+    expiry_height.into_iter().chain(branch_end).min()
+}
+
+/// Transaction status will be set to `Failed` if it's still unconfirmed when the wallet's fully scanned height
+/// reaches its [`last_mineable_height`].
 ///
 /// A transaction mined in a block that is not yet scanned is never marked `Failed`, so this is safe to call at any
 /// point of a sync session.
-fn expire_transactions<W>(wallet: &mut W) -> Result<(), SyncError<W::Error>>
+fn expire_transactions<P, W>(
+    consensus_parameters: &P,
+    wallet: &mut W,
+) -> Result<(), SyncError<W::Error>>
 where
+    P: consensus::Parameters,
     W: SyncWallet + SyncTransactions,
 {
     let Some(fully_scanned_height) = wallet
@@ -2801,10 +2826,9 @@ where
     let expired_txids = wallet_transactions
         .values()
         .filter(|transaction| {
-            let expiry_height = transaction.transaction().expiry_height();
             transaction.status().is_pending()
-                && expiry_height > BlockHeight::from_u32(0)
-                && fully_scanned_height >= expiry_height
+                && last_mineable_height(consensus_parameters, transaction.transaction())
+                    .is_some_and(|height| fully_scanned_height >= height)
         })
         .map(super::wallet::TransactionRecord::txid)
         .collect::<Vec<_>>();
@@ -4574,9 +4598,11 @@ mod test {
         use std::collections::HashMap;
 
         use zcash_protocol::TxId;
-        use zcash_protocol::consensus::BlockHeight;
+        use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
+        use zl_common::blockchain::local_network;
         use zl_common::status::ConfirmationStatus;
 
+        use super::NETWORK;
         use crate::mocks::{MockWallet, MockWalletBuilder};
         use crate::sync::{ScanPriority, ScanRange, expire_transactions};
         use crate::wallet::{SyncState, TransactionRecord};
@@ -4654,7 +4680,7 @@ mod test {
             );
             let mut wallet = wallet_at_height(100, vec![transaction]);
 
-            expire_transactions(&mut wallet).unwrap();
+            expire_transactions(&NETWORK, &mut wallet).unwrap();
 
             assert!(matches!(
                 transaction_status(&wallet, txid),
@@ -4672,12 +4698,46 @@ mod test {
             );
             let mut wallet = wallet_at_height(100, vec![transaction]);
 
-            expire_transactions(&mut wallet).unwrap();
+            expire_transactions(&NETWORK, &mut wallet).unwrap();
 
             assert!(matches!(
                 transaction_status(&wallet, txid),
                 ConfirmationStatus::Mempool(_)
             ));
+        }
+
+        /// The test record commits to the NU6.3 branch.
+        #[test]
+        fn pending_transaction_is_failed_once_its_consensus_branch_ends() {
+            const NU7_ACTIVATION: u32 = 100;
+            const NEVER_EXPIRES: u32 = 0;
+            const EXPIRY_AFTER_THE_BRANCH: u32 = 5_000;
+            let network = local_network(&[
+                (NetworkUpgrade::Nu6_3, 1),
+                (NetworkUpgrade::Nu7, NU7_ACTIVATION),
+            ]);
+
+            for expiry_height in [NEVER_EXPIRES, EXPIRY_AFTER_THE_BRANCH] {
+                for (scanned_height, fails) in
+                    [(NU7_ACTIVATION - 2, false), (NU7_ACTIVATION - 1, true)]
+                {
+                    let txid = TxId::from_bytes([1; 32]);
+                    let transaction = TransactionRecord::new_for_test_with_expiry(
+                        txid,
+                        ConfirmationStatus::Transmitted(BlockHeight::from_u32(61)),
+                        BlockHeight::from_u32(expiry_height),
+                    );
+                    let mut wallet = wallet_at_height(scanned_height, vec![transaction]);
+
+                    expire_transactions(&network, &mut wallet).unwrap();
+
+                    assert_eq!(
+                        transaction_status(&wallet, txid).is_failed(),
+                        fails,
+                        "expiry {expiry_height}, scanned to {scanned_height}"
+                    );
+                }
+            }
         }
 
         #[test]
@@ -4691,7 +4751,7 @@ mod test {
             );
             let mut wallet = wallet_at_height(1_000_000, vec![transaction]);
 
-            expire_transactions(&mut wallet).unwrap();
+            expire_transactions(&NETWORK, &mut wallet).unwrap();
 
             assert!(matches!(
                 transaction_status(&wallet, txid),
@@ -4709,7 +4769,7 @@ mod test {
             );
             let mut wallet = wallet_with_unscanned_range(vec![transaction]);
 
-            expire_transactions(&mut wallet).unwrap();
+            expire_transactions(&NETWORK, &mut wallet).unwrap();
 
             assert!(matches!(
                 transaction_status(&wallet, txid),
@@ -4727,7 +4787,7 @@ mod test {
             );
             let mut wallet = wallet_with_unscanned_range(vec![transaction]);
 
-            expire_transactions(&mut wallet).unwrap();
+            expire_transactions(&NETWORK, &mut wallet).unwrap();
 
             assert!(matches!(
                 transaction_status(&wallet, txid),
@@ -4745,7 +4805,7 @@ mod test {
             );
             let mut wallet = wallet_at_height(100, vec![transaction]);
 
-            expire_transactions(&mut wallet).unwrap();
+            expire_transactions(&NETWORK, &mut wallet).unwrap();
 
             assert!(matches!(
                 transaction_status(&wallet, txid),
