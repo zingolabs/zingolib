@@ -367,6 +367,11 @@ jobs:
       - name: Test zingolib-cli without the default nym feature
         run: cargo test -p zingolib-cli --no-default-features --lib
 
+      # The one build shape that sends over nakednet: no Nym client, and
+      # the `nakednet` feature compiled. The binary must reach its indexer.
+      - name: Test that zingolib-cli with nakednet and without nym sends
+        run: cargo test -p zingolib-cli --no-default-features --features nakednet --test nakednet_send
+
   run-doc-tests:
     name: Run doc tests
     runs-on: ubuntu-24.04
