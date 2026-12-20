@@ -144,3 +144,9 @@ commit = "a71bd053d4d5d177d787066d9abaf2552ec1753d"
 audited = ["zingolib-ffi (ffi/lib)", "zingolib (crates/zingolib)"]
 android = "sha256:069e85daf745c0f37eb2a222be4888bcd41e1ef942547853e59014cd03135033"
 ios = "sha256:d17b4280fe2dbc01d1191977d8b49a332bb74d7b9773e49845e99a84103c6a9e"
+
+[[entry]]
+commit = "994eb73c1605cdaf30fd166cbe04117dc9cc656a"
+audited = ["zingolib-ffi (ffi/lib)", "zingolib (crates/zingolib)"]
+android = "sha256:3615c8004bd8f7d0148c01adf0d73d86b3e3374c707b3c196eb80e5bbdc4cd7e"
+ios = "sha256:2b664f59af2db1872e01aab11475908ad92529cde835ed47610aaca8f6e69b4f"

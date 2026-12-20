@@ -17,6 +17,21 @@ publish workflow recorded them from `cargo metadata`; each section names them
 in its `Audited` line. A change in another crate of this repository appears
 only where one of those changelogs records it.
 
+## 994eb73c1605cdaf30fd166cbe04117dc9cc656a
+
+Since a71bd053d4d5d177d787066d9abaf2552ec1753d.
+
+Audited `zingolib-ffi`, `zingolib`.
+
+### zingolib
+
+#### [Unreleased]
+
+##### Fixed
+- A send to a transparent-only unified address (`tu`) with a P2PKH or P2SH
+  receiver names that address in its value transfer, read from the change
+  memo, where it named the bare transparent address.
+
 ## a71bd053d4d5d177d787066d9abaf2552ec1753d
 
 Since c50a0bdf1c393eca7a7b9431d723c273582206e2.
