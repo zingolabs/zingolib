@@ -116,10 +116,6 @@ const EXPECTED_ERROR: &str = "pepper_sync::client::fetch";
 /// Verifies:
 /// - The log file contains `ERROR` and the specific error message
 /// - stderr does NOT contain formatted tracing ERROR lines
-///
-/// The scenario names a server and syncs against it — online acts, which
-/// the offline-only build refuses at launch (ADR 0026) — so the test
-/// exists only with the mixnet capability compiled in.
 #[tokio::test]
 async fn tracing_error_from_pepper_sync_goes_to_log_file() {
     use zingolib::testutils::mock_indexer::{Fault, MockNet, Rpc};

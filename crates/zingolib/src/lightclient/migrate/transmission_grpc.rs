@@ -72,7 +72,7 @@ pub(super) fn host_of(uri: &http::Uri) -> String {
     uri.host().map_or_else(|| uri.to_string(), str::to_string)
 }
 
-#[cfg(all(test, feature = "nym"))]
+#[cfg(test)]
 mod tests {
     use zl_netutils::uplink::NymConfig;
 

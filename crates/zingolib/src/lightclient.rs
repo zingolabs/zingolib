@@ -105,7 +105,6 @@ impl WalletMeta {
 }
 
 /// Fetched ZEC price, the source that won the race, the time its answer took
-#[cfg(feature = "nym")]
 #[derive(Clone, Debug, PartialEq)]
 pub struct PriceFetch {
     pub usd: f32,
@@ -588,7 +587,6 @@ impl LightClient {
     /// Current ZEC price in USD from the first price source to answer
     ///
     /// - refused unless the uplink hides the sender (ADR 0011, amendment 2026-09-11: never over nakednet)
-    #[cfg(feature = "nym")]
     pub async fn update_current_price(&self) -> Result<PriceFetch, LightClientError> {
         use crate::wallet::error::PriceError;
 

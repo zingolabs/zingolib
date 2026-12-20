@@ -262,7 +262,6 @@ async fn decline(lightclient: &mut LightClient) -> Result<String, CommandError> 
     Ok(object! { "result" => "success" }.pretty(JSON_INDENT))
 }
 
-#[cfg(feature = "nym")]
 async fn current_price(lightclient: &mut LightClient) -> Result<String, CommandError> {
     match lightclient.update_current_price().await {
         Ok(fetch) => Ok(format!(
@@ -273,16 +272,6 @@ async fn current_price(lightclient: &mut LightClient) -> Result<String, CommandE
         )),
         Err(e) => Err(not_yet_typed(e)),
     }
-}
-
-#[cfg(not(feature = "nym"))]
-async fn current_price(_lightclient: &mut LightClient) -> Result<String, CommandError> {
-    Ok(
-        "This build has no price fetch: price travels only over the Nym mixnet (ADR 0011), \
-         and this build switched off the default mixnet support at build time. Rebuild with \
-         default features (plain `cargo build`, or `makers run-cli`) to compile it in."
-            .to_string(),
-    )
 }
 
 async fn doctor(lightclient: &mut LightClient) -> Result<String, CommandError> {
@@ -1048,11 +1037,6 @@ pub enum NetworkCommandError {
         #[source]
         source: zingolib::lightclient::ChooseIndexerError,
     },
-    #[error(
-        "this build has no mixnet capability, so Offline Mode is its only mode. Rebuild with \
-         default features (plain `cargo build`, or `makers run-cli`) to go online."
-    )]
-    NoMixnet,
 }
 
 /// A parsed `network` command, its arguments parsed completely at the clap
@@ -1214,7 +1198,6 @@ async fn network_command(
             // already holds an Indexer keeps it (zingo-adrs zingolib/0063).
             let indexer = match lightclient.connected_indexer_uri() {
                 Some(held) => held,
-                None if !crate::ONLINE_CAPABLE => return Err(NetworkCommandError::NoMixnet),
                 None => lightclient
                     .go_online()
                     .await
@@ -1795,7 +1778,7 @@ pub(crate) enum CliCommand {
             whenever the session's transport would show the price source this
             machine's IP — the nakednet consent covers sends, never price,
             because the price source is a third party outside the Zcash
-            ecosystem. A build without the `nym` feature has no price fetch.
+            ecosystem.
         "}
     )]
     CurrentPrice,

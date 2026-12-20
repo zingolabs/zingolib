@@ -427,7 +427,6 @@ async fn access_reports_a_good_status_for_the_default_indexer() {
 }
 
 /// Live: Nym mainnet + zec.global, mixnet on
-#[cfg(feature = "nym")]
 #[tokio::test(flavor = "multi_thread")]
 async fn live_nym_access_reaches_the_indexer_and_fetches_through_exits() {
     use super::{NetworkAccess, NymConfig};

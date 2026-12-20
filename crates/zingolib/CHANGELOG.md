@@ -43,6 +43,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 
 ### Removed
+- **Breaking:** the `nym` feature. Every build compiles the in-process Nym
+  client. The `price` module, `PriceFetch`, `PriceError`,
+  `LightClientError::PriceError`, `LightClient::update_current_price` and
+  the `netutils::nym` re-export exist in every build. The `testnet` feature
+  no longer turns another feature on. A consumer that named the feature
+  must drop it.
 - **Breaking:** the `mixnet` module and `LightClient::fetch_over_mixnet`.
   `netutils::uplink::Uplink` replaces them.
 

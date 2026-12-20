@@ -42,5 +42,4 @@ pub use crate::lightclient::NetworkStatus;
 pub use zl_netutils::uplink::{NymConfig, NymStatus, Severity, UplinkStatus};
 
 // In-process Nym client
-#[cfg(feature = "nym")]
 pub use zl_netutils::nym;

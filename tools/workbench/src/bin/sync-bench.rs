@@ -37,8 +37,6 @@ const MILLIS_SUFFIX: &str = "ms";
 /// markers this reads.
 const LOG_FILTER: &str = "info";
 
-/// The zingolib-cli feature a nakednet arm needs to go online at all, since a
-/// build without the mixnet otherwise refuses every online consent act.
 const NAKEDNET_ONLINE_FEATURE: &str = "nakednet";
 
 /// The processes whose CPU is attributed across a session's windows.

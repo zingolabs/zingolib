@@ -206,21 +206,18 @@ jobs:
         with:
           key: ${{ inputs.cargo-hack-subcommand || 'check' }}
 
-      # The flags are the action's defaults plus one exclusion and the
-      # excluded nym features. zingolib-uniffi-bindgen is a binary with no
-      # library target and no features, and `--lib` fails on a package without
-      # one. `nym` stays out of the powerset, because the nym-sdk stack
-      # would rebuild once per feature subset; the nym jobs below check
-      # those builds with the feature on.
+      # The flags are the action's defaults plus one exclusion.
+      # zingolib-uniffi-bindgen is a binary with no library target and no
+      # features, and `--lib` fails on a package without one.
       - name: Run cargo-hack
         uses: zingolabs/infrastructure/.github/actions/cargo-hack@20485fed7a080e381130ed8120419dc81acae641
         with:
           hack-subcommand: ${{ inputs.cargo-hack-subcommand || 'check' }}
-          hack-flags: "--workspace --exclude zingolib-uniffi-bindgen --exclude-features nym --feature-powerset --lib --bins --tests --target-dir target/hack"
+          hack-flags: "--workspace --exclude zingolib-uniffi-bindgen --feature-powerset --lib --bins --tests --target-dir target/hack"
 
-  # The `nym` feature of zl-netutils compiles the nym-sdk stack (the
-  # in-process Nym client). The feature sweep above leaves it out, so this
-  # job lints, tests and documents the crate with every feature on.
+  # zl-netutils compiles the nym-sdk stack (the in-process Nym client) in
+  # every build. This job lints, tests and documents the crate with every
+  # feature on.
   netutils-nym:
     name: zl-netutils (nym feature)
     runs-on: ubuntu-24.04
@@ -354,18 +351,18 @@ jobs:
         uses: ./.github/actions/rust-setup
 
       - name: Clippy
-        run: cargo clippy -p zingolib -p zingolib-cli --features nym --all-targets -- -D warnings
+        run: cargo clippy -p zingolib -p zingolib-cli --all-targets -- -D warnings
 
-      # The lib suites under the nym features run in the test-nym job
-      # below, sharded like the normal suite. This job keeps the targets
-      # nextest archives never hold: the doc tests, and the opt-out shape.
-      - name: Doc-test zingolib under the nym features
-        run: cargo test -p zingolib --features nym --doc
+      # The lib suites run in the test-nym job below, sharded like the
+      # normal suite. This job keeps the targets nextest archives never
+      # hold: the doc tests, and the direct-connection shape.
+      - name: Doc-test zingolib
+        run: cargo test -p zingolib --doc
 
-      # The opt-out shape (`--no-default-features`, run-cli's `--nakednet`)
-      # must keep building, and its typed refusals must keep rendering.
-      - name: Test zingolib-cli without the default nym feature
-        run: cargo test -p zingolib-cli --no-default-features --lib
+      # The direct-connection shape (`--features nakednet`, run-cli's
+      # `--nakednet`) must keep building and passing.
+      - name: Test zingolib-cli with the nakednet feature
+        run: cargo test -p zingolib-cli --features nakednet --lib
 
   run-doc-tests:
     name: Run doc tests
@@ -421,7 +418,7 @@ jobs:
     uses: ./.github/workflows/test.yaml
     with:
       suite: nym
-      archive-args: --package zingolib --package zingolib-cli --features nym --lib
+      archive-args: --package zingolib --package zingolib-cli --lib
       partitions: "[1, 2, 3, 4, 5, 6]"
       image-tag: ${{ needs.ensure-image.outputs.image-tag }}
     permissions:

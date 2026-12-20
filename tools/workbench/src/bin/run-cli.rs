@@ -11,9 +11,9 @@
 //! directory, which is how two differently-featured builds stand side by
 //! side without either rebuilding the other.
 //!
-//! The default run builds the CLI with its default features, which carry
-//! the mixnet transport in process (ADR 0026). `--nakednet` opts out of the
-//! default features: a plain build with no mixnet capability.
+//! Every build carries the mixnet transport in process. `--nakednet` adds
+//! the `nakednet` feature: a build whose session starts no Nym client and
+//! connects directly.
 //!
 //! The launched session decides its own connectivity: first boot is offline,
 //! and only a consent act — a stored standing Connectivity Consent from a
@@ -32,6 +32,8 @@ const PROG: &str = "run-cli";
 
 /// The flag naming the cargo features the build adds.
 const FEATURES_FLAG: &str = "--features";
+
+const NAKEDNET_FEATURE: &str = "nakednet";
 
 /// The flag naming the directory the build writes its artifacts to.
 const TARGET_DIR_FLAG: &str = "--target-dir";
@@ -140,9 +142,7 @@ fn launch(args: &[String]) -> Result<i32, Vec<String>> {
         build.arg("--release");
     }
     if !nym {
-        // The mixnet transport rides zingolib-cli's default features (ADR 0026);
-        // a nakednet build is the explicit opt-out.
-        build.arg("--no-default-features");
+        build.arg(FEATURES_FLAG).arg(NAKEDNET_FEATURE);
     }
     // Named by the caller, never chosen here: a feature that suspends a
     // ratified refusal is the caller's deliberate act, and burying the

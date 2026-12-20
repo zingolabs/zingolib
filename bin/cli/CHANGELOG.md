@@ -28,6 +28,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 
 ### Removed
+- **Breaking:** the `nym` feature, and with it the default feature set.
+  Every build compiles the mixnet transport, so no build is limited to
+  Offline Mode. The `nakednet` feature alone selects the route: a build with
+  it starts no Nym client and connects directly, and a build without it
+  starts one at the go-online moment. A build with `nakednet` formerly
+  started a Nym client unless it also passed `--no-default-features`.
+  `NetworkCommandError::NoMixnet` and the refusals that told the user to
+  rebuild are gone.
 - **Breaking:** `--nym-proxy`, `ZINGO_NYM_PROXY`, the proxy path argument of
   `network on`, and `network probe`.
 - The `Mixnet Mode:` line of `network status`.
