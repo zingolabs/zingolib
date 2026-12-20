@@ -28,11 +28,6 @@ impl GrpcTransmissionClient {
         SendTarget::to(&access, uri.clone())?;
         Ok(GrpcTransmissionClient { access, uri })
     }
-
-    #[cfg(test)]
-    fn submits_over_the_mixnet(&self) -> bool {
-        self.access.nym().is_some()
-    }
 }
 
 impl TransmissionClient for GrpcTransmissionClient {
@@ -97,6 +92,6 @@ mod tests {
         client.set_nym(None);
 
         let part_client = client.migration_transmission_client();
-        assert!(part_client.is_ok_and(|part_client| part_client.submits_over_the_mixnet()));
+        assert!(part_client.is_ok_and(|part_client| part_client.access.nym().is_some()));
     }
 }
