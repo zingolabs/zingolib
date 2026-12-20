@@ -11,9 +11,9 @@ use zcash_client_backend::zip321::TransactionRequest;
 use zcash_primitives::transaction::{TxId, fees::zip317};
 use zcash_protocol::consensus::{BlockHeight, BranchId};
 use zl_common::status::ConfirmationStatus;
-use zl_netutils::TransmitterRoute;
 use zl_netutils::lightwallet_protocol::RawTransaction;
 use zl_netutils::request;
+use zl_netutils::{Transmitter, TransmitterRoute};
 
 use crate::config::ChainType;
 use crate::data::proposal::{OpReturnProposal, ZingoProposal};
@@ -26,8 +26,6 @@ use crate::lightclient::transmit::{
     TransmitFailed, TransmitProgressHandle, TransmitProgressScope, TransmitTarget,
     resilient_transmit,
 };
-#[cfg(any(test, feature = "testutils"))]
-use crate::testutils::mock_indexer::InProcessIndexer;
 
 /// Records one finished send attempt against `host` into the cross-session
 /// history: route, elapsed time, and the sanitized failure category when it
@@ -144,63 +142,27 @@ fn retarget_for_offline_signing<NoteRef: Clone>(
     )
 }
 
-#[derive(Clone, Debug)]
-pub(crate) enum SendTarget {
-    Network(zl_netutils::Transmitter),
-    #[cfg(any(test, feature = "testutils"))]
-    InProcess(InProcessIndexer),
+fn send_failure(
+    failure: &zl_netutils::SendTransactionError,
+    host: &crate::destination::Host,
+) -> zl_netutils::diag::NetOpFailure {
+    zl_netutils::diag::NetOpFailure::from_error(
+        zl_netutils::diag::NetOpStage::RemoteHttp,
+        host,
+        failure,
+    )
 }
 
-impl SendTarget {
-    pub(crate) fn to(
-        access: &zl_netutils::NetworkAccess,
-        uri: http::Uri,
-    ) -> Result<Self, zl_netutils::GetClientError> {
-        #[cfg(any(test, feature = "testutils"))]
-        if let Some(indexer) = InProcessIndexer::serving(&uri) {
-            return Ok(SendTarget::InProcess(indexer));
+impl From<TransmitterRoute> for Wire {
+    fn from(route: TransmitterRoute) -> Self {
+        match route {
+            TransmitterRoute::Mixnet => Wire::Mixnet,
+            TransmitterRoute::Nakednet => Wire::Nakednet,
         }
-        access.transmitter(uri).map(SendTarget::Network)
-    }
-
-    pub(crate) async fn send(
-        self,
-        transaction: RawTransaction,
-        timeout: std::time::Duration,
-    ) -> Result<String, zl_netutils::SendTransactionError> {
-        match self {
-            SendTarget::Network(mut transmitter) => {
-                transmitter.send_transaction(transaction, timeout).await
-            }
-            #[cfg(any(test, feature = "testutils"))]
-            SendTarget::InProcess(indexer) => indexer.send_transaction(transaction, timeout).await,
-        }
-    }
-
-    pub(crate) fn wire(&self) -> Wire {
-        match self {
-            SendTarget::Network(transmitter) => match transmitter.route() {
-                TransmitterRoute::Mixnet => Wire::Mixnet,
-                TransmitterRoute::Nakednet => Wire::Nakednet,
-            },
-            #[cfg(any(test, feature = "testutils"))]
-            SendTarget::InProcess(_) => Wire::Nakednet,
-        }
-    }
-
-    fn failure(
-        failure: &zl_netutils::SendTransactionError,
-        host: &crate::destination::Host,
-    ) -> zl_netutils::diag::NetOpFailure {
-        zl_netutils::diag::NetOpFailure::from_error(
-            zl_netutils::diag::NetOpStage::RemoteHttp,
-            host,
-            failure,
-        )
     }
 }
 
-impl TransmitTarget for SendTarget {
+impl TransmitTarget for Transmitter {
     type Failure = zl_netutils::SendTransactionError;
 
     fn submit(
@@ -208,26 +170,26 @@ impl TransmitTarget for SendTarget {
         raw_tx: &[u8],
         height: u64,
     ) -> impl Future<Output = Result<String, zl_netutils::SendTransactionError>> + Send {
-        let target = self.clone();
+        let mut transmitter = self.clone();
         let transaction = RawTransaction {
             data: raw_tx.to_vec(),
             height,
         };
-        target.send(transaction, DEFAULT_REQUEST_TIMEOUT)
+        async move {
+            transmitter
+                .send_transaction(transaction, DEFAULT_REQUEST_TIMEOUT)
+                .await
+        }
     }
 
     fn knows_transaction(&self, txid: &TxId) -> impl Future<Output = bool> + Send {
-        let target = self.clone();
+        let mut transmitter = self.clone();
         let filter = request::tx_filter(txid.as_ref().to_vec());
         async move {
-            match target {
-                SendTarget::Network(mut transmitter) => transmitter
-                    .get_transaction(filter, DEFAULT_REQUEST_TIMEOUT)
-                    .await
-                    .is_ok(),
-                #[cfg(any(test, feature = "testutils"))]
-                SendTarget::InProcess(indexer) => indexer.knows_transaction(filter).await,
-            }
+            transmitter
+                .get_transaction(filter, DEFAULT_REQUEST_TIMEOUT)
+                .await
+                .is_ok()
         }
     }
 }
@@ -268,7 +230,7 @@ struct TransmitContext<'a> {
 /// - Records one attempt against the Session Indexer in the session's history.
 async fn transmit_one_transaction(
     wire: Wire,
-    target: &SendTarget,
+    target: &Transmitter,
     host: &crate::destination::Host,
     tx_bytes: &[u8],
     height: u64,
@@ -279,7 +241,7 @@ async fn transmit_one_transaction(
         wire,
         host,
         target,
-        SendTarget::failure,
+        send_failure,
         tx_bytes,
         height,
         txid,
@@ -511,7 +473,7 @@ impl LightClient {
     /// Pre-flights the transmission route without transmitting, so a route
     /// that would refuse is caught before any transaction is built and no
     /// freshly Calculated transaction is stranded.
-    pub(crate) fn preflight_transmit(&self) -> Result<SendTarget, LightClientError> {
+    pub(crate) fn preflight_transmit(&self) -> Result<Transmitter, LightClientError> {
         let transmitter = self
             .network
             .transmitter()
@@ -788,7 +750,7 @@ impl LightClient {
     /// Returns list of txids for successfully transmitted transactions.
     pub(crate) async fn transmit_transactions(
         &mut self,
-        target: SendTarget,
+        target: Transmitter,
         calculated_txids: NonEmpty<TxId>,
     ) -> Result<NonEmpty<TransmitReport>, LightClientError> {
         // wire + target resolved once per send: the session's sending route, never a fallback (ADR 0011)
@@ -797,7 +759,7 @@ impl LightClient {
             .indexer_uri()
             .ok_or(LightClientError::Offline)?;
         let host = crate::destination::Host::of_uri(indexer_uri);
-        let wire = target.wire();
+        let wire = Wire::from(target.route());
 
         // Narrate the transmission into the side channel; the scope clears it
         // on every exit so no stale line outlives this call.

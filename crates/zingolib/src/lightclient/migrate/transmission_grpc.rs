@@ -10,7 +10,7 @@ use zcash_protocol::consensus::BlockHeight;
 use zl_netutils::lightwallet_protocol::RawTransaction;
 use zl_netutils::{GetClientError, NetworkAccess};
 
-use crate::lightclient::send::{SendTarget, Wire};
+use crate::lightclient::send::Wire;
 use crate::wallet::migration::transmission::{
     PartTransmissionError, TransmissionClient, TransmissionReceipt, TransmissionRoute,
 };
@@ -25,7 +25,7 @@ pub struct GrpcTransmissionClient {
 
 impl GrpcTransmissionClient {
     pub(super) fn new(access: NetworkAccess, uri: http::Uri) -> Result<Self, GetClientError> {
-        SendTarget::to(&access, uri.clone())?;
+        access.transmitter(uri.clone())?;
         Ok(GrpcTransmissionClient { access, uri })
     }
 }
@@ -40,10 +40,14 @@ impl TransmissionClient for GrpcTransmissionClient {
             data: raw_tx,
             height: u64::from(u32::from(expiry_height)),
         };
-        let target = SendTarget::to(&self.access, self.uri.clone())
+        let mut transmitter = self
+            .access
+            .transmitter(self.uri.clone())
             .map_err(|e| PartTransmissionError::Transport(e.to_string()))?;
-        let wire = target.wire();
-        let submitted = target.send(transaction, MIGRATION_SUBMIT_TIMEOUT).await;
+        let wire = Wire::from(transmitter.route());
+        let submitted = transmitter
+            .send_transaction(transaction, MIGRATION_SUBMIT_TIMEOUT)
+            .await;
         let txid_hex = submitted.map_err(|failure| {
             PartTransmissionError::Rejected(zl_netutils::Status::from(failure).to_string())
         })?;

@@ -7,8 +7,6 @@ use tokio::task::AbortHandle;
 use zl_netutils::uplink::{Limits, NymConfig, NymStatus, ServerStatus, UplinkStatus};
 use zl_netutils::{GetClientError, GrpcIndexer, Indexer as _, NetworkAccess};
 
-use super::send::SendTarget;
-
 /// Indexer label (path + the indexer's own status) and the Nym client (`None` = mixnet off)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetworkStatus {
@@ -76,10 +74,10 @@ impl Session {
         self.status.subscribe()
     }
 
-    pub(crate) fn transmitter(&self) -> Option<Result<SendTarget, GetClientError>> {
+    pub(crate) fn transmitter(&self) -> Option<Result<zl_netutils::Transmitter, GetClientError>> {
         let online = self.online.as_ref()?;
         let uri = self.indexer_uri.clone()?;
-        Some(SendTarget::to(&online.access, uri))
+        Some(online.access.transmitter(uri))
     }
 
     pub(crate) async fn go_online(&mut self) -> Result<Uri, GetClientError> {

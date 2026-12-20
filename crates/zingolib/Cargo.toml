@@ -101,7 +101,7 @@ required-features = ["testnet"]
 # Self dev-dependency: activates these features for every test target, so
 # the feature-gated integration tests always compile and run in
 # package-scoped invocations instead of silently building empty binaries.
-zingolib = { path = ".", default-features = false, features = ["perspective", "testutils"] }
+zingolib = { path = ".", default-features = false, features = ["nakednet", "perspective", "testutils"] }
 pepper-sync = { workspace = true, features = ["test-features"] }
 # The nym tests read their temporal parameters from `time::test`.
 zl-netutils = { workspace = true, features = ["testutils"] }
