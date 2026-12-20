@@ -105,8 +105,6 @@ pub struct HttpResponse {
 pub enum HttpGetError {
     #[error("only https URLs are fetched")]
     NotHttps,
-    #[error("GET refused: mixnet off, the host would see the wallet's IP")]
-    SenderExposed,
     #[error("invalid request: {0}")]
     Request(#[from] http::Error),
     #[error("fetch: {0}")]
@@ -128,6 +126,12 @@ struct Inner {
 
 /// One per online session: owns the path watch and the Nym client, opens channels to any server
 /// (another server = another [`Self::grpc`], same Nym client)
+/// ```compile_fail
+/// # use zl_netutils::NetworkAccess;
+/// # async fn fetch(access: NetworkAccess, url: http::Uri) {
+/// let _ = access.get(url).await;
+/// # }
+/// ```
 #[derive(Clone)]
 pub struct NetworkAccess(Arc<Inner>);
 
@@ -227,12 +231,6 @@ impl NetworkAccess {
                 Ok(Transmitter::over(channel, TransmitterRoute::Nakednet))
             }
         }
-    }
-
-    /// - Opens one fresh Nym exit and sends one `GET` request through it.
-    pub async fn get(&self, url: Uri) -> Result<HttpResponse, HttpGetError> {
-        let nym = self.nym().ok_or(HttpGetError::SenderExposed)?;
-        nym.get(url).await
     }
 
     pub fn nym(&self) -> Option<&NymClient> {

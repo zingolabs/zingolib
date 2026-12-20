@@ -9,8 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - The `nakednet` feature. With it, an access that runs no Nym client sends a
-  transaction over a direct connection. A `GET` still needs a Nym client in
-  every build. It serves a user
+  transaction over a direct connection. A `GET` exists only on a `NymClient`,
+  in every build. It serves a user
   who reaches an indexer of their own over a tailnet, a VPN or a local
   network. Without it, such an access is refused. `NAKEDNET_SENDS` reports
   the feature.
@@ -42,6 +42,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 - BREAKING: `Indexer::send_transaction`. Send with a `Transmitter`.
 - BREAKING: `NetworkAccess::nym_grpc`. Use `NetworkAccess::transmitter`.
+- BREAKING: `NetworkAccess::get` and `HttpGetError::SenderExposed`. Call
+  `NymClient::get` on `NetworkAccess::nym`, so no `GET` can be written
+  without a Nym client.
 - BREAKING: `GrpcIndexer::get_nakednet_client`. `IndexerChannel` is no longer
   a `tower::Service`, so no generated client can be built over one.
 - BREAKING: `GrpcIndexer::{new, new_with_resolver, new_lazy,
