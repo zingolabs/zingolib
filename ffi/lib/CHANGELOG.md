@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `assets()` lists the assets the wallet holds as `AssetDescription { asset,
+  chain, decimals }`, the chain's own coin first. Today the list is `Zec` on
+  `Zcash` with eight decimals.
+- `Amount { asset, units }` pairs an `Asset` with its count of base units.
+  `BaseUnits { high, low }` holds that count in 128 bits as two 64-bit limbs,
+  `high` the more significant. No function takes or answers an `Amount` yet.
 - `network_status()` answers `NetworkStatus { indexer, nym }`, absent while
   offline: `indexer` is an `UplinkReport { status, label, severity }` and
   `nym` a `NymStatus`. The library restarts a lost Nym client by itself.

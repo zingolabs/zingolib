@@ -27,6 +27,11 @@ impl ZingolibError::text(&self) -> String
 #[derive(uniffi::Record)] UplinkReport { status: UplinkStatus, label: String, severity: UplinkSeverity }
 #[derive(uniffi::Enum)] NymStatus = Starting | Ready | Stalled | Reconnecting { attempt: u32, cause: String } | Stopped
 #[derive(uniffi::Record)] NetworkStatus { indexer: UplinkReport, nym: Option<NymStatus> }
+#[derive(uniffi::Enum)] Chain = Zcash
+#[derive(uniffi::Enum)] Asset = Zec
+#[derive(uniffi::Record)] AssetDescription { asset: Asset, chain: Chain, decimals: u32 }
+#[derive(uniffi::Record)] BaseUnits { high: u64, low: u64 }
+#[derive(uniffi::Record)] Amount { asset: Asset, units: BaseUnits }
 init_logging() -> Result<String, ZingolibError>
 init_new(connection: IndexerConnection, birthday: u32) -> Result<String, ZingolibError>
 init_from_seed(seed: String, birthday: u32, connection: IndexerConnection) -> Result<String, ZingolibError>
@@ -108,6 +113,7 @@ cancel_ironwood_migration() -> Result<String, ZingolibError>
 #[cfg(feature = "unstable")] impl PrivateMigrationDriver::execute_due_parts(&self, spacing_ms: u64) -> Result<String, ZingolibError>
 os_reported_change() -> Result<(), ZingolibError>
 network_status() -> Result<Option<NetworkStatus>, ZingolibError>
+assets() -> Vec<AssetDescription>
 uniffi::setup_scaffolding!()
 uniffi.toml: [bindings.kotlin]
 uniffi.toml: cdylib_name = "uniffi_zingo"

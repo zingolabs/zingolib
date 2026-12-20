@@ -668,6 +668,7 @@ wallet_access!(
     &mut
 );
 
+mod asset;
 #[cfg(test)]
 mod lock_discipline_tests;
 #[cfg(test)]
