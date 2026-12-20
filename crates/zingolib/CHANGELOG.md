@@ -33,6 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `netutils::uplink::Uplink` replaces them.
 
 ### Fixed
+- A send to a transparent-only unified address (`tu`) with a P2PKH or P2SH
+  receiver names that address in its value transfer, read from the change
+  memo, where it named the bare transparent address.
 
 ## [9.0.0] - 2026-12-17
 
