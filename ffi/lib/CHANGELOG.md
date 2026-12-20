@@ -93,9 +93,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   three proposing calls now say so.
 
 ### Changed
-- The Binding Layer builds zingolib with its default `nakednet` feature, so
-  a session that runs no Nym client still transmits over a direct
-  connection.
+- A send, a shield or a migration part on a session that runs no Nym client
+  fails, where it transmitted over nakednet. The Binding Layer does not
+  enable zingolib's `nakednet` feature, and it always sets the mixnet, so a
+  session it builds is not affected.
 - The Swift package links the `Network` framework and `libresolv` beside
   `SystemConfiguration`, because the in-process Nym client reads the device's
   network interfaces and DNS servers. An app that takes the package needs no

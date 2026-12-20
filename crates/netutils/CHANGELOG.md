@@ -9,7 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - The `nakednet` feature. With it, an access that runs no Nym client sends a
-  transaction and makes a `GET` over a direct connection. It serves a user
+  transaction over a direct connection. A `GET` still needs a Nym client in
+  every build. It serves a user
   who reaches an indexer of their own over a tailnet, a VPN or a local
   network. Without it, such an access is refused. `NAKEDNET_SENDS` reports
   the feature.
@@ -18,7 +19,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   makes one: through a Nym exit when the access runs a Nym client, direct in
   a `nakednet` build, and otherwise `GetClientError::MixnetOff`. A
   `Transmitter` also asks the indexer for a transaction by id.
-- `NetworkAccess::can_send`, whether the access may send at all.
 - `NetworkAccess::nym`, the Nym client that the access started, or `None`.
 - `NymClient::transmitter` and `NymClient::get`, which always use a Nym exit.
 - `parse_send_response` is public.

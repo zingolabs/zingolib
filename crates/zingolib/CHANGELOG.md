@@ -20,19 +20,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `parse_address` commands.
 
 ### Changed
-- The `nakednet` feature, a default. With it, a session that runs no Nym
-  client sends, shields, transmits migration parts and fetches the price over
-  a direct connection. It serves a user who reaches an indexer of their own
+- The `nakednet` feature, off by default. With it, a session that runs no Nym
+  client sends, shields and transmits migration parts over a direct
+  connection. The price fetch needs a Nym client in every build. It serves a user who reaches an indexer of their own
   over a tailnet, a VPN or a local network. A session that runs a Nym client
-  uses it for all four, with or without the feature.
-- **Breaking:** without the `nakednet` feature, a session that runs no Nym
+  uses it for all of these, with or without the feature.
+- **Breaking:** in a default build, which has no `nakednet` feature, a session that runs no Nym
   client refuses a send, a shield and a migration part with
   `GetClientError::MixnetOff`, where it transmitted over nakednet. A send, a
   shield and a stored-proposal confirm are refused before any transaction is
   built and before the stored proposal is taken.
-- With the `nakednet` feature, `update_current_price` fetches the price over
-  a direct connection on a session that runs no Nym client, where it was
-  refused with `PriceError::SenderExposed`.
 - **Breaking:** `GrpcTransmissionClient::new` is no longer public.
 - **Breaking:** the `nym` feature builds the in-process nym-sdk 4.0 client in
   place of the SOCKS5 proxy. `update_current_price` refuses with

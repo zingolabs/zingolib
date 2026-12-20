@@ -219,10 +219,6 @@ impl NetworkAccess {
         }
     }
 
-    pub fn can_send(&self) -> bool {
-        self.sending().is_some()
-    }
-
     pub fn transmitter(&self, uri: Uri) -> Result<Transmitter, GetClientError> {
         match self.sending().ok_or(GetClientError::MixnetOff)? {
             Sending::Mixnet(nym) => nym.transmitter(uri),
@@ -233,16 +229,10 @@ impl NetworkAccess {
         }
     }
 
-    /// - Opens one connection and sends one `GET` request: through a fresh Nym exit when the
-    ///   access runs a Nym client, otherwise direct.
+    /// - Opens one fresh Nym exit and sends one `GET` request through it.
     pub async fn get(&self, url: Uri) -> Result<HttpResponse, HttpGetError> {
-        match self.sending().ok_or(HttpGetError::SenderExposed)? {
-            Sending::Mixnet(nym) => nym.get(url).await,
-            Sending::Nakednet => {
-                let direct = tcp_timing_dns(Arc::new(OnceLock::new()));
-                fetch(direct, url, INDEXER_CONNECT_TIMEOUT).await
-            }
-        }
+        let nym = self.nym().ok_or(HttpGetError::SenderExposed)?;
+        nym.get(url).await
     }
 
     pub fn nym(&self) -> Option<&NymClient> {
@@ -366,6 +356,7 @@ fn tcp_timing_dns(
     }))
 }
 
+#[cfg(feature = "nym")]
 async fn fetch<C>(transport: C, url: Uri, deadline: Duration) -> Result<HttpResponse, HttpGetError>
 where
     hyper_rustls::HttpsConnector<C>:

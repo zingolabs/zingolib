@@ -71,7 +71,7 @@ diag-serde = []
 # Exposes `time::test`, the temporal parameters owned by tests. Enabled by
 # downstream crates' dev-dependencies only, never by a production build.
 testutils = []
-# A session that runs no Nym client sends a transaction and makes a `GET`
+# A session that runs no Nym client sends a transaction
 # over a direct connection: the wallet of a user who reaches an indexer of
 # their own over a tailnet, a VPN or a local network. Without this feature
 # such a session is refused.

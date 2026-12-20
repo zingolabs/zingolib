@@ -426,6 +426,37 @@ async fn access_reports_a_good_status_for_the_default_indexer() {
     access.shutdown().await;
 }
 
+#[tokio::test]
+async fn an_access_without_a_nym_client_dials_no_host_for_a_get() {
+    use tokio::net::TcpListener;
+
+    use super::{HttpGetError, NetworkAccess};
+
+    let reference = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the loopback interface has a free port");
+    let reference_address = reference
+        .local_addr()
+        .expect("a bound listener has a local address");
+    let price_host = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the loopback interface has a free port");
+    let price_address = price_host
+        .local_addr()
+        .expect("a bound listener has a local address");
+    let price_url = format!("https://{price_address}/")
+        .parse()
+        .expect("a socket address forms a valid https URI");
+    let access = NetworkAccess::start_referring_to(None, vec![reference_address]);
+
+    let fetched = access.get(price_url).await;
+
+    let dialled = tokio::time::timeout(ms(200), price_host.accept()).await;
+    assert!(dialled.is_err(), "the price host was dialled: {dialled:?}");
+    assert!(matches!(fetched, Err(HttpGetError::SenderExposed)));
+    access.shutdown().await;
+}
+
 /// Live: Nym mainnet + zec.global, mixnet on
 #[cfg(feature = "nym")]
 #[tokio::test(flavor = "multi_thread")]

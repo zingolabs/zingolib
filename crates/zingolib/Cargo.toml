@@ -9,7 +9,7 @@ homepage = "https://github.com/zingolabs/zingolib"
 license = "MIT"
 
 [features]
-default = ["nakednet"]
+default = []
 # A session that runs no Nym client transmits over a direct connection: the
 # wallet of a user who reaches an indexer of their own over a tailnet, a VPN
 # or a local network. Without this feature such a session cannot transmit.

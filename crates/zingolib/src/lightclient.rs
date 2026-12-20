@@ -594,7 +594,7 @@ impl LightClient {
 
         let dispatched = std::time::Instant::now();
         let access = self.network.access().ok_or(LightClientError::Offline)?;
-        if !access.can_send() {
+        if access.nym().is_none() {
             return Err(PriceError::SenderExposed.into());
         }
         let raced = crate::price::race(access).await.map_err(PriceError::from)?;
