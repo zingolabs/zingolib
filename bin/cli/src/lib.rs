@@ -778,13 +778,9 @@ pub(crate) enum Communications {
 }
 
 /// - Nym keys, gateway registration + topology snapshot kept under `<data_dir>/nym`
-fn session_nym(data_dir: &std::path::Path) -> Option<zingolib::netutils::NymConfig> {
-    if cfg!(feature = "nakednet") {
-        None
-    } else {
-        Some(zingolib::netutils::NymConfig {
-            cache: Some(data_dir.join(NYM_CACHE_DIR)),
-        })
+fn session_nym(data_dir: &std::path::Path) -> zingolib::netutils::NymConfig {
+    zingolib::netutils::NymConfig {
+        cache: Some(data_dir.join(NYM_CACHE_DIR)),
     }
 }
 

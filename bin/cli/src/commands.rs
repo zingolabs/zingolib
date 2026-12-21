@@ -1170,6 +1170,10 @@ fn render_status(status: Option<&zingolib::netutils::NetworkStatus>, mixnet: boo
     }
 }
 
+fn travels_the_mixnet(lightclient: &LightClient) -> bool {
+    lightclient.transmitter_route() == zingolib::netutils::TransmitterRoute::Mixnet
+}
+
 /// Shown alongside every uplink status
 const IP_CORRELATION_DISCLAIMER: &str = "\
 IP-correlation risk: the mixnet covers only transaction transmission and \
@@ -1189,7 +1193,7 @@ async fn network_command(
             "{}\n\n{IP_CORRELATION_DISCLAIMER}",
             render_status(
                 lightclient.network_status().borrow().as_ref(),
-                lightclient.nym().is_some(),
+                travels_the_mixnet(lightclient),
             ),
         )),
         NetworkSubCommand::On => {
@@ -1207,7 +1211,7 @@ async fn network_command(
                 "Session Indexer {indexer}. {}",
                 render_status(
                     lightclient.network_status().borrow().as_ref(),
-                    lightclient.nym().is_some(),
+                    travels_the_mixnet(lightclient),
                 ),
             ))
         }
