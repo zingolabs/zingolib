@@ -1017,4 +1017,25 @@ mod tests {
             Err(BookError::NoPostQuantumKeySource)
         ));
     }
+
+    #[test]
+    fn a_copy_of_the_book_derives_no_post_quantum_key_for_an_account_added_to_it() {
+        let added_account = AccountId::try_from(1).expect("account indexes below 2^31 are valid");
+        let viewing_key = UnifiedSpendingKey::from_seed(&TEST_NETWORK, &[7; 32], added_account)
+            .expect("a 32-byte seed derives the spending key of account one")
+            .to_unified_full_viewing_key();
+        let mut copy = post_quantum_book(10).clone();
+
+        let newly_watched = copy
+            .add_account(added_account, viewing_key)
+            .expect("the book holds account zero alone");
+
+        assert_eq!(
+            newly_watched
+                .into_iter()
+                .filter(|(id, _receiver)| id.scope() == TransparentScope::PQExternal)
+                .count(),
+            0
+        );
+    }
 }

@@ -1,4 +1,5 @@
 use pepper_sync::config::TransparentAddressDiscovery;
+use pepper_sync::sync::MAX_REORG_ALLOWANCE;
 use zcash_address::unified;
 use zcash_keys::address::TransparentReceiver;
 use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
@@ -6,7 +7,9 @@ use zcash_protocol::local_consensus::LocalNetwork;
 use zcash_protocol::value::Zatoshis;
 use zcash_transparent::address::TransparentAddress;
 use zl_common::engine;
+use zl_common::keys::transparent::TransparentScope;
 
+use crate::config::ChainType;
 use crate::lightclient::LightClient;
 use crate::testutils::default_test_wallet_settings;
 use crate::testutils::mock_indexer::{
@@ -288,6 +291,131 @@ async fn a_later_post_quantum_payment_is_seen_before_it_is_mined() {
 
     assert_eq!(
         unconfirmed_balance_after_a_payment_enters_the_mempool(&net, &mut client).await,
+        Some(Zatoshis::const_from_u64(PAYMENT))
+    );
+}
+
+#[tokio::test]
+async fn a_wallet_with_address_discovery_disabled_requests_no_transparent_address_history() {
+    let mut net = nu8_net().await;
+    let mut settings = default_test_wallet_settings();
+    settings.sync_config.transparent_address_discovery = TransparentAddressDiscovery::disabled();
+    let mut client = net.client(HOSPITAL_MUSEUM_SEED, Some(settings)).await;
+
+    client
+        .sync_and_await()
+        .await
+        .expect("the mock indexer serves every request of a sync");
+
+    let chain = net.chain.read().await;
+    assert!(
+        chain.taddr_request_log().is_empty(),
+        "{:?}",
+        chain.taddr_request_log()
+    );
+}
+
+#[tokio::test]
+async fn the_transparent_balance_is_the_value_a_shield_proposal_spends() {
+    let mut net = nu8_net().await;
+    let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+    let receiver = post_quantum_receiver(&client).await;
+    mine_a_payment(&net, &receiver).await;
+    let reported = synced_transparent_balance(&mut client).await;
+
+    let shieldable = client.propose_shield(zip32::AccountId::ZERO).await.map_or(
+        Some(Zatoshis::ZERO),
+        |proposal| {
+            proposal
+                .steps()
+                .first()
+                .transparent_inputs()
+                .iter()
+                .map(|input| input.value())
+                .sum::<Option<Zatoshis>>()
+        },
+    );
+
+    assert_eq!(reported, shieldable);
+}
+
+const RELEASE_8_WALLET_VERSION: u64 = 45;
+
+async fn saved_wallet_file(mut client: LightClient) -> std::path::PathBuf {
+    let wallet_path = client.wallet_path();
+    client.save_task().await;
+    client.wait_for_save().await;
+    client
+        .shutdown_save_task()
+        .await
+        .expect("the save task launched above is running");
+    wallet_path
+}
+
+fn rewrite_as_release_8_wrote_it(wallet_path: &std::path::Path, chain_type: ChainType) {
+    let saved = std::fs::read(wallet_path).expect("the client saved its wallet to this path");
+    let mut parts = zl_file_format::WalletFile::<zl_file_format::RawMigration>::read(
+        saved.as_slice(),
+        chain_type,
+    )
+    .expect("the bytes were written by the writer of this release")
+    .into_parts();
+    parts
+        .transparent_address_ids
+        .retain(|id| id.scope() != TransparentScope::PQExternal);
+    parts.wallet_transactions.clear();
+
+    let mut rewritten = Vec::new();
+    zl_file_format::WalletFileRef {
+        chain_type: parts.chain_type,
+        mnemonic: parts.mnemonic.as_ref(),
+        birthday: parts.birthday,
+        unified_key_store: &parts.unified_key_store,
+        unified_addresses: &parts.unified_addresses,
+        transparent_address_ids: parts.transparent_address_ids,
+        wallet_blocks: &parts.wallet_blocks,
+        wallet_transactions: &parts.wallet_transactions,
+        nullifier_map: &parts.nullifier_map,
+        outpoint_map: &parts.outpoint_map,
+        shard_trees: &mut parts.shard_trees,
+        sync_state: &mut parts.sync_state,
+        wallet_settings: &mut parts.wallet_settings,
+        price_list: &parts.price_list,
+        migration: parts.migration.as_ref(),
+    }
+    .write(&mut rewritten, &chain_type)
+    .expect("writing into an in-memory Vec<u8> never returns an io::Error");
+    rewritten.splice(..size_of::<u64>(), RELEASE_8_WALLET_VERSION.to_le_bytes());
+    std::fs::write(wallet_path, rewritten).expect("the wallet directory of the test is writable");
+}
+
+#[tokio::test]
+async fn a_release_8_wallet_file_finds_the_payment_mined_below_its_transparent_scan_floor() {
+    let mut net = nu8_net().await;
+    let mut synced_past_the_payment = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+    let receiver = post_quantum_receiver(&synced_past_the_payment).await;
+    mine_a_payment(&net, &receiver).await;
+    net.chain
+        .write()
+        .await
+        .mine_empty_blocks(MAX_REORG_ALLOWANCE + 1);
+    assert_eq!(
+        synced_transparent_balance(&mut synced_past_the_payment).await,
+        Some(Zatoshis::const_from_u64(PAYMENT))
+    );
+    let wallet_path = saved_wallet_file(synced_past_the_payment).await;
+    rewrite_as_release_8_wrote_it(&wallet_path, net.chain_type());
+    net.chain.write().await.mine_empty_blocks(1);
+
+    let mut upgraded = net.client_from_file(0).await;
+
+    assert_eq!(
+        upgraded.wallet().read().await.read_version(),
+        RELEASE_8_WALLET_VERSION
+    );
+    assert_eq!(post_quantum_receiver(&upgraded).await, receiver);
+    assert_eq!(
+        synced_transparent_balance(&mut upgraded).await,
         Some(Zatoshis::const_from_u64(PAYMENT))
     );
 }
