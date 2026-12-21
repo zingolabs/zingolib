@@ -8,16 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- The `nakednet` feature. With it, an access that runs no Nym client sends a
-  transaction over a direct connection. A `GET` exists only on a `NymClient`,
-  in every build. It serves a user
-  who reaches an indexer of their own over a tailnet, a VPN or a local
-  network. Without it, such an access is refused. `NAKEDNET_SENDS` reports
-  the feature.
+- **Breaking:** the `experimental` feature, which replaces `testutils`. It
+  is never part of a shipped build. It exposes what `testutils` exposed. With
+  it, an access that runs no Nym client also sends a transaction over a
+  direct connection. Without it, such an access is refused. A `GET` exists
+  only on a `NymClient`, in every build. `NAKEDNET_SENDS` reports the
+  feature. A consumer that enabled `testutils` must enable `experimental`.
 - `Transmitter`, the one value that sends a transaction, and
   `TransmitterRoute`, the route it sends over. `NetworkAccess::transmitter`
   makes one: through a Nym exit when the access runs a Nym client, direct in
-  a `nakednet` build, and otherwise `GetClientError::MixnetOff`. A
+  an `experimental` build, and otherwise `GetClientError::MixnetOff`. A
   `Transmitter` also asks the indexer for a transaction by id.
 - `NetworkAccess::nym`, the Nym client that the access started, or `None`.
 - `NymClient::transmitter` and `NymClient::get`, which always use a Nym exit.

@@ -12,7 +12,7 @@
 //! side without either rebuilding the other.
 //!
 //! Every build carries the mixnet transport in process. `--nakednet` adds
-//! the `nakednet` feature: a build whose session starts no Nym client and
+//! the `experimental` feature: a build whose session starts no Nym client and
 //! connects directly.
 //!
 //! The launched session decides its own connectivity: first boot is offline,
@@ -33,7 +33,7 @@ const PROG: &str = "run-cli";
 /// The flag naming the cargo features the build adds.
 const FEATURES_FLAG: &str = "--features";
 
-const NAKEDNET_FEATURE: &str = "nakednet";
+const NAKEDNET_FEATURE: &str = "experimental";
 
 /// The flag naming the directory the build writes its artifacts to.
 const TARGET_DIR_FLAG: &str = "--target-dir";

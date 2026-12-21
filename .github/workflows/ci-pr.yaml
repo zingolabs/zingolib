@@ -359,10 +359,10 @@ jobs:
       - name: Doc-test zingolib
         run: cargo test -p zingolib --doc
 
-      # The direct-connection shape (`--features nakednet`, run-cli's
+      # The direct-connection shape (`--features experimental`, run-cli's
       # `--nakednet`) must keep building and passing.
-      - name: Test zingolib-cli with the nakednet feature
-        run: cargo test -p zingolib-cli --features nakednet --lib
+      - name: Test zingolib-cli with the experimental feature
+        run: cargo test -p zingolib-cli --features experimental --lib
 
   run-doc-tests:
     name: Run doc tests

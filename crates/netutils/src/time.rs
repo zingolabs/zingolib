@@ -9,7 +9,7 @@
 //! quantity, never because their numbers coincide — the census behind this
 //! module adjudicated every coincidence. Values that exist only for tests
 //! live in the `test` submodule, which `cfg(test)` exposes to this crate's
-//! own tests and the `testutils` feature exposes to downstream test code.
+//! own tests and the `experimental` feature exposes to downstream test code.
 //!
 //! The one production exception: `zingolib::price::REQUEST_TIMEOUT` (20 s) and
 //! `zingolib::price::CONNECT_TIMEOUT` (10 s) stay in the `price` module of
@@ -189,10 +189,10 @@ pub const NYM_EPOCH: Duration = Duration::from_secs(60 * 60);
 
 /// Temporal parameters owned by tests. Gated so production code cannot
 /// reference it: this crate's own unit tests see it via `cfg(test)`, and
-/// downstream crates' test code opts in through the `testutils` feature
+/// downstream crates' test code opts in through the `experimental` feature
 /// (declared in their dev-dependencies, so the gate never leaks into a
 /// production build).
-#[cfg(any(test, feature = "testutils"))]
+#[cfg(any(test, feature = "experimental"))]
 pub mod test {
     use std::time::Duration;
 

@@ -10,10 +10,6 @@ license = "MIT"
 
 [features]
 default = []
-# A session that runs no Nym client transmits over a direct connection: the
-# wallet of a user who reaches an indexer of their own over a tailnet, a VPN
-# or a local network. Without this feature such a session cannot transmit.
-nakednet = ["zl-netutils/nakednet"]
 # The editorial layer (`zingolib::perspective`). Off by default: a consumer
 # that wants the editorial layer opts in, and the default build proves core
 # stands without it.
@@ -22,9 +18,11 @@ perspective = []
 # with `wallet::sapling_params::set_directory`. The build embeds and downloads
 # no parameters. The consumer fetches the files.
 runtime-sapling-params = []
-testutils = [
+# Never part of a shipped build. Compiles the test scaffolding, starts no Nym
+# client, and transmits over a direct connection.
+experimental = [
     "perspective",
-    "zl-netutils/testutils",
+    "zl-netutils/experimental",
     "portpicker",
     "tempfile",
     "pepper-sync/test-features",
@@ -99,10 +97,10 @@ required-features = ["testnet"]
 # Self dev-dependency: activates these features for every test target, so
 # the feature-gated integration tests always compile and run in
 # package-scoped invocations instead of silently building empty binaries.
-zingolib = { path = ".", default-features = false, features = ["nakednet", "perspective", "testutils"] }
+zingolib = { path = ".", default-features = false, features = ["experimental"] }
 pepper-sync = { workspace = true, features = ["test-features"] }
 # The nym tests read their temporal parameters from `time::test`.
-zl-netutils = { workspace = true, features = ["testutils"] }
+zl-netutils = { workspace = true, features = ["experimental"] }
 # `test-util` enables paused-time tests (`start_paused`) for the attached-
 # transport falsifiers; dev-only, so the shipped graph is unchanged.
 tokio = { workspace = true, features = ["full", "test-util"] }

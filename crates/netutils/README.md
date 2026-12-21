@@ -68,7 +68,7 @@ All features are **off by default**.
 | `ping-very-insecure` | `Indexer::ping()` method. Name mirrors the server-side `--ping-very-insecure` CLI flag. Testing only. |
 | `nym` | `nym::NymClient`, the in-process Nym client (nym-sdk 4.0): TCP streams through public exits, which an `Uplink` uses for transmissions and HTTPS GETs. |
 | `diag-serde` | Serialization of the `diag` types. |
-| `testutils` | `time::test`, the temporal parameters that tests own. |
+| `experimental` | Never shipped. `time::test`, the temporal parameters that tests own, and a direct connection for a send from an access that runs no Nym client. |
 
 ## Error handling
 

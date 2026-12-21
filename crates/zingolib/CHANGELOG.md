@@ -12,10 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `netutils::NetworkStatus { indexer, nym }`, `None` while offline.
 - `LightClient::os_reported_change`, for a host-reported network change.
 - The `netutils::NAKEDNET_SENDS` re-export, `true` in a build with the
-  `nakednet` feature. A consumer reads it to say which route an offline
+  `experimental` feature. A consumer reads it to say which route an offline
   session will transmit over. While online, a `NetworkStatus` with a Nym
   client transmits through the mixnet.
-- `LightClient::go_online_over`, in a `testutils` build only. It takes the
+- `LightClient::go_online_over`, in an `experimental` build only. It takes the
   session online over a `NetworkAccess` the caller built.
 - `data::parsed_address::ParsedAddress` implements `FromStr` and reads an
   encoded address into its chain and its `ParsedAddressKind`. A unified
@@ -26,13 +26,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `parse_address` commands.
 
 ### Changed
-- The `nakednet` feature, off by default. With it, a session that runs no Nym
-  client sends, shields and transmits migration parts over a direct
-  connection. The price fetch takes a `NymClient`, so no build can
-  fetch a price without one. It serves a user who reaches an indexer of their own
-  over a tailnet, a VPN or a local network. A session that runs a Nym client
-  uses it for all of these, with or without the feature.
-- **Breaking:** in a default build, which has no `nakednet` feature, a session that runs no Nym
+- **Breaking:** the `testutils` feature is renamed `experimental`, and it now
+  also selects the direct route. It is off by default and is never part of a
+  shipped build. With it, a session starts no Nym client, and it sends,
+  shields and transmits migration parts over a direct connection. The price
+  fetch takes a `NymClient`, so such a build cannot fetch a price. A consumer
+  that enabled `testutils` must enable `experimental`.
+- **Breaking:** in a default build, which has no `experimental` feature, a session that runs no Nym
   client refuses a send, a shield and a migration part with
   `GetClientError::MixnetOff`, where it transmitted over nakednet. A send, a
   shield and a stored-proposal confirm are refused before any transaction is
@@ -54,9 +54,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keeps the network access it started until it goes offline.
 - **Breaking:** the optional Nym setting. `ClientConfigBuilder::set_nym` takes
   a `NymConfig`, and `ClientConfig::nym` and `LightClient::nym` return one.
-  The default is `NymConfig::default()`. A build without `nakednet` therefore
+  The default is `NymConfig::default()`. A build without `experimental` therefore
   starts a Nym client in every online session, and such a session can always
-  transmit. A build with `nakednet` starts none, so it transmits only over a
+  transmit. A build with `experimental` starts none, so it transmits only over a
   direct connection and `LightClient::update_current_price` always answers
   `PriceError::SenderExposed`. A consumer that passed `None` must drop the
   argument's `Option`.

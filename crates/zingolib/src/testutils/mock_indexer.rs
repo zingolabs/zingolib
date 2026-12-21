@@ -19,7 +19,7 @@
 //! appends every output to its commitment trees and the wallet's scan
 //! of those blocks reconstructs the same tree.
 //!
-//! Available to zingolib's own unit tests and, via the `testutils`
+//! Available to zingolib's own unit tests and, via the `experimental`
 //! feature, to downstream test crates (e.g. libtonode-tests), the
 //! rescan-idempotence family's offline seam.
 
