@@ -664,10 +664,10 @@ mod network_command_parsing {
 
     #[test]
     fn status_names_the_network_state_and_the_route_transmissions_take() {
-        use zingolib::netutils::{NetworkStatus, UplinkStatus};
+        use zingolib::netutils::{NetworkStatus, TransmitterRoute, UplinkStatus};
 
         assert_eq!(
-            render_status(None, false),
+            render_status(None, TransmitterRoute::Nakednet),
             "Network: offline. Run `network on` to connect (nakednet only: transmissions show \
              the indexer this machine's IP)."
         );
@@ -677,7 +677,7 @@ mod network_command_parsing {
                     indexer: UplinkStatus::ServerOffline,
                     nym: None,
                 }),
-                false,
+                TransmitterRoute::Nakednet,
             ),
             "Indexer: Server Offline (nakednet only: transmissions show the indexer this \
              machine's IP)"
@@ -692,7 +692,7 @@ mod network_command_parsing {
                         cause: "exit client stopped".to_string(),
                     }),
                 }),
-                true,
+                TransmitterRoute::Mixnet,
             ),
             "Indexer: Connected, Nym: reconnecting, failure 2: exit client stopped \
              (transmissions and price-fetch travel the Nym mixnet)"

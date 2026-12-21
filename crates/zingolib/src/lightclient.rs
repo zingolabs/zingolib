@@ -478,15 +478,6 @@ impl LightClient {
         self.network.set_nym(nym);
     }
 
-    pub fn transmitter_route(&self) -> zl_netutils::TransmitterRoute {
-        self.network.transmitter_route()
-    }
-
-    #[cfg(feature = "nakednet")]
-    pub fn set_transmitter_route(&mut self, route: zl_netutils::TransmitterRoute) {
-        self.network.set_transmitter_route(route);
-    }
-
     pub fn connected_indexer_uri(&self) -> Option<http::Uri> {
         self.network.connected().map(|(uri, _indexer)| uri.clone())
     }
@@ -566,16 +557,34 @@ impl LightClient {
             .network
             .go_online()
             .await
-            .map_err(|error| match error {
-                zl_netutils::GetClientError::NoIndexerUri => {
-                    ChooseIndexerError::NoDefaultIndexer(crate::config::NoDefaultIndexer {
-                        chain: self.chain_type(),
-                    })
-                }
-                connect => ChooseIndexerError::Connect(connect),
-            })?;
+            .map_err(|error| self.choose_indexer_error(error))?;
         self.fetch_standard_fee().await;
         Ok(uri)
+    }
+
+    #[cfg(any(test, feature = "testutils"))]
+    pub async fn go_online_over(
+        &mut self,
+        access: zl_netutils::NetworkAccess,
+    ) -> Result<http::Uri, ChooseIndexerError> {
+        let uri = self
+            .network
+            .go_online_over(access)
+            .await
+            .map_err(|error| self.choose_indexer_error(error))?;
+        self.fetch_standard_fee().await;
+        Ok(uri)
+    }
+
+    fn choose_indexer_error(&self, error: zl_netutils::GetClientError) -> ChooseIndexerError {
+        match error {
+            zl_netutils::GetClientError::NoIndexerUri => {
+                ChooseIndexerError::NoDefaultIndexer(crate::config::NoDefaultIndexer {
+                    chain: self.chain_type(),
+                })
+            }
+            connect => ChooseIndexerError::Connect(connect),
+        }
     }
 
     #[cfg(any(test, feature = "testutils"))]

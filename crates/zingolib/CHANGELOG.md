@@ -11,12 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `LightClient::network_status`, a watch on
   `netutils::NetworkStatus { indexer, nym }`, `None` while offline.
 - `LightClient::os_reported_change`, for a host-reported network change.
-- `LightClient::transmitter_route`, the route the session transmits over,
-  and the `netutils::TransmitterRoute` re-export. A build without `nakednet`
-  always answers `Mixnet`.
-- `LightClient::set_transmitter_route`, in a `nakednet` build only. Such a
-  build starts on `Nakednet` and starts no Nym client; `Mixnet` starts one at
-  the next connect.
+- `netutils::NetworkStatus::transmitter_route`, the route a session with that
+  status transmits over, and the `netutils::TransmitterRoute` re-export. A
+  status with a Nym client answers `Mixnet`. With no status, the answer is the
+  route of the build: `Nakednet` with the `nakednet` feature, `Mixnet` without.
+- `LightClient::go_online_over`, in a `testutils` build only. It takes the
+  session online over a `NetworkAccess` the caller built.
 - `data::parsed_address::ParsedAddress` implements `FromStr` and reads an
   encoded address into its chain and its `ParsedAddressKind`. A unified
   address carries its ZIP 316 revision, its receivers, the typecodes of its
@@ -53,8 +53,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `LightClient::set_nym` take a `NymConfig`, and `ClientConfig::nym` and
   `LightClient::nym` return one. The default is `NymConfig::default()`. A
   build without `nakednet` therefore starts a Nym client in every online
-  session, and such a session can always transmit. A consumer that passed
-  `None` must drop the argument's `Option`.
+  session, and such a session can always transmit. A build with `nakednet`
+  starts none. A consumer that passed `None` must drop the argument's
+  `Option`.
 - **Breaking:** the `nym` feature. Every build compiles the in-process Nym
   client. The `price` module, `PriceFetch`, `PriceError`,
   `LightClientError::PriceError`, `LightClient::update_current_price` and
