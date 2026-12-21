@@ -11,10 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `LightClient::network_status`, a watch on
   `netutils::NetworkStatus { indexer, nym }`, `None` while offline.
 - `LightClient::os_reported_change`, for a host-reported network change.
-- `netutils::NetworkStatus::transmitter_route`, the route a session with that
-  status transmits over, and the `netutils::TransmitterRoute` re-export. A
-  status with a Nym client answers `Mixnet`. With no status, the answer is the
-  route of the build: `Nakednet` with the `nakednet` feature, `Mixnet` without.
+- The `netutils::NAKEDNET_SENDS` re-export, `true` in a build with the
+  `nakednet` feature. A consumer reads it to say which route an offline
+  session will transmit over. While online, a `NetworkStatus` with a Nym
+  client transmits through the mixnet.
 - `LightClient::go_online_over`, in a `testutils` build only. It takes the
   session online over a `NetworkAccess` the caller built.
 - `data::parsed_address::ParsedAddress` implements `FromStr` and reads an

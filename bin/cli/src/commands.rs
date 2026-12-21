@@ -38,7 +38,6 @@ use zingolib::{IronwoodNote, KeyIdInterface, OrchardNote, SaplingNote, SyncMode}
 
 pub static RT: LazyLock<Runtime> = LazyLock::new(|| tokio::runtime::Runtime::new().unwrap());
 
-use zingolib::netutils::TransmitterRoute;
 use zingolib::netutils::time::PROGRESS_HEARTBEAT_INTERVAL;
 
 async fn with_heartbeat<T>(
@@ -1159,15 +1158,10 @@ pub(crate) fn render_network_status(status: Option<&zingolib::netutils::NetworkS
 }
 
 /// Network status + the route transmissions take
-fn render_status(
-    status: Option<&zingolib::netutils::NetworkStatus>,
-    route: TransmitterRoute,
-) -> String {
-    let route = match route {
-        TransmitterRoute::Mixnet => "transmissions and price-fetch travel the Nym mixnet",
-        TransmitterRoute::Nakednet => {
-            "nakednet only: transmissions show the indexer this machine's IP"
-        }
+fn render_status(status: Option<&zingolib::netutils::NetworkStatus>, mixnet: bool) -> String {
+    let route = match mixnet {
+        true => "transmissions and price-fetch travel the Nym mixnet",
+        false => "nakednet only: transmissions show the indexer this machine's IP",
     };
     let network = render_network_status(status);
     match status {
@@ -1181,8 +1175,18 @@ fn render_live_status(lightclient: &LightClient) -> String {
     let status = status.borrow();
     render_status(
         status.as_ref(),
-        zingolib::netutils::NetworkStatus::transmitter_route(status.as_ref()),
+        travels_the_mixnet(status.as_ref(), zingolib::netutils::NAKEDNET_SENDS),
     )
+}
+
+fn travels_the_mixnet(
+    status: Option<&zingolib::netutils::NetworkStatus>,
+    nakednet_sends: bool,
+) -> bool {
+    match status {
+        Some(status) => status.nym.is_some(),
+        None => !nakednet_sends,
+    }
 }
 
 /// Shown alongside every uplink status

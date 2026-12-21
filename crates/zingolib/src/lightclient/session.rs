@@ -5,26 +5,13 @@ use http::Uri;
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use zl_netutils::uplink::{Limits, NymConfig, NymStatus, ServerStatus, UplinkStatus};
-use zl_netutils::{
-    GetClientError, GrpcIndexer, Indexer as _, NAKEDNET_SENDS, NetworkAccess, TransmitterRoute,
-};
+use zl_netutils::{GetClientError, GrpcIndexer, Indexer as _, NAKEDNET_SENDS, NetworkAccess};
 
 /// Indexer label (path + the indexer's own status) and the Nym client (`None` = mixnet off)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetworkStatus {
     pub indexer: UplinkStatus,
     pub nym: Option<NymStatus>,
-}
-
-impl NetworkStatus {
-    pub fn transmitter_route(status: Option<&Self>) -> TransmitterRoute {
-        match status {
-            Some(Self { nym: Some(_), .. }) => TransmitterRoute::Mixnet,
-            Some(Self { nym: None, .. }) => TransmitterRoute::Nakednet,
-            None if NAKEDNET_SENDS => TransmitterRoute::Nakednet,
-            None => TransmitterRoute::Mixnet,
-        }
-    }
 }
 
 /// - `status`: `None` while offline; outlives each [`Online`] (one subscription spans reconnects)
@@ -286,38 +273,6 @@ mod tests {
                 .is_some_and(|access| access.nym().is_none())
         );
         assert!(offers_a_transmitter(&session));
-    }
-
-    #[test]
-    fn a_status_with_a_nym_client_names_the_mixnet_route() {
-        let with_nym = NetworkStatus {
-            indexer: UplinkStatus::Connected,
-            nym: Some(NymStatus::Ready),
-        };
-        let without_nym = NetworkStatus {
-            indexer: UplinkStatus::Connected,
-            nym: None,
-        };
-
-        assert_eq!(
-            NetworkStatus::transmitter_route(Some(&with_nym)),
-            TransmitterRoute::Mixnet
-        );
-        assert_eq!(
-            NetworkStatus::transmitter_route(Some(&without_nym)),
-            TransmitterRoute::Nakednet
-        );
-    }
-
-    #[test]
-    fn an_offline_session_names_the_route_of_its_build() {
-        let expected = if NAKEDNET_SENDS {
-            TransmitterRoute::Nakednet
-        } else {
-            TransmitterRoute::Mixnet
-        };
-
-        assert_eq!(NetworkStatus::transmitter_route(None), expected);
     }
 
     /// Lazy connects only (no dial): URI + indexer move together, a refused URI changes nothing,

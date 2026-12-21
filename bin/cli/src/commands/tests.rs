@@ -664,10 +664,10 @@ mod network_command_parsing {
 
     #[test]
     fn status_names_the_network_state_and_the_route_transmissions_take() {
-        use zingolib::netutils::{NetworkStatus, TransmitterRoute, UplinkStatus};
+        use zingolib::netutils::{NetworkStatus, UplinkStatus};
 
         assert_eq!(
-            render_status(None, TransmitterRoute::Nakednet),
+            render_status(None, false),
             "Network: offline. Run `network on` to connect (nakednet only: transmissions show \
              the indexer this machine's IP)."
         );
@@ -677,7 +677,7 @@ mod network_command_parsing {
                     indexer: UplinkStatus::ServerOffline,
                     nym: None,
                 }),
-                TransmitterRoute::Nakednet,
+                false,
             ),
             "Indexer: Server Offline (nakednet only: transmissions show the indexer this \
              machine's IP)"
@@ -692,11 +692,32 @@ mod network_command_parsing {
                         cause: "exit client stopped".to_string(),
                     }),
                 }),
-                TransmitterRoute::Mixnet,
+                true,
             ),
             "Indexer: Connected, Nym: reconnecting, failure 2: exit client stopped \
              (transmissions and price-fetch travel the Nym mixnet)"
         );
+    }
+
+    #[test]
+    fn a_nym_client_decides_the_route_online_and_the_build_decides_it_offline() {
+        use zingolib::netutils::{NetworkStatus, NymStatus, UplinkStatus};
+
+        let with_nym = NetworkStatus {
+            indexer: UplinkStatus::Connected,
+            nym: Some(NymStatus::Ready),
+        };
+        let without_nym = NetworkStatus {
+            indexer: UplinkStatus::Connected,
+            nym: None,
+        };
+
+        for nakednet_sends in [false, true] {
+            assert!(travels_the_mixnet(Some(&with_nym), nakednet_sends));
+            assert!(!travels_the_mixnet(Some(&without_nym), nakednet_sends));
+        }
+        assert!(travels_the_mixnet(None, false));
+        assert!(!travels_the_mixnet(None, true));
     }
 }
 
