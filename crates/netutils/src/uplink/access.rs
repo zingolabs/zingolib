@@ -99,7 +99,7 @@ impl NetworkAccess {
     }
 
     pub(super) fn start_referring_to(nym: Option<NymConfig>, references: Vec<SocketAddr>) -> Self {
-        let path = PathRecorder::new(Limits::CLEARNET, references);
+        let path = PathRecorder::new(Limits::NAKEDNET, references);
         let os_changed = Arc::new(Notify::new());
         let mut tasks = JoinSet::new();
         #[cfg(feature = "nym")]
@@ -136,7 +136,7 @@ impl NetworkAccess {
         self.0.status.clone()
     }
 
-    /// Lazy hardened clearnet channel to `uri`, observed: its dials and calls → its own
+    /// Lazy hardened nakednet channel to `uri`, observed: its dials and calls → its own
     /// [`IndexerChannel::status`], its failures checked against the shared path
     pub fn grpc(&self, uri: Uri) -> Result<IndexerChannel, GetClientError> {
         let tcp = timed(self.0.path.clone(), tcp_timing_dns);
@@ -147,7 +147,7 @@ impl NetworkAccess {
             INDEXER_CONNECT_TIMEOUT,
             INDEXER_CONNECT_TIMEOUT,
         )?;
-        let server = ServerRecorder::new(self.0.path.clone(), Limits::CLEARNET);
+        let server = ServerRecorder::new(self.0.path.clone(), Limits::NAKEDNET);
         let recorder = server.clone();
         let dial = tower::service_fn(move |uri: Uri| {
             let dialling = dial.call(uri);

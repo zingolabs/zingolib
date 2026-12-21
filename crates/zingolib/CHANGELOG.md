@@ -11,6 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `LightClient::network_status`, a watch on
   `netutils::NetworkStatus { indexer, nym }`, `None` while offline.
 - `LightClient::os_reported_change`, for a host-reported network change.
+- `data::parsed_address::ParsedAddress` implements `FromStr` and reads an
+  encoded address into its chain and its `ParsedAddressKind`. A unified
+  address carries its ZIP 316 revision, its receivers, the typecodes of its
+  unknown receivers and its expiry metadata. `TransparentReceiverKind` tells
+  P2PKH, P2SH and post-quantum P2SH apart. A failure is a
+  `ParseAddressError`. `parse_address_json` renders the answer of the
+  `parse_address` commands.
 
 ### Changed
 - **Breaking:** the `nym` feature builds the in-process nym-sdk 4.0 client in
@@ -26,6 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `netutils::uplink::Uplink` replaces them.
 
 ### Fixed
+- A send to a transparent-only unified address (`tu`) with a P2PKH or P2SH
+  receiver names that address in its value transfer, read from the change
+  memo, where it named the bare transparent address.
 
 ## [9.0.0] - 2026-12-17
 

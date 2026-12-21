@@ -56,7 +56,7 @@ fn the_label_is_the_path_verdict_first_then_the_servers() {
     ];
     for (path, server, label) in rows {
         assert_eq!(
-            UplinkStatus::of(path, server, Limits::CLEARNET),
+            UplinkStatus::of(path, server, Limits::NAKEDNET),
             label,
             "{path:?} + {server:?}"
         );
@@ -92,7 +92,7 @@ enum PathSample {
 }
 
 fn path_statuses(samples: &[PathSample]) -> Vec<PathStatus> {
-    let mut observations = PathObservations::new(Limits::CLEARNET);
+    let mut observations = PathObservations::new(Limits::NAKEDNET);
     samples
         .iter()
         .map(|sample| {
@@ -169,7 +169,7 @@ enum ServerSample {
 }
 
 fn server_statuses(samples: &[ServerSample]) -> Vec<ServerStatus> {
-    let mut observations = ServerObservations::new(Limits::CLEARNET);
+    let mut observations = ServerObservations::new(Limits::NAKEDNET);
     samples
         .iter()
         .map(|sample| {
@@ -403,7 +403,7 @@ async fn a_failed_contact_is_charged_to_the_server_only_while_the_reference_answ
     cut_off.shutdown().await;
 }
 
-/// Live: zec.global over clearnet
+/// Live: zec.global over nakednet
 #[tokio::test]
 async fn access_reports_a_good_status_for_the_default_indexer() {
     use super::{HttpGetError, NetworkAccess};
@@ -425,7 +425,7 @@ async fn access_reports_a_good_status_for_the_default_indexer() {
     let label = UplinkStatus::of(
         access.status().borrow().path,
         *server.borrow(),
-        Limits::CLEARNET,
+        Limits::NAKEDNET,
     );
     assert_eq!(label.severity(), Severity::Good, "{label}");
 

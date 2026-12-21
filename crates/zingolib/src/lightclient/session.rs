@@ -76,7 +76,7 @@ impl Session {
         self.status.subscribe()
     }
 
-    /// Client for one transmission + its wire: mixnet on = a fresh exit channel, never clearnet
+    /// Client for one transmission + its wire: mixnet on = a fresh exit channel, never nakednet
     /// (ADR 0011); `None` = offline
     pub(crate) fn transmitter(&self) -> Option<Result<(GrpcIndexer, Wire), GetClientError>> {
         let online = self.online.as_ref()?;
@@ -184,7 +184,7 @@ impl Session {
             .as_ref()
             .map_or(ServerStatus::Unknown, |server| *server.borrow());
         self.status.send_replace(Some(NetworkStatus {
-            indexer: UplinkStatus::of(shared.path, server_now, Limits::CLEARNET),
+            indexer: UplinkStatus::of(shared.path, server_now, Limits::NAKEDNET),
             nym: shared.nym,
         }));
         let forward = forward_status(access.status(), server, self.status.clone());
@@ -213,7 +213,7 @@ async fn forward_status(
             .as_mut()
             .map_or(ServerStatus::Unknown, |server| *server.borrow_and_update());
         to.send_replace(Some(NetworkStatus {
-            indexer: UplinkStatus::of(shared.path, indexer, Limits::CLEARNET),
+            indexer: UplinkStatus::of(shared.path, indexer, Limits::NAKEDNET),
             nym: shared.nym,
         }));
         let server_changed = async {

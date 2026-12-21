@@ -587,7 +587,7 @@ impl LightClient {
 
     /// Current ZEC price in USD from the first price source to answer
     ///
-    /// - refused unless the uplink hides the sender (ADR 0011, amendment 2026-09-11: never over clearnet)
+    /// - refused unless the uplink hides the sender (ADR 0011, amendment 2026-09-11: never over nakednet)
     #[cfg(feature = "nym")]
     pub async fn update_current_price(&self) -> Result<PriceFetch, LightClientError> {
         use crate::wallet::error::PriceError;
