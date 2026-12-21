@@ -788,7 +788,6 @@ const NYM_CACHE_DIR: &str = "nym";
 
 /// The minted launch notice for an `experimental` session that went
 /// online, naming what the build suspended and what it costs its user.
-#[cfg(feature = "experimental")]
 const NAKEDNET_NOTICE: &str = "WARNING: this build carries `experimental`, so it went online with NO \
      mixnet. Every request — sync, and anything else this session makes — \
      travels nakednet, and the indexer sees this machine's IP address. This \
@@ -912,8 +911,9 @@ fn get_communications(matches: &clap::ArgMatches) -> std::io::Result<Communicati
             Communications::DeliberateOffline
         }
         ConnectivityDecision::Online { store } => {
-            #[cfg(feature = "experimental")]
-            eprintln!("{NAKEDNET_NOTICE}");
+            if zingolib::netutils::NAKEDNET_SENDS {
+                eprintln!("{NAKEDNET_NOTICE}");
+            }
             if store {
                 zingolib::connectivity::store_standing_online(&data_dir)?;
                 eprintln!(
