@@ -23,9 +23,18 @@ const GET_BODY_LIMIT: usize = 1 << 20;
 
 pub use crate::nym::{NymClient, NymConfig, NymStatus};
 
-enum Sending<'a> {
-    Mixnet(&'a NymClient),
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Sending<N> {
+    Mixnet(N),
     Nakednet,
+}
+
+pub(super) fn sending<N>(nym: Option<N>, nakednet_sends: bool) -> Option<Sending<N>> {
+    match nym {
+        Some(nym) => Some(Sending::Mixnet(nym)),
+        None if nakednet_sends => Some(Sending::Nakednet),
+        None => None,
+    }
 }
 
 impl NymClient {
@@ -172,16 +181,8 @@ impl NetworkAccess {
         Ok(IndexerChannel::observed(channel, server))
     }
 
-    fn sending(&self) -> Option<Sending<'_>> {
-        match self.nym() {
-            Some(nym) => Some(Sending::Mixnet(nym)),
-            None if NAKEDNET_SENDS => Some(Sending::Nakednet),
-            None => None,
-        }
-    }
-
     pub fn transmitter(&self, uri: Uri) -> Result<Transmitter, GetClientError> {
-        match self.sending().ok_or(GetClientError::MixnetOff)? {
+        match sending(self.nym(), NAKEDNET_SENDS).ok_or(GetClientError::MixnetOff)? {
             Sending::Mixnet(nym) => nym.transmitter(uri),
             Sending::Nakednet => {
                 let channel = self.grpc(uri)?;

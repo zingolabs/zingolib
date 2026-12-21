@@ -473,11 +473,6 @@ impl LightClient {
         self.network.nym()
     }
 
-    /// Applies from the next connect (an open uplink keeps the setting it started with)
-    pub fn set_nym(&mut self, nym: zl_netutils::uplink::NymConfig) {
-        self.network.set_nym(nym);
-    }
-
     pub fn connected_indexer_uri(&self) -> Option<http::Uri> {
         self.network.connected().map(|(uri, _indexer)| uri.clone())
     }

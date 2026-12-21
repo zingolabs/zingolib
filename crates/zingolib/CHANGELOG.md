@@ -49,13 +49,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 
 ### Removed
-- **Breaking:** the optional Nym setting. `ClientConfigBuilder::set_nym` and
-  `LightClient::set_nym` take a `NymConfig`, and `ClientConfig::nym` and
-  `LightClient::nym` return one. The default is `NymConfig::default()`. A
-  build without `nakednet` therefore starts a Nym client in every online
-  session, and such a session can always transmit. A build with `nakednet`
-  starts none. A consumer that passed `None` must drop the argument's
-  `Option`.
+- **Breaking:** `LightClient::set_nym`. The Nym setting of a client is fixed
+  when the client is built, through `ClientConfigBuilder::set_nym`. A session
+  keeps the network access it started until it goes offline.
+- **Breaking:** the optional Nym setting. `ClientConfigBuilder::set_nym` takes
+  a `NymConfig`, and `ClientConfig::nym` and `LightClient::nym` return one.
+  The default is `NymConfig::default()`. A build without `nakednet` therefore
+  starts a Nym client in every online session, and such a session can always
+  transmit. A build with `nakednet` starts none, so it transmits only over a
+  direct connection and `LightClient::update_current_price` always answers
+  `PriceError::SenderExposed`. A consumer that passed `None` must drop the
+  argument's `Option`.
 - **Breaking:** the `nym` feature. Every build compiles the in-process Nym
   client. The `price` module, `PriceFetch`, `PriceError`,
   `LightClientError::PriceError`, `LightClient::update_current_price` and
