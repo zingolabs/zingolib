@@ -150,21 +150,6 @@ pub fn hyper_resolver(
     tower::service_fn(move |name| lookup_uri_addrs(resolver, name))
 }
 
-#[cfg(feature = "socks5-fetch")]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct EncryptedResolver;
-
-#[cfg(feature = "socks5-fetch")]
-impl reqwest::dns::Resolve for EncryptedResolver {
-    /// - network: [`lookup`]
-    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
-        Box::pin(async move {
-            let addrs: reqwest::dns::Addrs = Box::new(uri_addrs(lookup(name.as_str()).await?));
-            Ok(addrs)
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

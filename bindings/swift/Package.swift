@@ -10,7 +10,7 @@ let package = Package(
         .library(name: "ZingoBindings", targets: ["ZingoBindings"]),
     ],
     targets: [
-        // One archive carries the wallet crate and the proxy crate, so an app
+        // One archive carries every Rust crate, so an app
         // links one Rust std and one `rust_eh_personality`: compact unwind
         // encodes three personality routines at most, and the app brings the
         // C++ and Objective-C ones.
@@ -22,7 +22,11 @@ let package = Package(
             name: "ZingoBindings",
             dependencies: ["Zingolib"],
             path: "\(builderOutput)/Sources/ZingoBindings",
-            linkerSettings: [.linkedFramework("SystemConfiguration")]
+            linkerSettings: [
+                .linkedFramework("SystemConfiguration"),
+                .linkedFramework("Network"),
+                .linkedLibrary("resolv"),
+            ]
         ),
     ]
 )

@@ -8,14 +8,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `parse_address` prints `can_receive_memo` for every address and
+  `transparent_receiver` (`p2pkh`, `p2sh` or `pq_p2sh`) for a transparent
+  address, a TEX address and a unified address that holds one. A unified
+  address also prints `revision` (`r0` or `r2`), `unknown_receivers`,
+  `expiry_height` and `expiry_time`.
 
 ### Changed
+- `nym` build: sends and price fetches go through Nym exits, chain reads go
+  to the indexer directly.
+- `nym` build: Nym client state is kept under `<data-dir>/nym`, and
+  `network status` prints `Indexer: <state>, Nym: <state>`.
+- **Breaking:** `parse_address` prints the Orchard-only address of a unified
+  address as `shielded_only_ua`, where it printed `only_orchard_ua`.
 - **Breaking.** `settings transparent_gap_limit` takes 1 to 100, where it
   took 0 to 255, and refuses any other value.
 
 ### Deprecated
 
 ### Removed
+- **Breaking:** `--nym-proxy`, `ZINGO_NYM_PROXY`, the proxy path argument of
+  `network on`, and `network probe`.
+- The `Mixnet Mode:` line of `network status`.
 
 ### Fixed
 

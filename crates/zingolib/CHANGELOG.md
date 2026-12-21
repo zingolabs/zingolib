@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `LightClient::network_status`, a watch on
+  `netutils::NetworkStatus { indexer, nym }`, `None` while offline.
+- `LightClient::os_reported_change`, for a host-reported network change.
+- `data::parsed_address::ParsedAddress` implements `FromStr` and reads an
+  encoded address into its chain and its `ParsedAddressKind`. A unified
+  address carries its ZIP 316 revision, its receivers, the typecodes of its
+  unknown receivers and its expiry metadata. `TransparentReceiverKind` tells
+  P2PKH, P2SH and post-quantum P2SH apart. A failure is a
+  `ParseAddressError`. `parse_address_json` renders the answer of the
+  `parse_address` commands.
 - `LightWallet::post_quantum_address` gives the one post-quantum address of
   an account: a unified address that
   holds the receiver of ZIP 333 key index 0 alone. Each call returns the same
@@ -24,6 +34,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   derivation is provisional, so an address may change when the ZIP is final.
 
 ### Changed
+- **Breaking:** the `nym` feature builds the in-process nym-sdk 4.0 client in
+  place of the SOCKS5 proxy. `update_current_price` refuses with
+  `PriceError::SenderExposed` unless the uplink sends through Nym.
+- **Breaking:** `set_indexer_uri` returns `LightClientError` and restarts a
+  running sync on the new indexer once it answers.
 - **Breaking:** The transparent gap limit is a `wallet::GapLimit`, from 1 to
   100, where it was a `u8`. `GapLimit::new` returns `None` outside those
   bounds. A wallet file that stores 0 or more than 100 loads with the nearest
@@ -37,8 +52,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 
 ### Removed
+- **Breaking:** the `mixnet` module and `LightClient::fetch_over_mixnet`.
+  `netutils::uplink::Uplink` replaces them.
 
 ### Fixed
+- A send to a transparent-only unified address (`tu`) with a P2PKH or P2SH
+  receiver names that address in its value transfer, read from the change
+  memo, where it named the bare transparent address.
 
 ## [9.0.0] - 2026-12-17
 

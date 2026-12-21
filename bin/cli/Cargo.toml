@@ -23,7 +23,7 @@ nym = ["zingolib/nym"]
 # (2026-08-06 ruling). Two things live behind it. The nakednet
 # server-selection sweep, which ADR 0029 deletes from ordinary builds. And,
 # in a build without `nym`, the ability to go online at all: ADR 0026 makes
-# the mixnet a default capability and ADR 0024 forces Mixnet Mode on at the
+# the mixnet a default capability and ADR 0024 starts the Nym client at the
 # go-online moment, so no ordinary build can run an online session with no
 # mixnet beside it, and a measurement that separates the mixnet's cost from
 # the scan's needs exactly that arm.
