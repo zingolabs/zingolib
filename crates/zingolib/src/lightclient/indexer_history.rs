@@ -48,7 +48,7 @@ pub(crate) fn fault_domain(stage: &zl_netutils::diag::NetOpStage) -> FaultDomain
 pub enum AttemptRoute {
     /// A direct nakednet connection.
     Nakednet,
-    /// Through the mixnet's SOCKS5 proxy.
+    /// Through a Nym exit.
     Mixnet,
 }
 

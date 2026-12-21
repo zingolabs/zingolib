@@ -1,7 +1,7 @@
 [package]
 name = "zingolib-cli"
 description = "Zingo command line wallet."
-version = "0.5.0"
+version = "0.6.0"
 authors = ["<zingo@zingolabs.org>"]
 edition = "2024"
 repository = "https://github.com/zingolabs/zingolib"
@@ -23,7 +23,7 @@ nym = ["zingolib/nym"]
 # (2026-08-06 ruling). Two things live behind it. The nakednet
 # server-selection sweep, which ADR 0029 deletes from ordinary builds. And,
 # in a build without `nym`, the ability to go online at all: ADR 0026 makes
-# the mixnet a default capability and ADR 0024 forces Mixnet Mode on at the
+# the mixnet a default capability and ADR 0024 starts the Nym client at the
 # go-online moment, so no ordinary build can run an online session with no
 # mixnet beside it, and a measurement that separates the mixnet's cost from
 # the scan's needs exactly that arm.
