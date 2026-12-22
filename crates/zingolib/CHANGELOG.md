@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ClientConfigBuilder::set_nym` leaves the opt-in in place.
 - `ClientConfig::send_route`, the `netutils::SendRoute` the client sends
   over. It replaces `ClientConfig::nym`.
+- `LightClient::new_for_test_with`, which exists only in a build with the
+  `experimental-testutils` feature. It wraps a wallet that is already built
+  and takes the indexer, the send route and the wallet path from a
+  `ClientConfig`. `LightClient::new_for_test` keeps its signature and now
+  builds its session from a default `ClientConfig`.
 - `LightClient::sends_over_nakednet`, which is true only when the build
   compiles `experimental-nakednet` and the client opted in. While the session
   is online, the answer is the route of its `NetworkAccess`.
