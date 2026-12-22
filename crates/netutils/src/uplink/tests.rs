@@ -488,9 +488,8 @@ async fn a_path_change_redials_once_for_every_clone_of_a_channel() {
     use hyper_util::rt::{TokioExecutor, TokioIo};
     use tokio::net::TcpListener;
     use tokio::sync::watch;
-    use tonic::transport::Endpoint;
 
-    use super::{IndexerChannel, ServerRecorder};
+    use super::IndexerChannel;
     use crate::Indexer as _;
 
     let server = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -521,14 +520,13 @@ async fn a_path_change_redials_once_for_every_clone_of_a_channel() {
         }
     });
 
-    let endpoint = Endpoint::from_shared(format!("http://{address}")).expect("uri");
+    let uri: http::Uri = format!("http://{address}").parse().expect("uri");
     let (path, path_reports) = watch::channel(PathReport {
         status: PathStatus::Up,
         changes: 0,
     });
-    let recorder = ServerRecorder::default();
-    let channel =
-        IndexerChannel::redialled(move || endpoint.connect_lazy(), path_reports, recorder);
+    let resolver = crate::dns::NetworkResolver::new(path_reports.clone());
+    let channel = IndexerChannel::redialled(uri, resolver, path_reports).expect("http URI");
     let mut first = crate::GrpcIndexer::over_channel(channel.clone());
     let mut second = crate::GrpcIndexer::over_channel(channel);
     let call = Duration::from_secs(5);
