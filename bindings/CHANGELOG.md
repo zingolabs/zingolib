@@ -17,6 +17,195 @@ publish workflow recorded them from `cargo metadata`; each section names them
 in its `Audited` line. A change in another crate of this repository appears
 only where one of those changelogs records it.
 
+## 994eb73c1605cdaf30fd166cbe04117dc9cc656a
+
+Since a71bd053d4d5d177d787066d9abaf2552ec1753d.
+
+Audited `zingolib-ffi`, `zingolib`.
+
+### zingolib
+
+#### [Unreleased]
+
+##### Fixed
+- A send to a transparent-only unified address (`tu`) with a P2PKH or P2SH
+  receiver names that address in its value transfer, read from the change
+  memo, where it named the bare transparent address.
+
+## a71bd053d4d5d177d787066d9abaf2552ec1753d
+
+Since c50a0bdf1c393eca7a7b9431d723c273582206e2.
+
+Audited `zingolib-ffi`, `zingolib`.
+
+### zingolib-ffi
+
+#### [Unreleased]
+
+##### Added
+- `parse_address` answers `can_receive_memo` for every address and
+  `transparent_receiver` (`p2pkh`, `p2sh` or `pq_p2sh`) for a transparent
+  address, a TEX address and a unified address that holds one. A unified
+  address also carries `revision` (`r0` or `r2`), `unknown_receivers`,
+  `expiry_height` and `expiry_time`, the last two null when the address has
+  no expiry.
+
+### zingolib
+
+#### [Unreleased]
+
+##### Added
+- `data::parsed_address::ParsedAddress` implements `FromStr` and reads an
+  encoded address into its chain and its `ParsedAddressKind`. A unified
+  address carries its ZIP 316 revision, its receivers, the typecodes of its
+  unknown receivers and its expiry metadata. `TransparentReceiverKind` tells
+  P2PKH, P2SH and post-quantum P2SH apart. A failure is a
+  `ParseAddressError`. `parse_address_json` renders the answer of the
+  `parse_address` commands.
+
+## c50a0bdf1c393eca7a7b9431d723c273582206e2
+
+Since 1b088d2c63fb798e92799186a2061bcae17260d1.
+
+Audited `zingolib-ffi`, `zingolib`.
+
+### zingolib-ffi
+
+#### [Unreleased]
+
+##### Added
+- `network_status()` answers `NetworkStatus { indexer, nym }`, absent while
+  offline: `indexer` is an `UplinkReport { status, label, severity }` and
+  `nym` a `NymStatus`. The library restarts a lost Nym client by itself.
+- `os_reported_change()` tells the uplink the host's network changed.
+- **Breaking:** `IndexerConnection.nym_cache_dir`, an optional directory
+  where the Nym client keeps its state between sessions.
+
+##### Changed
+- The Swift package links the `Network` framework and `libresolv` beside
+  `SystemConfiguration`, because the in-process Nym client reads the device's
+  network interfaces and DNS servers. An app that takes the package needs no
+  change. An app that links `Zingolib.xcframework` by itself must add both.
+- **Breaking:** the package is `zingolib-ffi`, renamed from `zingo`.
+- The iOS Prebuilt Bundle ships one archive, `Zingolib.xcframework`, and
+
+##### Removed
+- **Breaking:** `attach_mixnet`, `enable_mixnet`, `disable_mixnet`,
+  `mixnet_indicator`, `mixnet_bootstrap_detail`, `mixnet_fetch`,
+  `ZingolibError.Mixnet`, and the `zingolib-nym-proxy-ffi` feature.
+
+### zingolib
+
+#### [Unreleased]
+
+##### Added
+- `LightClient::network_status`, a watch on
+  `netutils::NetworkStatus { indexer, nym }`, `None` while offline.
+- `LightClient::os_reported_change`, for a host-reported network change.
+
+##### Changed
+- **Breaking:** the `nym` feature builds the in-process nym-sdk 4.0 client in
+  place of the SOCKS5 proxy. `update_current_price` refuses with
+  `PriceError::SenderExposed` unless the uplink sends through Nym.
+- **Breaking:** `set_indexer_uri` returns `LightClientError` and restarts a
+  running sync on the new indexer once it answers.
+
+##### Removed
+- **Breaking:** the `mixnet` module and `LightClient::fetch_over_mixnet`.
+  `netutils::uplink::Uplink` replaces them.
+
+## 1b088d2c63fb798e92799186a2061bcae17260d1
+
+Since 0d1c32abfb7055814a7fe30e151b4e1d82ca3081.
+
+Audited `zingolib-ffi`, `zingolib`, `zingolib-nym-proxy-ffi`, `zl-netutils`.
+
+### zingolib-ffi
+
+#### [Unreleased]
+
+##### Added
+- `preview_send(send_json)`, `preview_send_all_shielded_funds(address, memo)`
+  and `preview_shield()` answer exactly what `send`,
+  `send_all_shielded_funds` and `shield` answer, without storing a proposal or pausing sync. They are the calls for
+- `decline()` drops the proposal `send`, `send_all_shielded_funds` or
+  `shield` stored, without transmitting it, and lets sync resume: the counterpart of
+
+##### Changed
+- `send_all_shielded_funds`, `preview_send_all_shielded_funds` and
+  `get_spendable_balance_with_address` no longer fail for a wallet with more
+  notes than one transaction holds. They cover the most valuable notes that fit,
+  and the other notes stay in the wallet. `amount` is what that one send pays, so
+  a consumer must not tell the user that the send empties the wallet.
+- **Breaking:** `send_all` is `send_all_shielded_funds`, and
+  `preview_send_all` is `preview_send_all_shielded_funds`. The new names say
+  what the calls always did: they send the shielded funds and leave the
+  transparent funds in the wallet. The arguments and the answers are
+  unchanged.
+- BREAKING: moves to the librustzcash release cohort zingolib requires
+  (`zcash_client_backend` 0.26.0, `zcash_keys` 0.18.1,
+  `zcash_primitives` 0.32.1, `zcash_protocol` 0.12.1 and
+
+### zingolib
+
+#### [9.0.0] - 2026-12-17
+
+##### Added
+- `LightWallet::unified_address_ownership` returns the
+  `wallet::keys::ownership::UnifiedAddressOwnership` of a unified address:
+  `Mine` when the wallet owns every receiver, `Mixed` when it owns some, and
+  `NotMine` when it owns none. A receiver with an unknown typecode counts as a
+  receiver that the wallet does not own.
+
+##### Changed
+- `LightClient::propose_send_all_shielded_funds`, its preview and `max_send_value`
+  no longer fail for a wallet whose notes do not fit one transaction. The proposal
+  spends the most valuable notes that fit the 320,000-byte relay limit of ZIP 273
+  and the action limits of ZIP 218. The other notes stay in the wallet, so such a
+  wallet needs more than one send to empty it, and `max_send_value` is the amount
+  that one send pays.
+- **Breaking:** `LightClient::propose_send_all` is
+  `propose_send_all_shielded_funds`, and `LightClient::preview_send_all` is
+  `preview_send_all_shielded_funds`. The new names say what the methods always
+  did: they send the shielded funds and leave the transparent funds in the
+  wallet.
+- **Breaking:** the Zcash stack moves to the librustzcash NU8 release
+  cohort on crates.io: `zcash_client_backend` 0.26.0, `zcash_keys` 0.18.1,
+  `zcash_primitives` 0.32.1, `zcash_proofs` 0.32.0, `zcash_protocol` 0.12.1,
+  `zcash_address` 0.15.1, `zcash_transparent` 0.13.1, `zcash_encoding` 0.6.0,
+  `zcash_pool_migration` 0.3.0, `zip321` 0.11.0, `orchard` 0.17.0 and
+  `sapling-crypto` 0.10.0.
+  `zcash_protocol` 0.12.1 sets the NU8 mainnet activation height, 3,685,000,
+  through zingolib's public API moves with them, so a consumer depends on
+  the same cohort. The transparent key types (`AccountPrivKey`, `AccountPubKey`,
+- A send proposal is refused with `ProposalError::TransactionTooLarge` when no
+  selection of notes keeps each of its transactions within an estimated 320,000
+  bytes, the size ZIP 273 asks nodes to relay. At 8.0.0 the limit was the block
+  size, 2,000,000 bytes, so a proposal between the two was built and then could
+  not be broadcast.
+- From NU7 activation on, a send proposal is refused with
+  `ProposalError::ShieldedActionLimitExceeded`
+  when no selection of notes keeps its transaction within the shielded action
+  limits of ZIP 218.
+
+##### Fixed
+- `LightWallet::address_ownership` reports a unified address as the wallet's
+  own only when the wallet owns every receiver in it. One owned shielded
+  receiver was enough before. A wallet that lacks the viewing key of one
+  receiver reports the address as not its own.
+- `LightWallet::address_ownership` reports a unified address that holds only a
+  transparent receiver of the wallet as `AddressOwnership::Transparent`.
+- A payment to an address that the wallet's keys derive, but that the wallet
+  does not store, is a send to self.
+
+##### Removed
+- **Breaking:** `LightWallet::is_orchard_address_in_unified_addresses`,
+  `LightWallet::is_sapling_address_in_unified_addresses`,
+  `LightWallet::is_orchard_address_derived_from_fvks`,
+  `LightWallet::is_sapling_address_derived_from_fvks` and
+  `LightWallet::is_transparent_wallet_address`. Each checked one receiver
+  alone. Use `LightWallet::address_ownership`.
+
 ## 0d1c32abfb7055814a7fe30e151b4e1d82ca3081
 
 Since 2e639c63f853059febf88cd0afe0c4b2877d98aa.

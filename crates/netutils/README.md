@@ -66,9 +66,7 @@ All features are **off by default**.
 |---|---|
 | `globally-public-transparent` | `TransparentIndexer` sub-trait: t-address balance, transaction history, and UTXO queries. Requires `tokio-stream`. |
 | `ping-very-insecure` | `Indexer::ping()` method. Name mirrors the server-side `--ping-very-insecure` CLI flag. Testing only. |
-| `socks5-transmit` | `Socks5Indexer`, which sends a transaction through a local SOCKS5 port. |
-| `socks5-fetch` | `socks5_fetch`, one HTTP request through a local SOCKS5 port. |
-| `nym` | `NymProxy` and the Nym mixnet client. Its dependencies resolve in this crate's own lockfile. |
+| `nym` | `nym::NymClient`, the in-process Nym client (nym-sdk 4.0): TCP streams through public exits, which an `Uplink` uses for transmissions and HTTPS GETs. |
 | `diag-serde` | Serialization of the `diag` types. |
 | `testutils` | `time::test`, the temporal parameters that tests own. |
 
