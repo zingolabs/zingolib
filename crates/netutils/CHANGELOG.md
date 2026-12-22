@@ -48,7 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `HttpError::Fetch`/`Body` are `Unreached` (nothing sent) / `Lost`.
 - BREAKING: `NymConfig.request_timing`: `RequestTiming::Hidden` (default,
   constant-rate sending hides when the wallet talks) or `Immediate`. A `Hidden`
-  client whose first 3 self-pings all come back late restarts `Immediate` (IP
+  client whose median self-ping (3 or more, lost ones counted) is late restarts `Immediate` (IP
   still hidden from servers) until the next network change.
 - Routed waits follow the client's round trip (4 × median self-ping, 10–30 s):
   an exit's first reply, dial attempts (a handshake the exit closes → fresh

@@ -30,7 +30,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 
 use crate::time::{
-    MIXNET_HIDDEN_LATE_PINGS, MIXNET_LOOP_COVER_INTERVAL, MIXNET_PING_DEADLINE,
+    MIXNET_HIDDEN_JUDGED_PINGS, MIXNET_LOOP_COVER_INTERVAL, MIXNET_PING_DEADLINE,
     MIXNET_PING_DEADLINE_RTTS, MIXNET_PING_INTERVAL, MIXNET_PING_LOST, MIXNET_PING_MISSES,
     MIXNET_RESTART_BACKOFF_MAX, MIXNET_RESTART_BACKOFF_MIN, MIXNET_STABLE_AFTER,
     MIXNET_START_ATTEMPT, MIXNET_START_STRETCH, MIXNET_TEARDOWN, ROUTED_CONNECT_DEADLINES,
@@ -49,7 +49,7 @@ const CACHE_REFRESH: Duration = Duration::from_secs(30 * 60);
 /// start); no key or identity is ever written
 ///
 /// - `request_timing`: each network's first client; `Hidden` falls back to `Immediate` on a link too
-///   slow for it ([`MIXNET_HIDDEN_LATE_PINGS`]), until another network
+///   slow for it ([`too_slow_to_hide`]), until another network
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NymConfig {
     pub cache: Option<PathBuf>,
@@ -267,17 +267,31 @@ enum End {
     Stopped,
     NetworkChanged,
     Lost(String),
-    TooSlowToHide,
+    TooSlowToHide(Duration),
 }
 
 /// Client's round trip: [`MIXNET_PING_DEADLINE`], or [`MIXNET_PING_DEADLINE_RTTS`] × the median of
 /// `returned` if longer, never past [`MIXNET_PING_LOST`] (ever-slower replies ≠ a link)
 fn round_trip(returned: &VecDeque<Duration>) -> Duration {
+    let stretched =
+        MIXNET_PING_DEADLINE.max(median(returned).saturating_mul(MIXNET_PING_DEADLINE_RTTS));
+    stretched.min(MIXNET_PING_LOST)
+}
+
+/// Upper median; zero when empty
+fn median(returned: &VecDeque<Duration>) -> Duration {
     let mut sorted: Vec<Duration> = returned.iter().copied().collect();
     sorted.sort();
-    let median = sorted.get(sorted.len() / 2).copied().unwrap_or_default();
-    let stretched = MIXNET_PING_DEADLINE.max(median.saturating_mul(MIXNET_PING_DEADLINE_RTTS));
-    stretched.min(MIXNET_PING_LOST)
+    sorted.get(sorted.len() / 2).copied().unwrap_or_default()
+}
+
+/// Rate-hidden client's own constant-rate stream = the queue its pings wait in: median of
+/// [`MIXNET_HIDDEN_JUDGED_PINGS`]+ pings past [`MIXNET_PING_DEADLINE`] (lost = [`MIXNET_PING_LOST`])
+///
+/// - judged on every ping, `Ready` or not (first ping after a start finds the queue empty: in time
+///   on any link)
+fn too_slow_to_hide(returned: &VecDeque<Duration>) -> bool {
+    returned.len() >= MIXNET_HIDDEN_JUDGED_PINGS && median(returned) > MIXNET_PING_DEADLINE
 }
 
 /// Device no longer on network `on` (a later OS report) or on none (its sockets lead nowhere)
@@ -303,6 +317,7 @@ async fn interrupted(
 }
 
 /// One self-ping's fate: back within [`MIXNET_PING_DEADLINE`], back later, never back
+#[derive(Clone, Copy)]
 enum Ping {
     Passed(Duration),
     Late(Duration),
@@ -315,10 +330,10 @@ enum Ping {
 ///
 /// - ping passed: `Ready` (first one: `up` → `exit`, streams open from here)
 /// - ping past [`MIXNET_PING_DEADLINE`]: `Stalled`, still awaited (late reply = no miss, no `Ready`)
-/// - every returned ping stretches `up`'s round trip ([`round_trip`]: its exits, dials, RPCs wait as
-///   long)
+/// - every ping stretches `up`'s round trip ([`round_trip`]: its exits, dials, RPCs wait as long),
+///   a lost one as [`MIXNET_PING_LOST`]
 /// - not back within [`MIXNET_PING_LOST`] = one miss; [`MIXNET_PING_MISSES`] in a row: lost
-/// - `Hidden`, [`MIXNET_HIDDEN_LATE_PINGS`] back late before any in time: too slow to hide
+/// - `Hidden` + [`too_slow_to_hide`]: ended before any miss count
 async fn hold(
     up: &ExitClient,
     timing: RequestTiming,
@@ -330,7 +345,6 @@ async fn hold(
 ) -> Held {
     let mut ready_since: Option<Instant> = None;
     let mut misses = 0;
-    let mut late_unproven = 0;
     let mut returned = VecDeque::with_capacity(PING_RTT_WINDOW);
     let mut pings = tokio::time::interval(MIXNET_PING_INTERVAL);
     pings.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -360,36 +374,38 @@ async fn hold(
             end = interrupted(up, stop, path, on) => break end,
             pinged = pinged => pinged,
         };
-        let (took, passed) = match pinged {
-            Ping::Passed(took) => (took, true),
-            Ping::Late(took) => (took, false),
+        let took = match pinged {
+            Ping::Passed(took) => took,
+            Ping::Late(took) => took,
+            Ping::Lost => MIXNET_PING_LOST,
             Ping::ClientGone => break End::Lost("nym client stopped".to_owned()),
-            Ping::Lost => {
-                misses += 1;
-                if misses < MIXNET_PING_MISSES {
-                    pings.reset_immediately();
-                    continue;
-                }
-                break End::Lost(format!(
-                    "{misses} self-pings unanswered, {MIXNET_PING_LOST:?} each"
-                ));
-            }
         };
-        tracing::debug!(?took, passed, "nym self-ping back");
-        misses = 0;
+        tracing::debug!(?took, "nym self-ping judged");
         if returned.len() == PING_RTT_WINDOW {
             returned.pop_front();
         }
         returned.push_back(took);
-        if !passed {
-            if ready_since.is_none() {
-                late_unproven += 1;
+        if timing == RequestTiming::Hidden && too_slow_to_hide(&returned) {
+            break End::TooSlowToHide(median(&returned));
+        }
+        match pinged {
+            Ping::Passed(_) => misses = 0,
+            Ping::Late(_) => {
+                misses = 0;
+                pings.reset_immediately();
+                continue;
             }
-            if timing == RequestTiming::Hidden && late_unproven == MIXNET_HIDDEN_LATE_PINGS {
-                break End::TooSlowToHide;
+            Ping::Lost => {
+                misses += 1;
+                if misses == MIXNET_PING_MISSES {
+                    break End::Lost(format!(
+                        "{misses} self-pings unanswered, {MIXNET_PING_LOST:?} each"
+                    ));
+                }
+                pings.reset_immediately();
+                continue;
             }
-            pings.reset_immediately();
-            continue;
+            Ping::ClientGone => break End::Lost("nym client stopped".to_owned()),
         }
         if ready_since.is_none() {
             ready_since = Some(Instant::now());
@@ -493,11 +509,11 @@ async fn supervise<S, F>(
                     }
                     End::NetworkChanged => "network changed".to_owned(),
                     End::Lost(cause) => cause,
-                    End::TooSlowToHide => {
+                    End::TooSlowToHide(median) => {
                         timing = RequestTiming::Immediate;
                         format!(
-                            "{MIXNET_HIDDEN_LATE_PINGS} self-pings late under rate hiding: \
-                             restarting without it on this network"
+                            "median self-ping {median:?} under rate hiding: restarting without \
+                             it on this network"
                         )
                     }
                 };
@@ -705,9 +721,10 @@ mod tests {
                     .expect("a scripted start")
             }
         };
-        let nym = NymClient::supervised(start, RequestTiming::Hidden, path_reports);
+        // Immediate: late + lost pings judged as the link alone (no rate hiding to drop)
+        let nym = NymClient::supervised(start, RequestTiming::Immediate, path_reports);
         let mut status = nym.status();
-        let uri = http::Uri::from_static("https://indexer.example:443");
+        let uri =http::Uri::from_static("https://indexer.example:443");
 
         assert_eq!(*status.borrow_and_update(), NymStatus::Starting);
         let early = tokio::time::timeout(Duration::from_secs(30), nym.open_exit(uri.clone()));
@@ -968,8 +985,8 @@ mod tests {
         );
     }
 
-    /// Slow uplink: rate hiding dropped only for a client never once in time, kept off until the
-    /// network changes (an `Immediate` client's late pings = slow link, nothing to drop)
+    /// Slow uplink: rate hiding dropped once a client's median ping is late (ready before or not),
+    /// kept off until the network changes (an `Immediate` client's late pings = slow link, nothing to drop)
     #[tokio::test(start_paused = true)]
     async fn a_link_too_slow_to_hide_the_send_rate_sends_immediately_until_another_network() {
         let (starts, scripted) = mpsc::unbounded_channel::<Result<ExitClient, NymError>>();
@@ -994,15 +1011,18 @@ mod tests {
         let nym = NymClient::supervised(start, RequestTiming::Hidden, path_reports);
         let mut status = nym.status();
 
-        // start 1, hidden: A's first 3 pings each back after 15 s → replaced
+        // start 1, hidden: A's first ping in time (queue still empty) = ready, its 2nd back after
+        // 15 s, its 3rd never → median 15 s → replaced
         assert_eq!(started.recv().await, Some(RequestTiming::Hidden), "start 1");
         let (exit_a, mut requests_a) = fake_client(1);
         starts.send(Ok(exit_a.clone())).expect("supervisor runs");
-        for _ in 0..3 {
-            let ping = next_ping(&mut requests_a).await;
-            tokio::time::sleep(Duration::from_secs(15)).await;
-            pong(&exit_a, ping);
-        }
+        let ping = next_ping(&mut requests_a).await;
+        pong(&exit_a, ping);
+        nym.ready().await.expect("ready on A");
+        let ping = next_ping(&mut requests_a).await;
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        pong(&exit_a, ping);
+        let _unanswered = next_ping(&mut requests_a).await;
         let down = status
             .wait_for(|status| matches!(status, NymStatus::Reconnecting { .. }))
             .await
@@ -1012,8 +1032,9 @@ mod tests {
             down,
             NymStatus::Reconnecting {
                 attempt: 1,
-                cause: "3 self-pings late under rate hiding: restarting without it on this network"
-                    .into(),
+                cause:
+                    "median self-ping 15s under rate hiding: restarting without it on this network"
+                        .into(),
             }
         );
 
