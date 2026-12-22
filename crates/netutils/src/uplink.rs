@@ -17,6 +17,7 @@ pub use access::RequestTiming;
 pub use access::{
     HttpError, HttpLimits, HttpResponse, NetworkAccess, NetworkStatus, NymConfig, NymStatus,
 };
+pub(crate) use channel::LeastDeadline;
 pub use channel::{IndexerChannel, ObservedCall};
 pub use hyper::body::Bytes;
 pub use record::ServerRecorder;

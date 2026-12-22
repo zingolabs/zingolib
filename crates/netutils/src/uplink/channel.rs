@@ -11,10 +11,14 @@ use http::HeaderValue;
 use tokio::sync::watch;
 use tonic::body::Body;
 use tonic::transport::channel::ResponseFuture;
-use tonic::transport::{Channel, Error};
+use tonic::transport::{Channel, Endpoint, Error};
 
-use super::{PathReport, ServerRecorder, ServerStatus};
+use super::{Dial, PathReport, ServerRecorder, ServerStatus};
+use crate::GetClientError;
+use crate::dns::NetworkResolver;
 use crate::error::StreamCut;
+#[cfg(feature = "nym")]
+use crate::time::ROUTED_RPC_DEADLINES;
 
 #[derive(Debug, Clone)]
 pub struct IndexerChannel {
@@ -26,22 +30,29 @@ pub struct IndexerChannel {
 
 /// Routed call's least `grpc-timeout`, read per call (a caller's shorter one = a healthy direct
 /// link's, past which a slow mixnet link still answers)
-#[derive(Clone)]
-struct LeastDeadline(Arc<dyn Fn() -> Duration + Send + Sync>);
-
-impl fmt::Debug for LeastDeadline {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("LeastDeadline").field(&(self.0)()).finish()
-    }
+#[derive(Debug, Clone)]
+pub(crate) enum LeastDeadline {
+    Fixed(Duration),
+    /// [`ROUTED_RPC_DEADLINES`] of the client's round trip
+    #[cfg(feature = "nym")]
+    RoundTrips(crate::nym::NymClient),
 }
 
 impl LeastDeadline {
+    fn now(&self) -> Duration {
+        match self {
+            Self::Fixed(least) => *least,
+            #[cfg(feature = "nym")]
+            Self::RoundTrips(nym) => nym.round_trip().saturating_mul(ROUTED_RPC_DEADLINES),
+        }
+    }
+
     /// `request`'s deadline raised to the least one; none = left unbounded
     fn raise(&self, request: &mut http::Request<Body>) {
         let Some(asked) = request.headers().get(GRPC_TIMEOUT).and_then(grpc_timeout) else {
             return;
         };
-        let least = (self.0)();
+        let least = self.now();
         if asked >= least {
             return;
         }
@@ -73,12 +84,48 @@ fn grpc_timeout(value: &HeaderValue) -> Option<Duration> {
     }
 }
 
+/// Hardened nakednet server, dialled lazily, each dial → `recorder`
+#[derive(Clone)]
+struct Nakednet {
+    endpoint: Endpoint,
+    uri: http::Uri,
+    resolver: NetworkResolver,
+    recorder: ServerRecorder,
+}
+
+impl Nakednet {
+    fn channel(&self) -> Channel {
+        let transport = crate::indexer_connector(self.resolver.clone().hyper());
+        let roots = crate::mozilla_roots();
+        let mut dial = crate::indexer_dial_over(
+            self.uri.clone(),
+            roots,
+            transport,
+            crate::nakednet_deadlines,
+        );
+        let recorder = self.recorder.clone();
+        let dial = tower::service_fn(move |uri: http::Uri| {
+            let dialling = tower::Service::call(&mut dial, uri);
+            let recorder = recorder.clone();
+            async move {
+                let dialled = dialling.await;
+                recorder.dialled(match dialled {
+                    Ok(_) => Dial::Connected,
+                    Err(_) => Dial::Failed,
+                });
+                dialled
+            }
+        });
+        self.endpoint.connect_with_connector_lazy(dial)
+    }
+}
+
 /// Fresh lazy channel per OS path change (old socket bound to old network, else stuck until
 /// `TCP_USER_TIMEOUT`)
 /// - `current` shared by every clone (one redial per change); `built` = change count of `channel`
 #[derive(Clone)]
 struct Redial {
-    make: Arc<dyn Fn() -> Channel + Send + Sync>,
+    server: Nakednet,
     path: watch::Receiver<PathReport>,
     current: Arc<Mutex<(u64, Channel)>>,
     built: u64,
@@ -87,6 +134,7 @@ struct Redial {
 impl fmt::Debug for Redial {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Redial")
+            .field("uri", &self.server.uri)
             .field("built", &self.built)
             .finish()
     }
@@ -104,7 +152,7 @@ impl Redial {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if current.0 != changes {
-            *current = (changes, (self.make)());
+            *current = (changes, self.server.channel());
         }
         self.built = changes;
         Some(current.1.clone())
@@ -121,37 +169,41 @@ impl IndexerChannel {
         }
     }
 
-    /// Unobserved, each call's deadline at least `least_deadline()`
-    pub(crate) fn routed(
-        channel: Channel,
-        least_deadline: impl Fn() -> Duration + Send + Sync + 'static,
-    ) -> Self {
+    /// Unobserved, each call's deadline at least `least_deadline`
+    pub(crate) fn routed(channel: Channel, least_deadline: LeastDeadline) -> Self {
         Self {
-            least_deadline: Some(LeastDeadline(Arc::new(least_deadline))),
+            least_deadline: Some(least_deadline),
             ..Self::unobserved(channel)
         }
     }
 
-    /// Observed by `recorder`, rebuilt by `make` after each change of `path`
+    /// Lazy hardened nakednet channel to `uri`, observed, redialled after each change of `path`
     pub(crate) fn redialled(
-        make: impl Fn() -> Channel + Send + Sync + 'static,
+        uri: http::Uri,
+        resolver: NetworkResolver,
         path: watch::Receiver<PathReport>,
-        recorder: ServerRecorder,
-    ) -> Self {
-        let channel = make();
+    ) -> Result<Self, GetClientError> {
+        let recorder = ServerRecorder::default();
+        let server = Nakednet {
+            endpoint: crate::indexer_endpoint(&uri)?,
+            uri,
+            resolver,
+            recorder: recorder.clone(),
+        };
+        let channel = server.channel();
         let built = path.borrow().changes;
         let redial = Redial {
-            make: Arc::new(make),
+            server,
             path,
             current: Arc::new(Mutex::new((built, channel.clone()))),
             built,
         };
-        Self {
+        Ok(Self {
             channel,
             recorder: Some(recorder),
             redial: Some(redial),
             least_deadline: None,
-        }
+        })
     }
 
     /// This channel's server, `None` on an unobserved channel
@@ -256,7 +308,6 @@ impl http_body::Body for GrpcStatusRequired {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
     use std::time::Duration;
 
     use tonic::body::Body;
@@ -265,7 +316,7 @@ mod tests {
 
     #[test]
     fn a_routed_call_deadline_is_raised_to_the_least_one_never_lowered_or_added() {
-        let least = LeastDeadline(Arc::new(|| Duration::from_secs(30)));
+        let least = LeastDeadline::Fixed(Duration::from_secs(30));
         let raised = |asked: Option<&str>| {
             let mut request = http::Request::new(Body::empty());
             if let Some(asked) = asked {

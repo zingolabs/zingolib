@@ -7,12 +7,12 @@ use http::Uri;
 use hyper::body::Bytes;
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
-use tower::Service;
 
+#[cfg(feature = "nym")]
+use super::LeastDeadline;
 use super::watch::PathWatch;
-use super::{Dial, IndexerChannel, PathReport, PathStatus, ServerRecorder};
+use super::{IndexerChannel, PathReport, PathStatus};
 use crate::GetClientError;
-use crate::time::INDEXER_CONNECT_TIMEOUT;
 
 #[cfg(feature = "nym")]
 pub use crate::nym::{NymClient, NymConfig, NymStatus, RequestTiming};
@@ -149,40 +149,7 @@ impl NetworkAccess {
     ///
     /// - OS path change → its connection dropped, the next call resolves and dials on the new network
     pub fn grpc(&self, uri: Uri) -> Result<IndexerChannel, GetClientError> {
-        let server = ServerRecorder::default();
-        let (endpoint, mut dial) = crate::indexer_endpoint_over(
-            uri,
-            crate::mozilla_roots(),
-            crate::indexer_connector(self.0.resolver.clone().hyper()),
-            || (INDEXER_CONNECT_TIMEOUT, INDEXER_CONNECT_TIMEOUT),
-        )?;
-        let recorder = server.clone();
-        let dial = tower::service_fn(move |uri: Uri| {
-            let dialling = dial.call(uri);
-            let recorder = recorder.clone();
-            async move {
-                let dialled = dialling.await;
-                recorder.dialled(match dialled {
-                    Ok(_) => Dial::Connected,
-                    Err(_) => Dial::Failed,
-                });
-                dialled
-            }
-        });
-        // Mutex: `dial` = `Send` only, `make` must be `Sync` (shared by every clone)
-        let dial = Mutex::new(dial);
-        let make = move || {
-            let dial = dial
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clone();
-            endpoint.connect_with_connector_lazy(dial)
-        };
-        Ok(IndexerChannel::redialled(
-            make,
-            self.0.path.subscribe(),
-            server,
-        ))
+        IndexerChannel::redialled(uri, self.0.resolver.clone(), self.0.path.subscribe())
     }
 
     /// Lazy channel to `uri` (`https` only) through the Nym client: one fresh exit per connection
@@ -191,21 +158,15 @@ impl NetworkAccess {
     pub fn nym_grpc(&self, uri: Uri) -> Result<IndexerChannel, GetClientError> {
         #[cfg(feature = "nym")]
         if let Some(nym) = &self.0.nym {
-            let (endpoint, dial) = crate::indexer_endpoint_over(
-                uri.clone(),
-                crate::mozilla_roots(),
-                crate::nym_indexer_transport(&uri, nym)?,
-                {
-                    let nym = nym.clone();
-                    move || nym.routed_deadlines()
-                },
-            )?;
-            let channel = endpoint.connect_with_connector_lazy(dial);
-            let nym = nym.clone();
-            let least_deadline = move || {
-                nym.round_trip()
-                    .saturating_mul(crate::time::ROUTED_RPC_DEADLINES)
+            let endpoint = crate::indexer_endpoint(&uri)?;
+            let transport = crate::nym_indexer_transport(&uri, nym)?;
+            let deadlines = {
+                let nym = nym.clone();
+                move || nym.routed_deadlines()
             };
+            let dial = crate::indexer_dial_over(uri, crate::mozilla_roots(), transport, deadlines);
+            let channel = endpoint.connect_with_connector_lazy(dial);
+            let least_deadline = LeastDeadline::RoundTrips(nym.clone());
             return Ok(IndexerChannel::routed(channel, least_deadline));
         }
         Err(GetClientError::MixnetOff)
