@@ -1,16 +1,20 @@
 use pepper_sync::config::TransparentAddressDiscovery;
 use zcash_address::unified;
 use zcash_keys::address::TransparentReceiver;
+use zcash_protocol::PoolType;
 use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
 use zcash_protocol::local_consensus::LocalNetwork;
 use zcash_protocol::value::Zatoshis;
 use zcash_transparent::address::TransparentAddress;
 use zl_common::engine;
+use zl_common::wallet::MAX_REORG_ALLOWANCE;
 
 use crate::lightclient::LightClient;
 use crate::testutils::default_test_wallet_settings;
+use crate::testutils::lightclient::get_base_address;
 use crate::testutils::mock_indexer::{
-    MockChain, MockNet, Rejection, post_quantum_funding_transaction,
+    MockChain, MockNet, Rejection, post_quantum_and_ironwood_funding_transaction,
+    post_quantum_funding_transaction,
 };
 use crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED;
 
@@ -290,4 +294,211 @@ async fn a_later_post_quantum_payment_is_seen_before_it_is_mined() {
         unconfirmed_balance_after_a_payment_enters_the_mempool(&net, &mut client).await,
         Some(Zatoshis::const_from_u64(PAYMENT))
     );
+}
+
+const ADDED_ACCOUNT: zip32::AccountId = zip32::AccountId::const_from_u32(1);
+const BLOCKS_ABOVE_A_RECENT_PAYMENT: u32 = 10;
+
+async fn add_an_account(client: &LightClient) {
+    client
+        .wallet()
+        .write()
+        .await
+        .create_new_account()
+        .expect("a seeded wallet creates its second account");
+}
+
+async fn replace_the_book(client: &LightClient, hold_post_quantum_keys: bool) {
+    let mut wallet = client.wallet().write().await;
+    let mnemonic = wallet
+        .mnemonic()
+        .filter(|_mnemonic| hold_post_quantum_keys)
+        .cloned();
+    let book = crate::wallet::transparent_book_of(
+        wallet.chain_type(),
+        mnemonic.as_ref(),
+        &wallet.unified_key_store,
+        &wallet.wallet_settings,
+        [],
+    )
+    .expect("the keys of a seeded wallet derive its receivers");
+    *pepper_sync::wallet::traits::SyncWallet::get_transparent_address_book_mut(&mut *wallet)
+        .expect("the wallet returns its own book without a failure") = book;
+}
+
+async fn first_receiver_of(
+    net: &mut MockNet,
+    account: zip32::AccountId,
+) -> unified::PqP2shReceiver {
+    let issuer = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+    add_an_account(&issuer).await;
+    let (_address_id, address) = issuer
+        .wallet()
+        .read()
+        .await
+        .post_quantum_address(account)
+        .expect("a seeded wallet on a regtest chain holds a post-quantum address for each account");
+    *address
+        .pq_p2sh()
+        .expect("a post-quantum address holds a post-quantum receiver")
+}
+
+async fn net_with_a_payment_under(account: zip32::AccountId, blocks_on_top: u32) -> MockNet {
+    let mut net = nu8_net().await;
+    let receiver = first_receiver_of(&mut net, account).await;
+    {
+        let mut chain = net.chain.write().await;
+        let funding = payment_at(chain.next_height(), &receiver);
+        chain.mine_block(vec![funding]);
+        chain.mine_empty_blocks(blocks_on_top);
+    }
+    net
+}
+
+async fn balance_of(client: &LightClient, account: zip32::AccountId) -> Option<Zatoshis> {
+    client
+        .account_balance(account)
+        .await
+        .expect("the test adds the account before it reads the balance")
+        .confirmed_transparent_balance
+}
+
+async fn assert_an_account_added_after_a_sync_finds_a_payment_under(blocks_on_top: u32) {
+    let mut net = net_with_a_payment_under(ADDED_ACCOUNT, blocks_on_top).await;
+    let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+    let _before_the_account = synced_transparent_balance(&mut client).await;
+
+    add_an_account(&client).await;
+    let _session_with_the_account = synced_transparent_balance(&mut client).await;
+
+    assert_eq!(
+        balance_of(&client, ADDED_ACCOUNT).await,
+        Some(Zatoshis::const_from_u64(PAYMENT))
+    );
+}
+
+async fn assert_keys_gained_after_a_sync_find_a_payment_under(blocks_on_top: u32) {
+    let mut net = net_with_a_payment_under(zip32::AccountId::ZERO, blocks_on_top).await;
+    let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+    replace_the_book(&client, false).await;
+    assert_eq!(
+        synced_transparent_balance(&mut client).await,
+        Some(Zatoshis::ZERO)
+    );
+
+    replace_the_book(&client, true).await;
+
+    assert_eq!(
+        synced_transparent_balance(&mut client).await,
+        Some(Zatoshis::const_from_u64(PAYMENT))
+    );
+}
+
+#[tokio::test]
+async fn an_account_added_after_a_sync_finds_its_older_post_quantum_payment() {
+    assert_an_account_added_after_a_sync_finds_a_payment_under(MAX_REORG_ALLOWANCE + 1).await;
+}
+
+#[tokio::test]
+async fn an_account_added_after_a_sync_finds_its_recent_post_quantum_payment() {
+    assert_an_account_added_after_a_sync_finds_a_payment_under(BLOCKS_ABOVE_A_RECENT_PAYMENT).await;
+}
+
+#[tokio::test]
+async fn keys_gained_after_a_sync_find_an_older_post_quantum_payment() {
+    assert_keys_gained_after_a_sync_find_a_payment_under(MAX_REORG_ALLOWANCE + 1).await;
+}
+
+#[tokio::test]
+async fn keys_gained_after_a_sync_find_a_recent_post_quantum_payment() {
+    assert_keys_gained_after_a_sync_find_a_payment_under(BLOCKS_ABOVE_A_RECENT_PAYMENT).await;
+}
+
+#[tokio::test]
+async fn keys_and_accounts_held_at_the_first_sync_find_an_older_post_quantum_payment() {
+    for account in [zip32::AccountId::ZERO, ADDED_ACCOUNT] {
+        let mut net = net_with_a_payment_under(account, MAX_REORG_ALLOWANCE + 1).await;
+        let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+        add_an_account(&client).await;
+        let _first_session = synced_transparent_balance(&mut client).await;
+
+        assert_eq!(
+            balance_of(&client, account).await,
+            Some(Zatoshis::const_from_u64(PAYMENT))
+        );
+    }
+}
+
+#[tokio::test]
+async fn keys_gained_after_a_sync_find_the_spend_of_an_older_post_quantum_payment() {
+    let mut net = net_with_a_payment_under(zip32::AccountId::ZERO, 1).await;
+    let mut spender = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+    let _payment = synced_transparent_balance(&mut spender).await;
+    {
+        let mut chain = net.chain.write().await;
+        let spend = spender
+            .wallet()
+            .read()
+            .await
+            .build_post_quantum_send_raw(
+                zip32::AccountId::ZERO,
+                &TransparentReceiver::Legacy(TransparentAddress::PublicKeyHash([2; 20])),
+                Zatoshis::const_from_u64(100_000),
+                chain.next_height(),
+            )
+            .expect("the synced wallet holds enough for the amount and the fee");
+        chain.mine_block(vec![spend]);
+        chain.mine_empty_blocks(MAX_REORG_ALLOWANCE + 1);
+    }
+    let after_the_spend = synced_transparent_balance(&mut spender).await;
+    assert_ne!(after_the_spend, Some(Zatoshis::const_from_u64(PAYMENT)));
+
+    let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+    replace_the_book(&client, false).await;
+    let _without_keys = synced_transparent_balance(&mut client).await;
+    replace_the_book(&client, true).await;
+
+    assert_eq!(
+        synced_transparent_balance(&mut client).await,
+        after_the_spend
+    );
+}
+
+#[tokio::test]
+async fn an_older_transaction_that_the_wallet_holds_gains_its_post_quantum_payment_once() {
+    let mut net = nu8_net().await;
+    let receiver = first_receiver_of(&mut net, ADDED_ACCOUNT).await;
+    let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+    let address = get_base_address(&client, PoolType::ORCHARD).await;
+    let height = net.chain.read().await.next_height();
+    let funding = post_quantum_and_ironwood_funding_transaction(
+        nu8_from_block_1(),
+        height,
+        &receiver,
+        &address,
+        PAYMENT,
+    )
+    .await;
+    {
+        let mut chain = net.chain.write().await;
+        chain.mine_block(vec![funding]);
+        chain.mine_empty_blocks(MAX_REORG_ALLOWANCE + 1);
+    }
+    let _note_only = synced_transparent_balance(&mut client).await;
+    add_an_account(&client).await;
+
+    for _session in 0..2 {
+        let _balance = synced_transparent_balance(&mut client).await;
+        let note = client
+            .account_balance(zip32::AccountId::ZERO)
+            .await
+            .expect("account zero exists in the wallet")
+            .confirmed_ironwood_balance;
+        assert_eq!(note, Some(Zatoshis::const_from_u64(PAYMENT)));
+        assert_eq!(
+            balance_of(&client, ADDED_ACCOUNT).await,
+            Some(Zatoshis::const_from_u64(PAYMENT))
+        );
+        assert_eq!(client.wallet().read().await.wallet_transactions.len(), 1);
+    }
 }
