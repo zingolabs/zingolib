@@ -76,6 +76,12 @@ use zcash_protocol::local_consensus::LocalNetwork;
 
 const INDEXER_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// `zec_price()`: sources raced until 90 s (a Nym fetch at the README's design floor takes 30–90 s)
+const PRICE_LIMITS: zingolib::netutils::HttpLimits = zingolib::netutils::HttpLimits {
+    timeout: Duration::from_secs(90),
+    max_body: 1 << 20,
+};
+
 // Bounds the pending-URI redial in attach_pending_indexer.
 const PENDING_INDEXER_DIAL_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -359,7 +365,9 @@ fn ffi_error(e: LightClientError) -> ZingolibError {
         LightClientError::FileError(_) => FailureKind::Save.with(detail),
         LightClientError::WalletError(_) => FailureKind::Wallet.with(detail),
         LightClientError::Offline => ZingolibError::Offline,
-        LightClientError::PriceError(_) => FailureKind::Read.with(detail),
+        LightClientError::PriceError(_) | LightClientError::HttpError(_) => {
+            FailureKind::Read.with(detail)
+        }
         LightClientError::MigrationError(inner) => match inner {
             MigrationError::NoMigration => ZingolibError::MigrationNotInProgress,
             MigrationError::AlreadyInProgress => ZingolibError::MigrationAlreadyInProgress,
@@ -947,6 +955,7 @@ fn build_client_config(
     // Transmissions and price leave through Nym exits, never a fallback (ADR 0011)
     let nym = zingolib::netutils::NymConfig {
         cache: params.nym_cache_dir.clone(),
+        request_timing: zingolib::netutils::RequestTiming::Hidden,
     };
     let builder = ClientConfig::builder()
         .set_chain_type(params.chain_type)
@@ -2019,11 +2028,11 @@ enum Probe {
     },
 }
 
-fn timed_out(error: &impl std::error::Error) -> bool {
-    let mut link = error.source();
+/// Dial gave up at the connect timeout (connector's `Elapsed` / OS `TimedOut` in the chain)
+fn dial_timed_out(error: &netutils::GetClientError) -> bool {
+    let mut link = std::error::Error::source(error);
     while let Some(cause) = link {
         if cause.is::<tokio::time::error::Elapsed>()
-            || cause.is::<netutils::TimeoutExpired>()
             || cause
                 .downcast_ref::<std::io::Error>()
                 .is_some_and(|io| io.kind() == std::io::ErrorKind::TimedOut)
@@ -2085,7 +2094,7 @@ impl Probe {
         };
         let mut indexer = match dial_indexer(uri.clone()).await {
             Ok(indexer) => indexer,
-            Err(cause) if timed_out(&cause) => {
+            Err(cause) if dial_timed_out(&cause) => {
                 return Self::NoAnswer {
                     target,
                     after: PROBE_CONNECT_TIMEOUT,
@@ -2105,17 +2114,19 @@ impl Probe {
                 latency_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
                 info: Box::new(data::ServerInfo::from_lightd_info(info, uri)),
             },
-            Err(status) if timed_out(&status) => Self::NoAnswer {
+            Err(netutils::IndexerError::Deadline(_)) => Self::NoAnswer {
                 target,
                 after: PROBE_REQUEST_TIMEOUT,
             },
-            Err(status) if std::error::Error::source(&status).is_some() => Self::Unreachable {
+            Err(
+                failure @ (netutils::IndexerError::Unreached(_) | netutils::IndexerError::Lost(_)),
+            ) => Self::Unreachable {
                 target,
-                cause: chain_text(&status),
+                cause: chain_text(&failure),
             },
-            Err(status) => Self::Refused {
+            Err(failure @ netutils::IndexerError::Answered(_)) => Self::Refused {
                 target,
-                cause: chain_text(&status),
+                cause: chain_text(&failure),
             },
         }
     }
@@ -2440,15 +2451,8 @@ fn attach_pending_indexer() {
         if !still_pending {
             return Ok(false);
         }
-        Ok(RT
-            .block_on(async {
-                tokio::time::timeout(
-                    PENDING_INDEXER_DIAL_TIMEOUT,
-                    lightclient.set_indexer_uri(uri),
-                )
-                .await
-            })
-            .is_ok_and(|result| result.is_ok()))
+        // no outer timeout: connect already bounded, a cancelled sync restart = sync left stopped
+        Ok(RT.block_on(lightclient.set_indexer_uri(uri)).is_ok())
     });
     if matches!(attached, Ok(true))
         && let Ok(mut pending) = PENDING_INDEXER_URI.write()
@@ -2871,13 +2875,15 @@ mod wallet_validation_tests {
     }
 }
 
+/// Switches the wallet to `choice`. On an error nothing changed.
+///
+/// A running or paused sync restarts, running, on the new indexer, and a stored proposal
+/// is dropped (propose again): do not call `stop_sync` before it, nor `run_sync` after it
+/// (that fails `SyncAlreadyRunning`).
 #[uniffi::export]
 pub fn change_server(choice: IndexerChoice) -> Result<String, ZingolibError> {
     with_initialized_lightclient(|lightclient| {
         let choice = indexer_choice(choice)?;
-        // A running engine keeps the indexer it was launched with, so end it;
-        // the app relaunches it against the new one.
-        let _ = lightclient.stop_sync();
         RT.block_on(async move {
             lightclient
                 .choose_indexer(choice)
@@ -2887,7 +2893,6 @@ pub fn change_server(choice: IndexerChoice) -> Result<String, ZingolibError> {
                         FailureKind::InvalidInput.with(no_default.to_string())
                     }
                     lightclient::ChooseIndexerError::Connect(connect) => ffi_error(connect.into()),
-                    lightclient::ChooseIndexerError::Resync(resync) => ffi_error(*resync),
                 })?;
             // An explicit server choice supersedes any URI left pending by the
             // init fallback.
@@ -3077,15 +3082,12 @@ pub fn get_total_spends_to_address() -> Result<String, ZingolibError> {
 
 #[uniffi::export]
 pub fn zec_price() -> Result<String, ZingolibError> {
-    let usd = with_initialized_lightclient_read(|lightclient| {
-        RT.block_on(async move {
-            lightclient
-                .update_current_price()
-                .await
-                .map(|fetch| fetch.usd)
-                .map_err(ffi_error)
-        })
+    let fetch = with_initialized_lightclient_read(|lightclient| {
+        Ok(lightclient.update_current_price(PRICE_LIMITS))
     })?;
+    // AssertUnwindSafe: future owns its state (no lock held, nothing shared left half-written)
+    let fetch = std::panic::AssertUnwindSafe(fetch);
+    let usd = with_panic_guard(|| RT.block_on(fetch).map(|fetch| fetch.usd).map_err(ffi_error))?;
     Ok(object! { "current_price" => usd }.pretty(2))
 }
 
@@ -4180,7 +4182,6 @@ pub enum UplinkStatus {
     Connected,
     Degraded,
     Slow,
-    Intermittent,
     ServerOverloaded,
     ServerOffline,
     NoConnection,
@@ -4209,7 +4210,6 @@ fn uplink_report(status: zingolib::netutils::UplinkStatus) -> UplinkReport {
             Status::Connected => UplinkStatus::Connected,
             Status::Degraded => UplinkStatus::Degraded,
             Status::Slow => UplinkStatus::Slow,
-            Status::Intermittent => UplinkStatus::Intermittent,
             Status::ServerOverloaded => UplinkStatus::ServerOverloaded,
             Status::ServerOffline => UplinkStatus::ServerOffline,
             Status::NoConnection => UplinkStatus::NoConnection,
@@ -4272,7 +4272,9 @@ fn network_report(status: zingolib::netutils::NetworkStatus) -> NetworkStatus {
 }
 
 /// The session's current network state, `None` while the client is offline.
-/// Read under the read lock, so it answers while a sync or a save runs.
+/// Read under the read lock, so it answers while a sync or a save runs. Read it
+/// again after `os_reported_change()` and on a timer. zingolib redials and
+/// restarts the Nym client by itself: do not retry on a bad status.
 #[uniffi::export]
 pub fn network_status() -> Result<Option<NetworkStatus>, ZingolibError> {
     with_initialized_lightclient_read(|lightclient| {
@@ -4284,8 +4286,11 @@ pub fn network_status() -> Result<Option<NetworkStatus>, ZingolibError> {
     })
 }
 
-/// Tells the uplink the host saw the network change (Android's
-/// `ConnectivityManager` callback; other platforms watch the route themselves).
+/// Tells zingolib the network changed. On Android, call it from every
+/// `ConnectivityManager` default-network callback (`onAvailable`, `onLost`,
+/// `onCapabilitiesChanged`, `onLinkPropertiesChanged`): Android has no route
+/// monitor, so without it a network move goes unnoticed. Other platforms need
+/// no call. Does nothing while offline.
 #[uniffi::export]
 pub fn os_reported_change() -> Result<(), ZingolibError> {
     with_initialized_lightclient_read(|lightclient| {

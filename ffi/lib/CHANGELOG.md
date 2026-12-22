@@ -98,6 +98,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   enable zingolib's `experimental-nakednet` feature, and it always sets the
   mixnet, so a
   session it builds is not affected.
+- **Breaking:** `change_server` restarts a running or paused sync, running, on
+  the new indexer and drops a stored proposal. Do not call `stop_sync` before
+  it or `run_sync` after it.
 - The Swift package links the `Network` framework and `libresolv` beside
   `SystemConfiguration`, because the in-process Nym client reads the device's
   network interfaces and DNS servers. An app that takes the package needs no
@@ -260,6 +263,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - BREAKING: `set_broadcast_candidates`. Migration parts go to the Session
   Indexer like every Transmission (zingo-adrs zingolib/0063), so there is no
   dedicated migration transmission endpoint to set.
+- **Breaking:** `UplinkStatus.Intermittent`. The path is the OS's report
+  (down or up); a lossy link shows as its server's status.
 
 ### Fixed
 - `get_value_transfers` answers a memo-to-self with the value of the notes

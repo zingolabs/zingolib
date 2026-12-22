@@ -23,7 +23,7 @@
 impl ZingolibError::text(&self) -> String
 #[derive(uniffi::Record)] NodeReject { code: i32, reason: String }
 #[derive(uniffi::Enum)] UplinkSeverity = Good | Warn | Bad
-#[derive(uniffi::Enum)] UplinkStatus = Connecting | Fast | Connected | Degraded | Slow | Intermittent | ServerOverloaded | ServerOffline | NoConnection
+#[derive(uniffi::Enum)] UplinkStatus = Connecting | Fast | Connected | Degraded | Slow | ServerOverloaded | ServerOffline | NoConnection
 #[derive(uniffi::Record)] UplinkReport { status: UplinkStatus, label: String, severity: UplinkSeverity }
 #[derive(uniffi::Enum)] NymStatus = Starting | Ready | Stalled | Reconnecting { attempt: u32, cause: String } | Stopped
 #[derive(uniffi::Record)] NetworkStatus { indexer: UplinkReport, nym: Option<NymStatus> }

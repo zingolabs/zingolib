@@ -39,11 +39,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for `SendRoute::Mixnet`, direct for `SendRoute::Nakednet`. A
   `Transmitter` also asks the indexer for a transaction by id.
 - `NetworkAccess::nym`, the Nym client that the access started, or `None`.
-- `NymClient::transmitter` and `NymClient::get`, which always use a Nym exit.
+- `NymClient::transmitter`, `NymClient::get(url, limits)` and
+  `NymClient::post(url, body, content_type, limits)`, which always use a Nym
+  exit.
 - `parse_send_response` is public.
-- `NetworkAccess`: `start(route)`, `grpc(uri)`, `nym_grpc(uri)`, `get(url)`,
+- `NetworkAccess`: `start(route)`, `grpc(uri)`, `transmitter(uri)`, `nym()`,
   `status()`, `os_reported_change()`, `shutdown()`. One per session, any
   number of servers, one Nym client.
+- `uplink::HttpLimits { timeout, max_body }`: the caller's bounds on a
+  `get`/`post`, taken as given. `uplink::HttpError` names each failure
+  (`BodyTooLarge`, `Deadline`, `SenderExposed`, ...).
 - Attributed status: `PathStatus` on `NetworkAccess::status`, `ServerStatus`
   on `IndexerChannel::status`; `UplinkStatus::of` joins them into one label.
 - `nym::NymClient` (`nym` feature), an in-process nym-sdk 4.0 client that
@@ -55,6 +60,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ring`.
 - Indexer sockets set TCP keepalive and `TCP_USER_TIMEOUT`, so the kernel
   drops a half-open connection within about 30 seconds.
+- BREAKING: `PathStatus` is the OS's report only: `Unknown`, `Down`, `Up`.
+  `Down` = no address; an address with no default route read = `Unknown`.
+- BREAKING: speed is each server's median answer time,
+  `ServerStatus::Answering { answer }`; `Overloaded` only when the server
+  says so. `ServerRecorder::new` is now `default()`.
+- Nym is `Ready` only while self-pings come back within 10 s; a later one shows
+  `Stalled` and is retried at once. Only two not back within 30 s replace the
+  client, so a slow link no longer restarts it.
+- Each Nym start that times out gives the next one 60 s more, up to 180 s.
+- The Nym gateway socket's send buffer is capped at 125 kB (`SO_SNDBUF`, every
+  Unix), so Nym slows its own sending on a slow uplink; loop cover 1/s (Nym
+  default 5/s).
+- BREAKING: `Indexer` and `TransparentIndexer` return `IndexerError`
+  (`Unreached`, `Lost`, `Deadline`, `Answered`), and streams come back as
+  `IndexerStream`. A stream cut before the server's `grpc-status` is `Lost`
+  (it never ends cleanly). `Streaming` and `TimeoutExpired` are no longer
+  re-exported.
+- BREAKING: `SendTransactionError::Rpc` is `Failed(IndexerError)`;
+  `GetClientError::Unreachable` is `ProbeFailed(IndexerError)`;
+  `HttpError::Fetch`/`Body` are `Unreached` (nothing sent) / `Lost`.
+- BREAKING: `NymConfig.request_timing`: `RequestTiming::Hidden` (default,
+  constant-rate sending hides when the wallet talks) or `Immediate`. A `Hidden`
+  client whose first 3 self-pings all come back late restarts `Immediate` (IP
+  still hidden from servers) until the next network change.
+- Routed waits follow the client's round trip (4 × median self-ping, 10–30 s):
+  an exit's first reply, dial attempts (a handshake the exit closes → fresh
+  exit), the whole connect, and each RPC (a caller's shorter deadline raised to
+  3 round trips). Streams walk exits with no 5-exit cap. BREAKING:
+  `time::EXIT_FIRST_REPLY_DEADLINE` removed.
+- Every Nym start uses the cached directory while its rotation is valid, even
+  after a failed start (the client refreshes its topology from nym-api).
+- The Nym client routes only through gateways at 95% performance or more (nym
+  default 50% admitted lossy gateways that stalled a fresh client).
+- An OS path change redials `grpc` channels and restarts the Nym client at
+  once; with no network the client waits for one instead of retrying.
 
 ### Deprecated
 
@@ -78,8 +118,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Socks5Indexer`, `ConduitDial`, `ProxyHosting`, the `exit`, `provider` and
   `arm_race` modules, the `socks5-transmit` and `socks5-fetch` features, and
   the `zingolib-nym-proxy-ffi` crate.
+- BREAKING: `diag::NetOpStage::{ProxyLaunch, LocalProxyConnect, SocksHandshake}`.
+- BREAKING: the reference dials to 1.1.1.1 and 8.8.8.8, with `PathRecorder`,
+  `PathChange`, `PathObservations`, `UplinkStatus::Intermittent` and
+  `NymClient::{start, network_changed}` (`NetworkAccess` starts the client).
 
 ### Fixed
+- A Nym start after a network change no longer hangs about 30 s on a nym-api
+  socket from the old network: each start gets its own nym-api client and
+  DNS resolver, used by the mixnet client too, with 3 retries.
+- `grpc` channels resolve names on the current network: `NetworkAccess`
+  rebuilds its encrypted resolver on each OS-reported change.
 
 ## [8.0.0] - 2026-12-17
 

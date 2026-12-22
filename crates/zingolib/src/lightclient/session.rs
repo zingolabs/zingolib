@@ -131,10 +131,9 @@ impl Session {
             let channel = access.grpc(uri.clone())?;
             let server = channel.status();
             let mut indexer = GrpcIndexer::over_channel(channel);
-            let answer = indexer
+            indexer
                 .get_lightd_info(super::DEFAULT_REQUEST_TIMEOUT)
-                .await;
-            answer.map_err(GetClientError::Unreachable)?;
+                .await?;
             Ok::<_, GetClientError>((indexer, server))
         };
         match connected.await {
@@ -352,6 +351,7 @@ mod tests {
         assert!(session.go_offline().await);
         assert!(!session.is_online());
         assert!(session.status().borrow().is_none());
+        assert!(session.transmitter().is_none(), "offline = no transmitter");
         assert_eq!(
             session.indexer_uri(),
             Some(&uri("https://second.test:443")),

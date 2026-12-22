@@ -48,6 +48,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   P2PKH, P2SH and post-quantum P2SH apart. A failure is a
   `ParseAddressError`. `parse_address_json` renders the answer of the
   `parse_address` commands.
+- `LightClient::https_get` and `https_post`: HTTPS through a fresh Nym exit,
+  bounded by the caller's `HttpLimits`. The returned future holds no borrow.
+- **Breaking:** `update_current_price(limits)` races every source again until
+  the caller's `limits.timeout`; its future holds no borrow. `REQUEST_TIMEOUT`
+  and `PriceError::TimedOut` are gone (a timeout is
+  `RequestFailed(HttpError::Deadline)`).
 
 ### Changed
 - **Breaking:** `SendError::Unroutable` is a new variant. It carries the
@@ -72,8 +78,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** the `nym` feature builds the in-process nym-sdk 4.0 client in
   place of the SOCKS5 proxy. `update_current_price` refuses with
   `PriceError::SenderExposed` unless the uplink sends through Nym.
-- **Breaking:** `set_indexer_uri` returns `LightClientError` and restarts a
-  running sync on the new indexer once it answers.
+- **Breaking:** `set_indexer_uri` returns `GetClientError`; an error changes
+  nothing. It drops a stored proposal and restarts a running or paused sync,
+  running, on the new indexer. `ChooseIndexerError::Resync` is gone.
+- **Breaking:** `LightClientError::IndexerError` carries `netutils::IndexerError`.
+  `update_current_price` returns at once when every source is refused before
+  sending (e.g. mixnet off).
 
 ### Deprecated
 
@@ -100,7 +110,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no longer turns another feature on. A consumer that named the feature
   must drop it.
 - **Breaking:** the `mixnet` module and `LightClient::fetch_over_mixnet`.
-  `netutils::uplink::Uplink` replaces them.
+  `netutils::NetworkAccess` replaces them.
+- **Breaking:** `netutils::UplinkStatus::Intermittent` (the path is the OS's
+  report alone).
 
 ### Fixed
 - A send to a transparent-only unified address (`tu`) with a P2PKH or P2SH
@@ -109,7 +121,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A migration part and the price fetch take their route from the running
   session, as a send does. After `LightClient::set_nym(None)` on a session
   that ran the mixnet, a part went over nakednet while a send still used a
-  Nym exit.
+  Nym exit. A nakednet send dials its own channel.
 
 ## [9.0.0] - 2026-12-17
 

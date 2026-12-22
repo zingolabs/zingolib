@@ -49,7 +49,20 @@ impl TransmissionClient for GrpcTransmissionClient {
             .send_transaction(transaction, MIGRATION_SUBMIT_TIMEOUT)
             .await;
         let txid_hex = submitted.map_err(|failure| {
-            PartTransmissionError::Rejected(zl_netutils::Status::from(failure).to_string())
+            use zl_netutils::{IndexerError, SendTransactionError};
+            match failure {
+                SendTransactionError::Rejected(rejection) => {
+                    PartTransmissionError::Rejected(rejection.to_string())
+                }
+                SendTransactionError::Failed(IndexerError::Answered(status)) => {
+                    PartTransmissionError::Rejected(status.message().to_string())
+                }
+                SendTransactionError::Failed(
+                    failed @ (IndexerError::Unreached(_)
+                    | IndexerError::Lost(_)
+                    | IndexerError::Deadline(_)),
+                ) => PartTransmissionError::Transport(failed.to_string()),
+            }
         })?;
         let txid: TxId =
             crate::utils::conversion::txid_from_hex_encoded_str(&txid_hex).map_err(|e| {

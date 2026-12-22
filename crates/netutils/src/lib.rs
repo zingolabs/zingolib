@@ -51,6 +51,7 @@ pub use crypto::ensure_default_crypto_provider;
 
 pub mod request;
 mod rpc;
+pub use rpc::IndexerStream;
 // The temporal parameters of every crate that can see this one, including
 // the values owned by tests (`time::test`). See the module's registry.
 pub mod time;
@@ -65,7 +66,7 @@ pub mod lightwallet_protocol {
     #[cfg(feature = "experimental-testutils")]
     pub use compact_tx_streamer_server::{CompactTxStreamer, CompactTxStreamerServer};
 }
-pub use tonic::{Status, Streaming, TimeoutExpired};
+pub use tonic::Status;
 use uplink::IndexerChannel;
 pub use uplink::{NetworkAccess, NetworkStatus};
 
@@ -133,7 +134,8 @@ fn client_tls_config(roots: rustls::RootCertStore) -> rustls::ClientConfig {
 
 /// TLS over transport `C` (`HttpConnector` = direct TCP, [`nym::NymClient::exit_connector`] = a mixnet exit)
 type IndexerHttps<C = HttpConnector> = HttpsConnector<C>;
-type IndexerStream<C = HttpConnector> = <IndexerHttps<C> as tower::Service<http::Uri>>::Response;
+type IndexerConnection<C = HttpConnector> =
+    <IndexerHttps<C> as tower::Service<http::Uri>>::Response;
 type IndexerDialError<C = HttpConnector> = <IndexerHttps<C> as tower::Service<http::Uri>>::Error;
 
 const ALPN_H2: &[u8] = b"h2";
@@ -153,15 +155,41 @@ fn require_h2<T>(stream: MaybeHttpsStream<T>) -> Result<MaybeHttpsStream<T>, H2N
     }
 }
 
+/// Peer closed the stream before the handshake finished (EOF, reset, abort anywhere in `error`'s
+/// chain): no verdict on the server
+fn closed_mid_handshake(error: &(dyn std::error::Error + 'static)) -> bool {
+    use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, UnexpectedEof};
+    let mut source = Some(error);
+    while let Some(error) = source {
+        let Some(io) = error.downcast_ref::<std::io::Error>() else {
+            source = error.source();
+            continue;
+        };
+        if matches!(
+            io.kind(),
+            UnexpectedEof | ConnectionReset | ConnectionAborted | BrokenPipe
+        ) {
+            return true;
+        }
+        // io::Error::source() skips its own wrapped error (hyper wraps a reset as `Other`)
+        source = match io.get_ref() {
+            Some(wrapped) => Some(wrapped),
+            None => error.source(),
+        };
+    }
+    false
+}
+
 /// Endpoint + dial for `uri` over `transport`: TLS (resumption off, h2 required) wraps whatever byte
 /// stream `transport` yields
-/// - `connect_timeout` bounds the whole dial; an attempt stalled past `attempt` is dropped for a fresh one
+/// - `deadlines()`, read at each dial = (whole dial, one attempt): an attempt stalled past its bound
+///   is dropped for a fresh one (a routed transport's follow its link)
+/// - attempt < whole dial: one whose peer closed mid-handshake → next one too (routed: fresh exit)
 fn indexer_endpoint_over<C, T>(
     uri: http::Uri,
     roots: rustls::RootCertStore,
     transport: C,
-    connect_timeout: Duration,
-    attempt: Duration,
+    deadlines: impl Fn() -> (Duration, Duration) + Clone + Send + Sync + 'static,
 ) -> Result<
     (
         Endpoint,
@@ -170,7 +198,8 @@ fn indexer_endpoint_over<C, T>(
             Response = MaybeHttpsStream<T>,
             Error = IndexerDialError<C>,
             Future: Send,
-        > + Send
+        > + Clone
+        + Send
         + 'static,
     ),
     GetClientError,
@@ -180,15 +209,15 @@ where
         + Clone
         + Send
         + 'static,
-    IndexerDialError<C>: From<H2NotNegotiated>,
+    IndexerDialError<C>: From<H2NotNegotiated>
+        + From<std::io::Error>
+        + std::ops::Deref<Target = dyn std::error::Error + Send + Sync>,
 {
     if !matches!(uri.scheme_str(), Some("http" | "https")) {
         return Err(GetClientError::InvalidScheme);
     }
     let authority = uri.authority().ok_or(GetClientError::InvalidAuthority)?;
-    let endpoint = Endpoint::from_shared(format!("http://{authority}"))?
-        .origin(uri.clone())
-        .connect_timeout(connect_timeout);
+    let endpoint = Endpoint::from_shared(format!("http://{authority}"))?.origin(uri.clone());
     let https = HttpsConnectorBuilder::new()
         .with_tls_config(client_tls_config(roots))
         .https_or_http() // plaintext only for `http://` URIs, never a fallback
@@ -196,13 +225,29 @@ where
         .wrap_connector(transport);
     let dial = tower::service_fn(move |_tonic_dial: http::Uri| {
         let (https, uri) = (https.clone(), uri.clone());
-        async move {
+        let (connect, attempt) = deadlines();
+        let attempts = async move {
             loop {
                 let dialing = https.clone().oneshot(uri.clone());
-                // tonic's `connect_timeout` ends the loop
-                if let Ok(dialed) = tokio::time::timeout(attempt, dialing).await {
-                    return Ok(require_h2(dialed?)?);
+                match tokio::time::timeout(attempt, dialing).await {
+                    Ok(Ok(dialed)) => return Ok(require_h2(dialed)?),
+                    Ok(Err(error)) if attempt >= connect || !closed_mid_handshake(&*error) => {
+                        return Err(error);
+                    }
+                    Ok(Err(_closed)) => {}
+                    Err(_stalled) => {}
                 }
+            }
+        };
+        async move {
+            match tokio::time::timeout(connect, attempts).await {
+                Ok(dialed) => dialed,
+                // `TimedOut` kind = what callers classify a dial timeout by
+                Err(_elapsed) => Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    format!("no connection within {connect:?}"),
+                )
+                .into()),
             }
         }
     });
@@ -255,7 +300,12 @@ fn indexer_endpoint(
 ) -> Result<
     (
         Endpoint,
-        impl tower::Service<http::Uri, Response = IndexerStream, Error = IndexerDialError, Future: Send>
+        impl tower::Service<
+            http::Uri,
+            Response = IndexerConnection,
+            Error = IndexerDialError,
+            Future: Send,
+        > + Clone
         + Send
         + 'static,
     ),
@@ -265,8 +315,7 @@ fn indexer_endpoint(
         uri,
         roots,
         indexer_connector(dns::hyper_resolver(resolver)),
-        crate::time::INDEXER_CONNECT_TIMEOUT,
-        crate::time::INDEXER_CONNECT_TIMEOUT,
+        || (time::INDEXER_CONNECT_TIMEOUT, time::INDEXER_CONNECT_TIMEOUT),
     )
 }
 
@@ -308,13 +357,10 @@ where
     let route = tower::ServiceBuilder::new()
         .map_response(hyper_util::rt::TokioIo::new)
         .service(route);
-    let (timeout, attempt) = (
-        crate::time::ROUTED_CONNECT_TIMEOUT,
-        crate::time::ROUTED_DIAL_ATTEMPT,
-    );
-    let (endpoint, dial) = indexer_endpoint_over(uri, mozilla_roots(), route, timeout, attempt)?;
+    let deadlines = || (time::ROUTED_CONNECT_TIMEOUT, time::ROUTED_DIAL_ATTEMPT);
+    let (endpoint, dial) = indexer_endpoint_over(uri, mozilla_roots(), route, deadlines)?;
     let channel = endpoint.connect_with_connector(dial).await?;
-    Ok(IndexerChannel::unobserved(channel))
+    Ok(IndexerChannel::routed(channel, || time::ROUTED_RPC_TIMEOUT))
 }
 
 /// Trait for communicating with a Zcash chain indexer.
@@ -335,7 +381,7 @@ pub trait Indexer {
     fn get_lightd_info(
         &mut self,
         timeout: Duration,
-    ) -> impl Future<Output = Result<LightdInfo, tonic::Status>> + Send;
+    ) -> impl Future<Output = Result<LightdInfo, IndexerError>> + Send;
 
     /// Return the backend's standard fee report.
     ///
@@ -346,7 +392,7 @@ pub trait Indexer {
     fn get_standard_fee(
         &mut self,
         timeout: Duration,
-    ) -> impl Future<Output = Result<StandardFee, tonic::Status>> + Send;
+    ) -> impl Future<Output = Result<StandardFee, IndexerError>> + Send;
 
     /// Return the height and hash of the chain tip.
     ///
@@ -355,7 +401,7 @@ pub trait Indexer {
     fn get_latest_block(
         &mut self,
         timeout: Duration,
-    ) -> impl Future<Output = Result<BlockId, tonic::Status>> + Send;
+    ) -> impl Future<Output = Result<BlockId, IndexerError>> + Send;
 
     /// Fetch the note commitment tree state for the given block.
     ///
@@ -366,7 +412,7 @@ pub trait Indexer {
         &mut self,
         block_id: BlockId,
         timeout: Duration,
-    ) -> impl Future<Output = Result<Self::TreeState, tonic::Status>> + Send;
+    ) -> impl Future<Output = Result<Self::TreeState, IndexerError>> + Send;
 
     /// Return the compact block at the given height.
     ///
@@ -376,7 +422,7 @@ pub trait Indexer {
         &mut self,
         block_id: BlockId,
         timeout: Duration,
-    ) -> impl Future<Output = Result<CompactBlock, tonic::Status>> + Send;
+    ) -> impl Future<Output = Result<CompactBlock, IndexerError>> + Send;
 
     /// Return the compact block at the given height, containing only nullifiers.
     ///
@@ -387,7 +433,7 @@ pub trait Indexer {
         &mut self,
         block_id: BlockId,
         timeout: Duration,
-    ) -> impl Future<Output = Result<CompactBlock, tonic::Status>> + Send;
+    ) -> impl Future<Output = Result<CompactBlock, IndexerError>> + Send;
 
     /// Return a stream of consecutive compact blocks for the given range.
     ///
@@ -402,7 +448,7 @@ pub trait Indexer {
         &mut self,
         range: BlockRange,
         timeout: Duration,
-    ) -> impl Future<Output = Result<tonic::Streaming<CompactBlock>, tonic::Status>> + Send;
+    ) -> impl Future<Output = Result<IndexerStream<CompactBlock>, IndexerError>> + Send;
 
     /// Return a stream of consecutive compact blocks (nullifiers only) for the given range.
     ///
@@ -414,7 +460,7 @@ pub trait Indexer {
         &mut self,
         range: BlockRange,
         timeout: Duration,
-    ) -> impl Future<Output = Result<tonic::Streaming<CompactBlock>, tonic::Status>> + Send;
+    ) -> impl Future<Output = Result<IndexerStream<CompactBlock>, IndexerError>> + Send;
 
     /// Return the full serialized transaction matching the given filter.
     ///
@@ -425,7 +471,7 @@ pub trait Indexer {
         &mut self,
         filter: TxFilter,
         timeout: Duration,
-    ) -> impl Future<Output = Result<RawTransaction, tonic::Status>> + Send;
+    ) -> impl Future<Output = Result<RawTransaction, IndexerError>> + Send;
 
     /// Return a stream of compact transactions currently in the mempool.
     ///
@@ -436,7 +482,7 @@ pub trait Indexer {
         &mut self,
         request: GetMempoolTxRequest,
         timeout: Duration,
-    ) -> impl Future<Output = Result<tonic::Streaming<CompactTx>, tonic::Status>> + Send;
+    ) -> impl Future<Output = Result<IndexerStream<CompactTx>, IndexerError>> + Send;
 
     /// Return a stream of raw mempool transactions.
     ///
@@ -447,7 +493,7 @@ pub trait Indexer {
     /// it is opened on.
     fn get_mempool_stream(
         &mut self,
-    ) -> impl Future<Output = Result<tonic::Streaming<RawTransaction>, tonic::Status>> + Send;
+    ) -> impl Future<Output = Result<IndexerStream<RawTransaction>, IndexerError>> + Send;
 
     /// Return the note commitment tree state at the chain tip.
     ///
@@ -456,7 +502,7 @@ pub trait Indexer {
     fn get_latest_tree_state(
         &mut self,
         timeout: Duration,
-    ) -> impl Future<Output = Result<Self::TreeState, tonic::Status>> + Send;
+    ) -> impl Future<Output = Result<Self::TreeState, IndexerError>> + Send;
 
     /// Return a stream of subtree roots for the given shielded protocol.
     ///
@@ -466,7 +512,7 @@ pub trait Indexer {
         &mut self,
         arg: GetSubtreeRootsArg,
         timeout: Duration,
-    ) -> impl Future<Output = Result<tonic::Streaming<SubtreeRoot>, tonic::Status>> + Send;
+    ) -> impl Future<Output = Result<IndexerStream<SubtreeRoot>, IndexerError>> + Send;
 }
 
 /// ```compile_fail
@@ -562,7 +608,7 @@ impl Transmitter {
         &mut self,
         filter: TxFilter,
         timeout: Duration,
-    ) -> Result<RawTransaction, tonic::Status> {
+    ) -> Result<RawTransaction, IndexerError> {
         self.0.get_transaction(filter, timeout).await
     }
 }
@@ -584,18 +630,7 @@ pub enum SendTransactionError {
     #[error(transparent)]
     Rejected(#[from] SendRejection),
     #[error(transparent)]
-    Rpc(#[from] tonic::Status),
-}
-
-impl From<SendTransactionError> for tonic::Status {
-    fn from(error: SendTransactionError) -> Self {
-        match error {
-            SendTransactionError::Rejected(rejection) => {
-                tonic::Status::new(tonic::Code::Unknown, rejection.message)
-            }
-            SendTransactionError::Rpc(status) => status,
-        }
-    }
+    Failed(#[from] IndexerError),
 }
 
 /// Interpret a lightwalletd `SendResponse`: `error_code` 0 means the
@@ -672,21 +707,21 @@ mod send_response_parsing {
 impl<V: wire::Vocabulary> Indexer for GrpcIndexer<V> {
     type TreeState = V::TreeState;
 
-    async fn get_lightd_info(&mut self, timeout: Duration) -> Result<LightdInfo, tonic::Status> {
+    async fn get_lightd_info(&mut self, timeout: Duration) -> Result<LightdInfo, IndexerError> {
         rpc::call(Empty {}, timeout, |request| {
             self.nakednet_client.get_lightd_info(request)
         })
         .await
     }
 
-    async fn get_standard_fee(&mut self, timeout: Duration) -> Result<StandardFee, tonic::Status> {
+    async fn get_standard_fee(&mut self, timeout: Duration) -> Result<StandardFee, IndexerError> {
         rpc::call(Empty {}, timeout, |request| {
             self.nakednet_client.get_standard_fee(request)
         })
         .await
     }
 
-    async fn get_latest_block(&mut self, timeout: Duration) -> Result<BlockId, tonic::Status> {
+    async fn get_latest_block(&mut self, timeout: Duration) -> Result<BlockId, IndexerError> {
         rpc::call(ChainSpec {}, timeout, |request| {
             self.nakednet_client.get_latest_block(request)
         })
@@ -697,7 +732,7 @@ impl<V: wire::Vocabulary> Indexer for GrpcIndexer<V> {
         &mut self,
         block_id: BlockId,
         timeout: Duration,
-    ) -> Result<V::TreeState, tonic::Status> {
+    ) -> Result<V::TreeState, IndexerError> {
         rpc::call(block_id, timeout, |request| {
             self.nakednet_client.get_tree_state(request)
         })
@@ -709,7 +744,7 @@ impl<V: wire::Vocabulary> Indexer for GrpcIndexer<V> {
         &mut self,
         block_id: BlockId,
         timeout: Duration,
-    ) -> Result<CompactBlock, tonic::Status> {
+    ) -> Result<CompactBlock, IndexerError> {
         rpc::call(block_id, timeout, |request| {
             self.nakednet_client.get_block(request)
         })
@@ -721,7 +756,7 @@ impl<V: wire::Vocabulary> Indexer for GrpcIndexer<V> {
         &mut self,
         block_id: BlockId,
         timeout: Duration,
-    ) -> Result<CompactBlock, tonic::Status> {
+    ) -> Result<CompactBlock, IndexerError> {
         rpc::call(block_id, timeout, |request| {
             self.nakednet_client.get_block_nullifiers(request)
         })
@@ -732,8 +767,8 @@ impl<V: wire::Vocabulary> Indexer for GrpcIndexer<V> {
         &mut self,
         range: BlockRange,
         timeout: Duration,
-    ) -> Result<tonic::Streaming<CompactBlock>, tonic::Status> {
-        rpc::call(range, timeout, |request| {
+    ) -> Result<IndexerStream<CompactBlock>, IndexerError> {
+        rpc::call_stream(range, timeout, |request| {
             self.nakednet_client.get_block_range(request)
         })
         .await
@@ -744,8 +779,8 @@ impl<V: wire::Vocabulary> Indexer for GrpcIndexer<V> {
         &mut self,
         range: BlockRange,
         timeout: Duration,
-    ) -> Result<tonic::Streaming<CompactBlock>, tonic::Status> {
-        rpc::call(range, timeout, |request| {
+    ) -> Result<IndexerStream<CompactBlock>, IndexerError> {
+        rpc::call_stream(range, timeout, |request| {
             self.nakednet_client.get_block_range_nullifiers(request)
         })
         .await
@@ -755,7 +790,7 @@ impl<V: wire::Vocabulary> Indexer for GrpcIndexer<V> {
         &mut self,
         filter: TxFilter,
         timeout: Duration,
-    ) -> Result<RawTransaction, tonic::Status> {
+    ) -> Result<RawTransaction, IndexerError> {
         rpc::call(filter, timeout, |request| {
             self.nakednet_client.get_transaction(request)
         })
@@ -766,24 +801,22 @@ impl<V: wire::Vocabulary> Indexer for GrpcIndexer<V> {
         &mut self,
         request: GetMempoolTxRequest,
         timeout: Duration,
-    ) -> Result<tonic::Streaming<CompactTx>, tonic::Status> {
-        rpc::call(request, timeout, |request| {
+    ) -> Result<IndexerStream<CompactTx>, IndexerError> {
+        rpc::call_stream(request, timeout, |request| {
             self.nakednet_client.get_mempool_tx(request)
         })
         .await
     }
 
-    async fn get_mempool_stream(
-        &mut self,
-    ) -> Result<tonic::Streaming<RawTransaction>, tonic::Status> {
+    async fn get_mempool_stream(&mut self) -> Result<IndexerStream<RawTransaction>, IndexerError> {
         let request = Request::new(Empty {});
-        rpc::reply(self.nakednet_client.get_mempool_stream(request)).await
+        rpc::stream(self.nakednet_client.get_mempool_stream(request)).await
     }
 
     async fn get_latest_tree_state(
         &mut self,
         timeout: Duration,
-    ) -> Result<V::TreeState, tonic::Status> {
+    ) -> Result<V::TreeState, IndexerError> {
         rpc::call(Empty {}, timeout, |request| {
             self.nakednet_client.get_latest_tree_state(request)
         })
@@ -795,8 +828,8 @@ impl<V: wire::Vocabulary> Indexer for GrpcIndexer<V> {
         &mut self,
         arg: GetSubtreeRootsArg,
         timeout: Duration,
-    ) -> Result<tonic::Streaming<SubtreeRoot>, tonic::Status> {
-        rpc::call(arg, timeout, |request| {
+    ) -> Result<IndexerStream<SubtreeRoot>, IndexerError> {
+        rpc::call_stream(arg, timeout, |request| {
             self.nakednet_client.get_subtree_roots(request)
         })
         .await
@@ -1184,7 +1217,7 @@ mod tests {
         acceptor: TlsAcceptor,
     ) -> Vec<rustls::HandshakeKind>
     where
-        D: tower::Service<http::Uri, Response = IndexerStream>,
+        D: tower::Service<http::Uri, Response = IndexerConnection>,
         D::Error: std::fmt::Debug,
     {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1353,20 +1386,29 @@ mod tests {
         );
     }
 
-    /// Transport's first stream answers nothing, so its TLS handshake stalls (a mixnet exit gone quiet
-    /// mid-handshake); the attempt is dropped at its bound and the second transport call completes
+    /// Mixnet exits gone quiet or closing mid-handshake: transport's 1st stream answers nothing
+    /// (stalled), its 2nd is closed at once, its 3rd answers
+    ///
+    /// - attempts < whole dial: each dropped for a fresh one, the 3rd completes the handshake
+    /// - one attempt (= whole dial, a direct dial): the close = the dial's error, no 2nd attempt
     #[tokio::test]
-    async fn a_dial_attempt_stalled_mid_handshake_gives_way_to_a_fresh_one() {
+    async fn dial_attempts_stalled_or_closed_mid_handshake_give_way_to_fresh_ones() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         let (answering, acceptor, uri) = localhost_h2_listener().await;
         let answering_address = answering.local_addr().expect("bound");
         let silent = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let silent_address = silent.local_addr().expect("bound");
+        let closing = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let closing_address = closing.local_addr().expect("bound");
         let servers = tokio::spawn(async move {
             let (held_silent, _) = silent.accept().await.expect("first attempt");
-            let (socket, _) = answering.accept().await.expect("second attempt");
+            let (closed, _) = closing.accept().await.expect("second attempt");
+            drop(closed);
+            let (socket, _) = answering.accept().await.expect("third attempt");
             let handshaken = acceptor.accept(socket).await.expect("h2 offered");
+            let (closed, _) = closing.accept().await.expect("one-attempt dial");
+            drop(closed);
             (held_silent, handshaken)
         });
 
@@ -1375,7 +1417,8 @@ mod tests {
         let transport = tower::service_fn(move |_: http::Uri| {
             let address = match calls.fetch_add(1, Ordering::SeqCst) {
                 0 => silent_address,
-                _ => answering_address,
+                2 => answering_address,
+                _ => closing_address,
             };
             async move {
                 tokio::net::TcpStream::connect(address)
@@ -1383,23 +1426,41 @@ mod tests {
                     .map(TokioIo::new)
             }
         });
-        let (_endpoint, mut dial) = indexer_endpoint_over(
+        let (_endpoint, mut routed) = indexer_endpoint_over(
+            uri.clone(),
+            with_localhost_cert(RootCertStore::empty()),
+            transport.clone(),
+            || (LOCAL_TLS_TEST_BOUND, Duration::from_millis(200)),
+        )
+        .expect("https URI");
+        let dialed = timeout(
+            LOCAL_TLS_TEST_BOUND,
+            tower::Service::call(&mut routed, uri.clone()),
+        );
+        let dialed = dialed.await;
+        assert!(
+            matches!(dialed, Ok(Ok(_))),
+            "third attempt completes the handshake: {:?}",
+            dialed.as_ref().map(|dialed| dialed.as_ref().map(|_| ()))
+        );
+        assert_eq!(transport_calls.load(Ordering::SeqCst), 3);
+
+        let (_endpoint, mut direct) = indexer_endpoint_over(
             uri.clone(),
             with_localhost_cert(RootCertStore::empty()),
             transport,
-            LOCAL_TLS_TEST_BOUND,
-            Duration::from_millis(200),
+            || (LOCAL_TLS_TEST_BOUND, LOCAL_TLS_TEST_BOUND),
         )
         .expect("https URI");
-
-        let dialed = timeout(LOCAL_TLS_TEST_BOUND, tower::Service::call(&mut dial, uri)).await;
+        let dialed = timeout(LOCAL_TLS_TEST_BOUND, tower::Service::call(&mut direct, uri)).await;
+        assert!(
+            matches!(dialed, Ok(Err(_))),
+            "closed handshake = the dial's error"
+        );
         assert_eq!(
-            (
-                matches!(dialed, Ok(Ok(_))),
-                transport_calls.load(Ordering::SeqCst)
-            ),
-            (true, 2),
-            "second attempt completes the handshake"
+            transport_calls.load(Ordering::SeqCst),
+            4,
+            "no second attempt"
         );
         servers.abort();
     }
@@ -1442,8 +1503,6 @@ mod tests {
     /// the server returns blocks in decreasing height order.
     #[tokio::test]
     async fn get_block_range_supports_descending_order() {
-        use tokio_stream::StreamExt;
-
         let uri: http::Uri = default_indexer::MAINNET_DEFAULT_INDEXER
             .parse()
             .expect("MAINNET_DEFAULT_INDEXER is a literal that parses");
@@ -1475,8 +1534,7 @@ mod tests {
             .expect("get_block_range");
 
         let mut heights = Vec::new();
-        while let Some(block) = stream.next().await {
-            let block = block.expect("stream item");
+        while let Some(block) = stream.next().await.expect("stream item") {
             heights.push(block.height);
         }
 
