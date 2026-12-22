@@ -50,6 +50,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `parse_address` commands.
 
 ### Changed
+- **Breaking:** `SendError::Unroutable` is a new variant. It carries the
+  `GetClientError` of a session that is online and cannot make a
+  `Transmitter` for its indexer, for example a mixnet route to an `http`
+  indexer. A send, a shield and a stored-proposal confirm return it before
+  any transaction is built, where they returned
+  `TransmissionError::TransmissionFailed`. A quick `OP_RETURN` send that is
+  refused this way releases the refund address it reserved.
 - **Breaking:** the `testutils` feature is renamed `experimental-testutils`.
   It is off by default and is never part of a shipped build. It compiles the
   test scaffolding and leaves the route alone. A consumer that enabled

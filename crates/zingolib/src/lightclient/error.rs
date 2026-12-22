@@ -142,6 +142,8 @@ pub enum SendError {
     /// No proposal found in the wallet.
     #[error("No proposal found in the wallet.")]
     NoStoredProposal,
+    #[error("No route to the indexer for a transmission. {0}")]
+    Unroutable(zl_netutils::GetClientError),
     /// Transmission error.
     #[error("Transmission error.")]
     TransmissionError(#[from] TransmissionError),
