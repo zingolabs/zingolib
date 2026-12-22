@@ -22,7 +22,7 @@ const EXCLUSION_AUDIT: &str = "tools/workbench/src/bin/exclusion-audit.rs";
 const EDITORCONFIG: &str = ".editorconfig";
 const SECTION_OPEN: char = '[';
 const DIRECTORY_SECTION_CLOSE: &str = "/*]";
-const UNRELEASED: &str = "## [Unreleased]";
+const RENAME_RELEASE: &str = "## [0.8.0]";
 const NEXT_RELEASE: &str = "\n## [";
 const SOP_LINE_WITH_AN_INTERMEDIATE_NAME: &str = "cargo publish --package zingolib-netutils";
 const CONSUMER_VISIBLE_RENAMES: [(&str, &str); 1] =
@@ -43,9 +43,9 @@ fn old_name_lines(relative: &str, mark: &str) -> Result<Vec<String>, Vec<String>
     Ok(old_names_in(relative, &text(relative)?, mark))
 }
 
-fn unreleased(relative: &str) -> Result<String, Vec<String>> {
+fn rename_release(relative: &str) -> Result<String, Vec<String>> {
     let changelog = text(relative)?;
-    let rest = required(changelog.split_once(UNRELEASED), UNRELEASED)?.1;
+    let rest = required(changelog.split_once(RENAME_RELEASE), RENAME_RELEASE)?.1;
     Ok(rest
         .split_once(NEXT_RELEASE)
         .map_or(rest, |(section, _)| section)
@@ -84,10 +84,10 @@ fn every_editorconfig_directory_section_names_a_directory() -> Result<(), Vec<St
 }
 
 #[test]
-fn each_unreleased_section_records_the_rename_its_consumers_see() -> Result<(), Vec<String>> {
+fn the_renaming_release_records_the_rename_its_consumers_see() -> Result<(), Vec<String>> {
     let mut silent = Vec::new();
     for (changelog, subject) in CONSUMER_VISIBLE_RENAMES {
-        if !unreleased(changelog)?.contains(subject) {
+        if !rename_release(changelog)?.contains(subject) {
             silent.push(format!("{changelog} says nothing of `{subject}`"));
         }
     }
