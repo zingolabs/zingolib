@@ -93,6 +93,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   three proposing calls now say so.
 
 ### Changed
+- **Breaking:** `change_server` restarts a running or paused sync, running, on
+  the new indexer and drops a stored proposal. Do not call `stop_sync` before
+  it or `run_sync` after it.
 - The Swift package links the `Network` framework and `libresolv` beside
   `SystemConfiguration`, because the in-process Nym client reads the device's
   network interfaces and DNS servers. An app that takes the package needs no
