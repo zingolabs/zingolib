@@ -1084,7 +1084,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn a_default_test_client_sends_over_the_mixnet() {
+        async fn a_default_test_client_sends_over_nakednet_where_it_is_compiled() {
             let wallet = SyntheticWalletBuilder::new(
                 crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
             )
@@ -1093,7 +1093,10 @@ mod tests {
             let client = LightClient::new_for_test(wallet).await;
 
             assert!(!client.is_online());
-            assert!(!client.sends_over_nakednet());
+            assert_eq!(
+                client.sends_over_nakednet(),
+                cfg!(feature = "experimental-nakednet")
+            );
         }
     }
 }
