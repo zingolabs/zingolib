@@ -322,10 +322,17 @@ impl LightWallet {
         );
         let chain_type = self.chain_type;
 
-        let transparent_addresses: Vec<TransparentReceiver> = self
+        // no post-quantum receiver (wallet without its seed, or Mainnet) → legacy sources alone
+        let post_quantum_receiver = self
+            .transparent_book
+            .post_quantum_receiver(account_id)
+            .ok()
+            .map(|(_, receiver)| receiver);
+        let transparent_receivers: Vec<TransparentReceiver> = self
             .transparent_addresses()
             .into_values()
             .map(TransparentReceiver::from)
+            .chain(post_quantum_receiver)
             .collect();
 
         let proposed_shield = zcash_client_backend::data_api::wallet::propose_shielding::<
@@ -343,7 +350,7 @@ impl LightWallet {
             &input_selector,
             &change_strategy,
             Zatoshis::const_from_u64(10_000),
-            &transparent_addresses,
+            &transparent_receivers,
             account_id,
             // TODO: replace wallet min_confirmations field with confirmation policy to unify for all proposals
             ConfirmationsPolicy::new_symmetrical(self.wallet_settings.min_confirmations, false),

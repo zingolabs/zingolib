@@ -1089,9 +1089,21 @@ impl InputSource for LightWallet {
         target_height: TargetHeight,
         confirmations_policy: ConfirmationsPolicy,
         spend_purpose: SpendPurpose,
-        _output_filter: CoinbaseFilter,
+        output_filter: CoinbaseFilter,
         _lock_filter: LockFilter<'_>,
     ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {
+        if let TransparentReceiver::PqP2sh(_) = address {
+            let Some(address_id) = self.transparent_book.id_of(address) else {
+                return Ok(Vec::new());
+            };
+            return Ok(self.spendable_post_quantum_inputs(
+                address_id.account_id(),
+                target_height.into(),
+                u32::from(confirmations_policy.untrusted()),
+                output_filter,
+            ));
+        }
+
         // TODO: add recipient key scope metadata
         Ok(self
             .spendable_transparent_outputs(
@@ -1103,7 +1115,7 @@ impl InputSource for LightWallet {
             .into_iter()
             .filter(|&output| output.address().as_ref() == address.legacy())
             .filter_map(|output| {
-                // post-quantum output holds no `TxOut` (a send selects those through `select_spendable_pq_outputs`)
+                // post-quantum output holds no `TxOut` (returned above, for its own receiver)
                 let txout = output.legacy_txout()?.clone();
                 WalletTransparentOutput::from_parts(
                     output.output_id().into(),
