@@ -107,10 +107,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   what the calls always did: they send the shielded funds and leave the
   transparent funds in the wallet. The arguments and the answers are
   unchanged.
-- `send` and `confirm` spend the post-quantum transparent outputs of the
-  account for the part of a payment and its fee that the shielded notes
-  cannot pay. No export changes its signature. Each post-quantum input adds
-  11 logical actions to the fee under ZIP 317 Revision 3.
 - `shield` and `preview_shield` include the post-quantum transparent outputs of
   the account, in one transaction with the legacy ones. That transaction links
   the post-quantum address to the legacy addresses on chain. Each post-quantum

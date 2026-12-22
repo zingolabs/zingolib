@@ -6,9 +6,7 @@ use zcash_client_backend::{
         MaxSpendMode,
         wallet::{
             ConfirmationsPolicy,
-            input_selection::{
-                GreedyInputSelector, LockedInputPolicy, SpendPolicy, TransparentSpendPolicy,
-            },
+            input_selection::{GreedyInputSelector, LockedInputPolicy, SpendPolicy},
             propose_send_max_transfer,
         },
     },
@@ -168,9 +166,7 @@ impl LightWallet {
             request,
             // TODO: replace wallet min_confirmations field with confirmation policy to unify for all proposals
             ConfirmationsPolicy::new_symmetrical(self.wallet_settings.min_confirmations, false),
-            // post-quantum outputs fund what the shielded notes cannot (no legacy transparent output is spent)
-            &SpendPolicy::default()
-                .with_transparent(TransparentSpendPolicy::any_account_pq_receiver()),
+            &SpendPolicy::default(),
             MaxTransactionSize::ZIP_273_DEFAULT,
             None,
             None,

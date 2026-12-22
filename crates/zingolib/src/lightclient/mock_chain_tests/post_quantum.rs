@@ -12,6 +12,7 @@ use zl_common::engine;
 use super::{confirmed_balance, fund_client};
 use crate::data::proposal::ProportionalFeeShieldProposal;
 use crate::lightclient::LightClient;
+use crate::lightclient::error::{LightClientError, SendError};
 use crate::testutils::default_test_wallet_settings;
 use crate::testutils::lightclient::from_inputs;
 use crate::testutils::mock_indexer::{
@@ -19,6 +20,7 @@ use crate::testutils::mock_indexer::{
 };
 use crate::testutils::synthetic_wallet;
 use crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED;
+use crate::wallet::error::ProposeSendError;
 
 #[tokio::test]
 async fn sync_finds_a_post_quantum_payment_and_its_spend_once_the_chain_admits_a_valid_signature() {
@@ -299,7 +301,7 @@ async fn a_later_post_quantum_payment_is_seen_before_it_is_mined() {
 }
 
 #[tokio::test]
-async fn a_send_spends_post_quantum_outputs_only_for_what_the_shielded_notes_cannot_pay() {
+async fn a_send_spends_no_post_quantum_output_and_pays_from_it_once_it_is_shielded() {
     let mut net = nu8_net().await;
     let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
     let recipient = synthetic_wallet::external_address(PoolType::Transparent);
@@ -322,11 +324,39 @@ async fn a_send_spends_post_quantum_outputs_only_for_what_the_shielded_notes_can
         Some(Zatoshis::const_from_u64(1_000_000))
     );
 
-    // send of 100_000: the output funds it, and the change is shielded
-    // fee = 13 actions at 5_000 (11 for the post-quantum input, 2 Ironwood actions)
-    let funded_by_the_output =
-        from_inputs::quick_send(&mut client, vec![(&recipient, 100_000, None)]).await;
-    assert!(funded_by_the_output.is_ok(), "{funded_by_the_output:?}");
+    // send of 100_000: refused, the output is not offered to a send
+    let refused = from_inputs::quick_send(&mut client, vec![(&recipient, 100_000, None)]).await;
+    let Err(LightClientError::SendError(SendError::ProposeSendError(ProposeSendError::Proposal(
+        refusal,
+    )))) = refused
+    else {
+        panic!("expected a refused proposal, got {refused:?}")
+    };
+    let zcash_client_backend::data_api::error::Error::InsufficientFunds { available, .. } =
+        *refusal
+    else {
+        panic!("expected InsufficientFunds, got {refusal:?}")
+    };
+    assert_eq!(available, Zatoshis::ZERO);
+    assert_eq!(
+        synced_transparent_balance(&mut client).await,
+        Some(Zatoshis::const_from_u64(1_000_000))
+    );
+
+    // shield: fee = 13 actions at 5_000 (11 for the post-quantum input, 2 Ironwood actions)
+    shield_and_mine(&net, &mut client).await;
+    assert_eq!(
+        synced_transparent_balance(&mut client).await,
+        Some(Zatoshis::ZERO)
+    );
+    assert_eq!(
+        confirmed_balance(&client, ShieldedPool::Ironwood).await,
+        935_000
+    );
+
+    // the same send of 100_000: the shielded note pays it, at a fee of 3 actions
+    let paid = from_inputs::quick_send(&mut client, vec![(&recipient, 100_000, None)]).await;
+    assert!(paid.is_ok(), "{paid:?}");
     {
         let mut chain = net.chain.write().await;
         chain.mine_mempool();
@@ -338,60 +368,7 @@ async fn a_send_spends_post_quantum_outputs_only_for_what_the_shielded_notes_can
     );
     assert_eq!(
         confirmed_balance(&client, ShieldedPool::Ironwood).await,
-        835_000
-    );
-
-    // a second post-quantum output of 1_000_000 arrives beside the 835_000 shielded
-    {
-        let mut chain = net.chain.write().await;
-        let funding = post_quantum_funding_transaction(
-            nu8_from_block_1(),
-            chain.next_height(),
-            &receiver,
-            1_000_000,
-        );
-        chain.mine_block(vec![funding]);
-        chain.mine_empty_blocks(1);
-    }
-    assert_eq!(
-        synced_transparent_balance(&mut client).await,
-        Some(Zatoshis::const_from_u64(1_000_000))
-    );
-
-    // send of 100_000: the shielded note pays it alone, at a fee of 3 actions
-    let funded_by_the_note =
-        from_inputs::quick_send(&mut client, vec![(&recipient, 100_000, None)]).await;
-    assert!(funded_by_the_note.is_ok(), "{funded_by_the_note:?}");
-    {
-        let mut chain = net.chain.write().await;
-        chain.mine_mempool();
-        chain.mine_empty_blocks(1);
-    }
-    assert_eq!(
-        synced_transparent_balance(&mut client).await,
-        Some(Zatoshis::const_from_u64(1_000_000))
-    );
-    assert_eq!(
-        confirmed_balance(&client, ShieldedPool::Ironwood).await,
-        720_000
-    );
-
-    // send of 900_000: more than the 720_000 shielded, so the output is spent too, at 13 actions
-    let funded_by_both =
-        from_inputs::quick_send(&mut client, vec![(&recipient, 900_000, None)]).await;
-    assert!(funded_by_both.is_ok(), "{funded_by_both:?}");
-    {
-        let mut chain = net.chain.write().await;
-        chain.mine_mempool();
-        chain.mine_empty_blocks(1);
-    }
-    assert_eq!(
-        synced_transparent_balance(&mut client).await,
-        Some(Zatoshis::ZERO)
-    );
-    assert_eq!(
-        confirmed_balance(&client, ShieldedPool::Ironwood).await,
-        755_000
+        820_000
     );
 }
 

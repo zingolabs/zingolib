@@ -143,9 +143,6 @@ pub enum WalletError {
     /// Building a transparent-only transaction failed.
     #[error("Transparent transaction build failed: {0}")]
     TransparentBuild(String),
-    /// The fee of a set of post-quantum inputs could not be computed.
-    #[error("Fee of post-quantum inputs. {0}")]
-    PostQuantumInputFee(zcash_primitives::transaction::fees::zip317::FeeError),
 }
 
 /// Price error (`nym` builds only: the fetch never runs over nakednet)

@@ -1,80 +1,24 @@
-//! Wallet's ZIP 273 post-quantum outputs as inputs of a `zcash_client_backend` proposal.
+//! Wallet's ZIP 273 post-quantum outputs as inputs of a `zcash_client_backend` shield proposal.
 //!
-//! - Selection contract = `InputSource::select_spendable_pq_outputs` (largest value first, post-fee bound, byte budget)
 //! - Key of each input = ZIP 333 key of `TransparentAddressBook` (no key held → output not offered)
 
-use std::collections::BTreeSet;
-
 use secrecy::SecretVec;
-use zcash_client_backend::data_api::{CoinbaseFilter, TargetValue};
+use zcash_client_backend::data_api::CoinbaseFilter;
 use zcash_client_backend::proposal::Proposal;
 use zcash_client_backend::wallet::{Exposure, TransparentAddressMetadata, WalletTransparentOutput};
 use zcash_keys::address::TransparentReceiver;
 use zcash_keys::keys::transparent::pq::{PqKeyIndex, PqKeyOrigin, SeedPqSigner};
-use zcash_primitives::transaction::TxVersion;
 use zcash_primitives::transaction::coinbase::is_coinbase;
-use zcash_primitives::transaction::fees::FeeRule;
-use zcash_primitives::transaction::fees::transparent::{InputSize, InputView};
-use zcash_primitives::transaction::fees::zip317;
 use zcash_protocol::consensus::BlockHeight;
-use zcash_protocol::value::Zatoshis;
-use zcash_transparent::bundle::{OutPoint, pq::bonsai};
+use zcash_transparent::bundle::pq::bonsai;
 
 use pepper_sync::keys::transparent::TransparentScope;
 use pepper_sync::wallet::{KeyIdInterface, OnChainTransparentOutput, OutputInterface};
 
 use super::LightWallet;
-use super::error::{PostQuantumSignerError, WalletError};
+use super::error::PostQuantumSignerError;
 
 type PostQuantumInput = WalletTransparentOutput<zip32::AccountId>;
-
-/// Prefix of `candidates` that `InputSource::select_spendable_pq_outputs` returns.
-/// - `candidates` in the order they are spent (caller sorts largest value first)
-/// - `fee_of_input_bytes(n)` = fee of post-quantum inputs that serialize to `n` bytes in total
-pub(super) fn select_post_quantum_inputs(
-    candidates: Vec<PostQuantumInput>,
-    exclude: &BTreeSet<OutPoint>,
-    target_value: TargetValue,
-    max_input_bytes: usize,
-    fee_of_input_bytes: impl Fn(usize) -> Result<Zatoshis, WalletError>,
-) -> Result<Vec<PostQuantumInput>, WalletError> {
-    let mut selected: Vec<PostQuantumInput> = Vec::new();
-    let mut selected_value = Zatoshis::ZERO;
-    let mut selected_bytes: usize = 0;
-
-    for candidate in candidates {
-        // 1. outpoint the change strategy named as dust
-        if exclude.contains(candidate.outpoint()) {
-            continue;
-        }
-
-        // 2. stop once the value selected, less the fee of its own inputs, reaches the target
-        if let TargetValue::AtLeast(target) = target_value {
-            let fee = fee_of_input_bytes(selected_bytes)?;
-            let value_after_fee = (selected_value - fee).unwrap_or(Zatoshis::ZERO);
-            if value_after_fee >= target {
-                break;
-            }
-        }
-
-        // 3. stop before the input that passes the byte budget
-        let InputSize::Pq(candidate_bytes) = candidate.serialized_size(TxVersion::V7) else {
-            continue;
-        };
-        let bytes_with_candidate = selected_bytes.saturating_add(candidate_bytes);
-        if bytes_with_candidate > max_input_bytes {
-            break;
-        }
-
-        // 4. take the input
-        selected_value = (selected_value + candidate.value())
-            .ok_or(zcash_protocol::value::BalanceError::Overflow)?;
-        selected_bytes = bytes_with_candidate;
-        selected.push(candidate);
-    }
-
-    Ok(selected)
-}
 
 fn passes_coinbase_filter(filter: CoinbaseFilter, funded_by_coinbase: bool) -> bool {
     match filter {
@@ -159,27 +103,6 @@ impl LightWallet {
         inputs
     }
 
-    /// ZIP 317 fee, at `target_height`, of post-quantum inputs that serialize to `input_bytes` in total.
-    pub(super) fn post_quantum_input_fee(
-        &self,
-        fee_rule: &zip317::FeeRule,
-        target_height: BlockHeight,
-        input_bytes: usize,
-    ) -> Result<Zatoshis, WalletError> {
-        fee_rule
-            .fee_required(
-                &self.chain_type,
-                target_height,
-                [InputSize::Pq(input_bytes)],
-                std::iter::empty::<usize>(),
-                0,
-                0,
-                0,
-                0,
-            )
-            .map_err(WalletError::PostQuantumInputFee)
-    }
-
     /// Signer holding the ZIP 333 key of every post-quantum input of `proposal`.
     /// `None` = `proposal` spends no post-quantum output.
     pub(super) fn post_quantum_signer<FeeRuleT, NoteRef>(
@@ -221,12 +144,12 @@ impl LightWallet {
 
 #[cfg(test)]
 mod tests {
-    use zcash_client_backend::data_api::MaxSpendMode;
-    use zcash_keys::keys::transparent::pq::{pq_receiver, receiver_output};
+    use zcash_keys::keys::transparent::pq::receiver_output;
     use zcash_primitives::transaction::TxId;
-    use zcash_protocol::consensus::{NetworkType, NetworkUpgrade};
+    use zcash_protocol::consensus::NetworkUpgrade;
     use zcash_protocol::local_consensus::LocalNetwork;
-    use zcash_transparent::bundle::pq::Scheme;
+    use zcash_protocol::value::Zatoshis;
+    use zcash_transparent::bundle::OutPoint;
     use zl_common::engine::TransparentOutputOps;
     use zl_common::status::ConfirmationStatus;
 
@@ -308,95 +231,6 @@ mod tests {
                 .post_quantum_address_metadata(account_one, &TransparentReceiver::PqP2sh(receiver))
                 .and_then(|metadata| metadata.pq_key_index()),
             None
-        );
-    }
-
-    #[test]
-    fn selection_takes_outputs_in_order_until_their_value_after_their_own_fee_reaches_the_target() {
-        // three outputs of one ZIP 333 key, largest first: 500_000, 300_000 and 100_000 zatoshis
-        let signer = SeedPqSigner::new(SecretVec::new(vec![7; 32])).expect("a 32-byte seed");
-        let origin = PqKeyOrigin::zip333(
-            NetworkType::Regtest,
-            zip32::AccountId::ZERO,
-            zip32::Scope::External,
-            PqKeyIndex::ZERO,
-            Scheme::BONSAI,
-            bonsai::KeyMode::Regular,
-        );
-        let public_key = signer.public_key(&origin).expect("a ZIP 333 external key");
-        let receiver = pq_receiver(&public_key);
-        let output_worth = |txid_byte: u8, zatoshis: u64| {
-            WalletTransparentOutput::from_pq_coin(
-                OutPoint::new([txid_byte; 32], 0),
-                receiver_output(&receiver, Zatoshis::const_from_u64(zatoshis)),
-                Some(BlockHeight::from_u32(10)),
-                Some(zip32::AccountId::ZERO),
-                None,
-                None,
-            )
-            .with_pq_spending_key(public_key, bonsai::KeyMode::Regular)
-            .expect("the public key is that of the receiver")
-        };
-        let candidates = vec![
-            output_worth(1, 500_000),
-            output_worth(2, 300_000),
-            output_worth(3, 100_000),
-        ];
-        let first = OutPoint::new([1; 32], 0);
-        let second = OutPoint::new([2; 32], 0);
-        // each input serializes to INPUT_BYTES, and costs 55_000 zatoshis
-        const INPUT_BYTES: usize = 7_903;
-        assert_eq!(
-            candidates[0].serialized_size(TxVersion::V7),
-            InputSize::Pq(INPUT_BYTES)
-        );
-        let fee = |input_bytes: usize| {
-            let inputs = u64::try_from(input_bytes / INPUT_BYTES).expect("a small count");
-            Ok(Zatoshis::const_from_u64(inputs * 55_000))
-        };
-        let selected_outpoints = |exclude: &[OutPoint], target: TargetValue, max_bytes: usize| {
-            select_post_quantum_inputs(
-                candidates.clone(),
-                &exclude.iter().cloned().collect(),
-                target,
-                max_bytes,
-                fee,
-            )
-            .expect("the fee closure returns no error")
-            .iter()
-            .map(|input| input.outpoint().clone())
-            .collect::<Vec<OutPoint>>()
-        };
-        let at_least = |zatoshis: u64| TargetValue::AtLeast(Zatoshis::const_from_u64(zatoshis));
-
-        // 500_000 - 55_000 = 445_000 reaches 400_000
-        assert_eq!(
-            selected_outpoints(&[], at_least(400_000), usize::MAX),
-            vec![first.clone()]
-        );
-        // 445_000 is short of 450_000, and 800_000 - 110_000 reaches it
-        assert_eq!(
-            selected_outpoints(&[], at_least(450_000), usize::MAX),
-            vec![first.clone(), second.clone()]
-        );
-        // with the first output excluded, 300_000 - 55_000 = 245_000 reaches 200_000
-        assert_eq!(
-            selected_outpoints(std::slice::from_ref(&first), at_least(200_000), usize::MAX),
-            vec![second.clone()]
-        );
-        // a budget of one input stops the selection short of 450_000
-        assert_eq!(
-            selected_outpoints(&[], at_least(450_000), INPUT_BYTES),
-            vec![first.clone()]
-        );
-        // no target: every output the budget of two inputs holds
-        assert_eq!(
-            selected_outpoints(
-                &[],
-                TargetValue::AllFunds(MaxSpendMode::MaxSpendable),
-                2 * INPUT_BYTES
-            ),
-            vec![first, second]
         );
     }
 }

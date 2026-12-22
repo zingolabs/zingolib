@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     convert::Infallible,
     num::NonZeroU32,
     ops::Range,
@@ -53,7 +53,6 @@ use super::{
     error::{KeyError, WalletError},
     migration,
     output::OutputRef,
-    post_quantum_spend,
 };
 use pepper_sync::{
     error::SyncError,
@@ -1134,38 +1133,6 @@ impl InputSource for LightWallet {
                 )
             })
             .collect())
-    }
-
-    // `receivers`: `None` under `TransparentSpendPolicy::any_account_pq_receiver` (only policy the wallet proposes with)
-    // `_lock_filter`: unread, as in `select_spendable_notes` (pending spends already withheld)
-    fn select_spendable_pq_outputs(
-        &self,
-        account: Self::AccountId,
-        target_height: TargetHeight,
-        confirmations_policy: ConfirmationsPolicy,
-        output_filter: CoinbaseFilter,
-        receivers: Option<&[TransparentReceiver]>,
-        exclude: &BTreeSet<OutPoint>,
-        target_value: TargetValue,
-        max_input_bytes: usize,
-        _lock_filter: LockFilter<'_>,
-    ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {
-        let target_height = BlockHeight::from(target_height);
-        let min_confirmations = u32::from(confirmations_policy.untrusted());
-        let candidates = self
-            .spendable_post_quantum_inputs(account, target_height, min_confirmations, output_filter)
-            .into_iter()
-            .filter(|input| receivers.is_none_or(|allowed| allowed.contains(&input.recipient())))
-            .collect();
-        let fee_rule = self.effective_fee_rule();
-
-        post_quantum_spend::select_post_quantum_inputs(
-            candidates,
-            exclude,
-            target_value,
-            max_input_bytes,
-            |input_bytes| self.post_quantum_input_fee(&fee_rule, target_height, input_bytes),
-        )
     }
 
     fn select_unspent_notes(
