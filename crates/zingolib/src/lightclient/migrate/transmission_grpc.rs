@@ -72,9 +72,9 @@ pub(super) fn host_of(uri: &http::Uri) -> String {
     uri.host().map_or_else(|| uri.to_string(), str::to_string)
 }
 
-#[cfg(all(test, feature = "nym"))]
+#[cfg(all(test, feature = "nakednet"))]
 mod tests {
-    use zl_netutils::uplink::NymConfig;
+    use zl_netutils::TransmitterRoute;
 
     use crate::lightclient::LightClient;
     use crate::testutils::synthetic_wallet::SyntheticWalletBuilder;
@@ -84,7 +84,7 @@ mod tests {
     async fn a_part_keeps_the_route_of_the_running_session_when_the_setting_changes() {
         let wallet = SyntheticWalletBuilder::new(seeds::HOSPITAL_MUSEUM_SEED).build();
         let mut client = LightClient::new_for_test(wallet).await;
-        client.set_nym(Some(NymConfig { cache: None }));
+        client.set_transmitter_route(TransmitterRoute::Mixnet);
         client
             .set_indexer_uri_lazy(
                 "https://indexer.test:443"
@@ -93,7 +93,7 @@ mod tests {
             )
             .expect("a lazy connect to an https URI dials nothing");
 
-        client.set_nym(None);
+        client.set_transmitter_route(TransmitterRoute::Nakednet);
 
         let part_client = client.migration_transmission_client();
         assert!(part_client.is_ok_and(|part_client| part_client.access.nym().is_some()));

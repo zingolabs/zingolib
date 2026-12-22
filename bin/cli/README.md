@@ -40,7 +40,7 @@ shape a session.
 One procedure builds the CLI: the workspace's
 [cargo-make](https://github.com/sagiegurari/cargo-make) task `run-cli`. The task
 compiles `zingolib-cli` with the Nym transport, which runs inside the CLI
-process (the `nym` feature, on by default).
+process.
 
 ### Prerequisites
 

@@ -105,7 +105,6 @@ impl WalletMeta {
 }
 
 /// Fetched ZEC price, the source that won the race, the time its answer took
-#[cfg(feature = "nym")]
 #[derive(Clone, Debug, PartialEq)]
 pub struct PriceFetch {
     pub usd: f32,
@@ -225,7 +224,10 @@ impl LightClient {
         Self::assemble(
             std::env::temp_dir().join("zingolib-synthetic-wallet"),
             wallet,
-            session::Session::offline(crate::config::default_indexer_for(&chain_type), None),
+            session::Session::offline(
+                crate::config::default_indexer_for(&chain_type),
+                zl_netutils::uplink::NymConfig::default(),
+            ),
         )
     }
 
@@ -439,7 +441,7 @@ impl LightClient {
         let starts_online = configured.is_some();
         let mut network = session::Session::offline(
             configured.or_else(|| crate::config::default_indexer_for(&config.chain_type())),
-            config.nym().cloned(),
+            config.nym().clone(),
         );
         if starts_online {
             network.go_online().await?;
@@ -467,13 +469,22 @@ impl LightClient {
         }
     }
 
-    pub fn nym(&self) -> Option<&zl_netutils::uplink::NymConfig> {
+    pub fn nym(&self) -> &zl_netutils::uplink::NymConfig {
         self.network.nym()
     }
 
     /// Applies from the next connect (an open uplink keeps the setting it started with)
-    pub fn set_nym(&mut self, nym: Option<zl_netutils::uplink::NymConfig>) {
+    pub fn set_nym(&mut self, nym: zl_netutils::uplink::NymConfig) {
         self.network.set_nym(nym);
+    }
+
+    pub fn transmitter_route(&self) -> zl_netutils::TransmitterRoute {
+        self.network.transmitter_route()
+    }
+
+    #[cfg(feature = "nakednet")]
+    pub fn set_transmitter_route(&mut self, route: zl_netutils::TransmitterRoute) {
+        self.network.set_transmitter_route(route);
     }
 
     pub fn connected_indexer_uri(&self) -> Option<http::Uri> {
@@ -588,7 +599,6 @@ impl LightClient {
     /// Current ZEC price in USD from the first price source to answer
     ///
     /// - refused unless the uplink hides the sender (ADR 0011, amendment 2026-09-11: never over nakednet)
-    #[cfg(feature = "nym")]
     pub async fn update_current_price(&self) -> Result<PriceFetch, LightClientError> {
         use crate::wallet::error::PriceError;
 

@@ -3,7 +3,10 @@
 use std::{array::TryFromSliceError, convert::Infallible};
 
 use shardtree::error::ShardTreeError;
-use zcash_primitives::{block::BlockHash, transaction::TxId};
+use zcash_primitives::{
+    block::BlockHash,
+    transaction::{TxId, zip248::BundleId},
+};
 use zcash_protocol::consensus::BlockHeight;
 use zcash_protocol::{PoolType, ShieldedPool};
 
@@ -217,6 +220,8 @@ impl ServerError {
             | ServerError::UnsupportedProtocolVersion { .. } => {
                 SyncRecoveryObservables::ServerUnavailable
             }
+            // every server serves the same bytes, so only a newer build reads them
+            ServerError::UnrecognizedBundles { .. } => SyncRecoveryObservables::Abort,
             // Empty chain. No point retrying anywhere.
             ServerError::GenesisBlockOnly => SyncRecoveryObservables::Abort,
         }
@@ -421,6 +426,13 @@ pub enum ServerError {
     /// Server returned invalid transaction.
     #[error("server returned invalid transaction. {0}")]
     InvalidTransaction(std::io::Error),
+    #[error(
+        "block {block_height} holds a transaction of this wallet that this version cannot read. update the wallet to the latest version and sync again."
+    )]
+    UnrecognizedBundles {
+        block_height: BlockHeight,
+        bundles: Vec<BundleId>,
+    },
     /// Server returned invalid subtree root.
     // TODO: add more info
     #[error("server returned invalid subtree root.")]

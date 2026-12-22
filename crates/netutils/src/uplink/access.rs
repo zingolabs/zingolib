@@ -21,35 +21,13 @@ use crate::{GetClientError, NAKEDNET_SENDS, Transmitter, TransmitterRoute};
 
 const GET_BODY_LIMIT: usize = 1 << 20;
 
-#[cfg(feature = "nym")]
 pub use crate::nym::{NymClient, NymConfig, NymStatus};
-
-/// Uninhabited: a build without `nym` cannot ask for the mixnet
-#[cfg(not(feature = "nym"))]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NymConfig {}
-
-#[cfg(not(feature = "nym"))]
-#[derive(Debug, Clone)]
-pub struct NymClient(std::convert::Infallible);
 
 enum Sending<'a> {
     Mixnet(&'a NymClient),
     Nakednet,
 }
 
-#[cfg(not(feature = "nym"))]
-impl NymClient {
-    pub fn transmitter(&self, _uri: Uri) -> Result<Transmitter, GetClientError> {
-        match self.0 {}
-    }
-
-    pub async fn get(&self, _url: Uri) -> Result<HttpResponse, HttpGetError> {
-        match self.0 {}
-    }
-}
-
-#[cfg(feature = "nym")]
 impl NymClient {
     pub fn transmitter(&self, uri: Uri) -> Result<Transmitter, GetClientError> {
         let channel = self.exit_channel(uri)?;
@@ -72,18 +50,6 @@ impl NymClient {
     pub async fn get(&self, url: Uri) -> Result<HttpResponse, HttpGetError> {
         let deadline = crate::time::ROUTED_CONNECT_TIMEOUT;
         fetch(crate::nym_transport(self), url, deadline).await
-    }
-}
-
-/// Uninhabited: a build without `nym` has no mixnet to report on
-#[cfg(not(feature = "nym"))]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NymStatus {}
-
-#[cfg(not(feature = "nym"))]
-impl std::fmt::Display for NymStatus {
-    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match *self {}
     }
 }
 
@@ -116,7 +82,6 @@ pub enum HttpGetError {
 }
 
 struct Inner {
-    #[cfg(feature = "nym")]
     nym: Option<NymClient>,
     path: PathRecorder,
     status: watch::Receiver<NetworkStatus>,
@@ -152,18 +117,11 @@ impl NetworkAccess {
         let path = PathRecorder::new(Limits::NAKEDNET, references);
         let os_changed = Arc::new(Notify::new());
         let mut tasks = JoinSet::new();
-        #[cfg(feature = "nym")]
         let nym = nym.map(NymClient::start);
-        #[cfg(feature = "nym")]
         let (nym_status, on_change) = {
             let changed = nym.clone();
             let on_change = move || changed.iter().for_each(NymClient::network_changed);
             (nym.as_ref().map(NymClient::status), on_change)
-        };
-        #[cfg(not(feature = "nym"))]
-        let (nym_status, on_change) = match nym {
-            Some(unconstructible) => match unconstructible {},
-            None => (None::<watch::Receiver<NymStatus>>, || {}),
         };
         let first = NetworkStatus {
             path: *path.status().borrow(),
@@ -173,7 +131,6 @@ impl NetworkAccess {
         tasks.spawn(watch_path(path.clone(), os_changed.clone(), on_change));
         tasks.spawn(publish(path.status(), nym_status, status_tx));
         Self(Arc::new(Inner {
-            #[cfg(feature = "nym")]
             nym,
             path,
             status,
@@ -234,11 +191,7 @@ impl NetworkAccess {
     }
 
     pub fn nym(&self) -> Option<&NymClient> {
-        #[cfg(feature = "nym")]
-        let nym = self.0.nym.as_ref();
-        #[cfg(not(feature = "nym"))]
-        let nym = None;
-        nym
+        self.0.nym.as_ref()
     }
 
     /// Host's report of a network change (Android `ConnectivityManager`: no route monitor there)
@@ -252,7 +205,6 @@ impl NetworkAccess {
         let mut tasks =
             std::mem::take(&mut *tasks.unwrap_or_else(|poisoned| poisoned.into_inner()));
         tasks.shutdown().await;
-        #[cfg(feature = "nym")]
         if let Some(nym) = &self.0.nym {
             nym.disconnect().await;
         }
@@ -354,7 +306,6 @@ fn tcp_timing_dns(
     }))
 }
 
-#[cfg(feature = "nym")]
 async fn fetch<C>(transport: C, url: Uri, deadline: Duration) -> Result<HttpResponse, HttpGetError>
 where
     hyper_rustls::HttpsConnector<C>:

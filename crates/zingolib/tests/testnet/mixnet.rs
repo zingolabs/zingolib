@@ -1,6 +1,6 @@
 use zcash_protocol::{PoolType, ShieldedPool};
 use zingolib::lightclient::send::TransmitRoute;
-use zingolib::netutils::NymConfig;
+use zingolib::netutils::TransmitterRoute;
 use zingolib::testutils::chain_generics::conduct_chain::ConductChain;
 use zingolib::testutils::chain_generics::networked::NetworkedTestEnvironment;
 use zingolib::testutils::lightclient::{from_inputs, get_base_address};
@@ -14,7 +14,7 @@ async fn a_mixnet_send_crosses_a_real_exit_to_the_node() {
     let mut environment = NetworkedTestEnvironment::setup().await;
     let mut client = environment.create_faucet().await;
     client.go_offline().await;
-    client.set_nym(Some(NymConfig::default()));
+    client.set_transmitter_route(TransmitterRoute::Mixnet);
     client
         .go_online()
         .await

@@ -777,30 +777,18 @@ pub(crate) enum Communications {
     UnconsentedOffline,
 }
 
-/// Whether this build may hold an Online session: with the mixnet, or with
-/// `nakednet` suspending the refusal for a measurement (ADR 0026).
-pub(crate) const ONLINE_CAPABLE: bool = cfg!(any(feature = "nym", feature = "nakednet"));
-
-/// `nym` builds: transmissions + price through Nym exits, never a fallback (ADR 0011)
 /// - Nym keys, gateway registration + topology snapshot kept under `<data_dir>/nym`
-fn session_nym(data_dir: &std::path::Path) -> Option<zingolib::netutils::NymConfig> {
-    #[cfg(feature = "nym")]
-    return Some(zingolib::netutils::NymConfig {
+fn session_nym(data_dir: &std::path::Path) -> zingolib::netutils::NymConfig {
+    zingolib::netutils::NymConfig {
         cache: Some(data_dir.join(NYM_CACHE_DIR)),
-    });
-    #[cfg(not(feature = "nym"))]
-    {
-        let _ = data_dir;
-        None
     }
 }
 
-#[cfg(feature = "nym")]
 const NYM_CACHE_DIR: &str = "nym";
 
 /// The minted launch notice for a `nakednet` session that went
 /// online, naming what the build suspended and what it costs its user.
-#[cfg(all(not(feature = "nym"), feature = "nakednet"))]
+#[cfg(feature = "nakednet")]
 const NAKEDNET_NOTICE: &str = "WARNING: this build carries `nakednet`, so it went online with NO \
      mixnet. Every request — sync, and anything else this session makes — \
      travels nakednet, and the indexer sees this machine's IP address. This \
@@ -828,7 +816,6 @@ fn offline_mode_refusal(
 
 /// Renders the minted refusal for a suppressed command, naming the live
 /// remedy the posture leaves open.
-#[cfg(feature = "nym")]
 fn offline_refusal_text(communications: Communications, name: &str) -> String {
     match communications {
         Communications::DeliberateOffline => format!(
@@ -843,22 +830,9 @@ fn offline_refusal_text(communications: Communications, name: &str) -> String {
     }
 }
 
-/// Renders the minted refusal without the mixnet capability: Offline Mode
-/// is the only mode such a build can be in, so the remedy is a rebuild.
-#[cfg(not(feature = "nym"))]
-fn offline_refusal_text(_communications: Communications, name: &str) -> String {
-    format!(
-        "Error: `{name}` requires network access, and this build has no mixnet \
-         capability, so Offline Mode is its only mode. Rebuild with default \
-         features (plain `cargo build`, or `makers run-cli`) to go online."
-    )
-}
-
 /// One session's connectivity verdict (ADR 0025): how the launch acts and
 /// the stored standing choice combine. Pure, so the precedence is pinned
-/// by unit tests without touching a filesystem. Exists only with the
-/// mixnet capability: without it there is no verdict to reach, because
-/// Offline Mode is the only mode (ADR 0026).
+/// by unit tests without touching a filesystem.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum ConnectivityDecision {
     /// `--offline`: the deliberate zero-traffic session contract.
@@ -937,24 +911,8 @@ fn get_communications(matches: &clap::ArgMatches) -> std::io::Result<Communicati
             eprintln!("{DELIBERATE_OFFLINE_NOTICE}");
             Communications::DeliberateOffline
         }
-        ConnectivityDecision::Online { .. } if !ONLINE_CAPABLE => {
-            if matches.get_flag("online") || matches.get_flag("remember-online") || explicit_server
-            {
-                return Err(std::io::Error::other(
-                    "this build has no mixnet capability, so Offline Mode is its only mode; \
-                     going online is not possible. Rebuild with default features (plain \
-                     `cargo build`, or `makers run-cli`) to go online.",
-                ));
-            }
-            eprintln!(
-                "A standing Connectivity Consent is recorded, but this build has no mixnet \
-                 capability: Offline Mode is its only mode, so the session runs offline. \
-                 Rebuild with default features to honor the standing consent."
-            );
-            Communications::UnconsentedOffline
-        }
         ConnectivityDecision::Online { store } => {
-            #[cfg(all(not(feature = "nym"), feature = "nakednet"))]
+            #[cfg(feature = "nakednet")]
             eprintln!("{NAKEDNET_NOTICE}");
             if store {
                 zingolib::connectivity::store_standing_online(&data_dir)?;
@@ -1458,10 +1416,8 @@ fn posture_preview(matches: &clap::ArgMatches) -> Communications {
             zingolib::connectivity::load_connectivity_consent(&data_dir_from(matches)),
         ) {
             ConnectivityDecision::DeliberateOffline => Communications::DeliberateOffline,
-            ConnectivityDecision::Online { .. } if ONLINE_CAPABLE => Communications::Online,
-            ConnectivityDecision::Online { .. } | ConnectivityDecision::UnconsentedOffline => {
-                Communications::UnconsentedOffline
-            }
+            ConnectivityDecision::Online { .. } => Communications::Online,
+            ConnectivityDecision::UnconsentedOffline => Communications::UnconsentedOffline,
         }
     }
 }

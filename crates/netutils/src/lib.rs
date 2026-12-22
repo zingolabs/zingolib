@@ -78,7 +78,6 @@ mod globally_public;
 #[cfg(feature = "globally-public-transparent")]
 pub use globally_public::TransparentIndexer;
 
-#[cfg(feature = "nym")]
 pub mod nym;
 
 /// The committed localhost certificate and key.
@@ -215,7 +214,6 @@ where
 }
 
 /// `nym`'s exit path as a TCP transport (hyper IO)
-#[cfg(feature = "nym")]
 fn nym_transport(
     nym: &nym::NymClient,
 ) -> impl tower::Service<
@@ -233,7 +231,6 @@ fn nym_transport(
 }
 
 /// [`nym_transport`] for an indexer at `uri` (`https` only: the exit sees the bytes)
-#[cfg(feature = "nym")]
 fn nym_indexer_transport(
     uri: &http::Uri,
     nym: &nym::NymClient,
