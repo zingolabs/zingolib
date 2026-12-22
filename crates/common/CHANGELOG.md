@@ -57,6 +57,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   receiver. The record is written as version 3, which stores the output
   format. Versions 1 and 2 still read, and an earlier release refuses a
   version 3 record.
+- `engine::TransactionRecordOps` gains `with_transparent_outputs_of`, which
+  gives a transaction record the transparent outputs that only a second scan
+  of the same transaction found.
 
 ### Deprecated
 
