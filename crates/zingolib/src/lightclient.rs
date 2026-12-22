@@ -227,7 +227,7 @@ impl LightClient {
             session::Session::offline(
                 crate::config::default_indexer_for(&chain_type),
                 zl_netutils::uplink::NymConfig::default(),
-                true,
+                false,
             ),
         )
     }

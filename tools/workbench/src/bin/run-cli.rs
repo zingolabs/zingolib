@@ -37,6 +37,14 @@ const NAKEDNET_FEATURE: &str = "experimental-nakednet";
 
 const NAKEDNET_SENDS_FLAG: &str = "--nakednet-sends";
 
+const OFFLINE_FLAG: &str = "--offline";
+
+fn adds_the_opt_in(cli_args: &[&String]) -> bool {
+    !cli_args
+        .iter()
+        .any(|arg| [NAKEDNET_SENDS_FLAG, OFFLINE_FLAG].contains(&arg.as_str()))
+}
+
 /// The flag naming the directory the build writes its artifacts to.
 const TARGET_DIR_FLAG: &str = "--target-dir";
 
@@ -173,7 +181,7 @@ fn launch(args: &[String]) -> Result<i32, Vec<String>> {
 
     let cli = beside.join(format!("zingolib-cli{}", std::env::consts::EXE_SUFFIX));
     let mut session = Command::new(&cli);
-    if !nym {
+    if !nym && adds_the_opt_in(&cli_args) {
         session.arg(NAKEDNET_SENDS_FLAG);
     }
     let cli_status = session
@@ -182,4 +190,24 @@ fn launch(args: &[String]) -> Result<i32, Vec<String>> {
         .map_err(|e| vec![format!("failed to launch {}: {e}", cli.display())]);
 
     Ok(cli_status?.code().unwrap_or(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{adds_the_opt_in, NAKEDNET_SENDS_FLAG, OFFLINE_FLAG};
+
+    fn forwarded(args: &[&str]) -> Vec<String> {
+        args.iter().map(|arg| (*arg).to_string()).collect()
+    }
+
+    #[test]
+    fn the_launcher_adds_the_opt_in_unless_the_session_is_offline_or_already_opts_in() {
+        let online = forwarded(&["--online", "balance"]);
+        let offline = forwarded(&[OFFLINE_FLAG]);
+        let opted_in = forwarded(&[NAKEDNET_SENDS_FLAG, "--online"]);
+
+        assert!(adds_the_opt_in(&online.iter().collect::<Vec<_>>()));
+        assert!(!adds_the_opt_in(&offline.iter().collect::<Vec<_>>()));
+        assert!(!adds_the_opt_in(&opted_in.iter().collect::<Vec<_>>()));
+    }
 }
