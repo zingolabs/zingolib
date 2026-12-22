@@ -215,12 +215,11 @@ jobs:
           hack-subcommand: ${{ inputs.cargo-hack-subcommand || 'check' }}
           hack-flags: "--workspace --exclude zingolib-uniffi-bindgen --feature-powerset --lib --bins --tests --target-dir target/hack"
 
-  # The root-lints job lints and documents zl-netutils with its default
-  # features and without its test targets. This job lints and documents the
-  # crate with every feature on, and it runs the live Nym tests. The normal
-  # test suite runs the crate's other tests.
-  netutils-all-features:
-    name: zl-netutils (all features)
+  # zl-netutils compiles the nym-sdk stack (the in-process Nym client) in
+  # every build. This job lints, tests and documents the crate with every
+  # feature on.
+  netutils-nym:
+    name: zl-netutils (nym feature)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -237,6 +236,13 @@ jobs:
           cargo clippy --package zl-netutils
           --all-targets --all-features -- -D warnings
 
+      # The `live_nym` tests reach the real Nym network, so they run in the
+      # step below and stay out of this one.
+      - name: Test
+        run: >-
+          cargo test --package zl-netutils
+          --all-features -- --skip live_nym
+
       # The live tests reach the real Nym network, so they may fail on the
       # network without failing the check (zingolib/0054). The timeout
       # bounds a stuck network.
@@ -246,8 +252,8 @@ jobs:
         run: cargo test --package zl-netutils --all-features -- live_nym
 
       # The root-lints job documents the members with their default
-      # features, and clippy does not run rustdoc lints, so the items behind
-      # a feature need their own doc gate.
+      # features, and clippy does not run rustdoc lints, so the nym feature
+      # needs its own doc gate.
       - name: Doc
         run: >-
           cargo doc --package zl-netutils
