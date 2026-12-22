@@ -17,7 +17,7 @@ mod test {
     async fn create_offline_client_for(chain: crate::config::ChainType) -> LightClient {
         let config = ClientConfig::builder()
             .set_chain_type(chain)
-            .set_nakednet_sends(true)
+            .send_over_nakednet_if_compiled()
             .set_wallet_config(WalletConfig::MnemonicPhrase {
                 mnemonic_phrase: seeds::HOSPITAL_MUSEUM_SEED.to_string(),
                 no_of_accounts: 1.try_into().expect("one is a non-zero account count"),

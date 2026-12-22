@@ -226,8 +226,7 @@ impl LightClient {
             wallet,
             session::Session::offline(
                 crate::config::default_indexer_for(&chain_type),
-                zl_netutils::uplink::NymConfig::default(),
-                false,
+                zl_netutils::uplink::SendRoute::default(),
             ),
         )
     }
@@ -442,8 +441,7 @@ impl LightClient {
         let starts_online = configured.is_some();
         let mut network = session::Session::offline(
             configured.or_else(|| crate::config::default_indexer_for(&config.chain_type())),
-            config.nym().clone(),
-            config.nakednet_sends(),
+            config.send_route().clone(),
         );
         if starts_online {
             network.go_online().await?;
@@ -469,10 +467,6 @@ impl LightClient {
         if let Some(access) = self.network.access() {
             access.os_reported_change();
         }
-    }
-
-    pub fn nym(&self) -> &zl_netutils::uplink::NymConfig {
-        self.network.nym()
     }
 
     #[must_use]

@@ -222,7 +222,7 @@ impl NetworkSeedVersion {
         let path = self.example_wallet_path();
         let config = ClientConfig::builder()
             .set_chain_type(self.chain_type())
-            .set_nakednet_sends(true)
+            .send_over_nakednet_if_compiled()
             .set_wallet_name(path.file_name().unwrap().to_string_lossy().to_string())
             .set_wallet_dir(path.parent().unwrap().to_path_buf())
             .set_wallet_config(WalletConfig::Read)

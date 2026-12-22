@@ -4,8 +4,8 @@
 use http::Uri;
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
-use zl_netutils::uplink::{Limits, NymConfig, NymStatus, ServerStatus, UplinkStatus};
-use zl_netutils::{GetClientError, GrpcIndexer, Indexer as _, NAKEDNET_SENDS, NetworkAccess};
+use zl_netutils::uplink::{Limits, NymStatus, SendRoute, ServerStatus, UplinkStatus};
+use zl_netutils::{GetClientError, GrpcIndexer, Indexer as _, NetworkAccess};
 
 /// Indexer label (path + the indexer's own status) and the Nym client (`None` = mixnet off)
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,8 +18,7 @@ pub struct NetworkStatus {
 #[derive(Debug)]
 pub(crate) struct Session {
     indexer_uri: Option<Uri>,
-    nym: NymConfig,
-    nakednet_sends: bool,
+    send_route: SendRoute,
     online: Option<Online>,
     status: watch::Sender<Option<NetworkStatus>>,
 }
@@ -32,11 +31,10 @@ struct Online {
 }
 
 impl Session {
-    pub(crate) fn offline(indexer_uri: Option<Uri>, nym: NymConfig, nakednet_sends: bool) -> Self {
+    pub(crate) fn offline(indexer_uri: Option<Uri>, send_route: SendRoute) -> Self {
         Self {
             indexer_uri,
-            nym,
-            nakednet_sends,
+            send_route,
             online: None,
             status: watch::Sender::new(None),
         }
@@ -62,12 +60,11 @@ impl Session {
         self.online.as_ref().map(|online| &online.access)
     }
 
-    pub(crate) fn nym(&self) -> &NymConfig {
-        &self.nym
-    }
-
     pub(crate) fn sends_over_nakednet(&self) -> bool {
-        sends_over_nakednet(NAKEDNET_SENDS, self.nakednet_sends)
+        match &self.online {
+            Some(online) => online.access.sends_over_nakednet(),
+            None => self.send_route.sends_over_nakednet(),
+        }
     }
 
     pub(crate) fn status(&self) -> watch::Receiver<Option<NetworkStatus>> {
@@ -183,10 +180,7 @@ impl Session {
     fn access_for_setting(&self) -> (NetworkAccess, bool) {
         match &self.online {
             Some(online) => (online.access.clone(), false),
-            None => {
-                let nym = nym_client_setting(self.sends_over_nakednet(), &self.nym);
-                (NetworkAccess::start(nym), true)
-            }
+            None => (NetworkAccess::start(self.send_route.clone()), true),
         }
     }
 
@@ -218,14 +212,6 @@ impl Session {
         previous.forward.abort();
         fresh.then_some(previous.access)
     }
-}
-
-fn sends_over_nakednet(compiled: bool, opted_in: bool) -> bool {
-    compiled && opted_in
-}
-
-fn nym_client_setting(nakednet_sends: bool, nym: &NymConfig) -> Option<NymConfig> {
-    (!nakednet_sends).then(|| nym.clone())
 }
 
 /// Access status + the indexer channel's → `to`, republished whenever either changes
@@ -274,7 +260,7 @@ mod tests {
     #[cfg(feature = "experimental-nakednet")]
     #[tokio::test]
     async fn an_opted_in_session_goes_online_without_a_nym_client_and_offers_a_transmitter() {
-        let mut session = Session::offline(None, NymConfig::default(), true);
+        let mut session = Session::offline(None, SendRoute::Nakednet);
         session
             .connect_to_lazy(uri("https://indexer.test:443"))
             .expect("a lazy connect to an https URI dials nothing");
@@ -284,58 +270,54 @@ mod tests {
                 .access()
                 .is_some_and(|access| access.nym().is_none())
         );
+        assert!(session.sends_over_nakednet());
         assert!(offers_a_transmitter(&session));
     }
 
     #[test]
-    fn a_session_sends_over_nakednet_only_when_the_build_compiles_it_and_the_client_opts_in() {
-        assert!(sends_over_nakednet(true, true));
-        assert!(!sends_over_nakednet(true, false));
-        assert!(!sends_over_nakednet(false, true));
-        assert!(!sends_over_nakednet(false, false));
+    fn an_offline_session_with_a_mixnet_route_does_not_send_over_nakednet() {
+        let session = Session::offline(None, SendRoute::default());
+
+        assert!(!session.sends_over_nakednet());
     }
 
+    #[cfg(feature = "experimental-nakednet")]
     #[test]
-    fn a_session_starts_a_nym_client_unless_it_sends_over_nakednet() {
-        let nym = NymConfig {
-            cache: Some(std::path::PathBuf::from("nym-cache")),
-        };
+    fn an_offline_session_with_a_nakednet_route_sends_over_nakednet() {
+        let session = Session::offline(None, SendRoute::Nakednet);
 
-        assert_eq!(nym_client_setting(false, &nym), Some(nym.clone()));
-        assert_eq!(nym_client_setting(true, &nym), None);
+        assert!(session.sends_over_nakednet());
     }
 
+    #[cfg(feature = "experimental-nakednet")]
     #[tokio::test]
     #[should_panic(expected = "go_online_over installs an access into an offline session only")]
     async fn an_online_session_refuses_a_second_access() {
-        let mut session = Session::offline(
-            Some(uri("https://indexer.test:443")),
-            NymConfig::default(),
-            true,
-        );
+        let mut session =
+            Session::offline(Some(uri("https://indexer.test:443")), SendRoute::Nakednet);
         session
             .connect_to_lazy(uri("https://indexer.test:443"))
             .expect("a lazy connect to an https URI dials nothing");
 
-        let _ = session.go_online_over(NetworkAccess::start(None)).await;
+        let _ = session
+            .go_online_over(NetworkAccess::start(SendRoute::Nakednet))
+            .await;
     }
 
     /// Lazy connects only (no dial): URI + indexer move together, a refused URI changes nothing,
     /// offline keeps the URI, no URI = typed refusal
+    #[cfg(feature = "experimental-nakednet")]
     #[tokio::test]
     async fn a_session_keeps_its_uri_and_indexer_together() {
-        let mut bare = Session::offline(None, NymConfig::default(), true);
+        let mut bare = Session::offline(None, SendRoute::Nakednet);
         assert!(matches!(
             bare.go_online().await,
             Err(GetClientError::NoIndexerUri)
         ));
         assert!(!bare.is_online());
 
-        let mut session = Session::offline(
-            Some(uri("https://first.test:443")),
-            NymConfig::default(),
-            true,
-        );
+        let mut session =
+            Session::offline(Some(uri("https://first.test:443")), SendRoute::Nakednet);
         session
             .connect_to_lazy(uri("https://second.test:443"))
             .expect("a lazy connect to an https URI dials nothing");

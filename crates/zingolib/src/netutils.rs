@@ -39,8 +39,7 @@ pub use zl_netutils::{SendRejection, SendTransactionError, Status, TimeoutExpire
 
 // Session network: mixnet setting + the indexer label apps show
 pub use crate::lightclient::NetworkStatus;
-pub use zl_netutils::NAKEDNET_SENDS;
-pub use zl_netutils::uplink::{NymConfig, NymStatus, Severity, UplinkStatus};
+pub use zl_netutils::uplink::{NymConfig, NymStatus, SendRoute, Severity, UplinkStatus};
 
 // In-process Nym client
 pub use zl_netutils::nym;

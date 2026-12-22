@@ -12,6 +12,7 @@ use http::uri::InvalidUri;
 use zcash_protocol::consensus::{BlockHeight, Parameters};
 
 use pepper_sync::config::{SyncConfig, TransparentAddressDiscovery};
+use zl_netutils::uplink;
 
 use crate::wallet::{
     WalletBase, WalletSettings,
@@ -289,8 +290,7 @@ pub struct ClientConfig {
     /// URI of the indexer the lightclient is connected to. `None` means the
     /// client is Indexerless (no Indexer connection).
     indexer_uri: Option<http::Uri>,
-    nym: zl_netutils::uplink::NymConfig,
-    nakednet_sends: bool,
+    send_route: uplink::SendRoute,
     /// Chain type of the blockchain the lightclient is connected to.
     chain_type: ChainType,
     /// Directory where the wallet file will be created. By default, this is the user's data directory:
@@ -319,12 +319,8 @@ impl ClientConfig {
     }
 
     #[must_use]
-    pub fn nym(&self) -> &zl_netutils::uplink::NymConfig {
-        &self.nym
-    }
-
-    pub(crate) fn nakednet_sends(&self) -> bool {
-        self.nakednet_sends
+    pub fn send_route(&self) -> &uplink::SendRoute {
+        &self.send_route
     }
 
     /// Returns chain type.
@@ -372,8 +368,7 @@ impl ClientConfig {
 #[derive(Clone, Debug)]
 pub struct ClientConfigBuilder {
     indexer_choice: IndexerChoice,
-    nym: zl_netutils::uplink::NymConfig,
-    nakednet_sends: bool,
+    send_route: uplink::SendRoute,
     chain_type: ChainType,
     wallet_dir: Option<PathBuf>,
     wallet_name: Option<String>,
@@ -448,24 +443,31 @@ impl ClientConfigBuilder {
         self
     }
 
-    pub fn set_nym(mut self, nym: zl_netutils::uplink::NymConfig) -> Self {
-        self.nym = nym;
+    pub fn set_nym(mut self, nym: uplink::NymConfig) -> Self {
+        self.send_route = self.send_route.with_nym(nym);
         self
     }
 
     #[cfg(feature = "experimental-nakednet")]
     #[must_use]
-    pub fn send_over_nakednet(self) -> Self {
-        self.set_nakednet_sends(true)
+    pub fn send_over_nakednet(mut self) -> Self {
+        self.send_route = uplink::SendRoute::Nakednet;
+        self
     }
 
-    #[cfg(any(
-        test,
-        feature = "experimental-testutils",
+    #[cfg(all(
+        any(test, feature = "experimental-testutils"),
         feature = "experimental-nakednet"
     ))]
-    pub(crate) fn set_nakednet_sends(mut self, nakednet_sends: bool) -> Self {
-        self.nakednet_sends = nakednet_sends;
+    pub(crate) fn send_over_nakednet_if_compiled(self) -> Self {
+        self.send_over_nakednet()
+    }
+
+    #[cfg(all(
+        any(test, feature = "experimental-testutils"),
+        not(feature = "experimental-nakednet")
+    ))]
+    pub(crate) fn send_over_nakednet_if_compiled(self) -> Self {
         self
     }
 
@@ -494,8 +496,7 @@ impl ClientConfigBuilder {
 
         Ok(ClientConfig {
             indexer_uri,
-            nym: self.nym,
-            nakednet_sends: self.nakednet_sends,
+            send_route: self.send_route,
             chain_type: self.chain_type,
             wallet_dir,
             wallet_name,
@@ -509,8 +510,7 @@ impl Default for ClientConfigBuilder {
     fn default() -> Self {
         Self {
             indexer_choice: IndexerChoice::Offline,
-            nym: zl_netutils::uplink::NymConfig::default(),
-            nakednet_sends: false,
+            send_route: uplink::SendRoute::default(),
             wallet_dir: None,
             wallet_name: None,
             chain_type: ChainType::Mainnet,

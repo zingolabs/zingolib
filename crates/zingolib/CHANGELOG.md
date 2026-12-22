@@ -10,9 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `ClientConfigBuilder::send_over_nakednet`, which exists only in a build with
   the `experimental-nakednet` feature. It opts the client in to nakednet
-  sends, and the choice is fixed when the client is built.
+  sends, and the choice is fixed when the client is built. A later
+  `ClientConfigBuilder::set_nym` leaves the opt-in in place.
+- `ClientConfig::send_route`, the `netutils::SendRoute` the client sends
+  over. It replaces `ClientConfig::nym`.
 - `LightClient::sends_over_nakednet`, which is true only when the build
-  compiles `experimental-nakednet` and the client opted in.
+  compiles `experimental-nakednet` and the client opted in. While the session
+  is online, the answer is the route of its `NetworkAccess`.
 - **Breaking:** a build with `experimental-nakednet` no longer sends over
   nakednet by itself. A client that does not call
   `ClientConfigBuilder::send_over_nakednet` starts a Nym client and sends
@@ -21,11 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `LightClient::network_status`, a watch on
   `netutils::NetworkStatus { indexer, nym }`, `None` while offline.
 - `LightClient::os_reported_change`, for a host-reported network change.
-- The `netutils::NAKEDNET_SENDS` re-export, `true` in a build with the
-  `experimental-nakednet` feature. A consumer reads it to say which route an
-  offline
-  session will transmit over. While online, a `NetworkStatus` with a Nym
-  client transmits through the mixnet.
+- The `netutils::SendRoute` re-export, the route a `NetworkAccess` is started
+  with. Its `Nakednet` variant exists only in a build with the
+  `experimental-nakednet` feature.
 - `LightClient::go_online_over`, in an `experimental-testutils` build only. It
   takes the session online over a `NetworkAccess` the caller built.
 - The `experimental-nakednet` feature. It is off by default and is never part
@@ -48,10 +50,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   test scaffolding and leaves the route alone. A consumer that enabled
   `testutils` must enable `experimental-testutils`.
 - **Breaking:** in a default build, which has no `experimental-nakednet`
-  feature, a session that runs no Nym client refuses a send, a shield and a migration part with
-  `GetClientError::MixnetOff`, where it transmitted over nakednet. A send, a
-  shield and a stored-proposal confirm are refused before any transaction is
-  built and before the stored proposal is taken.
+  feature, every online session runs a Nym client, and a send, a shield and a
+  migration part go through the mixnet, where they transmitted over nakednet.
+  Such a build cannot name the nakednet route, so it holds no code that
+  transmits over a direct connection.
 - **Breaking:** `price::race` and `price::get_source_price` take a
   `NymClient` in place of a `NetworkAccess`.
 - **Breaking:** `GrpcTransmissionClient::new` is no longer public.
@@ -67,9 +69,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `LightClient::set_nym`. The Nym setting of a client is fixed
   when the client is built, through `ClientConfigBuilder::set_nym`. A session
   keeps the network access it started until it goes offline.
+- **Breaking:** `LightClient::nym`. A consumer that asked it whether the
+  mixnet is on calls `LightClient::sends_over_nakednet`.
+- **Breaking:** `ClientConfig::nym`. A consumer reads the Nym setting from
+  the `SendRoute::Mixnet` that `ClientConfig::send_route` returns.
 - **Breaking:** the optional Nym setting. `ClientConfigBuilder::set_nym` takes
-  a `NymConfig`, and `ClientConfig::nym` and `LightClient::nym` return one.
-  The default is `NymConfig::default()`. A build without
+  a `NymConfig`. The default is `NymConfig::default()`. A build without
   `experimental-nakednet` therefore starts a Nym client in every online
   session, and such a session can always transmit. A build with
   `experimental-nakednet` starts none, so it transmits only over a direct
