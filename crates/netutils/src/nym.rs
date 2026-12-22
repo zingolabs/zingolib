@@ -30,7 +30,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 
 use crate::time::{
-    MIXNET_HIDDEN_JUDGED_PINGS, MIXNET_LOOP_COVER_INTERVAL, MIXNET_PING_DEADLINE,
+    MIXNET_HIDE_RETRY_MAX, MIXNET_HIDE_RETRY_MIN, MIXNET_LOOP_COVER_INTERVAL, MIXNET_PING_DEADLINE,
     MIXNET_PING_DEADLINE_RTTS, MIXNET_PING_INTERVAL, MIXNET_PING_LOST, MIXNET_PING_MISSES,
     MIXNET_RESTART_BACKOFF_MAX, MIXNET_RESTART_BACKOFF_MIN, MIXNET_STABLE_AFTER,
     MIXNET_START_ATTEMPT, MIXNET_START_STRETCH, MIXNET_TEARDOWN, ROUTED_CONNECT_DEADLINES,
@@ -56,8 +56,8 @@ pub struct NymConfig {
 
 /// When a client's packets leave for its gateway
 ///
-/// - `BestEffort`: `Hidden` on every network until its link proves too slow for it
-///   ([`MIXNET_HIDDEN_JUDGED_PINGS`]), then `Immediate` until another network
+/// - `BestEffort`: `Hidden`, slowed by nym itself on a slow link; a link below even that =
+///   `Immediate` for [`MIXNET_HIDE_RETRY_MIN`] (doubled per fallback), then `Hidden` tried again
 /// - `Hidden`: nym's constant-rate stream, cover in every gap (≈ 1.1 Mbit/s up even idle; a global
 ///   passive observer cannot tell when or how much the wallet sends); too slow a link = `Stalled`,
 ///   never `Immediate`
@@ -271,6 +271,53 @@ enum End {
     NetworkChanged,
     Lost(String),
     TooSlowToHide(Duration),
+    HideAgain,
+}
+
+/// What the supervisor knows of the network it is on; another network = [`Network::new`]
+///
+/// - `pings`: last [`PING_RTT_WINDOW`] self-pings under `timing`, kept across restarts (lost =
+///   [`MIXNET_PING_LOST`])
+/// - `hide_again_at`: `Some` while `Immediate` by fallback; `hide_retry` = the next fallback's wait
+struct Network {
+    failures: u32,
+    timing: RequestTiming,
+    pings: VecDeque<Duration>,
+    hide_again_at: Option<Instant>,
+    hide_retry: Duration,
+}
+
+impl Network {
+    fn new(preferred: RequestTiming) -> Self {
+        Self {
+            failures: 0,
+            timing: preferred,
+            pings: VecDeque::with_capacity(PING_RTT_WINDOW),
+            hide_again_at: None,
+            hide_retry: MIXNET_HIDE_RETRY_MIN,
+        }
+    }
+
+    fn record(&mut self, ping: Duration) {
+        if self.pings.len() == PING_RTT_WINDOW {
+            self.pings.pop_front();
+        }
+        self.pings.push_back(ping);
+    }
+
+    /// `BestEffort` → `Immediate` for `hide_retry`, doubled for the next fallback on this network
+    fn fall_back(&mut self) {
+        self.timing = RequestTiming::Immediate;
+        self.pings.clear();
+        self.hide_again_at = Some(Instant::now() + self.hide_retry);
+        self.hide_retry = self.hide_retry.saturating_mul(2).min(MIXNET_HIDE_RETRY_MAX);
+    }
+
+    fn hide_again(&mut self) {
+        self.timing = RequestTiming::BestEffort;
+        self.pings.clear();
+        self.hide_again_at = None;
+    }
 }
 
 /// Client's round trip: [`MIXNET_PING_DEADLINE`], or [`MIXNET_PING_DEADLINE_RTTS`] × the median of
@@ -288,13 +335,13 @@ fn median(returned: &VecDeque<Duration>) -> Duration {
     sorted.get(sorted.len() / 2).copied().unwrap_or_default()
 }
 
-/// Rate-hidden client's own constant-rate stream = the queue its pings wait in: median of
-/// [`MIXNET_HIDDEN_JUDGED_PINGS`]+ pings past [`MIXNET_PING_DEADLINE`] (lost = [`MIXNET_PING_LOST`])
+/// Link below even nym's slowest constant rate (its `SendingDelayController`, up to 6× slower, has
+/// already answered the queue): median of a full [`PING_RTT_WINDOW`] past [`MIXNET_PING_DEADLINE`]
 ///
-/// - judged on every ping, `Ready` or not (first ping after a start finds the queue empty: in time
-///   on any link)
+/// - full window: one outage or handover (a few late or lost pings) never drops rate hiding
+/// - window spans restarts (first ping after a start finds the queue empty: in time on any link)
 fn too_slow_to_hide(returned: &VecDeque<Duration>) -> bool {
-    returned.len() >= MIXNET_HIDDEN_JUDGED_PINGS && median(returned) > MIXNET_PING_DEADLINE
+    returned.len() == PING_RTT_WINDOW && median(returned) > MIXNET_PING_DEADLINE
 }
 
 /// Device no longer on network `on` (a later OS report) or on none (its sockets lead nowhere)
@@ -337,9 +384,10 @@ enum Ping {
 ///   a lost one as [`MIXNET_PING_LOST`]
 /// - not back within [`MIXNET_PING_LOST`] = one miss; [`MIXNET_PING_MISSES`] in a row: lost
 /// - `BestEffort` + [`too_slow_to_hide`]: ended before any miss count
+/// - `network.hide_again_at` reached, a ping just passed, no stream open: ended to hide again
 async fn hold(
     up: &ExitClient,
-    timing: RequestTiming,
+    network: &mut Network,
     stop: &CancellationToken,
     path: &mut watch::Receiver<PathReport>,
     on: u64,
@@ -348,11 +396,10 @@ async fn hold(
 ) -> Held {
     let mut ready_since: Option<Instant> = None;
     let mut misses = 0;
-    let mut returned = VecDeque::with_capacity(PING_RTT_WINDOW);
     let mut pings = tokio::time::interval(MIXNET_PING_INTERVAL);
     pings.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let end = loop {
-        up.set_round_trip(round_trip(&returned));
+        up.set_round_trip(round_trip(&network.pings));
         let pinged = async {
             pings.tick().await;
             let sent = Instant::now();
@@ -384,12 +431,9 @@ async fn hold(
             Ping::ClientGone => break End::Lost("nym client stopped".to_owned()),
         };
         tracing::debug!(?took, "nym self-ping judged");
-        if returned.len() == PING_RTT_WINDOW {
-            returned.pop_front();
-        }
-        returned.push_back(took);
-        if timing == RequestTiming::BestEffort && too_slow_to_hide(&returned) {
-            break End::TooSlowToHide(median(&returned));
+        network.record(took);
+        if network.timing == RequestTiming::BestEffort && too_slow_to_hide(&network.pings) {
+            break End::TooSlowToHide(median(&network.pings));
         }
         match pinged {
             Ping::Passed(_) => misses = 0,
@@ -409,6 +453,10 @@ async fn hold(
                 continue;
             }
             Ping::ClientGone => break End::Lost("nym client stopped".to_owned()),
+        }
+        let hide_due = network.hide_again_at.is_some_and(|at| at <= Instant::now());
+        if hide_due && up.idle() {
+            break End::HideAgain;
         }
         if ready_since.is_none() {
             ready_since = Some(Instant::now());
@@ -449,8 +497,10 @@ enum Started {
 /// - each timed-out `start` in a row: next one waits [`MIXNET_START_ATTEMPT`] longer, up to
 ///   [`MIXNET_START_STRETCH`] × (slow link ≠ dead gateway)
 /// - `path` down: no start (it could only fail) until the OS reports a network
-/// - [`End::TooSlowToHide`]: every later start on this network = [`RequestTiming::Immediate`]
-/// - another network: start aborted / client replaced, no pause, failure count from zero, `preferred`
+/// - [`End::TooSlowToHide`]: starts on this network = [`RequestTiming::Immediate`] for
+///   [`MIXNET_HIDE_RETRY_MIN`] (doubled per fallback, up to [`MIXNET_HIDE_RETRY_MAX`]), then
+///   [`End::HideAgain`]
+/// - another network: start aborted / client replaced, no pause, a new [`Network`] (`preferred`)
 /// - failure count also cleared by a client ready for [`MIXNET_STABLE_AFTER`]
 async fn supervise<S, F>(
     mut start: S,
@@ -463,9 +513,8 @@ async fn supervise<S, F>(
     S: FnMut(RequestTiming) -> F,
     F: Future<Output = Result<ExitClient, NymError>>,
 {
-    let mut failures = 0;
+    let mut network = Network::new(preferred);
     let mut timed_out = 0;
-    let mut timing = preferred;
     loop {
         let on = tokio::select! {
             () = stop.cancelled() => break,
@@ -476,7 +525,7 @@ async fn supervise<S, F>(
         };
         let attempt =
             MIXNET_START_ATTEMPT.saturating_mul((timed_out + 1).min(MIXNET_START_STRETCH));
-        let starting = tokio::time::timeout(attempt, start(timing));
+        let starting = tokio::time::timeout(attempt, start(network.timing));
         let started = tokio::select! {
             () = stop.cancelled() => Started::Stopped,
             off = path.wait_for(|path| off_network(path, on)) => match off {
@@ -500,10 +549,10 @@ async fn supervise<S, F>(
             Started::TimedOut(attempt) => (NymError::StartTimeout(attempt).to_string(), None),
             Started::Failed(cause) => (cause, None),
             Started::Up(up) => {
-                let held = hold(&up, timing, &stop, &mut path, on, &status, &exit).await;
+                let held = hold(&up, &mut network, &stop, &mut path, on, &status, &exit).await;
                 exit.send_replace(None);
                 if held.ready_for >= Some(MIXNET_STABLE_AFTER) {
-                    failures = 0;
+                    network.failures = 0;
                 }
                 let cause = match held.end {
                     End::Stopped => {
@@ -513,11 +562,16 @@ async fn supervise<S, F>(
                     End::NetworkChanged => "network changed".to_owned(),
                     End::Lost(cause) => cause,
                     End::TooSlowToHide(median) => {
-                        timing = RequestTiming::Immediate;
+                        let retry = network.hide_retry;
+                        network.fall_back();
                         format!(
                             "median self-ping {median:?} under rate hiding: restarting without \
-                             it on this network"
+                             it for {retry:?}"
                         )
+                    }
+                    End::HideAgain => {
+                        network.hide_again();
+                        "restarting with rate hiding".to_owned()
                     }
                 };
                 (cause, Some(up))
@@ -525,10 +579,10 @@ async fn supervise<S, F>(
         };
         let moved = off_network(&path.borrow(), on);
         if moved {
-            failures = 0;
-            timing = preferred;
+            network = Network::new(preferred);
         }
-        failures += 1;
+        network.failures += 1;
+        let failures = network.failures;
         tracing::warn!(attempt = failures, %cause, "nym client down, restarting");
         status.send_replace(NymStatus::Reconnecting {
             attempt: failures,
@@ -541,10 +595,7 @@ async fn supervise<S, F>(
             () = stop.cancelled() => break,
             // another network, before the pause or during it: no pause (failures = old network's)
             off = path.wait_for(|path| off_network(path, on)) => match off {
-                Ok(_) => {
-                    failures = 0;
-                    timing = preferred;
-                }
+                Ok(_) => network = Network::new(preferred),
                 Err(_access_gone) => break,
             },
             () = tokio::time::sleep(backoff(failures)) => {}
@@ -988,14 +1039,14 @@ mod tests {
         );
     }
 
-    /// Slow uplink: rate hiding dropped once a client's median ping is late (ready before or not),
-    /// kept off until the network changes (an `Immediate` client's late pings = slow link, nothing to drop)
+    /// `BestEffort` on one network: a blip keeps rate hiding, a full window of slow pings (across a
+    /// restart) drops it for 10 min, then it is tried again once no stream is open
     #[tokio::test(start_paused = true)]
-    async fn a_link_too_slow_to_hide_the_send_rate_sends_immediately_until_another_network() {
+    async fn a_link_too_slow_to_hide_the_send_rate_sends_immediately_then_hides_again() {
         let (starts, scripted) = mpsc::unbounded_channel::<Result<ExitClient, NymError>>();
         let scripted = Arc::new(tokio::sync::Mutex::new(scripted));
         let (starting, mut started) = mpsc::unbounded_channel::<RequestTiming>();
-        let (path, path_reports) = watch::channel(PathReport {
+        let (_path, path_reports) = watch::channel(PathReport {
             status: PathStatus::Up,
             changes: 0,
         });
@@ -1013,9 +1064,9 @@ mod tests {
         };
         let nym = NymClient::supervised(start, RequestTiming::BestEffort, path_reports);
         let mut status = nym.status();
+        let uri = http::Uri::from_static("https://indexer.example:443");
 
-        // start 1, best effort (hidden): A's first ping in time (queue still empty) = ready, its 2nd back after
-        // 15 s, its 3rd never → median 15 s → replaced
+        // start 1, hidden: A's pings = in time, 3 × 15 s late (a blip), in time → A kept
         assert_eq!(
             started.recv().await,
             Some(RequestTiming::BestEffort),
@@ -1026,9 +1077,19 @@ mod tests {
         let ping = next_ping(&mut requests_a).await;
         pong(&exit_a, ping);
         nym.ready().await.expect("ready on A");
+        for _ in 0..3 {
+            let ping = next_ping(&mut requests_a).await;
+            tokio::time::sleep(Duration::from_secs(15)).await;
+            pong(&exit_a, ping);
+        }
+        assert_eq!(*status.borrow(), NymStatus::Stalled);
         let ping = next_ping(&mut requests_a).await;
-        tokio::time::sleep(Duration::from_secs(15)).await;
         pong(&exit_a, ping);
+        nym.ready().await.expect("ready on A after the blip");
+        assert!(started.try_recv().is_err(), "A kept: no start after it");
+
+        // A's next 2 pings never back → replaced, still hidden (window: 7 pings, not judged)
+        let _unanswered = next_ping(&mut requests_a).await;
         let _unanswered = next_ping(&mut requests_a).await;
         let down = status
             .wait_for(|status| matches!(status, NymStatus::Reconnecting { .. }))
@@ -1039,26 +1100,37 @@ mod tests {
             down,
             NymStatus::Reconnecting {
                 attempt: 1,
-                cause:
-                    "median self-ping 15s under rate hiding: restarting without it on this network"
-                        .into(),
+                cause: "2 self-pings unanswered, 30s each".into(),
             }
         );
-
-        // start 2, immediate: B ready on its first ping; then gone (same network)
         assert_eq!(
             started.recv().await,
-            Some(RequestTiming::Immediate),
+            Some(RequestTiming::BestEffort),
             "start 2"
         );
+
+        // start 2: B's first ping in time (queue empty after a start) fills the window:
+        // 0, 15, 15, 15, 0, 30, 30, 0 s → median 15 s → replaced without rate hiding
         let (exit_b, mut requests_b) = fake_client(2);
         starts.send(Ok(exit_b.clone())).expect("supervisor runs");
         let ping = next_ping(&mut requests_b).await;
         pong(&exit_b, ping);
-        nym.ready().await.expect("ready on B");
-        drop(requests_b);
+        let down = status
+            .wait_for(|status| matches!(status, NymStatus::Reconnecting { attempt: 2, .. }))
+            .await
+            .expect("supervisor runs")
+            .clone();
+        let fell_back = tokio::time::Instant::now();
+        assert_eq!(
+            down,
+            NymStatus::Reconnecting {
+                attempt: 2,
+                cause: "median self-ping 15s under rate hiding: restarting without it for 600s"
+                    .into(),
+            }
+        );
 
-        // start 3, still immediate: C's 3 late pings keep it (stalled), its 4th in time = ready
+        // start 3, immediate: C's 3 late pings keep it (slow link, nothing to drop), then ready
         assert_eq!(
             started.recv().await,
             Some(RequestTiming::Immediate),
@@ -1075,14 +1147,29 @@ mod tests {
         let ping = next_ping(&mut requests_c).await;
         pong(&exit_c, ping);
         nym.ready().await.expect("ready on C");
-        assert!(started.try_recv().is_err(), "C kept: no start after it");
 
-        // another network: best effort again
-        path.send_modify(|path| path.changes += 1);
+        // 10 min after the fallback, a stream open: C kept; stream closed: next passed ping →
+        // replaced with rate hiding
+        let stream = nym.open_exit(uri).await.expect("stream while ready");
+        while fell_back.elapsed() < Duration::from_secs(11 * 60) {
+            let ping = next_ping(&mut requests_c).await;
+            pong(&exit_c, ping);
+        }
+        assert!(started.try_recv().is_err(), "stream open: C kept");
+        drop(stream);
+        let ping = next_ping(&mut requests_c).await;
+        pong(&exit_c, ping);
         assert_eq!(
             started.recv().await,
             Some(RequestTiming::BestEffort),
             "start 4"
+        );
+        assert_eq!(
+            *status.borrow(),
+            NymStatus::Reconnecting {
+                attempt: 1,
+                cause: "restarting with rate hiding".into(),
+            }
         );
 
         nym.disconnect().await;

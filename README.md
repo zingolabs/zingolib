@@ -50,9 +50,10 @@ fails. Below that floor it stays `Stalled` or `Reconnecting` and never reports
 `Ready`.
 
 **Rate hiding:** Nym sends at a constant rate, so even a global observer cannot
-tell when the wallet is active. On a link too slow for that, zingolib drops the
-constant rate until the next network change: servers still never see the
-device's IP, but an observer of its link sees when the wallet sends. That is
+tell when the wallet is active. On a slow link Nym lowers that rate by itself.
+On a link too slow even for the lowest rate, zingolib drops the constant rate
+for 10 minutes (longer each time), then tries it again: servers still never see
+the device's IP, but an observer of its link sees when the wallet sends. That is
 `RequestTiming::BestEffort`, the default. `Hidden` never drops the constant
 rate (a slow link stays `Stalled`); `Immediate` never uses it.
 
