@@ -65,7 +65,6 @@ All features are **off by default**.
 | Feature | What it enables |
 |---|---|
 | `globally-public-transparent` | `TransparentIndexer` sub-trait: t-address balance, transaction history, and UTXO queries. Requires `tokio-stream`. |
-| `ping-very-insecure` | `Indexer::ping()` method. Name mirrors the server-side `--ping-very-insecure` CLI flag. Testing only. |
 | `nym` | `nym::NymClient`, the in-process Nym client (nym-sdk 4.0): TCP streams through public exits, which an `Uplink` uses for transmissions and HTTPS GETs. |
 | `diag-serde` | Serialization of the `diag` types. |
 | `experimental-testutils` | Never shipped. `time::test`, the temporal parameters that tests own, the localhost certificate, and the server stubs for mock indexers. |
