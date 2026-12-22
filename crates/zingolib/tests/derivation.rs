@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-#![cfg(all(feature = "perspective", feature = "experimental"))]
+#![cfg(all(feature = "perspective", feature = "experimental-testutils"))]
 //! Unit tests of the value-transfer derivation over fabricated wallet
 //! transaction records.
 

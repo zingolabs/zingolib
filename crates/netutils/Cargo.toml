@@ -72,11 +72,17 @@ socket2 = { version = "0.6", features = ["all"] }
 globally-public-transparent = []
 ping-very-insecure = []
 diag-serde = []
+# Never part of a shipped build. Both halves at once: the shape of zingolib's
+# own test targets.
+experimental = ["experimental-testutils", "experimental-nakednet"]
 # Never part of a shipped build. Exposes `time::test`, the temporal parameters
-# owned by tests, and lets a session that runs no Nym client send a
-# transaction over a direct connection. Without this feature such a session
+# owned by tests, the localhost certificate, and the server stubs for mock
+# indexers. Enabled by the dev-dependencies of downstream crates.
+experimental-testutils = []
+# Never part of a shipped build. Lets a session that runs no Nym client send
+# a transaction over a direct connection. Without this feature such a session
 # is refused.
-experimental = []
+experimental-nakednet = []
 
 [build-dependencies]
 protox.workspace = true

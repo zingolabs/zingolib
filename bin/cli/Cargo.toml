@@ -17,7 +17,7 @@ license = "MIT"
 # client, so its session transmits over a direct connection. The nakednet
 # server-selection sweep also lives behind it, which ADR 0029 deletes from
 # other builds.
-experimental = ["zingolib/experimental"]
+experimental-nakednet = ["zingolib/experimental-nakednet"]
 
 [dependencies]
 # This consumer funnels through zingolib's re-exports (`zingolib::netutils`,
@@ -52,10 +52,10 @@ zl-netutils = { workspace = true }
 tempfile = { workspace = true }
 # The offline-contract tests build Indexerless clients from synthetic
 # wallets, so every command's offline behavior is pinned without a network.
-zingolib = { workspace = true, features = ["experimental"] }
+zingolib = { workspace = true, features = ["experimental-testutils"] }
 # The heartbeat and log-file tests read their temporal parameters from
 # `time::test`.
-zl-netutils = { workspace = true, features = ["experimental"] }
+zl-netutils = { workspace = true, features = ["experimental-testutils"] }
 # test-util powers the paused-clock heartbeat tests.
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "macros", "test-util"] }
 tonic = { workspace = true }

@@ -15,10 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `expiry_height` and `expiry_time`.
 
 ### Changed
-- **Breaking:** the `nakednet-test-mode` feature is renamed `experimental`.
-  It stays off by default and is never part of a shipped build. It now turns
-  on zingolib's `experimental` feature, so its session starts no Nym client
-  and transmits over a direct connection.
+- **Breaking:** the `nakednet-test-mode` feature is renamed
+  `experimental-nakednet`. It stays off by default and is never part of a
+  shipped build. It now turns on zingolib's `experimental-nakednet` feature,
+  so its session starts no Nym client and transmits over a direct connection.
 - `nym` build: sends and price fetches go through Nym exits, chain reads go
   to the indexer directly.
 - `nym` build: Nym client state is kept under `<data-dir>/nym`, and
@@ -31,8 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 - **Breaking:** the `nym` feature, and with it the default feature set.
   Every build compiles the mixnet transport, so no build is limited to
-  Offline Mode. The `experimental` feature alone selects the route: a build with
-  it starts no Nym client and connects directly, and a build without it
+  Offline Mode. The `experimental-nakednet` feature alone selects the route: a
+  build with it starts no Nym client and connects directly, and a build without it
   starts one at the go-online moment. A build with `nakednet-test-mode` formerly
   started a Nym client unless it also passed `--no-default-features`.
   `NetworkCommandError::NoMixnet` and the refusals that told the user to

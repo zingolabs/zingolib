@@ -355,9 +355,14 @@ jobs:
 
       # The lib suites run in the test-nym job below, sharded like the
       # normal suite. This job keeps the targets nextest archives never
-      # hold: the doc tests.
+      # hold: the doc tests, and the direct-connection shape.
       - name: Doc-test zingolib
         run: cargo test -p zingolib --doc
+
+      # The direct-connection shape (`--features experimental-nakednet`,
+      # run-cli's `--nakednet`) must keep building and passing.
+      - name: Test zingolib-cli with the experimental-nakednet feature
+        run: cargo test -p zingolib-cli --features experimental-nakednet --lib
 
   run-doc-tests:
     name: Run doc tests

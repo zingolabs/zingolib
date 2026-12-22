@@ -786,9 +786,9 @@ fn session_nym(data_dir: &std::path::Path) -> zingolib::netutils::NymConfig {
 
 const NYM_CACHE_DIR: &str = "nym";
 
-/// The minted launch notice for an `experimental` session that went
+/// The minted launch notice for an `experimental-nakednet` session that went
 /// online, naming what the build suspended and what it costs its user.
-const NAKEDNET_NOTICE: &str = "WARNING: this build carries `experimental`, so it went online with NO \
+const NAKEDNET_NOTICE: &str = "WARNING: this build carries `experimental-nakednet`, so it went online with NO \
      mixnet. Every request — sync, and anything else this session makes — \
      travels nakednet, and the indexer sees this machine's IP address. This \
      feature exists to measure the mixnet's cost against its absence and is \
