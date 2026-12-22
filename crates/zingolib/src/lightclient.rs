@@ -196,10 +196,21 @@ impl LightClient {
             }
         };
 
+        Self::from_wallet(wallet, &config).await
+    }
+
+    /// - Installs the default rustls `CryptoProvider` when none is installed.
+    /// - Goes online on the current tokio runtime when `config` names an indexer.
+    /// - Fetches the standard fee from the indexer when the client is online.
+    #[allow(clippy::result_large_err)]
+    async fn from_wallet(
+        wallet: LightWallet,
+        config: &ClientConfig,
+    ) -> Result<Self, LightClientError> {
         // For https URIs GrpcIndexer::new pre-builds a TLS endpoint, which requires a rustls CryptoProvider.
         zl_netutils::ensure_default_crypto_provider();
 
-        let network = Self::network_access_from(&config).await?;
+        let network = Self::network_access_from(config).await?;
 
         let mut client = Self::assemble(config.get_wallet_path().to_path_buf(), wallet, network);
         // A config that names an indexer is online from construction, so the
@@ -208,6 +219,16 @@ impl LightClient {
             client.fetch_standard_fee().await;
         }
         Ok(client)
+    }
+
+    /// - Goes online on the current tokio runtime when `config` names an indexer.
+    #[cfg(any(test, feature = "experimental-testutils"))]
+    #[allow(clippy::result_large_err)]
+    pub async fn new_for_test_with(
+        wallet: LightWallet,
+        config: ClientConfig,
+    ) -> Result<Self, LightClientError> {
+        Self::from_wallet(wallet, &config).await
     }
 
     /// Wraps an already-constructed wallet, typically from
@@ -220,14 +241,16 @@ impl LightClient {
     #[cfg(any(test, feature = "experimental-testutils"))]
     pub async fn new_for_test(wallet: crate::wallet::LightWallet) -> Self {
         zl_netutils::ensure_default_crypto_provider();
-        let chain_type = wallet.chain_type();
+        let config = ClientConfig::builder()
+            .set_chain_type(wallet.chain_type())
+            .set_wallet_dir(std::env::temp_dir())
+            .set_wallet_name("zingolib-synthetic-wallet".to_string())
+            .build()
+            .expect("a config that names a wallet directory and no indexer reads nothing to build");
         Self::assemble(
-            std::env::temp_dir().join("zingolib-synthetic-wallet"),
+            config.get_wallet_path().to_path_buf(),
             wallet,
-            session::Session::offline(
-                crate::config::default_indexer_for(&chain_type),
-                zl_netutils::uplink::NymConfig::default(),
-            ),
+            Self::offline_session_from(&config),
         )
     }
 
@@ -286,19 +309,10 @@ impl LightClient {
         reader: R,
         config: ClientConfig,
     ) -> Result<Self, LightClientError> {
-        // For https URIs GrpcIndexer::new pre-builds a TLS endpoint, which requires a rustls CryptoProvider.
-        zl_netutils::ensure_default_crypto_provider();
-
         let wallet = LightWallet::read(BufReader::new(reader), config.chain_type())
             .map_err(LightClientError::FileError)?;
 
-        let network = Self::network_access_from(&config).await?;
-
-        let mut client = Self::assemble(config.get_wallet_path().to_path_buf(), wallet, network);
-        if client.is_online() {
-            client.fetch_standard_fee().await;
-        }
-        Ok(client)
+        Self::from_wallet(wallet, &config).await
     }
 
     /// Returns the chain type for lock-free access.
@@ -437,16 +451,20 @@ impl LightClient {
     async fn network_access_from(
         config: &ClientConfig,
     ) -> Result<session::Session, zl_netutils::GetClientError> {
-        let configured = config.indexer_uri();
-        let starts_online = configured.is_some();
-        let mut network = session::Session::offline(
-            configured.or_else(|| crate::config::default_indexer_for(&config.chain_type())),
-            config.nym().clone(),
-        );
-        if starts_online {
+        let mut network = Self::offline_session_from(config);
+        if config.indexer_uri().is_some() {
             network.go_online().await?;
         }
         Ok(network)
+    }
+
+    fn offline_session_from(config: &ClientConfig) -> session::Session {
+        session::Session::offline(
+            config
+                .indexer_uri()
+                .or_else(|| crate::config::default_indexer_for(&config.chain_type())),
+            config.send_route().clone(),
+        )
     }
 
     pub fn indexer_uri(&self) -> Option<http::Uri> {
@@ -469,8 +487,9 @@ impl LightClient {
         }
     }
 
-    pub fn nym(&self) -> &zl_netutils::uplink::NymConfig {
-        self.network.nym()
+    #[must_use]
+    pub fn sends_over_nakednet(&self) -> bool {
+        self.network.sends_over_nakednet()
     }
 
     pub fn connected_indexer_uri(&self) -> Option<http::Uri> {
@@ -983,6 +1002,47 @@ mod tests {
                 matches!(error, crate::lightclient::error::LightClientError::Offline),
                 "the failure must be typed, not prose: {error}"
             );
+        }
+
+        #[tokio::test]
+        async fn a_test_client_takes_its_send_route_from_its_config() {
+            let wallet = SyntheticWalletBuilder::new(
+                crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+            )
+            .build();
+            let config = crate::config::ClientConfig::builder()
+                .set_chain_type(wallet.chain_type())
+                .set_wallet_dir(std::env::temp_dir())
+                .send_over_nakednet_if_compiled()
+                .build()
+                .expect(
+                    "a config that names a wallet directory and no indexer reads nothing to build",
+                );
+            let wallet_path = config.get_wallet_path();
+
+            let client = LightClient::new_for_test_with(wallet, config)
+                .await
+                .expect("a config that names no indexer dials nothing");
+
+            assert!(!client.is_online());
+            assert_eq!(
+                client.sends_over_nakednet(),
+                cfg!(feature = "experimental-nakednet")
+            );
+            assert_eq!(client.wallet.wallet_path, wallet_path.to_path_buf());
+        }
+
+        #[tokio::test]
+        async fn a_default_test_client_sends_over_the_mixnet() {
+            let wallet = SyntheticWalletBuilder::new(
+                crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+            )
+            .build();
+
+            let client = LightClient::new_for_test(wallet).await;
+
+            assert!(!client.is_online());
+            assert!(!client.sends_over_nakednet());
         }
     }
 }

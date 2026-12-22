@@ -489,12 +489,12 @@ fn exit_walk_is_a_fresh_permutation_every_round() {
 #[tokio::test(flavor = "multi_thread")]
 async fn live_nym_grpc_indexer_reaches_the_default_indexer_through_two_exits() {
     use crate::default_indexer::MAINNET_DEFAULT_INDEXER;
-    use crate::nym::NymConfig;
     use crate::time::ROUTED_RPC_TIMEOUT;
+    use crate::uplink::SendRoute;
     use crate::{GrpcIndexer, Indexer as _, NetworkAccess};
 
     let _one_at_a_time = crate::nym::LIVE_TEST.lock().await;
-    let access = NetworkAccess::start(Some(NymConfig::default()));
+    let access = NetworkAccess::start(SendRoute::default());
     let uri: http::Uri = MAINNET_DEFAULT_INDEXER.parse().expect("valid uri");
 
     let mut answers = Vec::new();

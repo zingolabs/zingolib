@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- The `--nakednet-sends` session flag, which exists only in a build with the
+  `experimental-nakednet` feature. It opts the session in to nakednet sends
+  and is never stored. A default build refuses the flag.
+- **Breaking:** a build with `experimental-nakednet` no longer sends over
+  nakednet by itself. Without `--nakednet-sends` it starts a Nym client and
+  sends through the mixnet. `makers run-cli --nakednet` passes the flag.
 - `parse_address` prints `can_receive_memo` for every address and
   `transparent_receiver` (`p2pkh`, `p2sh` or `pq_p2sh`) for a transparent
   address, a TEX address and a unified address that holds one. A unified

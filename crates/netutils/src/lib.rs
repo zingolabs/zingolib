@@ -540,8 +540,6 @@ impl GrpcIndexer {
     }
 }
 
-pub const NAKEDNET_SENDS: bool = cfg!(feature = "experimental-nakednet");
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransmitterRoute {
     Mixnet,

@@ -5,7 +5,7 @@ use zingolib::testutils::chain_generics::networked::NetworkedTestEnvironment;
 use zingolib::testutils::lightclient::{from_inputs, get_base_address};
 
 use zl_netutils::NetworkAccess;
-use zl_netutils::uplink::NymConfig;
+use zl_netutils::uplink::SendRoute;
 
 use super::SELF_SEND_VALUE;
 
@@ -17,9 +17,9 @@ async fn a_mixnet_send_crosses_a_real_exit_to_the_node() {
     let mut client = environment.create_faucet().await;
     client.go_offline().await;
     client
-        .go_online_over(NetworkAccess::start(Some(NymConfig::default())))
+        .go_online_over(NetworkAccess::start(SendRoute::default()))
         .await
-        .expect("the uplink reopens over the Nym transport");
+        .expect("the testnet indexer answers the reopened uplink");
 
     let own_address = get_base_address(&client, PoolType::Shielded(ShieldedPool::Orchard)).await;
     let reports =

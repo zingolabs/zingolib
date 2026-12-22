@@ -13,21 +13,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `testutils` exposed, and it leaves the route alone. A consumer that enabled
   `testutils` must enable `experimental-testutils`.
 - The `experimental-nakednet` feature. It is never part of a shipped build.
-  With it, an access that runs no Nym client sends a transaction over a
-  direct connection. Without it, such an access is refused. A `GET` exists
-  only on a `NymClient`, in every build. `NAKEDNET_SENDS` reports the
-  feature.
+  With it, `SendRoute::Nakednet` exists, and an access started with that
+  route runs no Nym client and sends a transaction over a direct connection.
+  Without it, every access runs a Nym client. A `GET` exists only on a
+  `NymClient`, in every build.
+- `Route<N>`, a send route that carries `N` on the mixnet: `Mixnet(N)`, or
+  `Nakednet` in an `experimental-nakednet` build. `Route::map` changes the
+  carried value and keeps the route, `Route::mixnet` lends the value, and
+  `Route::sends_over_nakednet` reports the route. The default is `Mixnet`
+  with the default `N`.
+- `SendRoute`, an alias of `Route<NymConfig>`: the route a caller chooses
+  when it starts a `NetworkAccess`. `SendRoute::with_nym` returns the route
+  with a new Nym configuration, and it returns a nakednet route unchanged.
+  `NetworkAccess::sends_over_nakednet` reports the route of the access.
 - The `experimental` feature, which enables both of the features above.
 - `Transmitter`, the one value that sends a transaction, and
   `TransmitterRoute`, the route it sends over. `NetworkAccess::transmitter`
-  makes one: through a Nym exit when the access runs a Nym client, direct in
-  an `experimental-nakednet` build, and otherwise
-  `GetClientError::MixnetOff`. A
+  makes one over the route the access was started with: through a Nym exit
+  for `SendRoute::Mixnet`, direct for `SendRoute::Nakednet`. A
   `Transmitter` also asks the indexer for a transaction by id.
 - `NetworkAccess::nym`, the Nym client that the access started, or `None`.
 - `NymClient::transmitter` and `NymClient::get`, which always use a Nym exit.
 - `parse_send_response` is public.
-- `NetworkAccess`: `start(nym)`, `grpc(uri)`, `nym_grpc(uri)`, `get(url)`,
+- `NetworkAccess`: `start(route)`, `grpc(uri)`, `nym_grpc(uri)`, `get(url)`,
   `status()`, `os_reported_change()`, `shutdown()`. One per session, any
   number of servers, one Nym client.
 - Attributed status: `PathStatus` on `NetworkAccess::status`, `ServerStatus`

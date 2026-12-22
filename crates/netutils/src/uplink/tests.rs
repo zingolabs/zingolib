@@ -10,14 +10,79 @@ const fn ms(millis: u64) -> Duration {
 }
 
 #[test]
-fn a_send_takes_the_mixnet_with_a_nym_client_and_nakednet_only_when_the_build_allows_it() {
-    use super::access::{Sending, sending};
+fn only_a_route_without_a_mixnet_payload_sends_over_nakednet() {
+    use super::Route;
 
-    for nakednet_sends in [false, true] {
-        assert_eq!(sending(Some(()), nakednet_sends), Some(Sending::Mixnet(())));
+    assert!(!Route::Mixnet(()).sends_over_nakednet());
+    assert!(Route::<()>::Nakednet.sends_over_nakednet());
+}
+
+#[test]
+fn a_route_lends_its_mixnet_payload_and_a_nakednet_route_has_none() {
+    use super::Route;
+
+    assert_eq!(Route::Mixnet(true).mixnet(), Some(&true));
+    assert_eq!(Route::<bool>::Nakednet.mixnet(), None);
+}
+
+#[test]
+fn map_changes_the_mixnet_payload_and_keeps_the_route() {
+    use super::Route;
+
+    assert_eq!(Route::Mixnet(false).map(|sent| !sent), Route::Mixnet(true));
+    assert_eq!(
+        Route::<bool>::Nakednet.map(|sent| !sent),
+        Route::<bool>::Nakednet
+    );
+}
+
+fn nym_with_a_cache() -> super::NymConfig {
+    super::NymConfig {
+        cache: Some(std::path::PathBuf::from("nym-cache")),
     }
-    assert_eq!(sending(None::<()>, true), Some(Sending::Nakednet));
-    assert_eq!(sending(None::<()>, false), None);
+}
+
+#[test]
+fn with_nym_replaces_the_configuration_of_a_mixnet_route_only() {
+    use super::SendRoute;
+
+    assert_eq!(
+        SendRoute::default().with_nym(nym_with_a_cache()),
+        SendRoute::Mixnet(nym_with_a_cache())
+    );
+    assert_eq!(
+        SendRoute::Nakednet.with_nym(nym_with_a_cache()),
+        SendRoute::Nakednet
+    );
+}
+
+#[test]
+fn the_default_route_is_the_mixnet_with_the_default_nym_configuration() {
+    use super::{NymConfig, SendRoute};
+
+    assert_eq!(
+        SendRoute::default(),
+        SendRoute::Mixnet(NymConfig::default())
+    );
+}
+
+#[tokio::test]
+async fn an_access_without_a_nym_client_transmits_over_nakednet() {
+    use super::{NetworkAccess, Route};
+    use crate::TransmitterRoute;
+
+    let access = NetworkAccess::start_referring_to(Route::Nakednet, Vec::new());
+    let uri: http::Uri = "https://indexer.test:443"
+        .parse()
+        .expect("the literal is a well-formed URI");
+
+    let route = access
+        .transmitter(uri)
+        .map(|transmitter| transmitter.route());
+
+    assert!(matches!(route, Ok(TransmitterRoute::Nakednet)));
+    assert!(access.sends_over_nakednet());
+    access.shutdown().await;
 }
 
 /// Path outranks server, server outranks speed; each label = one severity
@@ -285,6 +350,7 @@ async fn a_failed_contact_is_charged_to_the_server_only_while_the_reference_answ
     use tokio::task::JoinSet;
 
     use super::NetworkAccess;
+    use super::Route;
     use crate::Indexer as _;
 
     let overloaded = Arc::new(AtomicBool::new(false));
@@ -333,7 +399,7 @@ async fn a_failed_contact_is_charged_to_the_server_only_while_the_reference_answ
     let reference_address = reference.local_addr().expect("bound");
 
     let indexer_uri: http::Uri = format!("http://{server_address}").parse().expect("uri");
-    let access = NetworkAccess::start_referring_to(None, vec![reference_address]);
+    let access = NetworkAccess::start_referring_to(Route::Nakednet, vec![reference_address]);
     let channel = access.grpc(indexer_uri.clone()).expect("http URI");
     let mut server_status = channel.status().expect("observed channel");
     let mut indexer = crate::GrpcIndexer::over_channel(channel);
@@ -386,7 +452,7 @@ async fn a_failed_contact_is_charged_to_the_server_only_while_the_reference_answ
     access.shutdown().await;
 
     drop(reference);
-    let cut_off = NetworkAccess::start_referring_to(None, vec![reference_address]);
+    let cut_off = NetworkAccess::start_referring_to(Route::Nakednet, vec![reference_address]);
     let mut status = cut_off.status();
     let channel = cut_off.grpc(indexer_uri).expect("http URI");
     let server_status = channel.status().expect("observed channel");
@@ -411,11 +477,13 @@ async fn a_failed_contact_is_charged_to_the_server_only_while_the_reference_answ
 #[tokio::test]
 async fn access_reports_a_good_status_for_the_default_indexer() {
     use super::NetworkAccess;
+    use super::Route;
+    use super::diagnostics::REFERENCES;
     use crate::Indexer as _;
     use crate::default_indexer::MAINNET_DEFAULT_INDEXER;
 
     let uri: http::Uri = MAINNET_DEFAULT_INDEXER.parse().expect("uri");
-    let access = NetworkAccess::start(None);
+    let access = NetworkAccess::start_referring_to(Route::Nakednet, REFERENCES.to_vec());
     let channel = access.grpc(uri.clone()).expect("https URI");
     let mut server = channel.status().expect("observed channel");
     let mut indexer = crate::GrpcIndexer::over_channel(channel);
@@ -440,14 +508,14 @@ async fn access_reports_a_good_status_for_the_default_indexer() {
 /// Live: Nym mainnet + zec.global, mixnet on
 #[tokio::test(flavor = "multi_thread")]
 async fn live_nym_access_reaches_the_indexer_and_fetches_through_exits() {
-    use super::{NetworkAccess, NymConfig};
+    use super::{NetworkAccess, SendRoute};
     use crate::Indexer as _;
     use crate::default_indexer::MAINNET_DEFAULT_INDEXER;
     use crate::time::ROUTED_RPC_TIMEOUT;
 
     let _one_at_a_time = crate::nym::LIVE_TEST.lock().await;
     let uri: http::Uri = MAINNET_DEFAULT_INDEXER.parse().expect("uri");
-    let access = NetworkAccess::start(Some(NymConfig::default()));
+    let access = NetworkAccess::start(SendRoute::default());
 
     let nym = access
         .nym()

@@ -17,23 +17,53 @@ use super::diagnostics::REFERENCES;
 use super::watch::PathWatch;
 use super::{Dial, IndexerChannel, Limits, PathRecorder, PathStatus, ServerRecorder};
 use crate::time::INDEXER_CONNECT_TIMEOUT;
-use crate::{GetClientError, NAKEDNET_SENDS, Transmitter, TransmitterRoute};
+use crate::{GetClientError, Transmitter, TransmitterRoute};
 
 const GET_BODY_LIMIT: usize = 1 << 20;
 
 pub use crate::nym::{NymClient, NymConfig, NymStatus};
 
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum Sending<N> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Route<N> {
     Mixnet(N),
+    #[cfg(any(test, feature = "experimental-nakednet"))]
     Nakednet,
 }
 
-pub(super) fn sending<N>(nym: Option<N>, nakednet_sends: bool) -> Option<Sending<N>> {
-    match nym {
-        Some(nym) => Some(Sending::Mixnet(nym)),
-        None if nakednet_sends => Some(Sending::Nakednet),
-        None => None,
+pub type SendRoute = Route<NymConfig>;
+
+impl<N> Route<N> {
+    pub fn mixnet(&self) -> Option<&N> {
+        match self {
+            Route::Mixnet(mixnet) => Some(mixnet),
+            #[cfg(any(test, feature = "experimental-nakednet"))]
+            Route::Nakednet => None,
+        }
+    }
+
+    pub fn map<M>(self, mixnet: impl FnOnce(N) -> M) -> Route<M> {
+        match self {
+            Route::Mixnet(current) => Route::Mixnet(mixnet(current)),
+            #[cfg(any(test, feature = "experimental-nakednet"))]
+            Route::Nakednet => Route::Nakednet,
+        }
+    }
+
+    pub fn sends_over_nakednet(&self) -> bool {
+        self.mixnet().is_none()
+    }
+}
+
+impl SendRoute {
+    #[must_use]
+    pub fn with_nym(self, nym: NymConfig) -> Self {
+        self.map(|_| nym)
+    }
+}
+
+impl<N: Default> Default for Route<N> {
+    fn default() -> Self {
+        Route::Mixnet(N::default())
     }
 }
 
@@ -91,7 +121,7 @@ pub enum HttpGetError {
 }
 
 struct Inner {
-    nym: Option<NymClient>,
+    route: Route<NymClient>,
     path: PathRecorder,
     status: watch::Receiver<NetworkStatus>,
     os_changed: Arc<Notify>,
@@ -116,17 +146,17 @@ impl std::fmt::Debug for NetworkAccess {
 }
 
 impl NetworkAccess {
-    /// Returns at once, dials nothing. `nym`: `Some` = mixnet on, its client started here.
-    /// Needs a tokio runtime
-    pub fn start(nym: Option<NymConfig>) -> Self {
-        Self::start_referring_to(nym, REFERENCES.to_vec())
+    /// - Spawns the path watch on the current tokio runtime.
+    /// - Starts the Nym client of a [`SendRoute::Mixnet`] on the current tokio runtime.
+    pub fn start(route: SendRoute) -> Self {
+        Self::start_referring_to(route.map(NymClient::start), REFERENCES.to_vec())
     }
 
-    pub(super) fn start_referring_to(nym: Option<NymConfig>, references: Vec<SocketAddr>) -> Self {
+    pub(super) fn start_referring_to(route: Route<NymClient>, references: Vec<SocketAddr>) -> Self {
         let path = PathRecorder::new(Limits::NAKEDNET, references);
         let os_changed = Arc::new(Notify::new());
         let mut tasks = JoinSet::new();
-        let nym = nym.map(NymClient::start);
+        let nym = route.mixnet().cloned();
         let (nym_status, on_change) = {
             let changed = nym.clone();
             let on_change = move || changed.iter().for_each(NymClient::network_changed);
@@ -140,7 +170,7 @@ impl NetworkAccess {
         tasks.spawn(watch_path(path.clone(), os_changed.clone(), on_change));
         tasks.spawn(publish(path.status(), nym_status, status_tx));
         Self(Arc::new(Inner {
-            nym,
+            route,
             path,
             status,
             os_changed,
@@ -182,9 +212,10 @@ impl NetworkAccess {
     }
 
     pub fn transmitter(&self, uri: Uri) -> Result<Transmitter, GetClientError> {
-        match sending(self.nym(), NAKEDNET_SENDS).ok_or(GetClientError::MixnetOff)? {
-            Sending::Mixnet(nym) => nym.transmitter(uri),
-            Sending::Nakednet => {
+        match &self.0.route {
+            Route::Mixnet(nym) => nym.transmitter(uri),
+            #[cfg(any(test, feature = "experimental-nakednet"))]
+            Route::Nakednet => {
                 let channel = self.grpc(uri)?;
                 Ok(Transmitter::over(channel, TransmitterRoute::Nakednet))
             }
@@ -192,7 +223,11 @@ impl NetworkAccess {
     }
 
     pub fn nym(&self) -> Option<&NymClient> {
-        self.0.nym.as_ref()
+        self.0.route.mixnet()
+    }
+
+    pub fn sends_over_nakednet(&self) -> bool {
+        self.0.route.sends_over_nakednet()
     }
 
     /// Host's report of a network change (Android `ConnectivityManager`: no route monitor there)
@@ -206,7 +241,7 @@ impl NetworkAccess {
         let mut tasks =
             std::mem::take(&mut *tasks.unwrap_or_else(|poisoned| poisoned.into_inner()));
         tasks.shutdown().await;
-        if let Some(nym) = &self.0.nym {
+        if let Some(nym) = self.nym() {
             nym.disconnect().await;
         }
     }

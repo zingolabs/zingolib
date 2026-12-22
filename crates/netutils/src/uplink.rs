@@ -17,6 +17,7 @@ pub mod watch;
 
 pub use access::{
     HttpGetError, HttpResponse, NetworkAccess, NetworkStatus, NymClient, NymConfig, NymStatus,
+    Route, SendRoute,
 };
 pub(crate) use channel::Observed;
 pub use channel::{IndexerChannel, ObservedCall};

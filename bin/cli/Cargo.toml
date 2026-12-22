@@ -13,8 +13,9 @@ license = "MIT"
 # offline session touches no network (ADR 0025), and only an Online session's
 # go-online moment provisions (ADR 0024).
 #
-# Never a default and never shipped. A build with this feature starts no Nym
-# client, so its session transmits over a direct connection. The nakednet
+# Never a default and never shipped. A build with this feature accepts the
+# `--nakednet-sends` session flag. A session that passes the flag starts no Nym
+# client, so it transmits over a direct connection. The nakednet
 # server-selection sweep also lives behind it, which ADR 0029 deletes from
 # other builds.
 experimental-nakednet = ["zingolib/experimental-nakednet"]

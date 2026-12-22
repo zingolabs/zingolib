@@ -1175,7 +1175,7 @@ fn render_live_status(lightclient: &LightClient) -> String {
     let status = status.borrow();
     render_status(
         status.as_ref(),
-        travels_the_mixnet(status.as_ref(), zingolib::netutils::NAKEDNET_SENDS),
+        travels_the_mixnet(status.as_ref(), lightclient.sends_over_nakednet()),
     )
 }
 
