@@ -20,7 +20,6 @@
 //! | Feature | What it enables |
 //! |---|---|
 //! | `globally-public-transparent` | `TransparentIndexer` sub-trait for t-address balance, transaction history, and UTXO queries. Pulls in `tokio-stream`. |
-//! | `ping-very-insecure` | `Indexer::ping` method. Name mirrors the server-side `--ping-very-insecure` CLI flag. Testing only. |
 //! | `nym` | [`nym::NymClient`]: in-process Nym client (nym-sdk 4.0): TCP streams through public exits; Nym transports of [`uplink::NetworkAccess`]. |
 //!
 
@@ -40,9 +39,6 @@ use lightwallet_protocol::{
     GetMempoolTxRequest, GetSubtreeRootsArg, LightdInfo, RawTransaction, StandardFee, SubtreeRoot,
     TxFilter,
 };
-
-#[cfg(feature = "ping-very-insecure")]
-use lightwallet_protocol::{Duration as ProtoDuration, PingResponse};
 
 pub mod crypto;
 pub mod default_indexer;
@@ -509,19 +505,6 @@ pub trait Indexer {
         arg: GetSubtreeRootsArg,
         timeout: Duration,
     ) -> impl Future<Output = Result<IndexerStream<SubtreeRoot>, IndexerError>> + Send;
-
-    /// Simulate server latency for testing.
-    ///
-    /// The server will delay for the requested duration before responding.
-    /// Returns the number of concurrent Ping RPCs at entry and exit.
-    /// Requires the server to be started with `--ping-very-insecure`.
-    /// Do not enable in production.
-    #[cfg(feature = "ping-very-insecure")]
-    fn ping(
-        &mut self,
-        duration: ProtoDuration,
-        timeout: Duration,
-    ) -> impl Future<Output = Result<PingResponse, IndexerError>> + Send;
 }
 
 pub struct GrpcIndexer<V = wire::Generated> {
@@ -805,18 +788,6 @@ impl<V: wire::Vocabulary> Indexer for GrpcIndexer<V> {
     ) -> Result<IndexerStream<SubtreeRoot>, IndexerError> {
         rpc::call_stream(arg, timeout, |request| {
             self.nakednet_client.get_subtree_roots(request)
-        })
-        .await
-    }
-
-    #[cfg(feature = "ping-very-insecure")]
-    async fn ping(
-        &mut self,
-        duration: ProtoDuration,
-        timeout: Duration,
-    ) -> Result<PingResponse, IndexerError> {
-        rpc::call(duration, timeout, |request| {
-            self.nakednet_client.ping(request)
         })
         .await
     }
