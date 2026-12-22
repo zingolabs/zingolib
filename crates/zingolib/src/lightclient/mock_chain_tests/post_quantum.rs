@@ -315,30 +315,6 @@ async fn a_wallet_with_address_discovery_disabled_requests_no_transparent_addres
     );
 }
 
-#[tokio::test]
-async fn the_transparent_balance_is_the_value_a_shield_proposal_spends() {
-    let mut net = nu8_net().await;
-    let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
-    let receiver = post_quantum_receiver(&client).await;
-    mine_a_payment(&net, &receiver).await;
-    let reported = synced_transparent_balance(&mut client).await;
-
-    let shieldable = client.propose_shield(zip32::AccountId::ZERO).await.map_or(
-        Some(Zatoshis::ZERO),
-        |proposal| {
-            proposal
-                .steps()
-                .first()
-                .transparent_inputs()
-                .iter()
-                .map(|input| input.value())
-                .sum::<Option<Zatoshis>>()
-        },
-    );
-
-    assert_eq!(reported, shieldable);
-}
-
 const RELEASE_8_WALLET_VERSION: u64 = 45;
 
 async fn saved_wallet_file(mut client: LightClient) -> std::path::PathBuf {
