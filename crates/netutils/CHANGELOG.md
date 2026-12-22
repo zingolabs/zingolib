@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+- **Breaking:** the `ping-very-insecure` feature and the `Indexer::ping`
+  method it compiled. No crate in the workspace enabled the feature, and the
+  mobile app does not use it. A consumer that called `Indexer::ping` has no
+  replacement.
+
 ### Added
 - `NetworkAccess`: `start(nym)`, `grpc(uri)`, `nym_grpc(uri)`, `get(url)`,
   `status()`, `os_reported_change()`, `shutdown()`. One per session, any
