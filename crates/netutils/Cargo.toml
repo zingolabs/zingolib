@@ -70,7 +70,6 @@ socket2 = { version = "0.6", features = ["all"] }
 
 [features]
 globally-public-transparent = []
-ping-very-insecure = []
 diag-serde = []
 # Never part of a shipped build. Both halves at once: the shape of zingolib's
 # own test targets.

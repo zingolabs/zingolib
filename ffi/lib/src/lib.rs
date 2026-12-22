@@ -330,6 +330,10 @@ fn ffi_error(e: LightClientError) -> ZingolibError {
             | SendError::OpReturn(_)
             | SendError::OpReturnNotCalculable
             | SendError::OpReturnSourceAddressStale => FailureKind::Send.with(detail),
+            SendError::Unroutable(_) => ZingolibError::Transmission {
+                detail,
+                reject: None,
+            },
             SendError::TransmissionError(transmission) => match transmission {
                 TransmissionError::TransmissionFailed { reject, .. } => {
                     ZingolibError::Transmission {

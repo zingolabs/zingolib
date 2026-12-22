@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+- **Breaking:** the `ping-very-insecure` feature and the `Indexer::ping`
+  method it compiled. No crate in the workspace enabled the feature, and the
+  mobile app does not use it. A consumer that called `Indexer::ping` has no
+  replacement.
+
 ### Added
 - **Breaking:** the `experimental-testutils` feature, which replaces
   `testutils`. It is never part of a shipped build. It exposes what

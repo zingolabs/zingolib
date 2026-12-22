@@ -1212,15 +1212,21 @@ async fn network_command(
             // In an offline session `network on` is itself the Connectivity
             // Consent act (ADR 0026), for this session only. A session that
             // already holds an Indexer keeps it (zingo-adrs zingolib/0063).
-            let indexer = match lightclient.connected_indexer_uri() {
-                Some(held) => held,
-                None => lightclient
-                    .go_online()
-                    .await
-                    .map_err(|source| NetworkCommandError::Indexer { source })?,
+            let (indexer, went_online) = match lightclient.connected_indexer_uri() {
+                Some(held) => (held, false),
+                None => (
+                    lightclient
+                        .go_online()
+                        .await
+                        .map_err(|source| NetworkCommandError::Indexer { source })?,
+                    true,
+                ),
             };
+            let notice = crate::nakednet_notice(went_online, lightclient.sends_over_nakednet())
+                .map(|notice| format!("{notice}\n\n"))
+                .unwrap_or_default();
             Ok(format!(
-                "Session Indexer {indexer}. {}",
+                "{notice}Session Indexer {indexer}. {}",
                 render_live_status(lightclient),
             ))
         }

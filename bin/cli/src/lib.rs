@@ -822,6 +822,13 @@ const NAKEDNET_NOTICE: &str = "WARNING: this session opted in with `--nakednet-s
      never a default; a build for use rather than measurement must not carry \
      it.";
 
+pub(crate) fn nakednet_notice(
+    went_online: bool,
+    sends_over_nakednet: bool,
+) -> Option<&'static str> {
+    (went_online && sends_over_nakednet).then_some(NAKEDNET_NOTICE)
+}
+
 /// The minted launch notice for a deliberate `--offline` session, naming
 /// the only exit.
 const DELIBERATE_OFFLINE_NOTICE: &str = "This session is deliberately offline (--offline): network-requiring \
@@ -938,8 +945,8 @@ fn get_communications(matches: &clap::ArgMatches) -> std::io::Result<Communicati
             Communications::DeliberateOffline
         }
         ConnectivityDecision::Online { store } => {
-            if opts_in_to_nakednet_sends(matches) {
-                eprintln!("{NAKEDNET_NOTICE}");
+            if let Some(notice) = nakednet_notice(true, opts_in_to_nakednet_sends(matches)) {
+                eprintln!("{notice}");
             }
             if store {
                 zingolib::connectivity::store_standing_online(&data_dir)?;
