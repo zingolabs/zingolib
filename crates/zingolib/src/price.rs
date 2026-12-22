@@ -128,7 +128,7 @@ impl PriceRaceFailure {
 ///
 /// - every source failed → raced again after [`PRICE_RACE_RETRY_INTERVAL`] while `limits.timeout`
 ///   lasts (each fetch bounded by what remains of it)
-/// - every failure one no retry lifts ([`fixed_refusal`]) → returned at once
+/// - every failure one no retry lifts (`fixed_refusal`) → returned at once
 /// - `limits.timeout` spent → the last race's typed failures
 pub async fn race(
     access: &NetworkAccess,

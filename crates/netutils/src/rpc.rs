@@ -55,5 +55,5 @@ pub(crate) async fn call_stream<Message, T, Response>(
 where
     Response: Future<Output = Result<tonic::Response<tonic::Streaming<T>>, tonic::Status>>,
 {
-    stream(method(timed(message, timeout))).await
+    call(message, timeout, method).await.map(IndexerStream)
 }
