@@ -18,7 +18,7 @@ use zcash_client_backend::{
         chain::{ChainState, CommitmentTreeRoot},
         error::FindAccountForAddressError,
         locking::{LockError, LockFilter, LockOwner},
-        wallet::{ConfirmationsPolicy, TargetHeight},
+        wallet::{ConfirmationsPolicy, SpendPurpose, TargetHeight},
     },
     wallet::{
         Exposure, NoteId, OutputRef as LockedOutputRef, ReceivedNote, TransparentAddressMetadata,
@@ -29,7 +29,10 @@ use zcash_keys::{
     address::{TransparentReceiver, UnifiedAddress},
     keys::{
         UnifiedFullViewingKey,
-        transparent::{TransparentKeyScope, pq::PqKeyIndex},
+        transparent::{
+            TransparentKeyScope,
+            pq::{PqKeyIndex, PqKeyOrigin},
+        },
     },
 };
 use zcash_primitives::{
@@ -42,7 +45,7 @@ use zcash_protocol::{
     memo::Memo,
 };
 use zcash_transparent::address::TransparentAddress;
-use zcash_transparent::bundle::OutPoint;
+use zcash_transparent::bundle::{OutPoint, pq::bonsai};
 
 use super::note_selection::{self, Selection};
 use super::{
@@ -391,6 +394,21 @@ impl WalletRead for LightWallet {
         Ok(None)
     }
 
+    fn get_pq_receiver_for_index(
+        &self,
+        _account_id: Self::AccountId,
+        _index: PqKeyIndex,
+    ) -> Result<Option<PqP2shReceiver>, Self::Error> {
+        unimplemented!()
+    }
+
+    fn get_pq_spending_key_origins(
+        &self,
+        _account_id: Self::AccountId,
+    ) -> Result<Vec<(bonsai::PublicKey, PqKeyOrigin)>, Self::Error> {
+        unimplemented!()
+    }
+
     fn utxo_query_height(
         &self,
         _account: Self::AccountId,
@@ -415,6 +433,7 @@ impl WalletRead for LightWallet {
         _txid: TxId,
         _target_height: TargetHeight,
         _confirmations_policy: ConfirmationsPolicy,
+        _spend_purpose: SpendPurpose,
     ) -> Result<Vec<ReceivedTransactionOutput>, Self::Error> {
         unimplemented!()
     }
@@ -731,6 +750,16 @@ impl WalletWrite for LightWallet {
         unimplemented!()
     }
 
+    fn register_pq_spending_key(
+        &mut self,
+        _account_id: <Self as WalletRead>::AccountId,
+        _index: PqKeyIndex,
+        _public_key: bonsai::PublicKey,
+        _mode: bonsai::KeyMode,
+    ) -> Result<(), <Self as WalletRead>::Error> {
+        unimplemented!()
+    }
+
     fn reserve_next_n_ephemeral_addresses(
         &mut self,
         account_id: <Self as WalletRead>::AccountId,
@@ -998,6 +1027,10 @@ impl InputSource for LightWallet {
             )?,
             ironwood: self.note_candidates(anchor_height, account, exclude, &unreserved)?,
         };
+        let candidates = match self.offered_note_cap {
+            Some(cap) => candidates.most_valuable(cap),
+            None => candidates,
+        };
         let notes = match note_selection::select(target_value, sources, candidates) {
             Selection::Sufficient { notes }
             | Selection::Insufficient { notes }
@@ -1054,6 +1087,7 @@ impl InputSource for LightWallet {
         address: &TransparentReceiver,
         target_height: TargetHeight,
         confirmations_policy: ConfirmationsPolicy,
+        spend_purpose: SpendPurpose,
         _output_filter: CoinbaseFilter,
         _lock_filter: LockFilter<'_>,
     ) -> Result<Vec<WalletTransparentOutput<Self::AccountId>>, Self::Error> {
@@ -1061,7 +1095,8 @@ impl InputSource for LightWallet {
         Ok(self
             .spendable_transparent_outputs(
                 target_height.into(),
-                confirmations_policy.allow_zero_conf_shielding(),
+                spend_purpose == SpendPurpose::Shielding
+                    && confirmations_policy.allow_zero_conf_shielding(),
                 false,
             )
             .into_iter()

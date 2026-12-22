@@ -38,7 +38,7 @@ An arrow means "depends on". The diagram shows the five library crates and the
 two crates that consume them in this workspace. It leaves out a direct
 dependency that a path of arrows already implies: `zingolib`, for example, also
 depends directly on `zl-common` and `zl-netutils`. It also leaves out the helper
-crates, such as `zingolib-nym-proxy-ffi`.
+crates.
 
 # Security Vulnerability Disclosure
 
@@ -49,8 +49,7 @@ zingodisclosure@proton.me
 ## Zingo CLI
 zingo-cli is a command line indexer client. Its own README,
 [bin/cli/README.md](bin/cli/README.md), holds everything specific to it:
-the one procedure that builds it, which bundles the `nym-proxy` binary beside
-it, and how to launch it, take it online, choose a network (regtest included),
+the one procedure that builds it, and how to launch it, take it online, choose a network (regtest included),
 create or restore a wallet, and set its session options. Releases are currently
 only provisional, we will update the README as releases come out.
 
@@ -71,7 +70,7 @@ Zingo-CLI does automatic note and utxo management, which means it doesn't allow 
 ## Mobile releases
 
 zingolib supports React Native mobile development. A mobile app links the
-Binding Layer, the uniffi-exported wallet and proxy crates with their Kotlin
+Binding Layer, the uniffi-exported wallet crate with its Kotlin
 and Swift Binding Sets, and consumes it as Prebuilt Bundles published from
 commits of `dev`. [bindings/README.md](bindings/README.md) explains how a
 zingolib developer builds the Binding Layer locally and how a publication

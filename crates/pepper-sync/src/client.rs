@@ -13,7 +13,11 @@ use tokio::sync::{mpsc::UnboundedSender, oneshot};
 
 use zcash_keys::address::{TransparentReceiver, UnifiedAddress};
 use zcash_keys::encoding::AddressCodec;
-use zcash_primitives::transaction::{Transaction, TxId};
+use zcash_primitives::transaction::{
+    Transaction, TxId,
+    bytes::{TransactionBodyBytes, TransactionBytes},
+    zip248::BundleId,
+};
 use zcash_protocol::consensus::{self, BlockHeight};
 
 use zl_common::blockchain;
@@ -341,13 +345,43 @@ pub(crate) fn parse_raw_transaction(
 ) -> Result<(Transaction, BlockHeight), ServerError> {
     let block_height =
         BlockHeight::from_u32(u32::try_from(raw_transaction.height).expect("should be valid u32"));
-    let transaction = Transaction::read(
-        &raw_transaction.data[..],
-        consensus::BranchId::for_height(consensus_parameters, block_height),
-    )
-    .map_err(ServerError::InvalidTransaction)?;
+    let transaction = read_transaction(consensus_parameters, block_height, &raw_transaction.data)?;
 
     Ok((transaction, block_height))
+}
+
+pub(crate) fn read_transaction(
+    consensus_parameters: &impl consensus::Parameters,
+    block_height: BlockHeight,
+    data: &[u8],
+) -> Result<Transaction, ServerError> {
+    Transaction::read(
+        data,
+        consensus::BranchId::for_height(consensus_parameters, block_height),
+    )
+    .map_err(|error| {
+        let bundles = unrecognized_bundles(data);
+        if bundles.is_empty() {
+            ServerError::InvalidTransaction(error)
+        } else {
+            ServerError::UnrecognizedBundles {
+                block_height,
+                bundles,
+            }
+        }
+    })
+}
+
+fn unrecognized_bundles(data: &[u8]) -> Vec<BundleId> {
+    match TransactionBytes::read(data).map(TransactionBytes::into_body) {
+        Ok(TransactionBodyBytes::V7(body)) => body
+            .effect_bundles()
+            .iter()
+            .filter(|bundle| bundle.as_opaque().is_some())
+            .map(|bundle| bundle.digest_key())
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// Gets unspent transparent output metadata for a list of `transparent addresses` from the specified `start_height`.
@@ -451,11 +485,8 @@ pub(crate) async fn get_transparent_address_transactions(
                 u32::try_from(raw_transaction.height).expect("should be valid u32"),
             );
 
-            let transaction = Transaction::read(
-                &raw_transaction.data[..],
-                consensus::BranchId::for_height(consensus_parameters, block_height),
-            )
-            .map_err(ServerError::InvalidTransaction)?;
+            let transaction =
+                read_transaction(consensus_parameters, block_height, &raw_transaction.data)?;
 
             Ok((block_height, transaction))
         })
@@ -791,5 +822,72 @@ mod tests {
                 "{version}"
             );
         }
+    }
+
+    // the Bonsai post-quantum funding transaction, mined on testnet in block 4,732,144
+    const V7_PQ_FUND_HEX: &str = include_str!("client/test_data/v7_pq_fund.hex");
+    const V7_PQ_FUND_TXID: &str =
+        "7d2bacef47fb7be565e6261f8787ff5c87b0dc48c43adbff8344a79b363fb804";
+    const V7_PQ_FUND_HEIGHT: u32 = 4_732_144;
+    // the same transaction with one more bundle, of a type that ZIP 248 does not assign
+    const V7_UNKNOWN_BUNDLE_HEX: &str = include_str!("client/test_data/v7_unknown_bundle.hex");
+    const UNKNOWN_BUNDLE_TYPE: u64 = 7;
+
+    fn read_testnet(data: &[u8]) -> Result<Transaction, ServerError> {
+        read_transaction(
+            &consensus::TEST_NETWORK,
+            BlockHeight::from_u32(V7_PQ_FUND_HEIGHT),
+            data,
+        )
+    }
+
+    fn decode(test_data: &str) -> Vec<u8> {
+        hex::decode(test_data.trim()).expect("the test data is hex")
+    }
+
+    #[test]
+    fn a_v7_transaction_with_recognized_bundles_is_read() {
+        let transaction = read_testnet(&decode(V7_PQ_FUND_HEX))
+            .expect("this build recognizes every bundle of it");
+        assert_eq!(transaction.txid().to_string(), V7_PQ_FUND_TXID);
+    }
+
+    #[test]
+    fn an_unrecognized_bundle_asks_for_a_wallet_update() {
+        use zcash_primitives::transaction::zip248::{BundleType, BundleVariant};
+
+        use crate::error::SyncRecoveryObservables;
+
+        let unrecognized = BundleId::new(
+            BundleType::new(UNKNOWN_BUNDLE_TYPE)
+                .expect("a small bundle type has a compactSize encoding"),
+            BundleVariant::DEFAULT,
+        );
+        let error = read_testnet(&decode(V7_UNKNOWN_BUNDLE_HEX))
+            .expect_err("no build recognizes an unassigned bundle type");
+
+        assert!(
+            matches!(
+                &error,
+                ServerError::UnrecognizedBundles { block_height, bundles }
+                    if *block_height == BlockHeight::from_u32(V7_PQ_FUND_HEIGHT)
+                        && *bundles == [unrecognized]
+            ),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.recovery_recommendation(),
+            SyncRecoveryObservables::Abort
+        );
+    }
+
+    #[test]
+    fn a_truncated_transaction_is_invalid() {
+        let mut truncated = decode(V7_PQ_FUND_HEX);
+        truncated.pop();
+        assert!(matches!(
+            read_testnet(&truncated),
+            Err(ServerError::InvalidTransaction(_))
+        ));
     }
 }
