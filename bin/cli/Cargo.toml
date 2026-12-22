@@ -53,7 +53,9 @@ zl-netutils = { workspace = true }
 tempfile = { workspace = true }
 # The offline-contract tests build Indexerless clients from synthetic
 # wallets, so every command's offline behavior is pinned without a network.
-zingolib = { workspace = true, features = ["experimental-testutils"] }
+# `experimental` also compiles the nakednet send route, which the mock
+# indexer's clients take, whichever packages cargo builds beside this one.
+zingolib = { workspace = true, features = ["experimental"] }
 # The heartbeat and log-file tests read their temporal parameters from
 # `time::test`.
 zl-netutils = { workspace = true, features = ["experimental-testutils"] }
