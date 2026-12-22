@@ -48,8 +48,6 @@ const CACHE_REFRESH: Duration = Duration::from_secs(30 * 60);
 /// `cache`: directory for the topology + exit list snapshot (`None` = both from nym-api at every
 /// start); no key or identity is ever written
 ///
-/// - `request_timing`: each network's first client; `Hidden` falls back to `Immediate` on a link too
-///   slow for it ([`MIXNET_HIDDEN_JUDGED_PINGS`]), until another network
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NymConfig {
     pub cache: Option<PathBuf>,
@@ -58,13 +56,17 @@ pub struct NymConfig {
 
 /// When a client's packets leave for its gateway
 ///
+/// - `BestEffort`: `Hidden` on every network until its link proves too slow for it
+///   ([`MIXNET_HIDDEN_JUDGED_PINGS`]), then `Immediate` until another network
 /// - `Hidden`: nym's constant-rate stream, cover in every gap (≈ 1.1 Mbit/s up even idle; a global
-///   passive observer cannot tell when or how much the wallet sends)
+///   passive observer cannot tell when or how much the wallet sends); too slow a link = `Stalled`,
+///   never `Immediate`
 /// - `Immediate`: on arrival, no stream (idle ≈ loop cover only, full link speed; IP still hidden
 ///   from the server, but bursts visible to an observer of the gateway link)
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum RequestTiming {
     #[default]
+    BestEffort,
     Hidden,
     Immediate,
 }
@@ -160,6 +162,7 @@ async fn connect(
     let mut debug = DebugConfig::default();
     debug.cover_traffic.loop_cover_traffic_average_delay = MIXNET_LOOP_COVER_INTERVAL;
     debug.traffic.disable_main_poisson_packet_distribution = match timing {
+        RequestTiming::BestEffort => false,
         RequestTiming::Hidden => false,
         RequestTiming::Immediate => true,
     };
@@ -333,7 +336,7 @@ enum Ping {
 /// - every ping stretches `up`'s round trip ([`round_trip`]: its exits, dials, RPCs wait as long),
 ///   a lost one as [`MIXNET_PING_LOST`]
 /// - not back within [`MIXNET_PING_LOST`] = one miss; [`MIXNET_PING_MISSES`] in a row: lost
-/// - `Hidden` + [`too_slow_to_hide`]: ended before any miss count
+/// - `BestEffort` + [`too_slow_to_hide`]: ended before any miss count
 async fn hold(
     up: &ExitClient,
     timing: RequestTiming,
@@ -385,7 +388,7 @@ async fn hold(
             returned.pop_front();
         }
         returned.push_back(took);
-        if timing == RequestTiming::Hidden && too_slow_to_hide(&returned) {
+        if timing == RequestTiming::BestEffort && too_slow_to_hide(&returned) {
             break End::TooSlowToHide(median(&returned));
         }
         match pinged {
@@ -721,8 +724,8 @@ mod tests {
                     .expect("a scripted start")
             }
         };
-        // Immediate: late + lost pings judged as the link alone (no rate hiding to drop)
-        let nym = NymClient::supervised(start, RequestTiming::Immediate, path_reports);
+        // Hidden: late + lost pings never drop rate hiding (stalled, lost, never `Immediate`)
+        let nym = NymClient::supervised(start, RequestTiming::Hidden, path_reports);
         let mut status = nym.status();
         let uri = http::Uri::from_static("https://indexer.example:443");
 
@@ -1008,12 +1011,16 @@ mod tests {
                     .expect("a scripted start")
             }
         };
-        let nym = NymClient::supervised(start, RequestTiming::Hidden, path_reports);
+        let nym = NymClient::supervised(start, RequestTiming::BestEffort, path_reports);
         let mut status = nym.status();
 
-        // start 1, hidden: A's first ping in time (queue still empty) = ready, its 2nd back after
+        // start 1, best effort (hidden): A's first ping in time (queue still empty) = ready, its 2nd back after
         // 15 s, its 3rd never → median 15 s → replaced
-        assert_eq!(started.recv().await, Some(RequestTiming::Hidden), "start 1");
+        assert_eq!(
+            started.recv().await,
+            Some(RequestTiming::BestEffort),
+            "start 1"
+        );
         let (exit_a, mut requests_a) = fake_client(1);
         starts.send(Ok(exit_a.clone())).expect("supervisor runs");
         let ping = next_ping(&mut requests_a).await;
@@ -1070,9 +1077,13 @@ mod tests {
         nym.ready().await.expect("ready on C");
         assert!(started.try_recv().is_err(), "C kept: no start after it");
 
-        // another network: hidden again
+        // another network: best effort again
         path.send_modify(|path| path.changes += 1);
-        assert_eq!(started.recv().await, Some(RequestTiming::Hidden), "start 4");
+        assert_eq!(
+            started.recv().await,
+            Some(RequestTiming::BestEffort),
+            "start 4"
+        );
 
         nym.disconnect().await;
     }

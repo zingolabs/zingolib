@@ -67,6 +67,8 @@ pub(super) fn open(
         ordered: OrderedMessageBuffer::new(),
         remote_closed_at: None,
         replied: false,
+        wrote_at: None,
+        replied_at: None,
         replay: Some(Replay::default()),
         deadline: None,
         reply_within: Duration::ZERO,
@@ -179,6 +181,8 @@ struct Driver {
     ordered: OrderedMessageBuffer,
     remote_closed_at: Option<u64>,
     replied: bool,
+    wrote_at: Option<Instant>,
+    replied_at: Option<Instant>,
     /// `None` once over [`REPLAY_LIMIT`] (failover off) or after the first reply
     replay: Option<Replay>,
     deadline: Option<Instant>,
@@ -202,7 +206,7 @@ impl Driver {
                 () = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
                     self.failover(ExitFailure::Silent(self.reply_within)).await
                 }
-                _ = keepalive.tick(), if !self.local_closed => self.send(&[], false).await,
+                _ = keepalive.tick(), if !self.local_closed => self.keepalive().await,
                 () = self.reads.closed() => Err(Ended::Abandoned),
             };
             if let Err(ended) = step {
@@ -236,6 +240,7 @@ impl Driver {
             }
             Some(Reply::Data { seq, closed, data }) => {
                 self.replied = true;
+                self.replied_at = Some(Instant::now());
                 self.replay = None;
                 self.deadline = None;
                 if closed {
@@ -279,6 +284,7 @@ impl Driver {
                         self.await_first_reply();
                     }
                 }
+                self.wrote_at = Some(Instant::now());
                 self.send(&bytes, false).await
             }
             Some(Command::Close) => {
@@ -342,6 +348,21 @@ impl Driver {
             self.send(&[], true).await?;
         }
         Ok(())
+    }
+
+    /// Empty `Send`; a write no reply has followed is logged (silent exit ≠ idle stream)
+    async fn keepalive(&mut self) -> Result<(), Ended> {
+        if let Some(wrote) = self.wrote_at
+            && self.replied_at.is_none_or(|replied| replied < wrote)
+        {
+            let unanswered_for = wrote.elapsed();
+            tracing::debug!(
+                ?unanswered_for,
+                sent = self.seq,
+                "mixnet stream write unanswered"
+            );
+        }
+        self.send(&[], false).await
     }
 
     async fn send(&mut self, data: &[u8], closed: bool) -> Result<(), Ended> {
