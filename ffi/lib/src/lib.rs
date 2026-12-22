@@ -955,7 +955,7 @@ fn build_client_config(
     // Transmissions and price leave through Nym exits, never a fallback (ADR 0011)
     let nym = zingolib::netutils::NymConfig {
         cache: params.nym_cache_dir.clone(),
-        request_timing: zingolib::netutils::RequestTiming::Hidden,
+        request_timing: zingolib::netutils::RequestTiming::BestEffort,
     };
     let builder = ClientConfig::builder()
         .set_chain_type(params.chain_type)

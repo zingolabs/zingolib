@@ -82,10 +82,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - BREAKING: `SendTransactionError::Rpc` is `Failed(IndexerError)`;
   `GetClientError::Unreachable` is `ProbeFailed(IndexerError)`;
   `HttpError::Fetch`/`Body` are `Unreached` (nothing sent) / `Lost`.
-- BREAKING: `NymConfig.request_timing`: `RequestTiming::Hidden` (default,
-  constant-rate sending hides when the wallet talks) or `Immediate`. A `Hidden`
-  client whose first 3 self-pings all come back late restarts `Immediate` (IP
-  still hidden from servers) until the next network change.
+- BREAKING: `NymConfig.request_timing`: `RequestTiming::BestEffort` (default),
+  `Hidden` (constant-rate sending hides when the wallet talks) or `Immediate`.
+  `BestEffort` stays rate-hidden on a slow link (Nym slows its own stream). A
+  link too slow even for that (median of 8 self-pings late) gets `Immediate`
+  for 10 min, doubled per fallback, then rate hiding is tried again.
 - Routed waits follow the client's round trip (4 × median self-ping, 10–30 s):
   an exit's first reply, dial attempts (a handshake the exit closes → fresh
   exit), the whole connect, and each RPC (a caller's shorter deadline raised to

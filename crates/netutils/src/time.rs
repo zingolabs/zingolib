@@ -67,9 +67,11 @@ pub const MIXNET_PING_LOST: Duration = Duration::from_secs(30);
 /// Consecutive missed self-pings that restart the Nym client
 pub const MIXNET_PING_MISSES: u32 = 2;
 
-/// Late self-pings (none yet in time) that restart a rate-hidden Nym client without rate hiding,
-/// until another network (its own constant-rate stream = the queue a ping waits in on a slow uplink)
-pub const MIXNET_HIDDEN_LATE_PINGS: u32 = 3;
+/// `BestEffort` Nym client found too slow to hide its send rate: restarted without rate hiding for
+/// `MIN`, doubled per fallback on one network up to `MAX`, then restarted with it (while no stream
+/// is open)
+pub const MIXNET_HIDE_RETRY_MIN: Duration = Duration::from_secs(10 * 60);
+pub const MIXNET_HIDE_RETRY_MAX: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// Gateway socket's `TCP_USER_TIMEOUT`: unacknowledged this long = the kernel drops the connection
 ///

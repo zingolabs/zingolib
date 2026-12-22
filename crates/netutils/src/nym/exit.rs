@@ -155,6 +155,11 @@ impl ExitClient {
         *lock(&self.0.exits) = exits;
     }
 
+    /// No stream open
+    pub(super) fn idle(&self) -> bool {
+        lock(&self.0.conns).is_empty()
+    }
+
     pub(super) fn set_round_trip(&self, deadline: Duration) {
         *lock(&self.0.round_trip) = deadline;
     }
