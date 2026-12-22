@@ -5,6 +5,7 @@ use std::any::Any;
 use tokio::task::JoinError;
 use zl_netutils::lightwallet_protocol;
 
+pub mod parsed_address;
 pub mod proposal;
 
 const OPAQUE_PANIC_PAYLOAD: &str = "a panic payload that is neither &str nor String";

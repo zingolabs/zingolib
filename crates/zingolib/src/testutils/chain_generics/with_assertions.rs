@@ -173,9 +173,9 @@ where
 
     timestamped_test_log("following proposal, preparing to unwind if an assertion fails.");
 
-    let mut indexer = timed(
+    let channel = timed(
         "follow_proposal::grpc_indexer_connect",
-        zl_netutils::GrpcIndexer::new(
+        zl_netutils::indexer_channel(
             environment
                 .lightserver_uri()
                 .ok_or("the chain conductor serves no lightserver URI")?,
@@ -183,6 +183,7 @@ where
     )
     .await
     .unwrap();
+    let mut indexer = zl_netutils::GrpcIndexer::over_channel(channel);
     let server_height_at_send = BlockHeight::from(
         timed(
             "follow_proposal::get_latest_block",

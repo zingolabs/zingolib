@@ -8,12 +8,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `NetworkAccess`: `start(nym)`, `grpc(uri)`, `nym_grpc(uri)`, `get(url)`,
+  `status()`, `os_reported_change()`, `shutdown()`. One per session, any
+  number of servers, one Nym client.
+- Attributed status: `PathStatus` on `NetworkAccess::status`, `ServerStatus`
+  on `IndexerChannel::status`; `UplinkStatus::of` joins them into one label.
+- `nym::NymClient` (`nym` feature), an in-process nym-sdk 4.0 client that
+  restarts itself and publishes a `NymStatus`. `Ready` means a self-ping
+  crossed the mixnet and returned. No key is written to disk.
 
 ### Changed
+- The `nym` feature builds on Nym 4.0.0 with aws-lc-rs and no longer links
+  `ring`.
+- Indexer sockets set TCP keepalive and `TCP_USER_TIMEOUT`, so the kernel
+  drops a half-open connection within about 30 seconds.
 
 ### Deprecated
 
 ### Removed
+- BREAKING: `GrpcIndexer::{new, new_with_resolver, new_lazy,
+  new_lazy_with_resolver, over_nym}`. Use `GrpcIndexer::over_channel` with
+  a channel from `NetworkAccess` or `indexer_channel`.
+- BREAKING: the Nym proxy stack: the `nym-proxy` binary, `NymProxy`,
+  `Socks5Indexer`, `ConduitDial`, `ProxyHosting`, the `exit`, `provider` and
+  `arm_race` modules, the `socks5-transmit` and `socks5-fetch` features, and
+  the `zingolib-nym-proxy-ffi` crate.
 
 ### Fixed
 
