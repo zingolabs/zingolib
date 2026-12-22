@@ -243,6 +243,7 @@ impl LightClient {
             .set_chain_type(wallet.chain_type())
             .set_wallet_dir(std::env::temp_dir())
             .set_wallet_name("zingolib-synthetic-wallet".to_string())
+            .send_over_nakednet_if_compiled()
             .build()
             .expect("a config that names a wallet directory and no indexer reads nothing to build");
         Self::assemble(
