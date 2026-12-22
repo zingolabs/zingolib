@@ -601,7 +601,8 @@ async fn live_nym_access_reaches_the_indexer_and_fetches_through_exits() {
         .expect("the access was started with a Nym configuration");
     let channel = nym
         .exit_channel(uri.clone())
-        .expect("the default indexer URI has the https scheme");
+        .expect("the default indexer URI has the https scheme")
+        .into_channel();
     assert!(channel.status().is_none(), "exit channels unobserved");
     let info = crate::GrpcIndexer::over_channel(channel)
         .get_lightd_info(ROUTED_RPC_TIMEOUT)

@@ -38,6 +38,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   makes one over the route the access was started with: through a Nym exit
   for `SendRoute::Mixnet`, direct for `SendRoute::Nakednet`. A
   `Transmitter` also asks the indexer for a transaction by id.
+  `TransmitterRoute::Nakednet` exists only in a build with
+  `experimental-nakednet`, as `SendRoute::Nakednet` does.
 - `NetworkAccess::nym`, the Nym client that the access started, or `None`.
 - `NymClient::transmitter`, `NymClient::get(url, limits)` and
   `NymClient::post(url, body, content_type, limits)`, which always use a Nym

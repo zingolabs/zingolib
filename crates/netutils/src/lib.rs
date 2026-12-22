@@ -572,6 +572,7 @@ impl GrpcIndexer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransmitterRoute {
     Mixnet,
+    #[cfg(any(test, feature = "experimental-nakednet"))]
     Nakednet,
 }
 
@@ -579,8 +580,19 @@ pub enum TransmitterRoute {
 pub struct Transmitter(GrpcIndexer, TransmitterRoute);
 
 impl Transmitter {
-    pub(crate) fn over(channel: IndexerChannel, route: TransmitterRoute) -> Self {
-        Self(GrpcIndexer::over_channel(channel), route)
+    pub(crate) fn through_exit(channel: uplink::ExitChannel) -> Self {
+        Self(
+            GrpcIndexer::over_channel(channel.into_channel()),
+            TransmitterRoute::Mixnet,
+        )
+    }
+
+    #[cfg(any(test, feature = "experimental-nakednet"))]
+    pub(crate) fn over_nakednet(channel: IndexerChannel) -> Self {
+        Self(
+            GrpcIndexer::over_channel(channel),
+            TransmitterRoute::Nakednet,
+        )
     }
 
     pub fn route(&self) -> TransmitterRoute {

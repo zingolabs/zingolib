@@ -516,7 +516,7 @@ async fn live_nym_grpc_indexer_reaches_the_default_indexer_through_two_exits() {
             .expect("the access was started with a Nym configuration")
             .exit_channel(uri.clone())
             .expect("the default indexer URI has the https scheme");
-        let mut indexer = GrpcIndexer::over_channel(channel);
+        let mut indexer = GrpcIndexer::over_channel(channel.into_channel());
         let info = indexer
             .get_lightd_info(ROUTED_RPC_TIMEOUT)
             .await

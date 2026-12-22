@@ -73,6 +73,7 @@ impl TransmissionClient for GrpcTransmissionClient {
             txid,
             route: match wire {
                 Wire::Mixnet => TransmissionRoute::Mixnet { destination: host },
+                #[cfg(any(test, feature = "experimental-nakednet"))]
                 Wire::Nakednet => TransmissionRoute::Nakednet { endpoint: host },
             },
         })

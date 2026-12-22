@@ -12,6 +12,7 @@ mod channel;
 mod record;
 pub mod watch;
 
+pub(crate) use access::ExitChannel;
 pub use access::{
     HttpError, HttpLimits, HttpResponse, NetworkAccess, NetworkStatus, NymClient, NymConfig,
     NymStatus, RequestTiming, Route, SendRoute,

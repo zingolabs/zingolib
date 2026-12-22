@@ -12,7 +12,7 @@ use tower::Service;
 use super::watch::PathWatch;
 use super::{Dial, IndexerChannel, PathReport, PathStatus, ServerRecorder};
 use crate::time::INDEXER_CONNECT_TIMEOUT;
-use crate::{GetClientError, Transmitter, TransmitterRoute};
+use crate::{GetClientError, Transmitter};
 
 pub use crate::nym::{NymClient, NymConfig, NymStatus, RequestTiming};
 
@@ -60,13 +60,21 @@ impl<N: Default> Default for Route<N> {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct ExitChannel(IndexerChannel);
+
+impl ExitChannel {
+    pub(crate) fn into_channel(self) -> IndexerChannel {
+        self.0
+    }
+}
+
 impl NymClient {
     pub fn transmitter(&self, uri: Uri) -> Result<Transmitter, GetClientError> {
-        let channel = self.exit_channel(uri)?;
-        Ok(Transmitter::over(channel, TransmitterRoute::Mixnet))
+        Ok(Transmitter::through_exit(self.exit_channel(uri)?))
     }
 
-    pub(crate) fn exit_channel(&self, uri: Uri) -> Result<IndexerChannel, GetClientError> {
+    pub(crate) fn exit_channel(&self, uri: Uri) -> Result<ExitChannel, GetClientError> {
         let (endpoint, dial) = crate::indexer_endpoint_over(
             uri.clone(),
             crate::mozilla_roots(),
@@ -82,7 +90,7 @@ impl NymClient {
             nym.round_trip()
                 .saturating_mul(crate::time::ROUTED_RPC_DEADLINES)
         };
-        Ok(IndexerChannel::routed(channel, least_deadline))
+        Ok(ExitChannel(IndexerChannel::routed(channel, least_deadline)))
     }
 
     /// - Opens one fresh Nym exit and sends one `GET` request through it.
@@ -273,10 +281,7 @@ impl NetworkAccess {
         match &self.0.route {
             Route::Mixnet(nym) => nym.transmitter(uri),
             #[cfg(any(test, feature = "experimental-nakednet"))]
-            Route::Nakednet => {
-                let channel = self.grpc(uri)?;
-                Ok(Transmitter::over(channel, TransmitterRoute::Nakednet))
-            }
+            Route::Nakednet => Ok(Transmitter::over_nakednet(self.grpc(uri)?)),
         }
     }
 
