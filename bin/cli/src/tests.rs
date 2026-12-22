@@ -590,6 +590,36 @@ mod communications {
         );
     }
 
+    #[cfg(not(feature = "experimental-nakednet"))]
+    #[test]
+    fn a_build_without_the_nakednet_feature_refuses_the_nakednet_sends_flag() {
+        assert!(
+            build_clap_app()
+                .try_get_matches_from([examples::BIN_NAME, "--nakednet-sends"])
+                .is_err()
+        );
+        assert!(!crate::opts_in_to_nakednet_sends(&parse(&[
+            examples::BIN_NAME
+        ])));
+    }
+
+    #[cfg(feature = "experimental-nakednet")]
+    #[test]
+    fn a_nakednet_build_sends_over_nakednet_only_with_the_flag() {
+        assert!(crate::opts_in_to_nakednet_sends(&parse(&[
+            examples::BIN_NAME,
+            "--nakednet-sends",
+        ])));
+        assert!(!crate::opts_in_to_nakednet_sends(&parse(&[
+            examples::BIN_NAME
+        ])));
+        assert!(
+            build_clap_app()
+                .try_get_matches_from([examples::BIN_NAME, "--offline", "--nakednet-sends"])
+                .is_err()
+        );
+    }
+
     #[test]
     fn remember_online_conflicts_with_offline_and_forget() {
         assert!(

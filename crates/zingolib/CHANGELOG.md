@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `ClientConfigBuilder::send_over_nakednet`, which exists only in a build with
+  the `experimental-nakednet` feature. It opts the client in to nakednet
+  sends, and the choice is fixed when the client is built.
+- `LightClient::sends_over_nakednet`, which is true only when the build
+  compiles `experimental-nakednet` and the client opted in.
+- **Breaking:** a build with `experimental-nakednet` no longer sends over
+  nakednet by itself. A client that does not call
+  `ClientConfigBuilder::send_over_nakednet` starts a Nym client and sends
+  through the mixnet, as a default build does. A consumer that relied on the
+  feature alone must add the call.
 - `LightClient::network_status`, a watch on
   `netutils::NetworkStatus { indexer, nym }`, `None` while offline.
 - `LightClient::os_reported_change`, for a host-reported network change.

@@ -227,6 +227,7 @@ impl LightClient {
             session::Session::offline(
                 crate::config::default_indexer_for(&chain_type),
                 zl_netutils::uplink::NymConfig::default(),
+                true,
             ),
         )
     }
@@ -442,6 +443,7 @@ impl LightClient {
         let mut network = session::Session::offline(
             configured.or_else(|| crate::config::default_indexer_for(&config.chain_type())),
             config.nym().clone(),
+            config.nakednet_sends(),
         );
         if starts_online {
             network.go_online().await?;
@@ -471,6 +473,11 @@ impl LightClient {
 
     pub fn nym(&self) -> &zl_netutils::uplink::NymConfig {
         self.network.nym()
+    }
+
+    #[must_use]
+    pub fn sends_over_nakednet(&self) -> bool {
+        self.network.sends_over_nakednet()
     }
 
     pub fn connected_indexer_uri(&self) -> Option<http::Uri> {

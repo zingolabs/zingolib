@@ -290,6 +290,7 @@ pub struct ClientConfig {
     /// client is Indexerless (no Indexer connection).
     indexer_uri: Option<http::Uri>,
     nym: zl_netutils::uplink::NymConfig,
+    nakednet_sends: bool,
     /// Chain type of the blockchain the lightclient is connected to.
     chain_type: ChainType,
     /// Directory where the wallet file will be created. By default, this is the user's data directory:
@@ -320,6 +321,10 @@ impl ClientConfig {
     #[must_use]
     pub fn nym(&self) -> &zl_netutils::uplink::NymConfig {
         &self.nym
+    }
+
+    pub(crate) fn nakednet_sends(&self) -> bool {
+        self.nakednet_sends
     }
 
     /// Returns chain type.
@@ -368,6 +373,7 @@ impl ClientConfig {
 pub struct ClientConfigBuilder {
     indexer_choice: IndexerChoice,
     nym: zl_netutils::uplink::NymConfig,
+    nakednet_sends: bool,
     chain_type: ChainType,
     wallet_dir: Option<PathBuf>,
     wallet_name: Option<String>,
@@ -447,6 +453,22 @@ impl ClientConfigBuilder {
         self
     }
 
+    #[cfg(feature = "experimental-nakednet")]
+    #[must_use]
+    pub fn send_over_nakednet(self) -> Self {
+        self.set_nakednet_sends(true)
+    }
+
+    #[cfg(any(
+        test,
+        feature = "experimental-testutils",
+        feature = "experimental-nakednet"
+    ))]
+    pub(crate) fn set_nakednet_sends(mut self, nakednet_sends: bool) -> Self {
+        self.nakednet_sends = nakednet_sends;
+        self
+    }
+
     /// Build a [`ClientConfig`] from the builder.
     ///
     /// The default indexer is `None`, so the resulting [`crate::lightclient::LightClient`] starts
@@ -473,6 +495,7 @@ impl ClientConfigBuilder {
         Ok(ClientConfig {
             indexer_uri,
             nym: self.nym,
+            nakednet_sends: self.nakednet_sends,
             chain_type: self.chain_type,
             wallet_dir,
             wallet_name,
@@ -487,6 +510,7 @@ impl Default for ClientConfigBuilder {
         Self {
             indexer_choice: IndexerChoice::Offline,
             nym: zl_netutils::uplink::NymConfig::default(),
+            nakednet_sends: false,
             wallet_dir: None,
             wallet_name: None,
             chain_type: ChainType::Mainnet,

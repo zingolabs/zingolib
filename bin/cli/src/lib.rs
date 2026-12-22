@@ -112,12 +112,39 @@ to the chain's Default Indexer.")
                 .long("log-file")
                 .value_name("PATH")
                 .help("Path to the log file for interactive mode. Defaults to .zingo-cli/cli.log"));
+    let session_options = with_nakednet_sends_option(session_options);
     commands::CliCommand::augment_subcommands(session_options)
         .about(
             "A command-line light wallet for Zcash. Runs the given command and exits, or \
              starts the interactive prompt when given none.",
         )
         .long_about(None)
+}
+
+const NAKEDNET_SENDS_FLAG: &str = "nakednet-sends";
+
+#[cfg(feature = "experimental-nakednet")]
+fn with_nakednet_sends_option(session_options: clap::Command) -> clap::Command {
+    session_options.arg(
+        Arg::new(NAKEDNET_SENDS_FLAG)
+            .long(NAKEDNET_SENDS_FLAG)
+            .action(clap::ArgAction::SetTrue)
+            .conflicts_with("offline")
+            .help("Opt in to nakednet sends for this session. The session starts no Nym client, so every send and shield goes straight to the indexer, which sees this machine's IP address. The choice is not persisted."),
+    )
+}
+
+#[cfg(not(feature = "experimental-nakednet"))]
+fn with_nakednet_sends_option(session_options: clap::Command) -> clap::Command {
+    session_options
+}
+
+fn opts_in_to_nakednet_sends(matches: &clap::ArgMatches) -> bool {
+    matches
+        .try_get_one::<bool>(NAKEDNET_SENDS_FLAG)
+        .ok()
+        .flatten()
+        .is_some_and(|opted_in| *opted_in)
 }
 
 /// A session option placed after the command, and the corrected invocation.
@@ -786,9 +813,9 @@ fn session_nym(data_dir: &std::path::Path) -> zingolib::netutils::NymConfig {
 
 const NYM_CACHE_DIR: &str = "nym";
 
-/// The minted launch notice for an `experimental-nakednet` session that went
-/// online, naming what the build suspended and what it costs its user.
-const NAKEDNET_NOTICE: &str = "WARNING: this build carries `experimental-nakednet`, so it went online with NO \
+/// The minted launch notice for a session that opted in to nakednet sends
+/// and went online, naming what the opt-in suspended and what it costs its user.
+const NAKEDNET_NOTICE: &str = "WARNING: this session opted in with `--nakednet-sends`, so it went online with NO \
      mixnet. Every request — sync, and anything else this session makes — \
      travels nakednet, and the indexer sees this machine's IP address. This \
      feature exists to measure the mixnet's cost against its absence and is \
@@ -911,7 +938,7 @@ fn get_communications(matches: &clap::ArgMatches) -> std::io::Result<Communicati
             Communications::DeliberateOffline
         }
         ConnectivityDecision::Online { store } => {
-            if zingolib::netutils::NAKEDNET_SENDS {
+            if opts_in_to_nakednet_sends(matches) {
                 eprintln!("{NAKEDNET_NOTICE}");
             }
             if store {
@@ -959,6 +986,8 @@ pub(crate) struct CliConfigTemplate {
     sync: bool,
     waitsync: bool,
     chaintype: ChainType,
+    #[cfg(feature = "experimental-nakednet")]
+    nakednet_sends: bool,
 }
 
 /// A refusal to fill the launch configuration template.
@@ -1093,6 +1122,8 @@ impl CliConfigTemplate {
             sync,
             waitsync,
             chaintype,
+            #[cfg(feature = "experimental-nakednet")]
+            nakednet_sends: opts_in_to_nakednet_sends(&matches),
         })
     }
 }
@@ -1175,6 +1206,11 @@ async fn build_zingo_config(filled_template: &CliConfigTemplate) -> std::io::Res
     let builder = match filled_template.server.clone() {
         Some(server) => builder.set_indexer_uri(server),
         None => builder,
+    };
+    #[cfg(feature = "experimental-nakednet")]
+    let builder = match filled_template.nakednet_sends {
+        true => builder.send_over_nakednet(),
+        false => builder,
     };
 
     builder

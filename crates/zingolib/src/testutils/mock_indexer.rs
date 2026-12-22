@@ -2620,6 +2620,7 @@ impl MockNet {
         let builder = ClientConfig::builder()
             .set_chain_type(self.chain_type)
             .set_indexer_uri(self.indexer_uri.clone())
+            .set_nakednet_sends(true)
             .set_wallet_dir(wallet_dir.path().to_path_buf());
         self.wallet_dirs.push(wallet_dir);
         builder
@@ -2679,6 +2680,7 @@ impl MockNet {
         let config = ClientConfig::builder()
             .set_chain_type(self.chain_type)
             .set_indexer_uri(self.indexer_uri.clone())
+            .set_nakednet_sends(true)
             .set_wallet_dir(wallet_dir.path().to_path_buf())
             .set_wallet_config(WalletConfig::Read)
             .build()

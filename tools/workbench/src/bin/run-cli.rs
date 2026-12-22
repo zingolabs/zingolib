@@ -35,6 +35,8 @@ const FEATURES_FLAG: &str = "--features";
 
 const NAKEDNET_FEATURE: &str = "experimental-nakednet";
 
+const NAKEDNET_SENDS_FLAG: &str = "--nakednet-sends";
+
 /// The flag naming the directory the build writes its artifacts to.
 const TARGET_DIR_FLAG: &str = "--target-dir";
 
@@ -170,7 +172,11 @@ fn launch(args: &[String]) -> Result<i32, Vec<String>> {
     }
 
     let cli = beside.join(format!("zingolib-cli{}", std::env::consts::EXE_SUFFIX));
-    let cli_status = Command::new(&cli)
+    let mut session = Command::new(&cli);
+    if !nym {
+        session.arg(NAKEDNET_SENDS_FLAG);
+    }
+    let cli_status = session
         .args(&cli_args)
         .status()
         .map_err(|e| vec![format!("failed to launch {}: {e}", cli.display())]);
