@@ -3,7 +3,7 @@
 //! Module for fetching ZEC prices.
 //!
 //! - USD only
-//! - every request = one `NetworkAccess::get`, one connection per source (routing policy: the caller's)
+//! - every request = one `NymClient::get`, one connection per source (routing policy: the caller's)
 
 use futures::StreamExt as _;
 use futures::stream::FuturesUnordered;
@@ -127,7 +127,7 @@ impl PriceRaceFailure {
 ///
 /// - every source failed → raced again after [`PRICE_RACE_RETRY_INTERVAL`] while `limits.timeout`
 ///   lasts (each fetch bounded by what remains of it)
-/// - every failure one no retry lifts ([`fixed_refusal`]) → returned at once
+/// - every failure one no retry lifts (`fixed_refusal`) → returned at once
 /// - `limits.timeout` spent → the last race's typed failures
 ///
 /// ```compile_fail

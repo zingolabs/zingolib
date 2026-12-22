@@ -125,7 +125,7 @@ pub struct NetworkStatus {
     pub nym: Option<NymStatus>,
 }
 
-/// Caller's bounds on one [`NetworkAccess::get`] / [`NetworkAccess::post`], taken as given
+/// Caller's bounds on one [`NymClient::get`] / [`NymClient::post`], taken as given
 ///
 /// - `timeout`: whole call (exit, TLS, request, body), never stretched on a slow link (a fetch at
 ///   the README's design floor takes 30–90 s)
