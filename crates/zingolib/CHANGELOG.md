@@ -18,6 +18,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   P2PKH, P2SH and post-quantum P2SH apart. A failure is a
   `ParseAddressError`. `parse_address_json` renders the answer of the
   `parse_address` commands.
+- `uri-encapsulated-payments` feature, off by default, for the URI-encapsulated
+  payments of the ZIP 324 draft. The ZIP is a draft, so the payment URI and
+  this API can change. `encapsulated_payment::uri::PaymentUri` encodes and
+  decodes the `v3` payment URI,
+  `https://<host>/payment-links/open#v3=<payload>`, with the payment secret,
+  birthday, amount and presentation data. `PaymentUri::check_chain` rejects
+  a URI for another network or with a birthday before NU6.3 activation.
+  `encapsulated_payment::wallet::payment_wallet` derives the one-account
+  payment wallet of a URI, with two confirmations to spend, and
+  `encapsulated_payment::wallet::payment_address` gives its Orchard-only
+  address.
 
 ### Changed
 - **Breaking:** the `nym` feature builds the in-process nym-sdk 4.0 client in

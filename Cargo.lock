@@ -11204,6 +11204,7 @@ dependencies = [
 name = "zingolib"
 version = "9.0.0"
 dependencies = [
+ "base64 0.22.1",
  "bech32",
  "bip0039",
  "blake2b_simd",
@@ -11237,6 +11238,7 @@ dependencies = [
  "tonic",
  "tracing",
  "tracing-subscriber",
+ "unicode-segmentation",
  "zcash_address",
  "zcash_client_backend",
  "zcash_encoding",
