@@ -562,7 +562,7 @@ pub enum TransmitterRoute {
 pub struct Transmitter(GrpcIndexer, TransmitterRoute);
 
 impl Transmitter {
-    pub(crate) fn through_exit(channel: uplink::ExitChannel) -> Self {
+    pub(crate) fn over_channel(channel: uplink::ExitChannel) -> Self {
         Self(
             GrpcIndexer::over_channel(channel.into_channel()),
             TransmitterRoute::Mixnet,
@@ -570,7 +570,7 @@ impl Transmitter {
     }
 
     #[cfg(any(test, feature = "experimental-nakednet"))]
-    pub(crate) fn over_nakednet(channel: IndexerChannel) -> Self {
+    pub(crate) fn over_nakednet_channel(channel: IndexerChannel) -> Self {
         Self(
             GrpcIndexer::over_channel(channel),
             TransmitterRoute::Nakednet,

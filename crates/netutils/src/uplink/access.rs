@@ -70,7 +70,7 @@ impl ExitChannel {
 
 impl NymClient {
     pub fn transmitter(&self, uri: Uri) -> Result<Transmitter, GetClientError> {
-        Ok(Transmitter::through_exit(self.exit_channel(uri)?))
+        Ok(Transmitter::over_channel(self.exit_channel(uri)?))
     }
 
     pub(crate) fn exit_channel(&self, uri: Uri) -> Result<ExitChannel, GetClientError> {
@@ -241,7 +241,7 @@ impl NetworkAccess {
         match &self.0.route {
             Route::Mixnet(nym) => nym.transmitter(uri),
             #[cfg(any(test, feature = "experimental-nakednet"))]
-            Route::Nakednet => Ok(Transmitter::over_nakednet(self.grpc(uri)?)),
+            Route::Nakednet => Ok(Transmitter::over_nakednet_channel(self.grpc(uri)?)),
         }
     }
 
