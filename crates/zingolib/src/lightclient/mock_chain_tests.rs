@@ -20,6 +20,7 @@ use crate::wallet::keys::unified::ReceiverSelection;
 mod nu8;
 mod property;
 mod twins;
+mod unroutable_op_return;
 
 const HOSPITAL_MUSEUM: &str = crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED;
 const FUNDING: u64 = 100_000;
