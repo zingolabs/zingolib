@@ -49,7 +49,7 @@ const CACHE_REFRESH: Duration = Duration::from_secs(30 * 60);
 /// start); no key or identity is ever written
 ///
 /// - `request_timing`: each network's first client; `Hidden` falls back to `Immediate` on a link too
-///   slow for it ([`too_slow_to_hide`]), until another network
+///   slow for it ([`MIXNET_HIDDEN_JUDGED_PINGS`]), until another network
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NymConfig {
     pub cache: Option<PathBuf>,
@@ -724,7 +724,7 @@ mod tests {
         // Immediate: late + lost pings judged as the link alone (no rate hiding to drop)
         let nym = NymClient::supervised(start, RequestTiming::Immediate, path_reports);
         let mut status = nym.status();
-        let uri =http::Uri::from_static("https://indexer.example:443");
+        let uri = http::Uri::from_static("https://indexer.example:443");
 
         assert_eq!(*status.borrow_and_update(), NymStatus::Starting);
         let early = tokio::time::timeout(Duration::from_secs(30), nym.open_exit(uri.clone()));
