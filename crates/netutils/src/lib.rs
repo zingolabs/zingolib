@@ -576,6 +576,12 @@ pub enum TransmitterRoute {
     Nakednet,
 }
 
+impl TransmitterRoute {
+    pub fn is_mixnet(self) -> bool {
+        matches!(self, Self::Mixnet)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Transmitter(GrpcIndexer, TransmitterRoute);
 
@@ -670,6 +676,17 @@ pub fn parse_send_response(
             code: error_code,
             message: error_message,
         })
+    }
+}
+
+#[cfg(test)]
+mod transmitter_route {
+    use super::TransmitterRoute;
+
+    #[test]
+    fn only_the_mixnet_route_is_mixnet() {
+        assert!(TransmitterRoute::Mixnet.is_mixnet());
+        assert!(!TransmitterRoute::Nakednet.is_mixnet());
     }
 }
 

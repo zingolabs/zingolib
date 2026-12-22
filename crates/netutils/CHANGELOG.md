@@ -40,6 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Transmitter` also asks the indexer for a transaction by id.
   `TransmitterRoute::Nakednet` exists only in a build with
   `experimental-nakednet`, as `SendRoute::Nakednet` does.
+  `TransmitterRoute::is_mixnet` reads the route in every build, so a
+  dependent crate needs no feature gate to tell the two routes apart.
 - `NetworkAccess::nym`, the Nym client that the access started, or `None`.
 - `NymClient::transmitter`, `NymClient::get(url, limits)` and
   `NymClient::post(url, body, content_type, limits)`, which always use a Nym

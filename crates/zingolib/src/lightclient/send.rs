@@ -155,10 +155,10 @@ fn send_failure(
 
 impl From<TransmitterRoute> for Wire {
     fn from(route: TransmitterRoute) -> Self {
-        match route {
-            TransmitterRoute::Mixnet => Wire::Mixnet,
-            #[cfg(feature = "experimental-nakednet")]
-            TransmitterRoute::Nakednet => Wire::Nakednet,
+        if route.is_mixnet() {
+            Wire::Mixnet
+        } else {
+            Wire::Nakednet
         }
     }
 }
@@ -199,7 +199,6 @@ impl TransmitTarget for Transmitter {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Wire {
     /// Direct connections.
-    #[cfg(any(test, feature = "experimental-nakednet"))]
     Nakednet,
     /// A Nym exit per transmission.
     Mixnet,
@@ -208,7 +207,6 @@ pub(crate) enum Wire {
 impl Wire {
     fn attempt_route(self) -> AttemptRoute {
         match self {
-            #[cfg(any(test, feature = "experimental-nakednet"))]
             Wire::Nakednet => AttemptRoute::Nakednet,
             Wire::Mixnet => AttemptRoute::Mixnet,
         }
@@ -217,7 +215,6 @@ impl Wire {
     fn route_to(self, destination: &crate::destination::Host) -> TransmitRoute {
         let destination = destination.to_string();
         match self {
-            #[cfg(any(test, feature = "experimental-nakednet"))]
             Wire::Nakednet => TransmitRoute::Nakednet { destination },
             Wire::Mixnet => TransmitRoute::Mixnet { destination },
         }
