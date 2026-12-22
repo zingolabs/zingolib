@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::disallowed_methods)]
-#![cfg(not(any(feature = "nakednet", feature = "nym")))]
+#![cfg(not(feature = "nakednet"))]
 
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -18,7 +18,7 @@ fn zingolib_cli_binary() -> PathBuf {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_build_without_nakednet_and_without_nym_sends_nothing_to_its_indexer() {
+async fn a_build_without_nakednet_sends_nothing_directly_to_its_indexer() {
     let chain = MockChain::with_activation_heights(ChainType::DEFAULT_REGTEST_NETWORK);
     let net = MockNet::launch_with(chain).await;
     let funding = net
