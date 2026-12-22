@@ -152,11 +152,11 @@ pub fn set_directory(directory: PathBuf) -> Result<(), SaplingParamsError> {
 }
 
 /// - Reads both parameter files from the set directory.
-/// - Under `testutils`, sets the directory to the build's parameter cache
-///   when none is set.
+/// - Under `experimental-testutils`, sets the directory to the build's
+///   parameter cache when none is set.
 #[cfg(feature = "runtime-sapling-params")]
 pub(crate) fn load() -> Result<SaplingParamBytes, SaplingParamsError> {
-    #[cfg(feature = "testutils")]
+    #[cfg(feature = "experimental-testutils")]
     default_to_cache();
     let directory = DIRECTORY.get().ok_or(SaplingParamsError::NoDirectory)?;
     load_from(directory)
@@ -176,7 +176,7 @@ fn load_from(directory: &Path) -> Result<SaplingParamBytes, SaplingParamsError> 
 // own. A directory set first, by a test or another thread, stands.
 /// - Sets the process-wide directory to the build's parameter cache when
 ///   none is set.
-#[cfg(all(feature = "runtime-sapling-params", feature = "testutils"))]
+#[cfg(all(feature = "runtime-sapling-params", feature = "experimental-testutils"))]
 fn default_to_cache() {
     if let Ok(cache) = crate::wallet::utils::get_zcash_params_path() {
         let _ = DIRECTORY.set(cache);

@@ -545,7 +545,7 @@ impl LightWallet {
     }
 }
 
-#[cfg(any(test, feature = "testutils"))]
+#[cfg(any(test, feature = "experimental-testutils"))]
 mod test {
 
     // FIXME: zingo2 rewrite as an integration test

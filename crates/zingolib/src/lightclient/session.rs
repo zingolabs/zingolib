@@ -84,7 +84,7 @@ impl Session {
     }
 
     /// - Panics if the session is already online.
-    #[cfg(any(test, feature = "testutils"))]
+    #[cfg(any(test, feature = "experimental-testutils"))]
     pub(crate) async fn go_online_over(
         &mut self,
         access: NetworkAccess,
@@ -152,7 +152,7 @@ impl Session {
     }
 
     /// As [`Self::connect_to`], dialling on first use; a retired access's shutdown not awaited
-    #[cfg(any(test, feature = "testutils"))]
+    #[cfg(any(test, feature = "experimental-testutils"))]
     pub(crate) fn connect_to_lazy(&mut self, uri: Uri) -> Result<(), GetClientError> {
         let (access, fresh) = self.access_for_setting();
         let channel = match access.grpc(uri.clone()) {
@@ -261,7 +261,7 @@ mod tests {
         matches!(session.transmitter(), Some(Ok(_)))
     }
 
-    #[cfg(feature = "nakednet")]
+    #[cfg(feature = "experimental-nakednet")]
     #[tokio::test]
     async fn a_nakednet_build_goes_online_without_a_nym_client_and_offers_a_transmitter() {
         let mut session = Session::offline(None, NymConfig::default());

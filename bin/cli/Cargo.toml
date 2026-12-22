@@ -13,12 +13,11 @@ license = "MIT"
 # offline session touches no network (ADR 0025), and only an Online session's
 # go-online moment provisions (ADR 0024).
 #
-# Never a default. A build with this feature starts no Nym client, so its
-# session transmits over a direct connection: the wallet of a user who
-# reaches an indexer of their own over a tailnet, a VPN or a local network.
-# The nakednet server-selection sweep also lives behind it, which ADR 0029
-# deletes from other builds.
-nakednet = ["zingolib/nakednet"]
+# Never a default and never shipped. A build with this feature starts no Nym
+# client, so its session transmits over a direct connection. The nakednet
+# server-selection sweep also lives behind it, which ADR 0029 deletes from
+# other builds.
+experimental-nakednet = ["zingolib/experimental-nakednet"]
 
 [dependencies]
 # This consumer funnels through zingolib's re-exports (`zingolib::netutils`,
@@ -53,10 +52,10 @@ zl-netutils = { workspace = true }
 tempfile = { workspace = true }
 # The offline-contract tests build Indexerless clients from synthetic
 # wallets, so every command's offline behavior is pinned without a network.
-zingolib = { workspace = true, features = ["testutils"] }
+zingolib = { workspace = true, features = ["experimental-testutils"] }
 # The heartbeat and log-file tests read their temporal parameters from
 # `time::test`.
-zl-netutils = { workspace = true, features = ["testutils"] }
+zl-netutils = { workspace = true, features = ["experimental-testutils"] }
 # test-util powers the paused-clock heartbeat tests.
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "macros", "test-util"] }
 tonic = { workspace = true }

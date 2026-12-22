@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-#![cfg(all(feature = "perspective", feature = "testutils"))]
+#![cfg(all(feature = "perspective", feature = "experimental-testutils"))]
 //! Golden regression harness pinning the editorial surface's JSON and
 //! Display renderings byte-for-byte against pre-extraction captures,
 //! canonicalizing key order only for the HashMap-backed `do_total_*`

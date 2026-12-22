@@ -217,7 +217,7 @@ impl LightClient {
     /// client is genuinely offline rather than pointed at a never-contacted
     /// placeholder. The wallet path lives under the OS temp directory and is
     /// never written unless a test saves explicitly.
-    #[cfg(any(test, feature = "testutils"))]
+    #[cfg(any(test, feature = "experimental-testutils"))]
     pub async fn new_for_test(wallet: crate::wallet::LightWallet) -> Self {
         zl_netutils::ensure_default_crypto_provider();
         let chain_type = wallet.chain_type();
@@ -326,7 +326,7 @@ impl LightClient {
     /// which [`indexer_history::IndexerHistoryHandle::load`] reads for
     /// display or scoring.
     /// Sets the interval this client waits between transmit retries and queued-verdict probes.
-    #[cfg(feature = "testutils")]
+    #[cfg(feature = "experimental-testutils")]
     pub fn set_transmit_retry_interval(&mut self, interval: std::time::Duration) {
         self.transmit_retry_interval = interval;
     }
@@ -557,7 +557,7 @@ impl LightClient {
         Ok(uri)
     }
 
-    #[cfg(any(test, feature = "testutils"))]
+    #[cfg(any(test, feature = "experimental-testutils"))]
     pub async fn go_online_over(
         &mut self,
         access: zl_netutils::NetworkAccess,
@@ -582,7 +582,7 @@ impl LightClient {
         }
     }
 
-    #[cfg(any(test, feature = "testutils"))]
+    #[cfg(any(test, feature = "experimental-testutils"))]
     pub fn set_indexer_uri_lazy(
         &mut self,
         server: http::Uri,
