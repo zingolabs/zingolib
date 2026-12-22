@@ -289,7 +289,7 @@ pub struct ClientConfig {
     /// URI of the indexer the lightclient is connected to. `None` means the
     /// client is Indexerless (no Indexer connection).
     indexer_uri: Option<http::Uri>,
-    nym: Option<zl_netutils::uplink::NymConfig>,
+    nym: zl_netutils::uplink::NymConfig,
     /// Chain type of the blockchain the lightclient is connected to.
     chain_type: ChainType,
     /// Directory where the wallet file will be created. By default, this is the user's data directory:
@@ -318,8 +318,8 @@ impl ClientConfig {
     }
 
     #[must_use]
-    pub fn nym(&self) -> Option<&zl_netutils::uplink::NymConfig> {
-        self.nym.as_ref()
+    pub fn nym(&self) -> &zl_netutils::uplink::NymConfig {
+        &self.nym
     }
 
     /// Returns chain type.
@@ -367,7 +367,7 @@ impl ClientConfig {
 #[derive(Clone, Debug)]
 pub struct ClientConfigBuilder {
     indexer_choice: IndexerChoice,
-    nym: Option<zl_netutils::uplink::NymConfig>,
+    nym: zl_netutils::uplink::NymConfig,
     chain_type: ChainType,
     wallet_dir: Option<PathBuf>,
     wallet_name: Option<String>,
@@ -442,8 +442,7 @@ impl ClientConfigBuilder {
         self
     }
 
-    /// Mixnet for the session once online (default: off)
-    pub fn set_nym(mut self, nym: Option<zl_netutils::uplink::NymConfig>) -> Self {
+    pub fn set_nym(mut self, nym: zl_netutils::uplink::NymConfig) -> Self {
         self.nym = nym;
         self
     }
@@ -487,7 +486,7 @@ impl Default for ClientConfigBuilder {
     fn default() -> Self {
         Self {
             indexer_choice: IndexerChoice::Offline,
-            nym: None,
+            nym: zl_netutils::uplink::NymConfig::default(),
             wallet_dir: None,
             wallet_name: None,
             chain_type: ChainType::Mainnet,

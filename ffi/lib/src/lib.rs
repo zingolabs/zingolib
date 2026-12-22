@@ -941,9 +941,9 @@ fn build_client_config(
     wallet_config: WalletConfig,
 ) -> Result<ClientConfig, ZingolibError> {
     // Transmissions and price leave through Nym exits, never a fallback (ADR 0011)
-    let nym = Some(zingolib::netutils::NymConfig {
+    let nym = zingolib::netutils::NymConfig {
         cache: params.nym_cache_dir.clone(),
-    });
+    };
     let builder = ClientConfig::builder()
         .set_chain_type(params.chain_type)
         .set_nym(nym)

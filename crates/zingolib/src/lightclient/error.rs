@@ -7,7 +7,6 @@ use zcash_protocol::TxId;
 use pepper_sync::error::{SyncError, SyncModeError};
 use zl_netutils::GetClientError;
 
-#[cfg(feature = "nym")]
 use crate::wallet::error::PriceError;
 use crate::wallet::{
     error::{CalculateTransactionError, ProposeSendError, ProposeShieldError, WalletError},
@@ -51,9 +50,7 @@ pub enum LightClientError {
     /// No indexer configured. Call set_indexer_uri() to connect before calling network operations.
     #[error("Offline: no indexer configured. Call set_indexer_uri() to connect.")]
     Offline,
-    /// Price fetch error. Exists only in nym builds: the fetch compiles
-    /// only with the mixnet stack, so other builds have no fetch to fail.
-    #[cfg(feature = "nym")]
+    /// Price fetch error.
     #[error("Price fetch error.")]
     PriceError(#[from] PriceError),
 }

@@ -683,7 +683,6 @@ mod network_command_parsing {
              machine's IP)"
         );
 
-        #[cfg(feature = "nym")]
         assert_eq!(
             render_status(
                 Some(&NetworkStatus {
@@ -1233,18 +1232,9 @@ mod offline_contract {
             assert_refuses_offline_via_err(&mut funded_offline_client(), "migration", &["auto"]);
         }
 
-        #[cfg(feature = "nym")]
         #[test]
         fn current_price() {
             assert_refuses_offline_via_err(&mut offline_client(), "current_price", &[]);
-        }
-
-        #[cfg(not(feature = "nym"))]
-        #[test]
-        fn current_price_has_no_fetch_to_offer() {
-            let output = exec(&mut offline_client(), "current_price", &[])
-                .expect("current_price explains the absent fetch");
-            assert!(output.contains("no price fetch"), "{output}");
         }
     }
 }
@@ -1570,7 +1560,6 @@ mod posture_surface {
         assert!(!client.is_online());
     }
 
-    #[cfg(feature = "nym")]
     #[test]
     fn network_on_without_a_default_indexer_refuses_before_the_mixnet() {
         use zingolib::lightclient::LightClient;

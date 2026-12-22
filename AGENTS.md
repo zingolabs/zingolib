@@ -20,6 +20,14 @@
     takes, where the only alternative is a wrapper around that dependency.
     Today that is nym-sdk's `Box<dyn TopologyProvider + Send + Sync>` in
     `crates/netutils/src/nym/cache.rs`. It is not licence to define one.
+- **No new globals without consent.** A global is state that the whole
+  process shares: a `static`, a `thread_local!`, a `OnceLock` or a `LazyLock`
+  at module scope, and any other value that code reaches without receiving
+  it. A `const` names a value and holds no state, and it stays allowed. Never
+  add a global without your developer's consent. Pass the state as an
+  argument, or hold it in a value that its owner constructs. When you judge a
+  global necessary, stop and ask, and name the alternatives you rejected.
+  Ruled 2026-12-20.
 - **The nightly CI run A/B benchmarks dev against the day before** with the
   online sync benchmark (`makers sync-ab`), which drives a real `run-cli
   --online` session so the mixnet boot load is present. The `sync-ab` job of
@@ -219,18 +227,16 @@ module-level blocks.
 
 ## Pull request scope
 
-A pull request makes one semantic change. Coherence is the rule, and size is
-only a tripwire. Ruled 2026-11-24, tracked in issue #3222.
+A pull request makes one semantic change. Coherence is the rule. Ruled
+2026-11-24, tracked in issue #3222.
 
-Four terms carry the rule.
+Three terms carry the rule.
 
 - An **arc** is a change too large for one pull request.
 - An **increment** is one pull request of an arc. It can add code or remove
   code, and it leaves `dev` releasable.
 - A **follow-up** is an issue for work that a pull request found and left
   out.
-- The **tripwire** is 450 added lines. Above it the author states why the
-  pull request cannot be split.
 
 ### One semantic change
 
@@ -286,27 +292,16 @@ and why each fails. A person opens the branch.
 ### When the scope is decided
 
 1. Before you edit a file, write the one sentence and estimate the crates
-   and the public API the task touches. If the task fails the first test or
-   the estimate passes the tripwire, answer with a list of increments, one
-   sentence each in landing order, and wait for your developer to approve
-   it.
-2. While you work, stop when the diff crosses the tripwire or when a
-   refactor turns out to need a change of behaviour. Report what you have
-   and propose the split. Do not finish first and split afterwards.
+   and the public API the task touches. If the task fails the first test,
+   answer with a list of increments, one sentence each in landing order,
+   and wait for your developer to approve it.
+2. While you work, stop when a refactor turns out to need a change of
+   behaviour. Report what you have and propose the split. Do not finish
+   first and split afterwards.
 3. When you open the pull request, fill in every field of the template.
 
 If your developer tells you to keep one large pull request, comply, and
 write the developer's reason under "Why this cannot be split".
-
-### The tripwire
-
-The count is the lines added between the merge base with the target branch
-and the head, with rename detection on. `Cargo.lock`,
-`bindings/CHANGELOG.md`, `.dupes-ignore.toml` and every Markdown file are
-left out. A mechanical rename is left out when the template declares it on
-a `Renames:` line as `old -> new`. Perform a symbol rename with
-rust-analyzer, and declare only a new name that the base tree does not
-already hold.
 
 ### Review
 
