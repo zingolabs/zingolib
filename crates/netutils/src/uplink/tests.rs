@@ -9,6 +9,17 @@ const fn ms(millis: u64) -> Duration {
     Duration::from_millis(millis)
 }
 
+#[test]
+fn a_send_takes_the_mixnet_with_a_nym_client_and_nakednet_only_when_the_build_allows_it() {
+    use super::access::{Sending, sending};
+
+    for nakednet_sends in [false, true] {
+        assert_eq!(sending(Some(()), nakednet_sends), Some(Sending::Mixnet(())));
+    }
+    assert_eq!(sending(None::<()>, true), Some(Sending::Nakednet));
+    assert_eq!(sending(None::<()>, false), None);
+}
+
 /// Path outranks server, server outranks speed; each label = one severity
 #[test]
 fn the_label_is_the_path_verdict_first_then_the_servers() {

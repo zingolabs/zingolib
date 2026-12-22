@@ -66,7 +66,7 @@ pub mod lightwallet_protocol {
     tonic::include_proto!("cash.z.wallet.sdk.rpc");
 
     pub use compact_tx_streamer_client::CompactTxStreamerClient;
-    #[cfg(feature = "testutils")]
+    #[cfg(feature = "experimental-testutils")]
     pub use compact_tx_streamer_server::{CompactTxStreamer, CompactTxStreamerServer};
 }
 pub use tonic::{Status, Streaming, TimeoutExpired};
@@ -81,7 +81,7 @@ pub use globally_public::TransparentIndexer;
 pub mod nym;
 
 /// The committed localhost certificate and key.
-#[cfg(any(test, feature = "testutils"))]
+#[cfg(any(test, feature = "experimental-testutils"))]
 pub mod test_tls {
     /// The self-signed `localhost` certificate.
     pub const LOCALHOST_CERT_PEM: &[u8] = include_bytes!(concat!(
@@ -540,7 +540,7 @@ impl GrpcIndexer {
     }
 }
 
-pub const NAKEDNET_SENDS: bool = cfg!(feature = "nakednet");
+pub const NAKEDNET_SENDS: bool = cfg!(feature = "experimental-nakednet");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransmitterRoute {

@@ -608,7 +608,7 @@ impl LightWallet {
     }
 }
 
-#[cfg(any(test, feature = "testutils"))]
+#[cfg(any(test, feature = "experimental-testutils"))]
 mod test {
     use zcash_keys::encoding::AddressCodec;
     use zcash_protocol::PoolType;

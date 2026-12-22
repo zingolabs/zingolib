@@ -1170,8 +1170,23 @@ fn render_status(status: Option<&zingolib::netutils::NetworkStatus>, mixnet: boo
     }
 }
 
-fn travels_the_mixnet(lightclient: &LightClient) -> bool {
-    lightclient.transmitter_route() == zingolib::netutils::TransmitterRoute::Mixnet
+fn render_live_status(lightclient: &LightClient) -> String {
+    let status = lightclient.network_status();
+    let status = status.borrow();
+    render_status(
+        status.as_ref(),
+        travels_the_mixnet(status.as_ref(), zingolib::netutils::NAKEDNET_SENDS),
+    )
+}
+
+fn travels_the_mixnet(
+    status: Option<&zingolib::netutils::NetworkStatus>,
+    nakednet_sends: bool,
+) -> bool {
+    match status {
+        Some(status) => status.nym.is_some(),
+        None => !nakednet_sends,
+    }
 }
 
 /// Shown alongside every uplink status
@@ -1191,10 +1206,7 @@ async fn network_command(
     match sub {
         NetworkSubCommand::Status => Ok(format!(
             "{}\n\n{IP_CORRELATION_DISCLAIMER}",
-            render_status(
-                lightclient.network_status().borrow().as_ref(),
-                travels_the_mixnet(lightclient),
-            ),
+            render_live_status(lightclient),
         )),
         NetworkSubCommand::On => {
             // In an offline session `network on` is itself the Connectivity
@@ -1209,10 +1221,7 @@ async fn network_command(
             };
             Ok(format!(
                 "Session Indexer {indexer}. {}",
-                render_status(
-                    lightclient.network_status().borrow().as_ref(),
-                    travels_the_mixnet(lightclient),
-                ),
+                render_live_status(lightclient),
             ))
         }
         NetworkSubCommand::Off => {

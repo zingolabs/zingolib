@@ -698,6 +698,27 @@ mod network_command_parsing {
              (transmissions and price-fetch travel the Nym mixnet)"
         );
     }
+
+    #[test]
+    fn a_nym_client_decides_the_route_online_and_the_build_decides_it_offline() {
+        use zingolib::netutils::{NetworkStatus, NymStatus, UplinkStatus};
+
+        let with_nym = NetworkStatus {
+            indexer: UplinkStatus::Connected,
+            nym: Some(NymStatus::Ready),
+        };
+        let without_nym = NetworkStatus {
+            indexer: UplinkStatus::Connected,
+            nym: None,
+        };
+
+        for nakednet_sends in [false, true] {
+            assert!(travels_the_mixnet(Some(&with_nym), nakednet_sends));
+            assert!(!travels_the_mixnet(Some(&without_nym), nakednet_sends));
+        }
+        assert!(travels_the_mixnet(None, false));
+        assert!(!travels_the_mixnet(None, true));
+    }
 }
 
 #[cfg(test)]

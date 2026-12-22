@@ -217,7 +217,7 @@ impl LightClient {
     /// client is genuinely offline rather than pointed at a never-contacted
     /// placeholder. The wallet path lives under the OS temp directory and is
     /// never written unless a test saves explicitly.
-    #[cfg(any(test, feature = "testutils"))]
+    #[cfg(any(test, feature = "experimental-testutils"))]
     pub async fn new_for_test(wallet: crate::wallet::LightWallet) -> Self {
         zl_netutils::ensure_default_crypto_provider();
         let chain_type = wallet.chain_type();
@@ -326,7 +326,7 @@ impl LightClient {
     /// which [`indexer_history::IndexerHistoryHandle::load`] reads for
     /// display or scoring.
     /// Sets the interval this client waits between transmit retries and queued-verdict probes.
-    #[cfg(feature = "testutils")]
+    #[cfg(feature = "experimental-testutils")]
     pub fn set_transmit_retry_interval(&mut self, interval: std::time::Duration) {
         self.transmit_retry_interval = interval;
     }
@@ -473,20 +473,6 @@ impl LightClient {
         self.network.nym()
     }
 
-    /// Applies from the next connect (an open uplink keeps the setting it started with)
-    pub fn set_nym(&mut self, nym: zl_netutils::uplink::NymConfig) {
-        self.network.set_nym(nym);
-    }
-
-    pub fn transmitter_route(&self) -> zl_netutils::TransmitterRoute {
-        self.network.transmitter_route()
-    }
-
-    #[cfg(feature = "nakednet")]
-    pub fn set_transmitter_route(&mut self, route: zl_netutils::TransmitterRoute) {
-        self.network.set_transmitter_route(route);
-    }
-
     pub fn connected_indexer_uri(&self) -> Option<http::Uri> {
         self.network.connected().map(|(uri, _indexer)| uri.clone())
     }
@@ -566,19 +552,37 @@ impl LightClient {
             .network
             .go_online()
             .await
-            .map_err(|error| match error {
-                zl_netutils::GetClientError::NoIndexerUri => {
-                    ChooseIndexerError::NoDefaultIndexer(crate::config::NoDefaultIndexer {
-                        chain: self.chain_type(),
-                    })
-                }
-                connect => ChooseIndexerError::Connect(connect),
-            })?;
+            .map_err(|error| self.choose_indexer_error(error))?;
         self.fetch_standard_fee().await;
         Ok(uri)
     }
 
-    #[cfg(any(test, feature = "testutils"))]
+    #[cfg(any(test, feature = "experimental-testutils"))]
+    pub async fn go_online_over(
+        &mut self,
+        access: zl_netutils::NetworkAccess,
+    ) -> Result<http::Uri, ChooseIndexerError> {
+        let uri = self
+            .network
+            .go_online_over(access)
+            .await
+            .map_err(|error| self.choose_indexer_error(error))?;
+        self.fetch_standard_fee().await;
+        Ok(uri)
+    }
+
+    fn choose_indexer_error(&self, error: zl_netutils::GetClientError) -> ChooseIndexerError {
+        match error {
+            zl_netutils::GetClientError::NoIndexerUri => {
+                ChooseIndexerError::NoDefaultIndexer(crate::config::NoDefaultIndexer {
+                    chain: self.chain_type(),
+                })
+            }
+            connect => ChooseIndexerError::Connect(connect),
+        }
+    }
+
+    #[cfg(any(test, feature = "experimental-testutils"))]
     pub fn set_indexer_uri_lazy(
         &mut self,
         server: http::Uri,

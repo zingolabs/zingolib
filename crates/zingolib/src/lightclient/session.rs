@@ -5,7 +5,7 @@ use http::Uri;
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use zl_netutils::uplink::{Limits, NymConfig, NymStatus, ServerStatus, UplinkStatus};
-use zl_netutils::{GetClientError, GrpcIndexer, Indexer as _, NetworkAccess, TransmitterRoute};
+use zl_netutils::{GetClientError, GrpcIndexer, Indexer as _, NAKEDNET_SENDS, NetworkAccess};
 
 /// Indexer label (path + the indexer's own status) and the Nym client (`None` = mixnet off)
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,17 +19,13 @@ pub struct NetworkStatus {
 pub(crate) struct Session {
     indexer_uri: Option<Uri>,
     nym: NymConfig,
-    #[cfg(feature = "nakednet")]
-    route: TransmitterRoute,
     online: Option<Online>,
     status: watch::Sender<Option<NetworkStatus>>,
 }
 
-/// `nym` = setting `access` started with (changed setting = a new access at the next connect)
 #[derive(Debug)]
 struct Online {
     access: NetworkAccess,
-    nym: Option<NymConfig>,
     indexer: GrpcIndexer,
     forward: AbortHandle,
 }
@@ -39,8 +35,6 @@ impl Session {
         Self {
             indexer_uri,
             nym,
-            #[cfg(feature = "nakednet")]
-            route: TransmitterRoute::Nakednet,
             online: None,
             status: watch::Sender::new(None),
         }
@@ -70,30 +64,6 @@ impl Session {
         &self.nym
     }
 
-    pub(crate) fn set_nym(&mut self, nym: NymConfig) {
-        self.nym = nym;
-    }
-
-    pub(crate) fn transmitter_route(&self) -> TransmitterRoute {
-        #[cfg(feature = "nakednet")]
-        let route = self.route;
-        #[cfg(not(feature = "nakednet"))]
-        let route = TransmitterRoute::Mixnet;
-        route
-    }
-
-    #[cfg(feature = "nakednet")]
-    pub(crate) fn set_transmitter_route(&mut self, route: TransmitterRoute) {
-        self.route = route;
-    }
-
-    fn nym_client_setting(&self) -> Option<NymConfig> {
-        match self.transmitter_route() {
-            TransmitterRoute::Mixnet => Some(self.nym.clone()),
-            TransmitterRoute::Nakednet => None,
-        }
-    }
-
     pub(crate) fn status(&self) -> watch::Receiver<Option<NetworkStatus>> {
         self.status.subscribe()
     }
@@ -113,6 +83,24 @@ impl Session {
         Ok(uri)
     }
 
+    /// - Panics if the session is already online.
+    #[cfg(any(test, feature = "experimental-testutils"))]
+    pub(crate) async fn go_online_over(
+        &mut self,
+        access: NetworkAccess,
+    ) -> Result<Uri, GetClientError> {
+        assert!(
+            !self.is_online(),
+            "go_online_over installs an access into an offline session only"
+        );
+        let uri = self
+            .indexer_uri
+            .clone()
+            .ok_or(GetClientError::NoIndexerUri)?;
+        self.connect_over(access, true, uri.clone()).await?;
+        Ok(uri)
+    }
+
     pub(crate) async fn go_offline(&mut self) -> bool {
         let Some(online) = self.online.take() else {
             return false;
@@ -127,6 +115,15 @@ impl Session {
     /// the current one (unreachable = an error, nothing changed)
     pub(crate) async fn connect_to(&mut self, uri: Uri) -> Result<(), GetClientError> {
         let (access, fresh) = self.access_for_setting();
+        self.connect_over(access, fresh, uri).await
+    }
+
+    async fn connect_over(
+        &mut self,
+        access: NetworkAccess,
+        fresh: bool,
+        uri: Uri,
+    ) -> Result<(), GetClientError> {
         let connected = async {
             let channel = access.grpc(uri.clone())?;
             let server = channel.status();
@@ -155,7 +152,7 @@ impl Session {
     }
 
     /// As [`Self::connect_to`], dialling on first use; a retired access's shutdown not awaited
-    #[cfg(any(test, feature = "testutils"))]
+    #[cfg(any(test, feature = "experimental-testutils"))]
     pub(crate) fn connect_to_lazy(&mut self, uri: Uri) -> Result<(), GetClientError> {
         let (access, fresh) = self.access_for_setting();
         let channel = match access.grpc(uri.clone()) {
@@ -176,12 +173,14 @@ impl Session {
         Ok(())
     }
 
-    /// Running access while the `nym` setting = the one it started with, else a fresh one (`true`)
+    /// - Starts a network access, with its background tasks, when the session is offline.
     fn access_for_setting(&self) -> (NetworkAccess, bool) {
-        let setting = self.nym_client_setting();
         match &self.online {
-            Some(online) if online.nym == setting => (online.access.clone(), false),
-            _ => (NetworkAccess::start(setting), true),
+            Some(online) => (online.access.clone(), false),
+            None => {
+                let nym = nym_client_setting(NAKEDNET_SENDS, &self.nym);
+                (NetworkAccess::start(nym), true)
+            }
         }
     }
 
@@ -206,7 +205,6 @@ impl Session {
         let forward = tokio::spawn(forward).abort_handle();
         let online = Online {
             access,
-            nym: self.nym_client_setting(),
             indexer,
             forward,
         };
@@ -214,6 +212,10 @@ impl Session {
         previous.forward.abort();
         fresh.then_some(previous.access)
     }
+}
+
+fn nym_client_setting(nakednet_sends: bool, nym: &NymConfig) -> Option<NymConfig> {
+    (!nakednet_sends).then(|| nym.clone())
 }
 
 /// Access status + the indexer channel's → `to`, republished whenever either changes
@@ -259,31 +261,42 @@ mod tests {
         matches!(session.transmitter(), Some(Ok(_)))
     }
 
-    #[cfg(feature = "nakednet")]
+    #[cfg(feature = "experimental-nakednet")]
     #[tokio::test]
-    async fn a_nakednet_build_starts_on_the_nakednet_route_and_offers_a_transmitter() {
+    async fn a_nakednet_build_goes_online_without_a_nym_client_and_offers_a_transmitter() {
         let mut session = Session::offline(None, NymConfig::default());
-        assert_eq!(session.transmitter_route(), TransmitterRoute::Nakednet);
-        assert_eq!(session.nym_client_setting(), None);
-
         session
             .connect_to_lazy(uri("https://indexer.test:443"))
             .expect("a lazy connect to an https URI dials nothing");
 
-        assert!(session.is_online());
+        assert!(
+            session
+                .access()
+                .is_some_and(|access| access.nym().is_none())
+        );
         assert!(offers_a_transmitter(&session));
     }
 
-    #[cfg(feature = "nakednet")]
     #[test]
-    fn the_mixnet_route_names_the_nym_client_of_the_session() {
+    fn a_session_starts_a_nym_client_unless_the_build_sends_over_nakednet() {
         let nym = NymConfig {
             cache: Some(std::path::PathBuf::from("nym-cache")),
         };
-        let mut session = Session::offline(None, nym.clone());
-        session.set_transmitter_route(TransmitterRoute::Mixnet);
 
-        assert_eq!(session.nym_client_setting(), Some(nym));
+        assert_eq!(nym_client_setting(false, &nym), Some(nym.clone()));
+        assert_eq!(nym_client_setting(true, &nym), None);
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "go_online_over installs an access into an offline session only")]
+    async fn an_online_session_refuses_a_second_access() {
+        let mut session =
+            Session::offline(Some(uri("https://indexer.test:443")), NymConfig::default());
+        session
+            .connect_to_lazy(uri("https://indexer.test:443"))
+            .expect("a lazy connect to an https URI dials nothing");
+
+        let _ = session.go_online_over(NetworkAccess::start(None)).await;
     }
 
     /// Lazy connects only (no dial): URI + indexer move together, a refused URI changes nothing,
