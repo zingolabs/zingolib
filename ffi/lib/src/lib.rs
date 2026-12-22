@@ -2436,15 +2436,8 @@ fn attach_pending_indexer() {
         if !still_pending {
             return Ok(false);
         }
-        Ok(RT
-            .block_on(async {
-                tokio::time::timeout(
-                    PENDING_INDEXER_DIAL_TIMEOUT,
-                    lightclient.set_indexer_uri(uri),
-                )
-                .await
-            })
-            .is_ok_and(|result| result.is_ok()))
+        // no outer timeout: connect already bounded, a cancelled sync restart = sync left stopped
+        Ok(RT.block_on(lightclient.set_indexer_uri(uri)).is_ok())
     });
     if matches!(attached, Ok(true))
         && let Ok(mut pending) = PENDING_INDEXER_URI.write()
@@ -2867,13 +2860,15 @@ mod wallet_validation_tests {
     }
 }
 
+/// Switches the wallet to `choice`. On an error nothing changed.
+///
+/// A running or paused sync restarts, running, on the new indexer, and a stored proposal
+/// is dropped (propose again): do not call `stop_sync` before it, nor `run_sync` after it
+/// (that fails `SyncAlreadyRunning`).
 #[uniffi::export]
 pub fn change_server(choice: IndexerChoice) -> Result<String, ZingolibError> {
     with_initialized_lightclient(|lightclient| {
         let choice = indexer_choice(choice)?;
-        // A running engine keeps the indexer it was launched with, so end it;
-        // the app relaunches it against the new one.
-        let _ = lightclient.stop_sync();
         RT.block_on(async move {
             lightclient
                 .choose_indexer(choice)
@@ -2883,7 +2878,6 @@ pub fn change_server(choice: IndexerChoice) -> Result<String, ZingolibError> {
                         FailureKind::InvalidInput.with(no_default.to_string())
                     }
                     lightclient::ChooseIndexerError::Connect(connect) => ffi_error(connect.into()),
-                    lightclient::ChooseIndexerError::Resync(resync) => ffi_error(*resync),
                 })?;
             // An explicit server choice supersedes any URI left pending by the
             // init fallback.
