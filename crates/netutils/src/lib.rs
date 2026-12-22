@@ -21,6 +21,7 @@
 //! |---|---|
 //! | `globally-public-transparent` | `TransparentIndexer` sub-trait for t-address balance, transaction history, and UTXO queries. Pulls in `tokio-stream`. |
 //! | `ping-very-insecure` | `Indexer::ping` method. Name mirrors the server-side `--ping-very-insecure` CLI flag. Testing only. |
+//! | `nym` | [`nym::NymClient`]: in-process Nym client (nym-sdk 4.0): TCP streams through public exits; Nym transports of [`uplink::NetworkAccess`]. |
 //!
 
 use std::fmt;
@@ -31,7 +32,7 @@ use std::time::Duration;
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder, MaybeHttpsStream};
 use hyper_util::client::legacy::connect::HttpConnector;
 use tonic::Request;
-use tonic::transport::{Channel, Endpoint};
+use tonic::transport::Endpoint;
 use tower::ServiceExt;
 
 use lightwallet_protocol::{
@@ -48,26 +49,9 @@ pub mod default_indexer;
 pub mod diag;
 pub mod dns;
 pub mod error;
-pub mod network_access;
+pub mod uplink;
 
 pub use crypto::ensure_default_crypto_provider;
-
-/// The stdout line prefix the spawnable `nym-proxy` binary uses to announce
-/// its local SOCKS5 address (ADR 0011, consumption model A). Defined here so
-/// the binary that emits it and the wallet supervisor that parses it share one
-/// definition. The full line is `SOCKS5_ADDR=127.0.0.1:<port>`.
-pub const SOCKS5_ADDR_LINE_PREFIX: &str = "SOCKS5_ADDR=";
-
-/// The stdout line prefix the spawnable `nym-proxy` binary uses for live
-/// bootstrap progress, before the address announcement. Defined here so the
-/// binary that emits it and the wallet supervisor that parses it share one
-/// definition. The full line is e.g.
-/// `NYM_STATUS=attempt 4/10: 2 in flight, 2 failed`.
-pub const NYM_STATUS_LINE_PREFIX: &str = "NYM_STATUS=";
-
-/// The stdout line prefix announcing the bound Exit Node identity, emitted
-/// before the address line so the ready snapshot carries it.
-pub const NYM_EXIT_LINE_PREFIX: &str = "NYM_EXIT=";
 
 pub mod request;
 mod rpc;
@@ -85,41 +69,17 @@ pub mod lightwallet_protocol {
     #[cfg(feature = "testutils")]
     pub use compact_tx_streamer_server::{CompactTxStreamer, CompactTxStreamerServer};
 }
-pub use network_access::NetworkAccess;
 pub use tonic::{Status, Streaming, TimeoutExpired};
+use uplink::IndexerChannel;
+pub use uplink::{NetworkAccess, NetworkStatus};
 
 #[cfg(feature = "globally-public-transparent")]
 mod globally_public;
 #[cfg(feature = "globally-public-transparent")]
 pub use globally_public::TransparentIndexer;
 
-// Deliberately ungated: the pure core of the nym proxy lifecycle, whose
-// unit tests run in the default build without the nym-sdk stack.
-mod mixnet_connect;
-
-// Deliberately ungated: Exit Node identity and health are data, so gating
-// them would make the featureless build harder to reason about (ADR 0046).
-pub mod exit;
-
-pub mod conduit;
-
-pub mod provider;
-
 #[cfg(feature = "nym")]
-mod nym_proxy;
-#[cfg(feature = "nym")]
-pub use nym_proxy::NymProxy;
-
-#[cfg(feature = "socks5-fetch")]
-pub mod socks5_fetch;
-
-#[cfg(feature = "socks5-transmit")]
-mod socks5_transmit;
-#[cfg(feature = "socks5-transmit")]
-pub use socks5_transmit::{ProxyDialFailure, Socks5Indexer, Socks5TransmitError, TunnelFailure};
-
-#[cfg(feature = "socks5-transmit")]
-pub mod sentinel;
+pub mod nym;
 
 /// The committed localhost certificate and key.
 #[cfg(any(test, feature = "testutils"))]
@@ -150,6 +110,13 @@ fn indexer_connector<R>(resolver: R) -> HttpConnector<R> {
     let mut http = HttpConnector::new_with_resolver(resolver);
     http.enforce_http(false);
     http.set_nodelay(true);
+    // half-open connection (NAT rebind, network left behind) dropped by the kernel, not kept
+    let (idle, interval, retries) = crate::time::INDEXER_TCP_KEEPALIVE;
+    http.set_keepalive(Some(idle));
+    http.set_keepalive_interval(Some(interval));
+    http.set_keepalive_retries(Some(retries));
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    http.set_tcp_user_timeout(Some(crate::time::INDEXER_TCP_UNACKED));
     http
 }
 
@@ -169,9 +136,10 @@ fn client_tls_config(roots: rustls::RootCertStore) -> rustls::ClientConfig {
     config
 }
 
-type IndexerHttps = HttpsConnector<HttpConnector>;
-type IndexerStream = <IndexerHttps as tower::Service<http::Uri>>::Response;
-type IndexerDialError = <IndexerHttps as tower::Service<http::Uri>>::Error;
+/// TLS over transport `C` (`HttpConnector` = direct TCP, [`nym::NymClient::exit_connector`] = a mixnet exit)
+type IndexerHttps<C = HttpConnector> = HttpsConnector<C>;
+type IndexerStream<C = HttpConnector> = <IndexerHttps<C> as tower::Service<http::Uri>>::Response;
+type IndexerDialError<C = HttpConnector> = <IndexerHttps<C> as tower::Service<http::Uri>>::Error;
 
 const ALPN_H2: &[u8] = b"h2";
 
@@ -179,15 +147,112 @@ const ALPN_H2: &[u8] = b"h2";
 #[error("HTTP/2 was not negotiated.")]
 struct H2NotNegotiated;
 
-fn require_h2(stream: IndexerStream) -> Result<IndexerStream, IndexerDialError> {
+fn require_h2<T>(stream: MaybeHttpsStream<T>) -> Result<MaybeHttpsStream<T>, H2NotNegotiated> {
     let refused = match &stream {
         MaybeHttpsStream::Https(tls) => tls.inner().get_ref().1.alpn_protocol() != Some(ALPN_H2),
         MaybeHttpsStream::Http(_) => false,
     };
-    if refused {
-        return Err(H2NotNegotiated.into());
+    match refused {
+        true => Err(H2NotNegotiated),
+        false => Ok(stream),
     }
-    Ok(stream)
+}
+
+/// Endpoint + dial for `uri` over `transport`: TLS (resumption off, h2 required) wraps whatever byte
+/// stream `transport` yields
+/// - `connect_timeout` bounds the whole dial; an attempt stalled past `attempt` is dropped for a fresh one
+fn indexer_endpoint_over<C, T>(
+    uri: http::Uri,
+    roots: rustls::RootCertStore,
+    transport: C,
+    connect_timeout: Duration,
+    attempt: Duration,
+) -> Result<
+    (
+        Endpoint,
+        impl tower::Service<
+            http::Uri,
+            Response = MaybeHttpsStream<T>,
+            Error = IndexerDialError<C>,
+            Future: Send,
+        > + Send
+        + 'static,
+    ),
+    GetClientError,
+>
+where
+    IndexerHttps<C>: tower::Service<http::Uri, Response = MaybeHttpsStream<T>, Future: Send>
+        + Clone
+        + Send
+        + 'static,
+    IndexerDialError<C>: From<H2NotNegotiated>,
+{
+    if !matches!(uri.scheme_str(), Some("http" | "https")) {
+        return Err(GetClientError::InvalidScheme);
+    }
+    let authority = uri.authority().ok_or(GetClientError::InvalidAuthority)?;
+    let endpoint = Endpoint::from_shared(format!("http://{authority}"))?
+        .origin(uri.clone())
+        .connect_timeout(connect_timeout);
+    let https = HttpsConnectorBuilder::new()
+        .with_tls_config(client_tls_config(roots))
+        .https_or_http() // plaintext only for `http://` URIs, never a fallback
+        .enable_http2()
+        .wrap_connector(transport);
+    let dial = tower::service_fn(move |_tonic_dial: http::Uri| {
+        let (https, uri) = (https.clone(), uri.clone());
+        async move {
+            loop {
+                let dialing = https.clone().oneshot(uri.clone());
+                // tonic's `connect_timeout` ends the loop
+                if let Ok(dialed) = tokio::time::timeout(attempt, dialing).await {
+                    return Ok(require_h2(dialed?)?);
+                }
+            }
+        }
+    });
+    Ok((endpoint, dial))
+}
+
+/// `nym`'s exit path as a TCP transport (hyper IO)
+#[cfg(feature = "nym")]
+fn nym_transport(
+    nym: &nym::NymClient,
+) -> impl tower::Service<
+    http::Uri,
+    Response = hyper_util::rt::TokioIo<nym::ExitStream>,
+    Error = nym::NymError,
+    Future: Send,
+> + Clone
++ Send
++ Sync
++ 'static {
+    tower::ServiceBuilder::new()
+        .map_response(hyper_util::rt::TokioIo::new)
+        .service(nym.exit_connector())
+}
+
+/// [`nym_transport`] for an indexer at `uri` (`https` only: the exit sees the bytes)
+#[cfg(feature = "nym")]
+fn nym_indexer_transport(
+    uri: &http::Uri,
+    nym: &nym::NymClient,
+) -> Result<
+    impl tower::Service<
+        http::Uri,
+        Response = hyper_util::rt::TokioIo<nym::ExitStream>,
+        Error = nym::NymError,
+        Future: Send,
+    > + Clone
+    + Send
+    + Sync
+    + 'static,
+    GetClientError,
+> {
+    match uri.scheme_str() {
+        Some("https") => Ok(nym_transport(nym)),
+        _ => Err(GetClientError::InvalidScheme),
+    }
 }
 
 fn indexer_endpoint(
@@ -203,23 +268,60 @@ fn indexer_endpoint(
     ),
     GetClientError,
 > {
-    if !matches!(uri.scheme_str(), Some("http" | "https")) {
+    indexer_endpoint_over(
+        uri,
+        roots,
+        indexer_connector(dns::hyper_resolver(resolver)),
+        crate::time::INDEXER_CONNECT_TIMEOUT,
+        crate::time::INDEXER_CONNECT_TIMEOUT,
+    )
+}
+
+/// Hardened channel to `uri`, dialled before it returns; unobserved (no [`NetworkAccess`] behind it)
+pub async fn indexer_channel(uri: http::Uri) -> Result<IndexerChannel, GetClientError> {
+    let (endpoint, dial) = indexer_endpoint(uri, mozilla_roots(), dns::Resolver::Encrypted)?;
+    let channel = endpoint.connect_with_connector(dial).await?;
+    Ok(IndexerChannel::unobserved(channel))
+}
+
+/// As [`indexer_channel`], dialled on first use under `resolver`
+#[cfg(test)]
+fn lazy_channel(uri: http::Uri, resolver: dns::Resolver) -> Result<IndexerChannel, GetClientError> {
+    let (endpoint, dial) = indexer_endpoint(uri, mozilla_roots(), resolver)?;
+    Ok(IndexerChannel::unobserved(
+        endpoint.connect_with_connector_lazy(dial),
+    ))
+}
+
+/// As [`indexer_channel`], each connection one `route` call with TLS end to end over it (`https` only)
+pub async fn indexer_channel_over<C>(
+    uri: http::Uri,
+    route: C,
+) -> Result<IndexerChannel, GetClientError>
+where
+    C: tower::Service<http::Uri> + Clone + Send + 'static,
+    C::Response: tokio::io::AsyncRead
+        + tokio::io::AsyncWrite
+        + hyper_util::client::legacy::connect::Connection
+        + Send
+        + Unpin
+        + 'static,
+    C::Future: Send + 'static,
+    C::Error: Into<tower::BoxError>,
+{
+    if uri.scheme_str() != Some("https") {
         return Err(GetClientError::InvalidScheme);
     }
-    let authority = uri.authority().ok_or(GetClientError::InvalidAuthority)?;
-    let endpoint = Endpoint::from_shared(format!("http://{authority}"))?
-        .origin(uri.clone())
-        .connect_timeout(crate::time::INDEXER_CONNECT_TIMEOUT);
-    let https = HttpsConnectorBuilder::new()
-        .with_tls_config(client_tls_config(roots))
-        .https_or_http() // plaintext only for `http://` URIs, never a fallback
-        .enable_http2()
-        .wrap_connector(indexer_connector(dns::hyper_resolver(resolver)));
-    let dial = tower::service_fn(move |_tonic_dial: http::Uri| {
-        let dialed = https.clone().oneshot(uri.clone());
-        async move { dialed.await.and_then(require_h2) }
-    });
-    Ok((endpoint, dial))
+    let route = tower::ServiceBuilder::new()
+        .map_response(hyper_util::rt::TokioIo::new)
+        .service(route);
+    let (timeout, attempt) = (
+        crate::time::ROUTED_CONNECT_TIMEOUT,
+        crate::time::ROUTED_DIAL_ATTEMPT,
+    );
+    let (endpoint, dial) = indexer_endpoint_over(uri, mozilla_roots(), route, timeout, attempt)?;
+    let channel = endpoint.connect_with_connector(dial).await?;
+    Ok(IndexerChannel::unobserved(channel))
 }
 
 /// Trait for communicating with a Zcash chain indexer.
@@ -395,7 +497,7 @@ pub trait Indexer {
 }
 
 pub struct GrpcIndexer<V = wire::Generated> {
-    nakednet_client: CompactTxStreamerClient<Channel>,
+    nakednet_client: CompactTxStreamerClient<IndexerChannel>,
     vocabulary: PhantomData<fn() -> V>,
 }
 
@@ -427,42 +529,14 @@ impl<V> GrpcIndexer<V> {
         }
     }
 
-    pub async fn get_nakednet_client(&self) -> CompactTxStreamerClient<Channel> {
+    pub async fn get_nakednet_client(&self) -> CompactTxStreamerClient<IndexerChannel> {
         self.nakednet_client.clone()
     }
 }
 
 impl GrpcIndexer {
-    pub async fn new(uri: http::Uri) -> Result<Self, GetClientError> {
-        Self::new_with_resolver(uri, dns::Resolver::Encrypted).await
-    }
-
-    pub async fn new_with_resolver(
-        uri: http::Uri,
-        resolver: dns::Resolver,
-    ) -> Result<Self, GetClientError> {
-        let (endpoint, dial) = indexer_endpoint(uri, mozilla_roots(), resolver)?;
-        let channel = endpoint.connect_with_connector(dial).await?;
-        Ok(Self::over(channel))
-    }
-
-    /// As [`Self::new`], but the underlying channel connects on first use
-    /// instead of eagerly. Useful when the indexer may not be reachable at
-    /// construction time, including offline tests that never issue an RPC.
-    pub fn new_lazy(uri: http::Uri) -> Result<Self, GetClientError> {
-        Self::new_lazy_with_resolver(uri, dns::Resolver::Encrypted)
-    }
-
-    pub fn new_lazy_with_resolver(
-        uri: http::Uri,
-        resolver: dns::Resolver,
-    ) -> Result<Self, GetClientError> {
-        let (endpoint, dial) = indexer_endpoint(uri, mozilla_roots(), resolver)?;
-        let channel = endpoint.connect_with_connector_lazy(dial);
-        Ok(Self::over(channel))
-    }
-
-    fn over(channel: Channel) -> Self {
+    /// Channels: [`NetworkAccess::grpc`], [`NetworkAccess::nym_grpc`], or a bare [`indexer_channel`]
+    pub fn over_channel(channel: IndexerChannel) -> Self {
         Self {
             nakednet_client: CompactTxStreamerClient::new(channel),
             vocabulary: PhantomData,
@@ -505,7 +579,7 @@ impl From<SendTransactionError> for tonic::Status {
 /// transaction was accepted and `error_message` carries the txid (sometimes
 /// quote-wrapped, which is stripped). Any other code is a rejection carrying
 /// both fields. The single definition shared by the nakednet
-/// [`GrpcIndexer::send_transaction`] and the SOCKS5 transmit path.
+/// [`GrpcIndexer::send_transaction`] and the Nym transmit path.
 pub(crate) fn parse_send_response(
     error_code: i32,
     error_message: String,
@@ -798,10 +872,11 @@ mod tests {
     #[tokio::test]
     async fn an_indexer_yields_its_nakednet_client_under_any_vocabulary()
     -> Result<(), GetClientError> {
-        let indexer = GrpcIndexer::new_lazy(http::Uri::from_static("https://127.0.0.1:1"))?
+        let uri = http::Uri::from_static("https://127.0.0.1:1");
+        let indexer = GrpcIndexer::over_channel(lazy_channel(uri, dns::Resolver::Encrypted)?)
             .with_vocabulary::<UnderivedVocabulary>();
 
-        let _client: CompactTxStreamerClient<Channel> = indexer.get_nakednet_client().await;
+        let _client: CompactTxStreamerClient<IndexerChannel> = indexer.get_nakednet_client().await;
 
         Ok(())
     }
@@ -1031,11 +1106,11 @@ mod tests {
     #[tokio::test]
     async fn rejects_non_http_schemes() {
         let uri: http::Uri = "ftp://example.com:1234".parse().unwrap();
-        let res = GrpcIndexer::new(uri).await;
+        let res = indexer_channel(uri).await;
 
         assert!(
-            res.is_err(),
-            "expected GrpcIndexer::new() to reject non-http(s) schemes, but got Ok"
+            matches!(res, Err(GetClientError::InvalidScheme)),
+            "expected indexer_channel() to reject non-http(s) schemes, got {res:?}"
         );
     }
 
@@ -1233,8 +1308,10 @@ mod tests {
         let uri: http::Uri = format!("http://localhost:{port}")
             .parse()
             .expect("a localhost authority with a bound port is a valid URI");
-        let mut indexer = GrpcIndexer::new_lazy_with_resolver(uri, dns::Resolver::System)
-            .expect("an http URI with an authority passes the endpoint checks");
+        let mut indexer = GrpcIndexer::over_channel(
+            lazy_channel(uri, dns::Resolver::System)
+                .expect("an http URI with an authority passes the endpoint checks"),
+        );
 
         let (accepted, _refused_call) = tokio::join!(
             timeout(LOCAL_TLS_TEST_BOUND, async {
@@ -1275,7 +1352,9 @@ mod tests {
         let uri: http::Uri = format!("https://127.0.0.1:{}", addr.port())
             .parse()
             .expect("uri");
-        let mut indexer = GrpcIndexer::new_lazy(uri).expect("lazy indexer");
+        let mut indexer = GrpcIndexer::over_channel(
+            lazy_channel(uri, dns::Resolver::Encrypted).expect("lazy indexer"),
+        );
 
         let outcome = timeout(
             crate::time::INDEXER_CONNECT_TIMEOUT + Duration::from_secs(10),
@@ -1290,18 +1369,68 @@ mod tests {
         );
     }
 
+    /// Transport's first stream answers nothing, so its TLS handshake stalls (a mixnet exit gone quiet
+    /// mid-handshake); the attempt is dropped at its bound and the second transport call completes
+    #[tokio::test]
+    async fn a_dial_attempt_stalled_mid_handshake_gives_way_to_a_fresh_one() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let (answering, acceptor, uri) = localhost_h2_listener().await;
+        let answering_address = answering.local_addr().expect("bound");
+        let silent = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let silent_address = silent.local_addr().expect("bound");
+        let servers = tokio::spawn(async move {
+            let (held_silent, _) = silent.accept().await.expect("first attempt");
+            let (socket, _) = answering.accept().await.expect("second attempt");
+            let handshaken = acceptor.accept(socket).await.expect("h2 offered");
+            (held_silent, handshaken)
+        });
+
+        let transport_calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let calls = transport_calls.clone();
+        let transport = tower::service_fn(move |_: http::Uri| {
+            let address = match calls.fetch_add(1, Ordering::SeqCst) {
+                0 => silent_address,
+                _ => answering_address,
+            };
+            async move {
+                tokio::net::TcpStream::connect(address)
+                    .await
+                    .map(TokioIo::new)
+            }
+        });
+        let (_endpoint, mut dial) = indexer_endpoint_over(
+            uri.clone(),
+            with_localhost_cert(RootCertStore::empty()),
+            transport,
+            LOCAL_TLS_TEST_BOUND,
+            Duration::from_millis(200),
+        )
+        .expect("https URI");
+
+        let dialed = timeout(LOCAL_TLS_TEST_BOUND, tower::Service::call(&mut dial, uri)).await;
+        assert_eq!(
+            (
+                matches!(dialed, Ok(Ok(_))),
+                transport_calls.load(Ordering::SeqCst)
+            ),
+            (true, 2),
+            "second attempt completes the handshake"
+        );
+        servers.abort();
+    }
+
     #[tokio::test]
     async fn connects_to_public_mainnet_indexer_and_gets_info() {
         let endpoint = default_indexer::MAINNET_DEFAULT_INDEXER.to_string();
 
         let uri: http::Uri = endpoint.parse().expect("bad mainnet indexer URI");
 
-        let response = GrpcIndexer::new(uri)
-            .await
-            .expect("URI to be valid.")
-            .get_lightd_info(LOCAL_TLS_TEST_BOUND)
-            .await
-            .expect("to get info");
+        let response =
+            GrpcIndexer::over_channel(indexer_channel(uri).await.expect("URI to be valid."))
+                .get_lightd_info(LOCAL_TLS_TEST_BOUND)
+                .await
+                .expect("to get info");
         assert!(
             !response.chain_name.is_empty(),
             "chain_name should not be empty"
@@ -1334,7 +1463,7 @@ mod tests {
         let uri: http::Uri = default_indexer::MAINNET_DEFAULT_INDEXER
             .parse()
             .expect("MAINNET_DEFAULT_INDEXER is a literal that parses");
-        let mut indexer = GrpcIndexer::new(uri).await.expect("valid URI");
+        let mut indexer = GrpcIndexer::over_channel(indexer_channel(uri).await.expect("valid URI"));
 
         let tip = indexer
             .get_latest_block(LOCAL_TLS_TEST_BOUND)

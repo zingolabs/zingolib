@@ -8,24 +8,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `parse_address` prints `can_receive_memo` for every address and
+  `transparent_receiver` (`p2pkh`, `p2sh` or `pq_p2sh`) for a transparent
+  address, a TEX address and a unified address that holds one. A unified
+  address also prints `revision` (`r0` or `r2`), `unknown_receivers`,
+  `expiry_height` and `expiry_time`.
 - `pq_address` shows the wallet's post-quantum transparent address (ZIP 333):
   a unified address that holds the post-quantum receiver alone. An account
   has one such address, and every call shows the same one. The command works
   on testnet and regtest. A mainnet wallet has no such address yet, so the
   command fails there.
+
+### Changed
+- `nym` build: sends and price fetches go through Nym exits, chain reads go
+  to the indexer directly.
+- `nym` build: Nym client state is kept under `<data-dir>/nym`, and
+  `network status` prints `Indexer: <state>, Nym: <state>`.
+- **Breaking:** `parse_address` prints the Orchard-only address of a unified
+  address as `shielded_only_ua`, where it printed `only_orchard_ua`.
+- **Breaking.** `settings transparent_gap_limit` takes 1 to 100, where it
+  took 0 to 255, and refuses any other value.
+
+### Deprecated
+
+### Removed
+- **Breaking:** `--nym-proxy`, `ZINGO_NYM_PROXY`, the proxy path argument of
+  `network on`, and `network probe`.
+- The `Mixnet Mode:` line of `network status`.
+
+### Fixed
+
+## [0.6.0] - 2026-12-17
+
+### Added
 - `transactions` prints the account id and scope of each wallet-received
   note, and the account id, scope and address index of each wallet-received
   transparent output.
 
 ### Changed
-- **Breaking.** `settings transparent_gap_limit` takes 1 to 100, where it
-  took 0 to 255, and refuses any other value.
+- `send_all_shielded_funds` and `max_send_value` work for a wallet with more
+  notes than one transaction holds. They cover the most valuable notes that fit,
+  and the other notes stay in the wallet. Such a wallet needs more than one
+  `send_all_shielded_funds` to send everything. The help of both commands says so.
+- **Breaking.** The `send_all` command is `send_all_shielded_funds`. It sends
+  the shielded funds and leaves the transparent funds in the wallet, as
+  `send_all` did.
 - **Breaking.** The `coins` command is `transparent_outputs`, and its JSON
   key `transparent_coins` is `transparent_outputs`. `transactions` prints
   `transparent_outputs` and `outgoing_transparent_outputs`, where it printed
   `transparent_coins` and `outgoing_transparent_coins`.
-- BREAKING: moves to the librustzcash revision zingolib pins, which sets the
-  NU8 mainnet activation height, 3,685,000.
+- BREAKING: moves to the librustzcash release cohort zingolib requires, which
+  sets the NU8 mainnet activation height, 3,685,000.
 - **Breaking.** `CommandError::Migration` and `CommandError::Network` hold
   their error in a `Box`. `From<MigrationCommandError>` and
   `From<NetworkCommandError>` still convert into `CommandError`.
@@ -38,8 +71,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking.** `check_address` prints `is_wallet_address` as the JSON
   boolean `true` or `false`, where 0.5.0 printed the string `"true"` or
   `"false"`. Every other field is unchanged.
-
-### Deprecated
 
 ### Removed
 - The `network status` line `Mixnet Mode: previously proven this epoch`. A

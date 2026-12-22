@@ -1028,6 +1028,10 @@ impl InputSource for LightWallet {
             )?,
             ironwood: self.note_candidates(anchor_height, account, exclude, &unreserved)?,
         };
+        let candidates = match self.offered_note_cap {
+            Some(cap) => candidates.most_valuable(cap),
+            None => candidates,
+        };
         let notes = match note_selection::select(target_value, sources, candidates) {
             Selection::Sufficient { notes }
             | Selection::Insufficient { notes }
