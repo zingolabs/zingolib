@@ -5,15 +5,14 @@
 //! - USD only
 //! - every request = one `NetworkAccess::get`, one connection per source (routing policy: the caller's)
 
-use std::time::Duration;
-
 use futures::StreamExt as _;
 use futures::stream::FuturesUnordered;
 use serde::Deserialize;
 use zl_common::price::Price;
 use zl_netutils::NetworkAccess;
 use zl_netutils::diag::chain_texts;
-use zl_netutils::uplink::HttpGetError;
+use zl_netutils::time::PRICE_RACE_RETRY_INTERVAL;
+use zl_netutils::uplink::{HttpError, HttpLimits};
 
 /// Errors with price requests and parsing.
 // TODO: remove unused when historical data is implemented
@@ -21,16 +20,13 @@ use zl_netutils::uplink::HttpGetError;
 pub enum PriceError {
     /// The HTTP request failed.
     #[error("price request failed")]
-    RequestFailed(#[from] HttpGetError),
+    RequestFailed(#[from] HttpError),
     /// The source answered with an HTTP error status.
     #[error("the price source answered {0}")]
     Status(http::StatusCode),
     /// The source's body is not UTF-8 text.
     #[error("the price source's body is not utf-8")]
     NotUtf8,
-    /// The source did not answer within [`REQUEST_TIMEOUT`].
-    #[error("the price source did not answer within {REQUEST_TIMEOUT:?}")]
-    TimedOut,
     /// The price source answered with fewer trades than requested, so the
     /// median position does not exist. A typed
     /// [`zl_netutils::diag::NetOpStage::PayloadDecode`]
@@ -81,9 +77,6 @@ const MEDIAN_INDEX: usize = TRADES_REQUESTED / 2;
 /// pair, requesting [`TRADES_REQUESTED`] trades.
 const GEMINI_ZECUSD_URL: &str = "https://api.gemini.com/v1/trades/zecusd?limit_trades=11";
 
-/// One source's whole request (under the mobile UI's 25 s watchdog)
-pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
-
 /// The winning answer of the race: the price and the source
 /// that answered first.
 #[derive(Debug, Clone, Copy)]
@@ -133,11 +126,71 @@ impl PriceRaceFailure {
 
 /// Every [`RACED_SOURCES`] source at once over `access`, one connection each: first quote wins
 ///
-/// - no answer at all → every source's typed failure
-pub async fn race(access: &NetworkAccess) -> Result<RacedPrice, PriceRaceFailure> {
+/// - every source failed → raced again after [`PRICE_RACE_RETRY_INTERVAL`] while `limits.timeout`
+///   lasts (each fetch bounded by what remains of it)
+/// - every failure one no retry lifts ([`fixed_refusal`]) → returned at once
+/// - `limits.timeout` spent → the last race's typed failures
+pub async fn race(
+    access: &NetworkAccess,
+    limits: HttpLimits,
+) -> Result<RacedPrice, PriceRaceFailure> {
+    let deadline = tokio::time::Instant::now() + limits.timeout;
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let attempt = HttpLimits {
+            timeout: remaining,
+            max_body: limits.max_body,
+        };
+        let failure = match race_once(access, attempt).await {
+            Ok(raced) => return Ok(raced),
+            Err(failure) => failure,
+        };
+        if failure
+            .failures
+            .iter()
+            .all(|(_, error)| fixed_refusal(error))
+        {
+            return Err(failure);
+        }
+        let retry_at = tokio::time::Instant::now() + PRICE_RACE_RETRY_INTERVAL;
+        if retry_at >= deadline {
+            return Err(failure);
+        }
+        tokio::time::sleep_until(retry_at).await;
+    }
+}
+
+/// Refused before any request left (same call = same refusal), or a body over the caller's limit
+fn fixed_refusal(error: &PriceError) -> bool {
+    match error {
+        PriceError::RequestFailed(
+            HttpError::NotHttps
+            | HttpError::SenderExposed
+            | HttpError::Request(_)
+            | HttpError::BodyTooLarge(_),
+        ) => true,
+        PriceError::RequestFailed(
+            HttpError::Unreached(_) | HttpError::Lost(_) | HttpError::Deadline(_),
+        ) => false,
+        PriceError::Status(_)
+        | PriceError::NotUtf8
+        | PriceError::InsufficientTrades { .. }
+        | PriceError::DeserializationFailed(_)
+        | PriceError::ParseError(_)
+        | PriceError::PriceListNotInitialized
+        | PriceError::InvalidPrice
+        | PriceError::SourceReportedError(_)
+        | PriceError::UnexpectedShape(_) => false,
+    }
+}
+
+async fn race_once(
+    access: &NetworkAccess,
+    limits: HttpLimits,
+) -> Result<RacedPrice, PriceRaceFailure> {
     let mut running: FuturesUnordered<_> = RACED_SOURCES
         .iter()
-        .map(|&source| async move { (source, get_source_price(source, access).await) })
+        .map(|&source| async move { (source, get_source_price(source, access, limits).await) })
         .collect();
     let mut failures = Vec::new();
     while let Some((source, outcome)) = running.next().await {
@@ -551,15 +604,14 @@ fn parse_kucoin_histories(body: &str) -> Result<Price, PriceError> {
     median_price(trades)
 }
 
-/// One source's price over `access`, within [`REQUEST_TIMEOUT`]
+/// One source's price over `access`, within `limits`
 pub async fn get_source_price(
     source: PriceSource,
     access: &NetworkAccess,
+    limits: HttpLimits,
 ) -> Result<Price, PriceError> {
-    let fetched = access.get(http::Uri::from_static(source.url()));
-    let response = tokio::time::timeout(REQUEST_TIMEOUT, fetched)
-        .await
-        .map_err(|_| PriceError::TimedOut)??;
+    let url = http::Uri::from_static(source.url());
+    let response = access.get(url, limits).await?;
     if !response.status.is_success() {
         return Err(PriceError::Status(response.status));
     }
@@ -570,6 +622,35 @@ pub async fn get_source_price(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_race_every_source_refuses_before_sending_is_not_raced_again() {
+        let access = NetworkAccess::start(None);
+        let limits = HttpLimits {
+            timeout: std::time::Duration::from_millis(2500),
+            max_body: 1 << 20,
+        };
+        let started = tokio::time::Instant::now();
+
+        let raced = race(&access, limits).await;
+
+        let failure = raced.expect_err("mixnet off: every source refused");
+        assert_eq!(
+            started.elapsed(),
+            std::time::Duration::ZERO,
+            "mixnet off on every retry too"
+        );
+        assert_eq!(failure.failures.len(), RACED_SOURCES.len());
+        assert!(
+            failure.failures.iter().all(|(_, error)| matches!(
+                error,
+                PriceError::RequestFailed(HttpError::SenderExposed)
+            )),
+            "{}",
+            failure.report()
+        );
+        access.shutdown().await;
+    }
 
     /// HYPOTHESIS: the race report renders a source's two-link cause chain
     /// exactly as the one sanctioned chain walk joined by this module's

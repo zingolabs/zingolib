@@ -33,6 +33,7 @@ tower = "0.5"
 netwatch = "0.20"
 n0-watcher = "1"
 hyper.workspace = true
+http-body.workspace = true
 http-body-util.workspace = true
 tokio = { workspace = true, features = [
     "sync",
@@ -53,6 +54,7 @@ nym-ordered-buffer = { version = "=4.0.0", optional = true }
 nym-http-api-client = { version = "=4.0.0", optional = true, default-features = false, features = [
     "tls-aws-lc-rs",
     "tunneling",
+    "network-defaults",
 ] }
 nym-validator-client = { version = "=4.0.0", optional = true, default-features = false }
 tokio-util = { version = "0.7", optional = true }
@@ -60,8 +62,8 @@ async-trait = { version = "0.1", optional = true }
 serde_json = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
 
-# `nym` feature: `TCP_USER_TIMEOUT` on the gateway socket (no such option off Linux + Android)
-[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+# `nym` feature: gateway socket options (`SO_SNDBUF`, `TCP_USER_TIMEOUT`; nym-sdk's fd callback = Unix only)
+[target.'cfg(unix)'.dependencies]
 socket2 = { version = "0.6", features = ["all"], optional = true }
 
 [features]

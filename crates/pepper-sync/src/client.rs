@@ -24,7 +24,7 @@ use zl_common::blockchain;
 use zl_netutils::{Indexer, TransparentIndexer};
 
 use crate::{
-    error::{MempoolError, ServerError, stream_error_is_retryable},
+    error::{MempoolError, ServerError, SyncRecoveryObservables},
     protocol,
     witness::Frontiers,
 };
@@ -32,72 +32,99 @@ use crate::{
 pub(crate) mod fetch;
 
 const MAX_RETRIES: u8 = 3;
+const RETRY_PAUSE: Duration = Duration::from_secs(3);
 
 use zl_netutils::time::STREAM_MSG_TIMEOUT;
 
 pub(crate) async fn next_stream_item<T>(
-    stream: &mut protocol::Streaming<T>,
-    timeout_message: &'static str,
-) -> Result<Option<T>, protocol::Status> {
-    match tokio::time::timeout(STREAM_MSG_TIMEOUT, stream.message()).await {
-        Ok(res) => res,
-        Err(_) => Err(protocol::Status::deadline_exceeded(timeout_message)),
+    stream: &mut protocol::IndexerStream<T>,
+    stream_name: &'static str,
+) -> Result<Option<T>, ServerError> {
+    match tokio::time::timeout(STREAM_MSG_TIMEOUT, stream.next()).await {
+        Ok(next) => next.map_err(ServerError::RequestFailed),
+        Err(_) => Err(ServerError::StreamStalled {
+            stream: stream_name,
+            timeout: STREAM_MSG_TIMEOUT,
+        }),
+    }
+}
+
+/// - `MaybeRecoverableServer` failure + retries left: sleep [`RETRY_PAUSE`], count one retry
+/// - otherwise: the failure, to surface
+pub(crate) async fn retry_or_fail(
+    failure: ServerError,
+    retry_count: &mut u8,
+) -> Result<(), ServerError> {
+    if *retry_count == MAX_RETRIES {
+        return Err(failure);
+    }
+    if failure.recovery_recommendation() != SyncRecoveryObservables::MaybeRecoverableServer {
+        return Err(failure);
+    }
+    *retry_count += 1;
+    tracing::debug!(%failure, retry = *retry_count, "retrying the request");
+    tokio::time::sleep(RETRY_PAUSE).await;
+    Ok(())
+}
+
+/// Reply channel of one [`FetchRequest`]
+pub type Reply<T> = oneshot::Sender<Result<T, protocol::IndexerError>>;
+
+/// `request` sent to the fetcher until answered, through [`retry_or_fail`]
+async fn fetched<T>(
+    fetch_request_sender: &UnboundedSender<FetchRequest>,
+    request: impl Fn(Reply<T>) -> FetchRequest,
+) -> Result<T, ServerError> {
+    let mut retry_count = 0;
+    loop {
+        let (reply_sender, reply_receiver) = oneshot::channel();
+        fetch_request_sender
+            .send(request(reply_sender))
+            .map_err(|_| ServerError::FetcherDropped)?;
+        let reply = reply_receiver
+            .await
+            .map_err(|_| ServerError::FetcherDropped)?;
+        match reply {
+            Ok(fetched) => return Ok(fetched),
+            Err(failure) => {
+                retry_or_fail(ServerError::RequestFailed(failure), &mut retry_count).await?;
+            }
+        }
     }
 }
 
 /// Fetch requests are created and sent to the [`crate::client::fetch::fetch`] task when a connection to the server is required.
 ///
-/// Each variant includes a [`tokio::sync::oneshot::Sender`] for returning the fetched data to the requester.
+/// Each variant includes a [`Reply`] for returning the fetched data to the requester.
 #[derive(Debug)]
 pub enum FetchRequest {
     /// Gets the height of the blockchain from the server.
-    ChainTip(oneshot::Sender<Result<protocol::BlockId, protocol::Status>>),
+    ChainTip(Reply<protocol::BlockId>),
     /// Gets  a compact block of the given block height.
-    CompactBlock(
-        oneshot::Sender<Result<protocol::CompactBlock, protocol::Status>>,
-        BlockHeight,
-    ),
+    CompactBlock(Reply<protocol::CompactBlock>, BlockHeight),
     /// Gets the specified range of compact blocks from the server (end exclusive).
     ///
     /// Compact blocks include transparent data if the `bool` is true, otherwise only shielded data.
-    CompactBlockRange(
-        oneshot::Sender<Result<protocol::CompactBlocks, protocol::Status>>,
-        protocol::BlockSpan,
-        bool,
-    ),
+    CompactBlockRange(Reply<protocol::CompactBlocks>, protocol::BlockSpan, bool),
     /// Gets the specified range of nullifiers from the server (end exclusive).
-    NullifierRange(
-        oneshot::Sender<Result<protocol::CompactBlocks, protocol::Status>>,
-        protocol::BlockSpan,
-    ),
+    NullifierRange(Reply<protocol::CompactBlocks>, protocol::BlockSpan),
     /// Gets the tree states for a specified block height.
-    TreeState(
-        oneshot::Sender<Result<blockchain::TreeStateReply, protocol::Status>>,
-        BlockHeight,
-    ),
+    TreeState(Reply<blockchain::TreeStateReply>, BlockHeight),
     /// Get a full transaction by txid.
-    Transaction(
-        oneshot::Sender<Result<protocol::RawTransaction, protocol::Status>>,
-        TxId,
-    ),
+    Transaction(Reply<protocol::RawTransaction>, TxId),
     /// Get a list of unspent transparent output metadata for a given list of transparent addresses and start height.
     #[allow(dead_code)]
     UtxoMetadata(
-        oneshot::Sender<Result<Vec<protocol::GetAddressUtxosReply>, protocol::Status>>,
+        Reply<Vec<protocol::GetAddressUtxosReply>>,
         (Vec<String>, BlockHeight),
     ),
     /// Get a list of transactions for a given transparent address and block range.
     TransparentAddressTxs(
-        oneshot::Sender<Result<protocol::RawTransactions, protocol::Status>>,
+        Reply<protocol::RawTransactions>,
         (String, protocol::BlockSpan),
     ),
     /// Get a stream of shards.
-    SubtreeRoots(
-        oneshot::Sender<Result<protocol::SubtreeRoots, protocol::Status>>,
-        u32,
-        i32,
-        u32,
-    ),
+    SubtreeRoots(Reply<protocol::SubtreeRoots>, u32, i32, u32),
 }
 
 /// Minimum lightwallet protocol version the server must serve. v0.4.0 added transparent data to compact blocks and
@@ -147,16 +174,7 @@ fn parse_protocol_version(version: &str) -> Option<(u64, u64, u64)> {
 pub(crate) async fn get_chain_height(
     fetch_request_sender: UnboundedSender<FetchRequest>,
 ) -> Result<BlockHeight, ServerError> {
-    let (reply_sender, reply_receiver) = oneshot::channel();
-    fetch_request_sender
-        .send(FetchRequest::ChainTip(reply_sender))
-        .map_err(|_| ServerError::FetcherDropped)?;
-
-    let chain_tip = reply_receiver
-        .await
-        .map_err(|_| ServerError::FetcherDropped)?
-        .map_err(ServerError::RequestFailed)?;
-
+    let chain_tip = fetched(&fetch_request_sender, FetchRequest::ChainTip).await?;
     Ok(BlockHeight::from_u32(chain_tip.height as u32))
 }
 
@@ -167,17 +185,10 @@ pub(crate) async fn get_compact_block(
     fetch_request_sender: UnboundedSender<FetchRequest>,
     block_height: BlockHeight,
 ) -> Result<protocol::CompactBlock, ServerError> {
-    let (reply_sender, reply_receiver) = oneshot::channel();
-    fetch_request_sender
-        .send(FetchRequest::CompactBlock(reply_sender, block_height))
-        .map_err(|_| ServerError::FetcherDropped)?;
-
-    let block = reply_receiver
-        .await
-        .map_err(|_| ServerError::FetcherDropped)?
-        .map_err(ServerError::RequestFailed)?;
-
-    Ok(block)
+    fetched(&fetch_request_sender, |reply| {
+        FetchRequest::CompactBlock(reply, block_height)
+    })
+    .await
 }
 
 /// Gets the specified range of compact blocks from the server (end exclusive).
@@ -188,21 +199,10 @@ pub(crate) async fn get_compact_block_range(
     block_span: protocol::BlockSpan,
     include_transparent: bool,
 ) -> Result<protocol::CompactBlocks, ServerError> {
-    let (reply_sender, reply_receiver) = oneshot::channel();
-    fetch_request_sender
-        .send(FetchRequest::CompactBlockRange(
-            reply_sender,
-            block_span,
-            include_transparent,
-        ))
-        .map_err(|_| ServerError::FetcherDropped)?;
-
-    let block_stream = reply_receiver
-        .await
-        .map_err(|_| ServerError::FetcherDropped)?
-        .map_err(ServerError::RequestFailed)?;
-
-    Ok(block_stream)
+    fetched(&fetch_request_sender, |reply| {
+        FetchRequest::CompactBlockRange(reply, block_span, include_transparent)
+    })
+    .await
 }
 
 /// Gets the specified range of nullifiers from the server (end exclusive).
@@ -214,81 +214,56 @@ pub(crate) async fn get_nullifier_range(
     fetch_request_sender: UnboundedSender<FetchRequest>,
     block_span: protocol::BlockSpan,
 ) -> Result<protocol::CompactBlocks, ServerError> {
-    let (reply_sender, reply_receiver) = oneshot::channel();
-    fetch_request_sender
-        .send(FetchRequest::NullifierRange(reply_sender, block_span))
-        .map_err(|_| ServerError::FetcherDropped)?;
-
-    let block_stream = reply_receiver
-        .await
-        .map_err(|_| ServerError::FetcherDropped)?
-        .map_err(ServerError::RequestFailed)?;
-
-    Ok(block_stream)
+    fetched(&fetch_request_sender, |reply| {
+        FetchRequest::NullifierRange(reply, block_span)
+    })
+    .await
 }
 
 /// Gets the stream of shards (subtree roots)
 /// from the server.
 ///
 /// Requires [`crate::client::fetch::fetch`] to be running concurrently, connected via the `fetch_request` channel.
+/// - failed stream: resumed after the last root received, through [`retry_or_fail`] (count reset
+///   per root received)
 pub(crate) async fn get_subtree_roots(
     fetch_request_sender: UnboundedSender<FetchRequest>,
-    mut start_index: u32,
+    start_index: u32,
     shielded_protocol: i32,
     max_entries: u32,
 ) -> Result<Vec<protocol::SubtreeRoot>, ServerError> {
     let mut subtree_roots = Vec::new();
     let mut retry_count = 0;
-
-    'retry: loop {
-        let roots_before_pass = subtree_roots.len();
-        let (reply_sender, reply_receiver) = oneshot::channel();
-
-        fetch_request_sender
-            .send(FetchRequest::SubtreeRoots(
-                reply_sender,
-                start_index,
+    loop {
+        let received = subtree_roots.len() as u32;
+        let entries_left = match max_entries {
+            protocol::UNLIMITED_ENTRIES => protocol::UNLIMITED_ENTRIES,
+            cap if received == cap => return Ok(subtree_roots),
+            cap => cap - received,
+        };
+        let mut subtree_root_stream = fetched(&fetch_request_sender, |reply| {
+            FetchRequest::SubtreeRoots(
+                reply,
+                start_index + received,
                 shielded_protocol,
-                max_entries,
-            ))
-            .map_err(|_| ServerError::FetcherDropped)?;
-
-        let mut subtree_root_stream = reply_receiver
-            .await
-            .map_err(|_| ServerError::FetcherDropped)?
-            .map_err(ServerError::RequestFailed)?;
-
-        while let Some(subtree_root) = match next_stream_item(
-            &mut subtree_root_stream,
-            "SubtreeRoots stream message timeout",
-        )
-        .await
-        {
-            Ok(s) => s,
-            Err(e) if stream_error_is_retryable(&e) && retry_count < MAX_RETRIES => {
-                tokio::time::sleep(Duration::from_secs(3)).await;
-                retry_count += 1;
-                continue 'retry;
+                entries_left,
+            )
+        })
+        .await?;
+        loop {
+            match next_stream_item(&mut subtree_root_stream, "SubtreeRoots").await {
+                Ok(Some(subtree_root)) => {
+                    subtree_roots.push(subtree_root);
+                    retry_count = 0;
+                }
+                Ok(None) => return Ok(subtree_roots),
+                Err(failure) => {
+                    retry_or_fail(failure, &mut retry_count).await?;
+                    break;
+                }
             }
-            Err(e) => return Err(e.into()),
-        } {
-            subtree_roots.push(subtree_root);
-            start_index += 1;
-        }
-
-        // For an unbounded request, a clean stream end is only trusted once
-        // a resume pass from the current index comes back empty: a stream
-        // cut mid-flight (proxy, flow control) also ends cleanly, and
-        // accepting it here silently truncates the wallet's shard tree. The
-        // confirmation costs one extra empty round-trip on the happy path.
-        // A bounded request (max_entries != 0) keeps single-pass semantics,
-        // because resuming would fetch past the caller's cap.
-        if max_entries != 0 || subtree_roots.len() == roots_before_pass {
-            break 'retry;
         }
     }
-
-    Ok(subtree_roots)
 }
 
 /// Gets the frontiers for a specified block height.
@@ -299,45 +274,35 @@ pub(crate) async fn get_frontiers(
     consensus_parameters: &impl consensus::Parameters,
     block_height: BlockHeight,
 ) -> Result<Frontiers, ServerError> {
-    let (reply_sender, reply_receiver) = oneshot::channel();
-    fetch_request_sender
-        .send(FetchRequest::TreeState(reply_sender, block_height))
-        .map_err(|_| ServerError::FetcherDropped)?;
-
-    let tree_state = reply_receiver
-        .await
-        .map_err(|_| ServerError::FetcherDropped)?
-        .map_err(ServerError::RequestFailed)?;
-
+    let tree_state = fetched(&fetch_request_sender, |reply| {
+        FetchRequest::TreeState(reply, block_height)
+    })
+    .await?;
     Frontiers::of_tree_state(&tree_state, consensus_parameters, block_height)
 }
 
+/// zaino's `Unknown` answer to a request caught between two mempool snapshots
 const SNAPSHOT_RETRY_HINT: &str = "retry with a fresh snapshot";
 
-/// - Sends a transaction request to the fetcher, and sends it again after each
-///   refusal that carries [`SNAPSHOT_RETRY_HINT`], at most [`MAX_RETRIES`] times.
+/// - also asked again after each answer carrying [`SNAPSHOT_RETRY_HINT`] (at most [`MAX_RETRIES`])
 pub(crate) async fn get_raw_transaction(
     fetch_request_sender: UnboundedSender<FetchRequest>,
     txid: TxId,
 ) -> Result<protocol::RawTransaction, ServerError> {
-    let mut retry_count = 0;
+    let mut snapshot_retries = 0;
     loop {
-        let (reply_sender, reply_receiver) = oneshot::channel();
-        fetch_request_sender
-            .send(FetchRequest::Transaction(reply_sender, txid))
-            .map_err(|_| ServerError::FetcherDropped)?;
-
-        match reply_receiver
-            .await
-            .map_err(|_| ServerError::FetcherDropped)?
-        {
-            Ok(raw_transaction) => return Ok(raw_transaction),
-            Err(status)
-                if status.message().contains(SNAPSHOT_RETRY_HINT) && retry_count < MAX_RETRIES =>
+        let reply = fetched(&fetch_request_sender, |reply| {
+            FetchRequest::Transaction(reply, txid)
+        })
+        .await;
+        match reply {
+            Err(ServerError::RequestFailed(protocol::IndexerError::Answered(status)))
+                if status.message().contains(SNAPSHOT_RETRY_HINT)
+                    && snapshot_retries < MAX_RETRIES =>
             {
-                retry_count += 1;
+                snapshot_retries += 1;
             }
-            Err(status) => return Err(ServerError::RequestFailed(status)),
+            reply => return reply,
         }
     }
 }
@@ -400,19 +365,10 @@ pub(crate) async fn get_utxo_metadata(
         return Ok(Vec::new());
     }
 
-    let (reply_sender, reply_receiver) = oneshot::channel();
-
-    fetch_request_sender
-        .send(FetchRequest::UtxoMetadata(
-            reply_sender,
-            (transparent_addresses, start_height),
-        ))
-        .map_err(|_| ServerError::FetcherDropped)?;
-
-    reply_receiver
-        .await
-        .map_err(|_| ServerError::FetcherDropped)?
-        .map_err(ServerError::RequestFailed)
+    fetched(&fetch_request_sender, |reply| {
+        FetchRequest::UtxoMetadata(reply, (transparent_addresses.clone(), start_height))
+    })
+    .await
 }
 
 /// Gets transactions relevant to a given `transparent address` in the specified `block_range`.
@@ -427,44 +383,25 @@ pub(crate) async fn get_transparent_address_transactions(
     let Some(block_span) = protocol::BlockSpan::of(&block_range) else {
         return Ok(Vec::new());
     };
-    let mut raw_transactions: Vec<protocol::RawTransaction> = Vec::new();
+    let address = transparent_address.encode(consensus_parameters);
     let mut retry_count = 0;
-
-    'retry: loop {
-        let (reply_sender, reply_receiver) = oneshot::channel();
-
-        fetch_request_sender
-            .send(FetchRequest::TransparentAddressTxs(
-                reply_sender,
-                (transparent_address.encode(consensus_parameters), block_span),
-            ))
-            .map_err(|_| ServerError::FetcherDropped)?;
-
-        let mut raw_transaction_stream = reply_receiver
-            .await
-            .map_err(|_| ServerError::FetcherDropped)?
-            .map_err(ServerError::RequestFailed)?;
-
-        while let Some(raw_tx) = match next_stream_item(
-            &mut raw_transaction_stream,
-            "TransparentAddressTxs stream message timeout",
-        )
-        .await
-        {
-            Ok(s) => s,
-            Err(e) if stream_error_is_retryable(&e) && retry_count < MAX_RETRIES => {
-                tokio::time::sleep(Duration::from_secs(3)).await;
-                retry_count += 1;
-                raw_transactions.clear();
-                continue 'retry;
+    let raw_transactions = 'fetched: loop {
+        let mut raw_transactions: Vec<protocol::RawTransaction> = Vec::new();
+        let mut raw_transaction_stream = fetched(&fetch_request_sender, |reply| {
+            FetchRequest::TransparentAddressTxs(reply, (address.clone(), block_span))
+        })
+        .await?;
+        loop {
+            match next_stream_item(&mut raw_transaction_stream, "TransparentAddressTxs").await {
+                Ok(Some(raw_transaction)) => raw_transactions.push(raw_transaction),
+                Ok(None) => break 'fetched raw_transactions,
+                Err(failure) => {
+                    retry_or_fail(failure, &mut retry_count).await?;
+                    break;
+                }
             }
-            Err(e) => return Err(e.into()),
-        } {
-            raw_transactions.push(raw_tx);
         }
-
-        break 'retry;
-    }
+    };
 
     let transactions = raw_transactions
         .into_iter()
@@ -713,78 +650,115 @@ mod tests {
         );
     }
 
-    /// Answers transaction requests with each status of `replies` in turn, then
+    /// Answers transaction requests with each of `replies` in turn, then
     /// panics, so a caller that asks more often than the script allows fails.
     fn spawn_transaction_fetcher(
-        replies: Vec<protocol::Status>,
+        replies: Vec<mocks::TransactionReply>,
     ) -> mpsc::UnboundedSender<FetchRequest> {
         let mut replies = replies.into_iter();
         mocks::spawn_transaction_fetcher(move |_txid| {
-            Some(Err(replies.next().expect(
-                "the test scripts one reply for each request it makes",
-            )))
+            Some(
+                replies
+                    .next()
+                    .expect("the test scripts one reply for each request it makes"),
+            )
         })
     }
 
-    fn snapshot_race() -> protocol::Status {
-        protocol::Status::unknown(
-            "Chain index error: unavailable: mempool is not coherent with the requested \
-             snapshot; retry with a fresh snapshot",
-        )
-    }
-
-    fn status_of(result: Result<protocol::RawTransaction, ServerError>) -> protocol::Status {
-        match result {
-            Err(ServerError::RequestFailed(status)) => status,
-            other => panic!("expected a failed request, got {other:?}"),
-        }
-    }
-
-    /// HYPOTHESIS: zaino answers a transaction request caught between two
-    /// mempool snapshots with an `Unknown` status that asks the client to
-    /// retry, and the client obeys, up to the retry ceiling. Falsified if the
-    /// first such status surfaces, or if the ceiling is not enforced.
+    /// zaino's answer to a transaction request caught between two mempool
+    /// snapshots: retried up to the ceiling, then surfaced.
     #[tokio::test]
     async fn a_snapshot_race_is_retried_up_to_the_ceiling() {
-        let within_ceiling: Vec<protocol::Status> = (0..MAX_RETRIES)
+        let snapshot_race = || {
+            Err(protocol::IndexerError::Answered(protocol::Status::unknown(
+                "Chain index error: unavailable: mempool is not coherent with the requested \
+                 snapshot; retry with a fresh snapshot",
+            )))
+        };
+        let within_ceiling = (0..MAX_RETRIES)
             .map(|_| snapshot_race())
-            .chain([protocol::Status::not_found("gone")])
+            .chain([Ok(protocol::RawTransaction::default())])
             .collect();
-        let status = status_of(
-            get_raw_transaction(
+        let fetched = get_raw_transaction(
+            spawn_transaction_fetcher(within_ceiling),
+            TxId::from_bytes([0; 32]),
+        )
+        .await;
+        assert_eq!(
+            fetched.expect("answered on the last try"),
+            protocol::RawTransaction::default()
+        );
+
+        let beyond_ceiling = (0..=MAX_RETRIES).map(|_| snapshot_race()).collect();
+        let fetched = get_raw_transaction(
+            spawn_transaction_fetcher(beyond_ceiling),
+            TxId::from_bytes([0; 32]),
+        )
+        .await;
+        assert!(
+            matches!(&fetched, Err(ServerError::RequestFailed(protocol::IndexerError::Answered(status)))
+                if status.code() == protocol::Code::Unknown),
+            "{fetched:?}"
+        );
+    }
+
+    /// Each failure the same server may recover from: retried [`RETRY_PAUSE`]
+    /// apart up to the ceiling, then surfaced; a refusal: surfaced at once.
+    #[tokio::test(start_paused = true)]
+    async fn a_request_is_retried_only_on_a_failure_the_server_may_recover_from() {
+        let transient = [
+            protocol::IndexerError::Unreached(protocol::Status::unavailable("no exit")),
+            protocol::IndexerError::Lost(protocol::Status::unknown("reset")),
+            protocol::IndexerError::Deadline(protocol::Status::cancelled("timeout expired")),
+            protocol::IndexerError::Answered(protocol::Status::unavailable("overloaded")),
+        ];
+        for failure in transient {
+            let within_ceiling = (0..MAX_RETRIES)
+                .map(|_| Err(failure.clone()))
+                .chain([Ok(protocol::RawTransaction::default())])
+                .collect();
+            let asked = tokio::time::Instant::now();
+            let fetched = get_raw_transaction(
                 spawn_transaction_fetcher(within_ceiling),
                 TxId::from_bytes([0; 32]),
             )
-            .await,
-        );
-        assert_eq!(status.code(), protocol::Code::NotFound, "{status}");
+            .await;
+            assert_eq!(
+                fetched.expect("answered on the last try"),
+                protocol::RawTransaction::default(),
+                "{failure:?}"
+            );
+            assert_eq!(
+                asked.elapsed(),
+                RETRY_PAUSE * MAX_RETRIES.into(),
+                "{failure:?}"
+            );
 
-        let beyond_ceiling: Vec<protocol::Status> = (0..=MAX_RETRIES)
-            .map(|_| snapshot_race())
-            .chain([protocol::Status::not_found("never asked")])
-            .collect();
-        let status = status_of(
-            get_raw_transaction(
+            let beyond_ceiling = (0..=MAX_RETRIES).map(|_| Err(failure.clone())).collect();
+            let fetched = get_raw_transaction(
                 spawn_transaction_fetcher(beyond_ceiling),
                 TxId::from_bytes([0; 32]),
             )
-            .await,
-        );
-        assert_eq!(status.code(), protocol::Code::Unknown, "{status}");
-    }
+            .await;
+            assert!(
+                matches!(fetched, Err(ServerError::RequestFailed(_))),
+                "{failure:?}"
+            );
+        }
 
-    /// HYPOTHESIS: any other failed request surfaces at once. Falsified if a
-    /// second request is made.
-    #[tokio::test]
-    async fn an_unrelated_failure_is_not_retried() {
-        let status = status_of(
-            get_raw_transaction(
-                spawn_transaction_fetcher(vec![protocol::Status::internal("broken")]),
-                TxId::from_bytes([0; 32]),
-            )
-            .await,
+        let refused = vec![Err(protocol::IndexerError::Answered(
+            protocol::Status::internal("broken"),
+        ))];
+        let fetched = get_raw_transaction(
+            spawn_transaction_fetcher(refused),
+            TxId::from_bytes([0; 32]),
+        )
+        .await;
+        assert!(
+            matches!(&fetched, Err(ServerError::RequestFailed(protocol::IndexerError::Answered(status)))
+                if status.code() == protocol::Code::Internal),
+            "{fetched:?}"
         );
-        assert_eq!(status.code(), protocol::Code::Internal, "{status}");
     }
 
     /// Zaino reports the protocol version with a `v` prefix. Servers that pre-date the field report an empty string.

@@ -731,16 +731,10 @@ impl LightClient {
         calculated_txids: NonEmpty<TxId>,
     ) -> Result<NonEmpty<TransmitReport>, LightClientError> {
         // wire + target resolved once per send: the session's sending route, never a fallback (ADR 0011)
-        let indexer_uri = self
-            .network
-            .indexer_uri()
-            .ok_or(LightClientError::Offline)?;
-        let host = crate::destination::Host::of_uri(indexer_uri);
-        let transmitter = self
-            .network
-            .transmitter()
-            .ok_or(LightClientError::Offline)?;
-        let (indexer, wire) = transmitter.map_err(|unroutable| {
+        let route = self.network.route().ok_or(LightClientError::Offline)?;
+        let host = crate::destination::Host::of_uri(route.uri());
+        let wire = route.wire();
+        let indexer = route.transmitter().map_err(|unroutable| {
             SendError::TransmissionError(TransmissionError::TransmissionFailed {
                 detail: unroutable.to_string(),
                 reject: None,

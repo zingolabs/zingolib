@@ -787,6 +787,7 @@ fn session_nym(data_dir: &std::path::Path) -> Option<zingolib::netutils::NymConf
     #[cfg(feature = "nym")]
     return Some(zingolib::netutils::NymConfig {
         cache: Some(data_dir.join(NYM_CACHE_DIR)),
+        request_timing: zingolib::netutils::RequestTiming::Hidden,
     });
     #[cfg(not(feature = "nym"))]
     {

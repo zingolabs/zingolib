@@ -235,11 +235,13 @@
 
 **Lockfile Split** — Retired 2026-10-21: named the build invariant that the Nym mixnet stack and the wallet's Zcash cryptography stack never shared one `Cargo.lock`, because their `crypto-common` requirements could not be reconciled in one resolution, so `zingo-netutils` stood outside the workspace as its own resolution unit. The zcash 0.31 cohort lifted the pin and PR #3037 made netutils a member, so one lockfile holds both stacks; members still build with the mixnet feature off, and only the proxy turns it on. The Nym client has run inside the wallet process since 2026-12-16. _Avoid_: the term for any live constraint on the lockfile. See [zingo-adrs zingolib/0011](https://github.com/zingolabs/zingo-adrs/blob/dev/zingolib/0011-nym-mixnet-transmission.md).
 
-**Uplink** — One online session's network connections, from go-online to go-offline. Sync reads the Session Indexer directly. With the mixnet on, every Transmission and price fetch goes through the Nym client and never falls back to the direct connection; with it off, a Transmission goes direct and the price fetch refuses. _Avoid_: transport, route, slot.
+**Network access** — One online session's way out of the device (`zl_netutils::NetworkAccess`), from go-online to go-offline. It owns the path watch and the Nym client, and opens channels to any server. Sync reads the Session Indexer over a nakednet channel. _Avoid_: Uplink (retired 2026-12-17), transport, slot.
 
-**Nym client** — The in-process, self-supervising client of the Nym mixnet that an Uplink owns while the mixnet is on. A failed start or a lost client is restarted with backoff until go-offline, and each stream takes a fresh Exit Node. _Avoid_: proxy, tunnel, conduit.
+**Route** — The wire one Transmission or price fetch takes (`Session::route`): Mixnet through the Nym client while the running Network access has it on, Nakednet otherwise. A pending mixnet setting never reroutes. With the mixnet on, nothing falls back to nakednet, and with it off the price fetch refuses.
 
-**Network status** — An online session's two network facts, never merged: the Session Indexer link state, and the Nym client state (starting, ready, reconnecting, stopped; absent with the mixnet off). An offline session has none. _Avoid_: Mixnet Mode, indicator.
+**Nym client** — The in-process, self-supervising client of the Nym mixnet that a Network access owns while the mixnet is on. A failed start or a lost client is restarted with backoff until go-offline, and each stream takes a fresh Exit Node. _Avoid_: proxy, tunnel, conduit.
+
+**Network status** — An online session's network facts, never merged: the device path as the OS reports it (unknown, down, up), each observed server's status, and the Nym client state (starting, ready, reconnecting, stopped; absent with the mixnet off). An offline session has none. _Avoid_: Mixnet Mode, indicator.
 
 **Exit Node** — The mixnet egress of one stream: a Nym node running a network requester. Streams walk the Exit Nodes in shuffled order, and one that refuses or stays silent is skipped. _Avoid_: exit provider, gateway (nym-internal vocabulary).
 
@@ -353,4 +355,4 @@
 
 **zl-file-format** — A published crates.io library split out of zingolib. Holds the Wallet File as one data type with the readers of every Wallet Version and the writer of the current one.
 
-**price module** — The ZEC price fetch: the price sources, their parsers and one source's fetch over the session's Uplink. It is the `price` module of zingolib, built only with the `nym` feature. The `Price` and `PriceList` it fetches into live in zl-common.
+**price module** — The ZEC price fetch: the price sources, their parsers and one source's fetch over the session's Route. It is the `price` module of zingolib, built only with the `nym` feature. The `Price` and `PriceList` it fetches into live in zl-common.

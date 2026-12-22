@@ -176,6 +176,13 @@ fn usage(command: &str, detail: impl std::fmt::Display) -> CommandError {
 /// The indent width of every JSON object the CLI prints.
 const JSON_INDENT: u16 = 2;
 
+/// `currentprice`: sources raced until 90 s (a Nym fetch at the README's design floor takes 30–90 s)
+#[cfg(feature = "nym")]
+const PRICE_LIMITS: zingolib::netutils::HttpLimits = zingolib::netutils::HttpLimits {
+    timeout: std::time::Duration::from_secs(90),
+    max_body: 1 << 20,
+};
+
 /// Wraps a failure in the transitional [`CommandError::NotYetTyped`] variant, source chain and all.
 fn not_yet_typed(e: impl std::error::Error + Send + Sync + 'static) -> CommandError {
     CommandError::NotYetTyped(Box::new(e))
@@ -264,7 +271,7 @@ async fn decline(lightclient: &mut LightClient) -> Result<String, CommandError> 
 
 #[cfg(feature = "nym")]
 async fn current_price(lightclient: &mut LightClient) -> Result<String, CommandError> {
-    match lightclient.update_current_price().await {
+    match lightclient.update_current_price(PRICE_LIMITS).await {
         Ok(fetch) => Ok(format!(
             "current price: {} USD (source: {}, rtt: {} ms, fetched over the mixnet)",
             fetch.usd,

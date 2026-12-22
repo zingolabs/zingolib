@@ -18,6 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   P2PKH, P2SH and post-quantum P2SH apart. A failure is a
   `ParseAddressError`. `parse_address_json` renders the answer of the
   `parse_address` commands.
+- `LightClient::https_get` and `https_post`: HTTPS through a fresh Nym exit,
+  bounded by the caller's `HttpLimits`. The returned future holds no borrow.
+- **Breaking:** `update_current_price(limits)` races every source again until
+  the caller's `limits.timeout`; its future holds no borrow. `REQUEST_TIMEOUT`
+  and `PriceError::TimedOut` are gone (a timeout is
+  `RequestFailed(HttpError::Deadline)`).
 
 ### Changed
 - **Breaking:** the `nym` feature builds the in-process nym-sdk 4.0 client in
@@ -26,17 +32,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `set_indexer_uri` returns `GetClientError`; an error changes
   nothing. It drops a stored proposal and restarts a running or paused sync,
   running, on the new indexer. `ChooseIndexerError::Resync` is gone.
+- **Breaking:** `LightClientError::IndexerError` carries `netutils::IndexerError`.
+  `update_current_price` returns at once when every source is refused before
+  sending (e.g. mixnet off).
 
 ### Deprecated
 
 ### Removed
 - **Breaking:** the `mixnet` module and `LightClient::fetch_over_mixnet`.
-  `netutils::uplink::Uplink` replaces them.
+  `netutils::NetworkAccess` replaces them.
+- **Breaking:** `netutils::UplinkStatus::Intermittent` (the path is the OS's
+  report alone).
 
 ### Fixed
 - A send to a transparent-only unified address (`tu`) with a P2PKH or P2SH
   receiver names that address in its value transfer, read from the change
   memo, where it named the bare transparent address.
+- Sends and price fetches take the wire of the running session, never a
+  pending `set_nym`. A nakednet send dials its own channel.
 
 ## [9.0.0] - 2026-12-17
 

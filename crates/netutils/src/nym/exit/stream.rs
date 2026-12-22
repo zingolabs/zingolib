@@ -1,13 +1,15 @@
 //! One byte stream through one exit: app halves ([`ExitStream`]) + per-stream driver task
 //!
 //! - driver: seq-numbered `Send`s, reorders `NetworkData` (`OrderedMessageBuffer`), keepalive
-//! - until the exit's first reply: writes kept for replay, refusal or silence → next exit, replayed
+//! - until the exit's first reply: writes kept for replay, refusal or silence (past the client's
+//!   round trip) → next exit, replayed, for as long as the client lives (caller's deadline bounds it)
 //!   (TLS ClientHello only under tonic: no 0-RTT early data, so a replay re-asks, never re-sends)
 
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
+use std::time::Duration;
 
 use nym_ordered_buffer::{OrderedMessageBuffer, OrderedMessageError};
 use nym_sdk::mixnet::Recipient;
@@ -17,8 +19,8 @@ use tokio::time::{Instant, MissedTickBehavior};
 use tokio_util::sync::PollSender;
 
 use super::frame::{self, ConnectionId, Reply};
-use super::{EXIT_ATTEMPTS, ExitError, ExitFailure, Inner, SEND_SURBS};
-use crate::time::{EXIT_FIRST_REPLY_DEADLINE, MIXNET_KEEPALIVE_INTERVAL};
+use super::{ExitError, ExitFailure, Inner, SEND_SURBS};
+use crate::time::MIXNET_KEEPALIVE_INTERVAL;
 
 /// Largest payload per `Send` (socks5-client-core reads ≈ 4 sphinx plaintexts at a time)
 const MAX_WRITE: usize = 8 * 1024;
@@ -67,6 +69,7 @@ pub(super) fn open(
         replied: false,
         replay: Some(Replay::default()),
         deadline: None,
+        reply_within: Duration::ZERO,
         attempts: 1,
         local_closed: false,
     };
@@ -179,6 +182,7 @@ struct Driver {
     /// `None` once over [`REPLAY_LIMIT`] (failover off) or after the first reply
     replay: Option<Replay>,
     deadline: Option<Instant>,
+    reply_within: Duration,
     attempts: u32,
     local_closed: bool,
 }
@@ -196,7 +200,7 @@ impl Driver {
                 reply = self.replies.recv() => self.on_reply(reply).await,
                 command = self.commands.recv(), if !self.local_closed => self.on_command(command).await,
                 () = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
-                    self.failover(ExitFailure::Silent(EXIT_FIRST_REPLY_DEADLINE)).await
+                    self.failover(ExitFailure::Silent(self.reply_within)).await
                 }
                 _ = keepalive.tick(), if !self.local_closed => self.send(&[], false).await,
                 () = self.reads.closed() => Err(Ended::Abandoned),
@@ -207,7 +211,11 @@ impl Driver {
         };
         match ended {
             Ended::Failed(error) => {
+                tracing::debug!(%error, attempts = self.attempts, replied = self.replied, "mixnet stream failed");
                 let _ = self.reads.send(Err(error));
+            }
+            Ended::Eof if !self.local_closed => {
+                tracing::debug!(replied = self.replied, "mixnet stream closed by the exit");
             }
             Ended::Abandoned if !self.local_closed => {
                 let _ = self.send(&[], true).await;
@@ -267,8 +275,9 @@ impl Driver {
             Some(Command::Data(bytes)) => {
                 if !self.replied {
                     self.keep_for_replay(&bytes);
-                    self.deadline
-                        .get_or_insert_with(|| Instant::now() + EXIT_FIRST_REPLY_DEADLINE);
+                    if self.deadline.is_none() {
+                        self.await_first_reply();
+                    }
                 }
                 self.send(&bytes, false).await
             }
@@ -291,6 +300,12 @@ impl Driver {
         }
     }
 
+    /// Next exit unless it replies within the client's current round trip
+    fn await_first_reply(&mut self) {
+        self.reply_within = self.mixnet.round_trip();
+        self.deadline = Some(Instant::now() + self.reply_within);
+    }
+
     fn failed(&self, last: ExitFailure) -> std::io::Error {
         let attempts = self.attempts;
         ExitError::Exit { attempts, last }.into()
@@ -306,9 +321,6 @@ impl Driver {
             let _ = self.send(&[], true).await;
         }
         self.mixnet.deregister(self.conn_id);
-        if self.attempts >= EXIT_ATTEMPTS {
-            return Err(Ended::Failed(self.failed(cause)));
-        }
         tracing::debug!(%cause, attempt = self.attempts, "mixnet stream moves to the next exit");
         self.attempts += 1;
         self.exit = self.mixnet.next_exit();
@@ -323,7 +335,7 @@ impl Driver {
             self.send(chunk, false).await?;
         }
         if !replay.chunks.is_empty() {
-            self.deadline = Some(Instant::now() + EXIT_FIRST_REPLY_DEADLINE);
+            self.await_first_reply();
         }
         self.replay = Some(replay);
         if self.local_closed {

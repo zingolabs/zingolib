@@ -34,6 +34,39 @@ struct Online {
     forward: AbortHandle,
 }
 
+/// Transmissions + sender-hiding fetches: `wire` = the running access's setting (set at its
+/// start), never the pending one ([`Session::set_nym`] applies from the next connect)
+#[derive(Debug, Clone)]
+pub(crate) struct Route {
+    access: NetworkAccess,
+    uri: Uri,
+    wire: Wire,
+}
+
+impl Route {
+    #[cfg(feature = "nym")]
+    pub(crate) fn access(&self) -> &NetworkAccess {
+        &self.access
+    }
+
+    pub(crate) fn uri(&self) -> &Uri {
+        &self.uri
+    }
+
+    pub(crate) fn wire(&self) -> Wire {
+        self.wire
+    }
+
+    /// Fresh channel for one transmission: mixnet = its own exit, never nakednet (ADR 0011)
+    pub(crate) fn transmitter(&self) -> Result<GrpcIndexer, GetClientError> {
+        let channel = match self.wire {
+            Wire::Mixnet => self.access.nym_grpc(self.uri.clone())?,
+            Wire::Nakednet => self.access.grpc(self.uri.clone())?,
+        };
+        Ok(GrpcIndexer::over_channel(channel))
+    }
+}
+
 impl Session {
     pub(crate) fn offline(indexer_uri: Option<Uri>, nym: Option<NymConfig>) -> Self {
         Self {
@@ -76,17 +109,17 @@ impl Session {
         self.status.subscribe()
     }
 
-    /// Client for one transmission + its wire: mixnet on = a fresh exit channel, never nakednet
-    /// (ADR 0011); `None` = offline
-    pub(crate) fn transmitter(&self) -> Option<Result<(GrpcIndexer, Wire), GetClientError>> {
+    /// Sending route of the running access; `None` = offline
+    pub(crate) fn route(&self) -> Option<Route> {
         let online = self.online.as_ref()?;
-        let uri = self.indexer_uri.clone()?;
-        Some(match online.nym {
-            Some(_) => {
-                let channel = online.access.nym_grpc(uri);
-                channel.map(|channel| (GrpcIndexer::over_channel(channel), Wire::Mixnet))
-            }
-            None => Ok((online.indexer.clone(), Wire::Nakednet)),
+        let wire = match online.nym {
+            Some(_) => Wire::Mixnet,
+            None => Wire::Nakednet,
+        };
+        Some(Route {
+            access: online.access.clone(),
+            uri: self.indexer_uri.clone()?,
+            wire,
         })
     }
 
@@ -117,10 +150,9 @@ impl Session {
             let channel = access.grpc(uri.clone())?;
             let server = channel.status();
             let mut indexer = GrpcIndexer::over_channel(channel);
-            let answer = indexer
+            indexer
                 .get_lightd_info(super::DEFAULT_REQUEST_TIMEOUT)
-                .await;
-            answer.map_err(GetClientError::Unreachable)?;
+                .await?;
             Ok::<_, GetClientError>((indexer, server))
         };
         match connected.await {
@@ -286,10 +318,55 @@ mod tests {
         assert!(session.go_offline().await);
         assert!(!session.is_online());
         assert!(session.status().borrow().is_none());
+        assert!(session.route().is_none(), "offline = no route");
         assert_eq!(
             session.indexer_uri(),
             Some(&uri("https://second.test:443")),
             "offline keeps the URI"
         );
+    }
+
+    /// #3422 finding 4: route wire = the running access's setting; a `set_nym` waits for the next
+    /// connect, both ways (Nym client started in the background, shut down unproven)
+    #[cfg(feature = "nym")]
+    #[tokio::test]
+    async fn a_pending_nym_setting_never_reroutes_the_running_access() {
+        let wire = |session: &Session| session.route().map(|route| route.wire());
+
+        let mut session = Session::offline(Some(uri("https://indexer.test:443")), None);
+        session
+            .connect_to_lazy(uri("https://indexer.test:443"))
+            .expect("a lazy connect to an https URI dials nothing");
+        session.set_nym(Some(NymConfig::default()));
+        assert!(
+            matches!(wire(&session), Some(Wire::Nakednet)),
+            "nym on, pending"
+        );
+        assert!(matches!(
+            session.route().map(|route| route.transmitter().map(|_| ())),
+            Some(Ok(()))
+        ));
+
+        session
+            .connect_to_lazy(uri("https://indexer.test:443"))
+            .expect("a lazy connect to an https URI dials nothing");
+        assert!(
+            matches!(wire(&session), Some(Wire::Mixnet)),
+            "nym on, applied"
+        );
+        session.set_nym(None);
+        assert!(
+            matches!(wire(&session), Some(Wire::Mixnet)),
+            "nym off, pending"
+        );
+
+        session
+            .connect_to_lazy(uri("https://indexer.test:443"))
+            .expect("a lazy connect to an https URI dials nothing");
+        assert!(
+            matches!(wire(&session), Some(Wire::Nakednet)),
+            "nym off, applied"
+        );
+        assert!(session.go_offline().await);
     }
 }

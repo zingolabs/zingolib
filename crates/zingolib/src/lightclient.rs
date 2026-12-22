@@ -465,6 +465,37 @@ impl LightClient {
         }
     }
 
+    /// `GET url` through a fresh Nym exit ([`zl_netutils::NetworkAccess::get`]), refused off the
+    /// mixnet; returned future borrows nothing (drop the client's lock before awaiting it)
+    pub fn https_get(
+        &self,
+        url: http::Uri,
+        limits: zl_netutils::uplink::HttpLimits,
+    ) -> impl Future<Output = Result<zl_netutils::uplink::HttpResponse, LightClientError>> + Send + use<>
+    {
+        let access = self.network.access().cloned();
+        async move {
+            let access = access.ok_or(LightClientError::Offline)?;
+            Ok(access.get(url, limits).await?)
+        }
+    }
+
+    /// `POST url` like [`Self::https_get`] ([`zl_netutils::NetworkAccess::post`])
+    pub fn https_post(
+        &self,
+        url: http::Uri,
+        body: zl_netutils::uplink::Bytes,
+        content_type: http::HeaderValue,
+        limits: zl_netutils::uplink::HttpLimits,
+    ) -> impl Future<Output = Result<zl_netutils::uplink::HttpResponse, LightClientError>> + Send + use<>
+    {
+        let access = self.network.access().cloned();
+        async move {
+            let access = access.ok_or(LightClientError::Offline)?;
+            Ok(access.post(url, body, content_type, limits).await?)
+        }
+    }
+
     pub fn nym(&self) -> Option<&zl_netutils::uplink::NymConfig> {
         self.network.nym()
     }
@@ -589,24 +620,33 @@ impl LightClient {
         self.network.go_offline().await;
     }
 
-    /// Current ZEC price in USD from the first price source to answer
+    /// Current ZEC price in USD from the first price source to answer, sources raced again until
+    /// `limits.timeout` ([`crate::price::race`]); returned future borrows nothing
     ///
     /// - refused unless the uplink hides the sender (ADR 0011, amendment 2026-09-11: never over nakednet)
     #[cfg(feature = "nym")]
-    pub async fn update_current_price(&self) -> Result<PriceFetch, LightClientError> {
+    pub fn update_current_price(
+        &self,
+        limits: zl_netutils::uplink::HttpLimits,
+    ) -> impl Future<Output = Result<PriceFetch, LightClientError>> + Send + use<> {
         use crate::wallet::error::PriceError;
 
-        let dispatched = std::time::Instant::now();
-        let access = self.network.access().ok_or(LightClientError::Offline)?;
-        if self.network.nym().is_none() {
-            return Err(PriceError::SenderExposed.into());
+        let route = self.network.route();
+        async move {
+            let dispatched = std::time::Instant::now();
+            let route = route.ok_or(LightClientError::Offline)?;
+            if !matches!(route.wire(), send::Wire::Mixnet) {
+                return Err(PriceError::SenderExposed.into());
+            }
+            let raced = crate::price::race(route.access(), limits)
+                .await
+                .map_err(PriceError::from)?;
+            Ok(PriceFetch {
+                usd: raced.price.price_usd,
+                source: raced.source,
+                round_trip: dispatched.elapsed(),
+            })
         }
-        let raced = crate::price::race(access).await.map_err(PriceError::from)?;
-        Ok(PriceFetch {
-            usd: raced.price.price_usd,
-            source: raced.source,
-            round_trip: dispatched.elapsed(),
-        })
     }
 
     fn require_indexer(&self) -> Result<&zl_netutils::GrpcIndexer, LightClientError> {

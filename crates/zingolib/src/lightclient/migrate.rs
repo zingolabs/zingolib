@@ -952,16 +952,8 @@ impl LightClient {
     fn migration_transmission_client(
         &self,
     ) -> Result<transmission_grpc::GrpcTransmissionClient, LightClientError> {
-        let (uri, access) = self
-            .network
-            .indexer_uri()
-            .zip(self.network.access())
-            .ok_or(LightClientError::Offline)?;
-        Ok(transmission_grpc::GrpcTransmissionClient::new(
-            access.clone(),
-            uri.clone(),
-            self.network.nym().is_some(),
-        ))
+        let route = self.network.route().ok_or(LightClientError::Offline)?;
+        Ok(transmission_grpc::GrpcTransmissionClient::new(route))
     }
 
     /// Materializes and transmits every part whose bucket window is open.
