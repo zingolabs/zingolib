@@ -94,7 +94,7 @@ impl<V: wire::Vocabulary> TransparentIndexer for GrpcIndexer<V> {
         timeout: Duration,
     ) -> Result<IndexerStream<RawTransaction>, IndexerError> {
         rpc::call_stream(filter, timeout, |request| {
-            self.nakednet_client.get_taddress_txids(request)
+            self.client.get_taddress_txids(request)
         })
         .await
     }
@@ -105,7 +105,7 @@ impl<V: wire::Vocabulary> TransparentIndexer for GrpcIndexer<V> {
         timeout: Duration,
     ) -> Result<IndexerStream<RawTransaction>, IndexerError> {
         rpc::call_stream(filter, timeout, |request| {
-            self.nakednet_client.get_taddress_transactions(request)
+            self.client.get_taddress_transactions(request)
         })
         .await
     }
@@ -116,7 +116,7 @@ impl<V: wire::Vocabulary> TransparentIndexer for GrpcIndexer<V> {
         timeout: Duration,
     ) -> Result<Balance, IndexerError> {
         rpc::call(addresses, timeout, |request| {
-            self.nakednet_client.get_taddress_balance(request)
+            self.client.get_taddress_balance(request)
         })
         .await
     }
@@ -126,7 +126,7 @@ impl<V: wire::Vocabulary> TransparentIndexer for GrpcIndexer<V> {
         addresses: Vec<Address>,
     ) -> Result<Balance, IndexerError> {
         let stream = tokio_stream::iter(addresses);
-        rpc::reply(self.nakednet_client.get_taddress_balance_stream(stream)).await
+        rpc::reply(self.client.get_taddress_balance_stream(stream)).await
     }
 
     async fn get_address_utxos(
@@ -135,7 +135,7 @@ impl<V: wire::Vocabulary> TransparentIndexer for GrpcIndexer<V> {
         timeout: Duration,
     ) -> Result<GetAddressUtxosReplyList, IndexerError> {
         rpc::call(arg, timeout, |request| {
-            self.nakednet_client.get_address_utxos(request)
+            self.client.get_address_utxos(request)
         })
         .await
     }
@@ -146,7 +146,7 @@ impl<V: wire::Vocabulary> TransparentIndexer for GrpcIndexer<V> {
         timeout: Duration,
     ) -> Result<IndexerStream<GetAddressUtxosReply>, IndexerError> {
         rpc::call_stream(arg, timeout, |request| {
-            self.nakednet_client.get_address_utxos_stream(request)
+            self.client.get_address_utxos_stream(request)
         })
         .await
     }

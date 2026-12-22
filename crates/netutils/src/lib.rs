@@ -526,14 +526,14 @@ pub trait Indexer {
 /// # }
 /// ```
 pub struct GrpcIndexer<V = wire::Generated> {
-    nakednet_client: CompactTxStreamerClient<uplink::Observed>,
+    client: CompactTxStreamerClient<uplink::Observed>,
     vocabulary: PhantomData<fn() -> V>,
 }
 
 impl<V> Clone for GrpcIndexer<V> {
     fn clone(&self) -> Self {
         Self {
-            nakednet_client: self.nakednet_client.clone(),
+            client: self.client.clone(),
             vocabulary: PhantomData,
         }
     }
@@ -543,7 +543,7 @@ impl<V> fmt::Debug for GrpcIndexer<V> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("GrpcIndexer")
-            .field("nakednet_client", &self.nakednet_client)
+            .field("client", &self.client)
             .field("vocabulary", &self.vocabulary)
             .finish()
     }
@@ -553,7 +553,7 @@ impl<V> GrpcIndexer<V> {
     #[must_use]
     pub fn with_vocabulary<W>(self) -> GrpcIndexer<W> {
         GrpcIndexer {
-            nakednet_client: self.nakednet_client,
+            client: self.client,
             vocabulary: PhantomData,
         }
     }
@@ -563,7 +563,7 @@ impl GrpcIndexer {
     /// Channels: [`NetworkAccess::grpc`] or a bare [`indexer_channel`]
     pub fn over_channel(channel: IndexerChannel) -> Self {
         Self {
-            nakednet_client: CompactTxStreamerClient::new(channel.0),
+            client: CompactTxStreamerClient::new(channel.0),
             vocabulary: PhantomData,
         }
     }
@@ -594,7 +594,7 @@ impl Transmitter {
         timeout: Duration,
     ) -> Result<String, SendTransactionError> {
         let sendresponse = rpc::call(tx, timeout, |request| {
-            self.0.nakednet_client.send_transaction(request)
+            self.0.client.send_transaction(request)
         })
         .await?;
         Ok(parse_send_response(
@@ -709,21 +709,21 @@ impl<V: wire::Vocabulary> Indexer for GrpcIndexer<V> {
 
     async fn get_lightd_info(&mut self, timeout: Duration) -> Result<LightdInfo, IndexerError> {
         rpc::call(Empty {}, timeout, |request| {
-            self.nakednet_client.get_lightd_info(request)
+            self.client.get_lightd_info(request)
         })
         .await
     }
 
     async fn get_standard_fee(&mut self, timeout: Duration) -> Result<StandardFee, IndexerError> {
         rpc::call(Empty {}, timeout, |request| {
-            self.nakednet_client.get_standard_fee(request)
+            self.client.get_standard_fee(request)
         })
         .await
     }
 
     async fn get_latest_block(&mut self, timeout: Duration) -> Result<BlockId, IndexerError> {
         rpc::call(ChainSpec {}, timeout, |request| {
-            self.nakednet_client.get_latest_block(request)
+            self.client.get_latest_block(request)
         })
         .await
     }
@@ -734,7 +734,7 @@ impl<V: wire::Vocabulary> Indexer for GrpcIndexer<V> {
         timeout: Duration,
     ) -> Result<V::TreeState, IndexerError> {
         rpc::call(block_id, timeout, |request| {
-            self.nakednet_client.get_tree_state(request)
+            self.client.get_tree_state(request)
         })
         .await
         .map(V::tree_state)
@@ -745,10 +745,7 @@ impl<V: wire::Vocabulary> Indexer for GrpcIndexer<V> {
         block_id: BlockId,
         timeout: Duration,
     ) -> Result<CompactBlock, IndexerError> {
-        rpc::call(block_id, timeout, |request| {
-            self.nakednet_client.get_block(request)
-        })
-        .await
+        rpc::call(block_id, timeout, |request| self.client.get_block(request)).await
     }
 
     #[allow(deprecated)]
@@ -758,7 +755,7 @@ impl<V: wire::Vocabulary> Indexer for GrpcIndexer<V> {
         timeout: Duration,
     ) -> Result<CompactBlock, IndexerError> {
         rpc::call(block_id, timeout, |request| {
-            self.nakednet_client.get_block_nullifiers(request)
+            self.client.get_block_nullifiers(request)
         })
         .await
     }
@@ -769,7 +766,7 @@ impl<V: wire::Vocabulary> Indexer for GrpcIndexer<V> {
         timeout: Duration,
     ) -> Result<IndexerStream<CompactBlock>, IndexerError> {
         rpc::call_stream(range, timeout, |request| {
-            self.nakednet_client.get_block_range(request)
+            self.client.get_block_range(request)
         })
         .await
     }
@@ -781,7 +778,7 @@ impl<V: wire::Vocabulary> Indexer for GrpcIndexer<V> {
         timeout: Duration,
     ) -> Result<IndexerStream<CompactBlock>, IndexerError> {
         rpc::call_stream(range, timeout, |request| {
-            self.nakednet_client.get_block_range_nullifiers(request)
+            self.client.get_block_range_nullifiers(request)
         })
         .await
     }
@@ -792,7 +789,7 @@ impl<V: wire::Vocabulary> Indexer for GrpcIndexer<V> {
         timeout: Duration,
     ) -> Result<RawTransaction, IndexerError> {
         rpc::call(filter, timeout, |request| {
-            self.nakednet_client.get_transaction(request)
+            self.client.get_transaction(request)
         })
         .await
     }
@@ -803,14 +800,14 @@ impl<V: wire::Vocabulary> Indexer for GrpcIndexer<V> {
         timeout: Duration,
     ) -> Result<IndexerStream<CompactTx>, IndexerError> {
         rpc::call_stream(request, timeout, |request| {
-            self.nakednet_client.get_mempool_tx(request)
+            self.client.get_mempool_tx(request)
         })
         .await
     }
 
     async fn get_mempool_stream(&mut self) -> Result<IndexerStream<RawTransaction>, IndexerError> {
         let request = Request::new(Empty {});
-        rpc::stream(self.nakednet_client.get_mempool_stream(request)).await
+        rpc::stream(self.client.get_mempool_stream(request)).await
     }
 
     async fn get_latest_tree_state(
@@ -818,7 +815,7 @@ impl<V: wire::Vocabulary> Indexer for GrpcIndexer<V> {
         timeout: Duration,
     ) -> Result<V::TreeState, IndexerError> {
         rpc::call(Empty {}, timeout, |request| {
-            self.nakednet_client.get_latest_tree_state(request)
+            self.client.get_latest_tree_state(request)
         })
         .await
         .map(V::tree_state)
@@ -830,7 +827,7 @@ impl<V: wire::Vocabulary> Indexer for GrpcIndexer<V> {
         timeout: Duration,
     ) -> Result<IndexerStream<SubtreeRoot>, IndexerError> {
         rpc::call_stream(arg, timeout, |request| {
-            self.nakednet_client.get_subtree_roots(request)
+            self.client.get_subtree_roots(request)
         })
         .await
     }
