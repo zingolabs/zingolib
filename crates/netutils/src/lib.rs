@@ -134,8 +134,8 @@ fn client_tls_config(roots: rustls::RootCertStore) -> rustls::ClientConfig {
 
 /// TLS over transport `C` (`HttpConnector` = direct TCP, [`nym::NymClient::exit_connector`] = a mixnet exit)
 type IndexerHttps<C = HttpConnector> = HttpsConnector<C>;
-type IndexerConnection<C = HttpConnector> =
-    <IndexerHttps<C> as tower::Service<http::Uri>>::Response;
+#[cfg(test)]
+type IndexerConnection = <IndexerHttps as tower::Service<http::Uri>>::Response;
 type IndexerDialError<C = HttpConnector> = <IndexerHttps<C> as tower::Service<http::Uri>>::Error;
 
 const ALPN_H2: &[u8] = b"h2";
@@ -180,30 +180,33 @@ fn closed_mid_handshake(error: &(dyn std::error::Error + 'static)) -> bool {
     false
 }
 
-/// Endpoint + dial for `uri` over `transport`: TLS (resumption off, h2 required) wraps whatever byte
-/// stream `transport` yields
+/// tonic endpoint for `uri` (`http` / `https` with an authority)
+fn indexer_endpoint(uri: &http::Uri) -> Result<Endpoint, GetClientError> {
+    if !matches!(uri.scheme_str(), Some("http" | "https")) {
+        return Err(GetClientError::InvalidScheme);
+    }
+    let authority = uri.authority().ok_or(GetClientError::InvalidAuthority)?;
+    Ok(Endpoint::from_shared(format!("http://{authority}"))?.origin(uri.clone()))
+}
+
+/// Dial for `uri` over `transport`: TLS (resumption off, h2 required) wraps whatever byte stream
+/// `transport` yields
 /// - `deadlines()`, read at each dial = (whole dial, one attempt): an attempt stalled past its bound
 ///   is dropped for a fresh one (a routed transport's follow its link)
 /// - attempt < whole dial: one whose peer closed mid-handshake → next one too (routed: fresh exit)
-fn indexer_endpoint_over<C, T>(
+fn indexer_dial_over<C, T>(
     uri: http::Uri,
     roots: rustls::RootCertStore,
     transport: C,
     deadlines: impl Fn() -> (Duration, Duration) + Clone + Send + Sync + 'static,
-) -> Result<
-    (
-        Endpoint,
-        impl tower::Service<
-            http::Uri,
-            Response = MaybeHttpsStream<T>,
-            Error = IndexerDialError<C>,
-            Future: Send,
-        > + Clone
-        + Send
-        + 'static,
-    ),
-    GetClientError,
->
+) -> impl tower::Service<
+    http::Uri,
+    Response = MaybeHttpsStream<T>,
+    Error = IndexerDialError<C>,
+    Future: Send,
+> + Clone
++ Send
++ 'static
 where
     IndexerHttps<C>: tower::Service<http::Uri, Response = MaybeHttpsStream<T>, Future: Send>
         + Clone
@@ -213,17 +216,12 @@ where
         + From<std::io::Error>
         + std::ops::Deref<Target = dyn std::error::Error + Send + Sync>,
 {
-    if !matches!(uri.scheme_str(), Some("http" | "https")) {
-        return Err(GetClientError::InvalidScheme);
-    }
-    let authority = uri.authority().ok_or(GetClientError::InvalidAuthority)?;
-    let endpoint = Endpoint::from_shared(format!("http://{authority}"))?.origin(uri.clone());
     let https = HttpsConnectorBuilder::new()
         .with_tls_config(client_tls_config(roots))
         .https_or_http() // plaintext only for `http://` URIs, never a fallback
         .enable_http2()
         .wrap_connector(transport);
-    let dial = tower::service_fn(move |_tonic_dial: http::Uri| {
+    tower::service_fn(move |_tonic_dial: http::Uri| {
         let (https, uri) = (https.clone(), uri.clone());
         let (connect, attempt) = deadlines();
         let attempts = async move {
@@ -250,8 +248,7 @@ where
                 .into()),
             }
         }
-    });
-    Ok((endpoint, dial))
+    })
 }
 
 /// `nym`'s exit path as a TCP transport (hyper IO)
@@ -293,35 +290,16 @@ fn nym_indexer_transport(
     }
 }
 
-fn indexer_endpoint(
-    uri: http::Uri,
-    roots: rustls::RootCertStore,
-    resolver: dns::Resolver,
-) -> Result<
-    (
-        Endpoint,
-        impl tower::Service<
-            http::Uri,
-            Response = IndexerConnection,
-            Error = IndexerDialError,
-            Future: Send,
-        > + Clone
-        + Send
-        + 'static,
-    ),
-    GetClientError,
-> {
-    indexer_endpoint_over(
-        uri,
-        roots,
-        indexer_connector(dns::hyper_resolver(resolver)),
-        || (time::INDEXER_CONNECT_TIMEOUT, time::INDEXER_CONNECT_TIMEOUT),
-    )
+/// Nakednet [`indexer_dial_over`] deadlines: one attempt = the whole dial
+fn nakednet_deadlines() -> (Duration, Duration) {
+    (time::INDEXER_CONNECT_TIMEOUT, time::INDEXER_CONNECT_TIMEOUT)
 }
 
 /// Hardened channel to `uri`, dialled before it returns; unobserved (no [`NetworkAccess`] behind it)
 pub async fn indexer_channel(uri: http::Uri) -> Result<IndexerChannel, GetClientError> {
-    let (endpoint, dial) = indexer_endpoint(uri, mozilla_roots(), dns::Resolver::Encrypted)?;
+    let endpoint = indexer_endpoint(&uri)?;
+    let transport = indexer_connector(dns::hyper_resolver(dns::Resolver::Encrypted));
+    let dial = indexer_dial_over(uri, mozilla_roots(), transport, nakednet_deadlines);
     let channel = endpoint.connect_with_connector(dial).await?;
     Ok(IndexerChannel::unobserved(channel))
 }
@@ -329,7 +307,9 @@ pub async fn indexer_channel(uri: http::Uri) -> Result<IndexerChannel, GetClient
 /// As [`indexer_channel`], dialled on first use under `resolver`
 #[cfg(test)]
 fn lazy_channel(uri: http::Uri, resolver: dns::Resolver) -> Result<IndexerChannel, GetClientError> {
-    let (endpoint, dial) = indexer_endpoint(uri, mozilla_roots(), resolver)?;
+    let endpoint = indexer_endpoint(&uri)?;
+    let transport = indexer_connector(dns::hyper_resolver(resolver));
+    let dial = indexer_dial_over(uri, mozilla_roots(), transport, nakednet_deadlines);
     Ok(IndexerChannel::unobserved(
         endpoint.connect_with_connector_lazy(dial),
     ))
@@ -358,9 +338,11 @@ where
         .map_response(hyper_util::rt::TokioIo::new)
         .service(route);
     let deadlines = || (time::ROUTED_CONNECT_TIMEOUT, time::ROUTED_DIAL_ATTEMPT);
-    let (endpoint, dial) = indexer_endpoint_over(uri, mozilla_roots(), route, deadlines)?;
+    let endpoint = indexer_endpoint(&uri)?;
+    let dial = indexer_dial_over(uri, mozilla_roots(), route, deadlines);
     let channel = endpoint.connect_with_connector(dial).await?;
-    Ok(IndexerChannel::routed(channel, || time::ROUTED_RPC_TIMEOUT))
+    let least_deadline = uplink::LeastDeadline::Fixed(time::ROUTED_RPC_TIMEOUT);
+    Ok(IndexerChannel::routed(channel, least_deadline))
 }
 
 /// Trait for communicating with a Zcash chain indexer.
@@ -586,7 +568,7 @@ impl TransmitterRoute {
 pub struct Transmitter(GrpcIndexer, TransmitterRoute);
 
 impl Transmitter {
-    pub(crate) fn through_exit(channel: uplink::ExitChannel) -> Self {
+    pub(crate) fn over_channel(channel: uplink::ExitChannel) -> Self {
         Self(
             GrpcIndexer::over_channel(channel.into_channel()),
             TransmitterRoute::Mixnet,
@@ -594,7 +576,7 @@ impl Transmitter {
     }
 
     #[cfg(any(test, feature = "experimental-nakednet"))]
-    pub(crate) fn over_nakednet(channel: IndexerChannel) -> Self {
+    pub(crate) fn over_nakednet_channel(channel: IndexerChannel) -> Self {
         Self(
             GrpcIndexer::over_channel(channel),
             TransmitterRoute::Nakednet,
@@ -1196,8 +1178,10 @@ mod tests {
         let uri = base.parse::<http::Uri>().expect("bad base uri");
 
         let roots = with_localhost_cert(mozilla_roots());
-        let (endpoint, dial) = indexer_endpoint(uri, roots, dns::Resolver::Encrypted)
+        let endpoint = indexer_endpoint(&uri)
             .expect("an https URI with a host and a port has a valid scheme and authority");
+        let transport = indexer_connector(dns::hyper_resolver(dns::Resolver::Encrypted));
+        let dial = indexer_dial_over(uri, roots, transport, nakednet_deadlines);
         let connect_res = endpoint.connect_with_connector(dial).await;
 
         // A gRPC (HTTP/2) client must not succeed against an HTTP/1.1-only TLS server.
@@ -1308,8 +1292,8 @@ mod tests {
         let (listener, acceptor, uri) = localhost_h2_listener().await;
 
         let roots = with_localhost_cert(mozilla_roots());
-        let (_endpoint, dial) = indexer_endpoint(uri.clone(), roots, dns::Resolver::Encrypted)
-            .expect("an https URI with a host and a port has a valid scheme and authority");
+        let transport = indexer_connector(dns::hyper_resolver(dns::Resolver::Encrypted));
+        let dial = indexer_dial_over(uri.clone(), roots, transport, nakednet_deadlines);
 
         let kinds = handshake_kinds_over_redials(dial, uri, listener, acceptor).await;
 
@@ -1452,13 +1436,12 @@ mod tests {
                     .map(TokioIo::new)
             }
         });
-        let (_endpoint, mut routed) = indexer_endpoint_over(
+        let mut routed = indexer_dial_over(
             uri.clone(),
             with_localhost_cert(RootCertStore::empty()),
             transport.clone(),
             || (LOCAL_TLS_TEST_BOUND, Duration::from_millis(200)),
-        )
-        .expect("https URI");
+        );
         let dialed = timeout(
             LOCAL_TLS_TEST_BOUND,
             tower::Service::call(&mut routed, uri.clone()),
@@ -1471,13 +1454,12 @@ mod tests {
         );
         assert_eq!(transport_calls.load(Ordering::SeqCst), 3);
 
-        let (_endpoint, mut direct) = indexer_endpoint_over(
+        let mut direct = indexer_dial_over(
             uri.clone(),
             with_localhost_cert(RootCertStore::empty()),
             transport,
             || (LOCAL_TLS_TEST_BOUND, LOCAL_TLS_TEST_BOUND),
-        )
-        .expect("https URI");
+        );
         let dialed = timeout(LOCAL_TLS_TEST_BOUND, tower::Service::call(&mut direct, uri)).await;
         assert!(
             matches!(dialed, Ok(Err(_))),
