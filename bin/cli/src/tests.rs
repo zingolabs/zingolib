@@ -621,6 +621,17 @@ mod communications {
     }
 
     #[test]
+    fn only_a_session_that_went_online_over_nakednet_is_warned() {
+        assert_eq!(
+            crate::nakednet_notice(true, true),
+            Some(crate::NAKEDNET_NOTICE)
+        );
+        assert_eq!(crate::nakednet_notice(true, false), None);
+        assert_eq!(crate::nakednet_notice(false, true), None);
+        assert_eq!(crate::nakednet_notice(false, false), None);
+    }
+
+    #[test]
     fn remember_online_conflicts_with_offline_and_forget() {
         assert!(
             build_clap_app()

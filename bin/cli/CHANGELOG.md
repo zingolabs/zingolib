@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `--nakednet-sends` session flag, which exists only in a build with the
   `experimental-nakednet` feature. It opts the session in to nakednet sends
   and is never stored. A default build refuses the flag.
+- `network on` prints the nakednet warning when it takes a `--nakednet-sends`
+  session online. The warning formerly printed only for a session that was
+  online at launch.
 - **Breaking:** a build with `experimental-nakednet` no longer sends over
   nakednet by itself. Without `--nakednet-sends` it starts a Nym client and
   sends through the mixnet. `makers run-cli --nakednet` passes the flag.
