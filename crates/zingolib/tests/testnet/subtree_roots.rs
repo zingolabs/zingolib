@@ -169,9 +169,10 @@ async fn add_subtree_roots() {
 
     let uri = construct_indexer_uri(TESTNET_INDEXER.to_string())
         .expect("the hard-coded testnet indexer constant is a valid URI");
-    let mut grpc_client = GrpcIndexer::new(uri.clone())
+    let channel = zl_netutils::indexer_channel(uri.clone())
         .await
         .expect("the testnet indexer accepts a connection");
+    let mut grpc_client = GrpcIndexer::over_channel(channel);
     let tip = grpc_client
         .get_latest_block(DEFAULT_REQUEST_TIMEOUT)
         .await
