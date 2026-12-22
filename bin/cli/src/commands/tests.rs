@@ -712,10 +712,10 @@ mod network_command_parsing {
             nym: None,
         };
 
-        for nakednet_sends in [false, true] {
-            assert!(travels_the_mixnet(Some(&with_nym), nakednet_sends));
-            assert!(!travels_the_mixnet(Some(&without_nym), nakednet_sends));
-        }
+        assert!(travels_the_mixnet(Some(&with_nym), false));
+        assert!(travels_the_mixnet(Some(&with_nym), true));
+        assert!(!travels_the_mixnet(Some(&without_nym), false));
+        assert!(!travels_the_mixnet(Some(&without_nym), true));
         assert!(travels_the_mixnet(None, false));
         assert!(!travels_the_mixnet(None, true));
     }
