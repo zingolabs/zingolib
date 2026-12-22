@@ -23,8 +23,8 @@ runtime-sapling-params = []
 testutils = [
     "perspective",
     "zl-netutils/testutils",
-    "portpicker",
-    "tempfile",
+    "dep:portpicker",
+    "dep:tempfile",
     "pepper-sync/test-features",
     "dep:tonic",
     "dep:prost",
