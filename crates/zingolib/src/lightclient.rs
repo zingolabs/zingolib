@@ -467,6 +467,12 @@ impl LightClient {
         }
     }
 
+    /// This session's [`NetworkAccess`](zl_netutils::NetworkAccess) (a cheap `Arc` clone), `None`
+    /// while offline: callers hold it without holding the `LightClient`
+    pub fn network_access(&self) -> Option<zl_netutils::NetworkAccess> {
+        self.network.access().cloned()
+    }
+
     pub fn nym(&self) -> Option<&zl_netutils::uplink::NymConfig> {
         self.network.nym()
     }

@@ -15,7 +15,10 @@ mod diagnostics;
 mod record;
 pub mod watch;
 
-pub use access::{HttpGetError, HttpResponse, NetworkAccess, NetworkStatus, NymConfig, NymStatus};
+pub use access::{
+    HttpGetError, HttpResponse, NetworkAccess, NetworkStatus, NymConfig, NymStatus,
+    POST_REQUEST_LIMIT, RESPONSE_LIMIT,
+};
 pub use channel::{IndexerChannel, ObservedCall};
 pub use record::{PathRecorder, ServerRecorder};
 

@@ -464,3 +464,43 @@ async fn live_nym_access_reaches_the_indexer_and_fetches_through_exits() {
     assert!(page.is_ok(), "GET through a fresh exit: {page:?}");
     access.shutdown().await;
 }
+
+/// Mixnet off: `http` refused before anything else, an oversized POST before the mixnet check,
+/// then every https call refused (the host would see the wallet's IP)
+#[tokio::test]
+async fn mixnet_off_refuses_every_get_and_post() {
+    use hyper::body::Bytes;
+
+    use super::{HttpGetError, NetworkAccess, POST_REQUEST_LIMIT};
+
+    let access = NetworkAccess::start_referring_to(None, vec![]);
+    let deadline = Duration::from_secs(5);
+    let http: http::Uri = "http://light.zcash.me/zns-testnet".parse().expect("uri");
+    let https: http::Uri = "https://light.zcash.me/zns-testnet".parse().expect("uri");
+    let json = "application/json";
+
+    let get = access.get_with_timeout(http.clone(), deadline, 1024).await;
+    assert!(matches!(get, Err(HttpGetError::NotHttps)), "{get:?}");
+    let post = access
+        .post_with_timeout(http, Bytes::from_static(b"{}"), json, deadline)
+        .await;
+    assert!(matches!(post, Err(HttpGetError::NotHttps)), "{post:?}");
+
+    let too_large = Bytes::from(vec![b' '; POST_REQUEST_LIMIT + 1]);
+    let post = access
+        .post_with_timeout(https.clone(), too_large, json, deadline)
+        .await;
+    assert!(
+        matches!(post, Err(HttpGetError::RequestTooLarge(POST_REQUEST_LIMIT))),
+        "{post:?}"
+    );
+
+    let get = access.get_with_timeout(https.clone(), deadline, 1024).await;
+    assert!(matches!(get, Err(HttpGetError::SenderExposed)), "{get:?}");
+    let at_limit = Bytes::from(vec![b' '; POST_REQUEST_LIMIT]);
+    let post = access
+        .post_with_timeout(https, at_limit, json, deadline)
+        .await;
+    assert!(matches!(post, Err(HttpGetError::SenderExposed)), "{post:?}");
+    access.shutdown().await;
+}
