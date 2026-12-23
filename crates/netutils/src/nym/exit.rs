@@ -25,17 +25,11 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_stream::StreamExt as _;
 
-use crate::time::{EXIT_FIRST_REPLY_DEADLINE, ROUTED_CONNECT_TIMEOUT};
+use crate::time::MIXNET_PING_DEADLINE;
 use frame::{ConnectionId, Reply};
 pub use stream::ExitStream;
 pub(super) use walk::Exits;
 
-/// Exits one stream may try before [`ExitError::Exit`] (≈ half of drawn exits dead live)
-pub(crate) const EXIT_ATTEMPTS: u32 = 5;
-const _: () = assert!(
-    EXIT_FIRST_REPLY_DEADLINE.as_secs() * (EXIT_ATTEMPTS as u64) < ROUTED_CONNECT_TIMEOUT.as_secs(),
-    "a routed connect must outlast every exit attempt"
-);
 /// SURBs on Connect / on each Send (socks5-client-core defaults; exits ask for more when short)
 const CONNECT_SURBS: u32 = 20;
 const SEND_SURBS: u32 = 3;
@@ -46,6 +40,7 @@ const OUTBOUND_QUEUE: usize = 64;
 #[derive(Clone)]
 pub(super) struct ExitClient(Arc<Inner>);
 
+/// `Exit`: only once a stream's pre-reply writes outgrow its replay buffer (else it walks on)
 #[derive(Debug, thiserror::Error)]
 pub enum ExitError {
     #[error("nym client holds no network topology")]
@@ -96,12 +91,14 @@ type Conns = Arc<Mutex<HashMap<ConnectionId, mpsc::UnboundedSender<Reply>>>>;
 /// Self-pings in flight, by nonce
 type Pings = Arc<Mutex<HashMap<u64, oneshot::Sender<()>>>>;
 
+/// `round_trip`: the supervisor's current ping deadline (an exit silent past it = next exit)
 struct Inner {
     address: Recipient,
     outbound: mpsc::Sender<InputMessage>,
     conns: Conns,
     pings: Pings,
     exits: Mutex<Exits>,
+    round_trip: Mutex<Duration>,
     client: Mutex<Option<ClientTask>>,
 }
 
@@ -158,6 +155,19 @@ impl ExitClient {
         *lock(&self.0.exits) = exits;
     }
 
+    /// No stream open
+    pub(super) fn idle(&self) -> bool {
+        lock(&self.0.conns).is_empty()
+    }
+
+    pub(super) fn set_round_trip(&self, deadline: Duration) {
+        *lock(&self.0.round_trip) = deadline;
+    }
+
+    pub(super) fn round_trip(&self) -> Duration {
+        self.0.round_trip()
+    }
+
     /// Resolves once the nym client behind this exit path is gone (stopped or died)
     pub(super) async fn ended(&self) {
         self.0.outbound.closed().await;
@@ -188,6 +198,7 @@ impl ExitClient {
             conns,
             pings,
             exits: Mutex::new(exits),
+            round_trip: Mutex::new(MIXNET_PING_DEADLINE),
             client: Mutex::new(client),
         }))
     }
@@ -208,6 +219,10 @@ impl Inner {
             return Err(error);
         }
         Ok(stream::open(self, remote, exit, conn_id, replies))
+    }
+
+    fn round_trip(&self) -> Duration {
+        *lock(&self.round_trip)
     }
 
     fn next_exit(&self) -> Recipient {

@@ -11405,6 +11405,7 @@ dependencies = [
  "async-trait",
  "hickory-resolver",
  "http",
+ "http-body",
  "http-body-util",
  "hyper",
  "hyper-rustls",

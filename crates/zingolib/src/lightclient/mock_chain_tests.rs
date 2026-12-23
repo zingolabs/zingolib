@@ -2780,10 +2780,10 @@ async fn mempool_stream_closes_when_sync_returns_an_error() {
     client.sync().await.expect("continuous sync launches");
     wait_until_open_mempool_streams(&net, 1).await;
 
-    // the chain tip request of the session's next new block check fails.
+    // the chain tip request of the session's next new block check is refused (not retried).
     net.chain.write().await.faults.inject(
         Rpc::LatestBlock,
-        Fault::Fail(Code::Unavailable, "mock outage".to_string()),
+        Fault::Fail(Code::Internal, "mock refusal".to_string()),
     );
     client
         .await_sync()
@@ -4302,7 +4302,7 @@ mod strict_chain {
         for _ in 0..BLOCK_FETCH_FAILURES {
             chain.faults.inject(
                 Rpc::BlockRange,
-                Fault::Fail(Code::Unavailable, "mock outage".to_string()),
+                Fault::Fail(Code::Internal, "mock refusal".to_string()),
             );
         }
     }
@@ -4722,7 +4722,7 @@ mod strict_chain {
             for _ in 0..TRANSACTION_FETCH_FAILURES {
                 chain.faults.inject(
                     Rpc::Transaction,
-                    Fault::Fail(Code::Unavailable, "mock outage".to_string()),
+                    Fault::Fail(Code::Internal, "mock refusal".to_string()),
                 );
             }
         }
@@ -4818,7 +4818,7 @@ mod session_indexer_offline {
     }
 
     #[tokio::test]
-    async fn a_nakednet_send_goes_to_the_session_indexer() {
+    async fn a_send_is_handed_to_the_mock_chain_of_the_session_indexer() {
         let (net, mut recipient) = stage().await;
 
         let reports = send(&mut recipient).await.unwrap();

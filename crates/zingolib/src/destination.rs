@@ -11,7 +11,6 @@ pub trait Correspondable {
     fn operator(&self) -> Option<String>;
 }
 
-#[cfg(feature = "nym")]
 impl Correspondable for crate::price::PriceSource {
     fn address(&self) -> Uri {
         self.url()

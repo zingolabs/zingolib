@@ -19,6 +19,53 @@ and for other terminal-driven projects.
 * [Zingo Delegator (mobile)](https://github.com/zingolabs/crosslink-mobile-client)
 * [zingo-desktop-delegator](https://github.com/zingolabs/zingo-desktop-delegator)
 
+## Networking reliability
+
+zingolib redials, restarts the Nym client, and backs off by itself. A consumer
+does four things:
+
+1. **Android only:** register `ConnectivityManager.registerDefaultNetworkCallback`
+   and call `os_reported_change()` from `onAvailable`, `onLost`,
+   `onCapabilitiesChanged` and `onLinkPropertiesChanged`. Android forbids the
+   route monitor zingolib uses everywhere else. Without these calls, a network
+   move goes unnoticed.
+2. **Show** `network_status()`: `indexer.label` with `indexer.severity` for the
+   indexer link, `nym` for the mixnet (`None` with the mixnet off). Read it again
+   after each `os_reported_change()` and on a timer.
+3. **Switch indexers** with `change_server(choice)` alone. A running or paused
+   sync restarts, running, on the new indexer, and a stored proposal is dropped
+   (propose again). Do not call `stop_sync` before it or `run_sync` after it.
+4. **Give Nym a cache:** set `IndexerConnection.nym_cache_dir` to a persistent
+   app directory, so later starts skip the directory download.
+
+Do not retry, time out or restart network work yourself. A lost Nym client
+shows as `Reconnecting` and comes back on its own; with no network it waits
+for one.
+
+**Design floor:** edge-of-coverage cellular. That is 500 kbit/s each way,
+a 2 s round trip, 1% loss and 10 s handover gaps. On a link at least that
+good, Nym reaches `Ready`, and every sync and send made while it is `Ready`
+completes, slowly if the link is slow: zingolib asks again when a connection
+fails. Below that floor it stays `Stalled` or `Reconnecting` and never reports
+`Ready`.
+
+**Rate hiding:** Nym sends at a constant rate, so even a global observer cannot
+tell when the wallet is active. On a slow link Nym lowers that rate by itself.
+On a link too slow even for the lowest rate, zingolib drops the constant rate
+for 10 minutes (longer each time), then tries it again: servers still never see
+the device's IP, but an observer of its link sees when the wallet sends. That is
+`RequestTiming::BestEffort`, the default. `Hidden` never drops the constant
+rate (a slow link stays `Stalled`); `Immediate` never uses it.
+
+`LightClient::https_get` and `https_post` (Rust) are the exception: they take your
+`HttpLimits { timeout, max_body }` as given and never retry. Pick a timeout the
+floor can meet; a fetch at the floor takes 30–90 s. Retry on
+`HttpError::Unreached` (nothing was sent). After `Lost` the host may have acted
+on the request, so repeat only an idempotent one.
+
+Rust consumers use the same calls on `LightClient`: `network_status()` (a
+`watch` that spans reconnects), `os_reported_change()` and `set_indexer_uri()`.
+
 ## Layout
 
 ```mermaid

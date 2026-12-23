@@ -82,7 +82,7 @@ async fn served_outputs_match_chain_metadata_deltas() {
     let mut first_served_ironwood_action: Option<u64> = None;
 
     while let Some(block) = stream
-        .message()
+        .next()
         .await
         .expect("the block stream delivers every block of the window")
     {

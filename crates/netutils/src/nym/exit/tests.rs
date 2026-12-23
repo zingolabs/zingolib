@@ -10,11 +10,8 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::mpsc;
 
 use super::frame::{self, FrameError, Reply};
-use super::{
-    Conns, EXIT_ATTEMPTS, ExitClient, ExitError, ExitFailure, Exits, Pings, lock, remote_address,
-    route,
-};
-use crate::time::{EXIT_FIRST_REPLY_DEADLINE, MIXNET_KEEPALIVE_INTERVAL};
+use super::{Conns, ExitClient, ExitError, ExitFailure, Exits, Pings, lock, remote_address, route};
+use crate::time::{MIXNET_KEEPALIVE_INTERVAL, MIXNET_PING_DEADLINE};
 
 /// Mainnet network requesters (2026-11-24 scout), parsed only, never dialled
 const EXITS: [&str; 3] = [
@@ -382,9 +379,15 @@ async fn concurrent_streams_through_distinct_exits_are_demuxed() {
     );
 }
 
+/// - silent past the client's round trip (link-stretched) or refused → next exit, replayed, with no
+///   cap while the client lives; within the round trip = still waited for
+/// - client gone → `Disconnected`; refused after a reply → no failover
 #[tokio::test(start_paused = true)]
-async fn pre_reply_exit_failures_fail_over_with_replay_until_exhausted() {
+async fn pre_reply_exit_failures_walk_exits_until_one_answers() {
     let (mixnet, mut requests, conns) = fake_mixnet(3);
+    // all advances < MIXNET_KEEPALIVE_INTERVAL (no keepalive interleaved)
+    let slow_link = MIXNET_PING_DEADLINE + std::time::Duration::from_secs(5);
+    mixnet.set_round_trip(slow_link);
     let mut stream = mixnet
         .open("https://zec.rocks".parse().unwrap())
         .await
@@ -395,10 +398,10 @@ async fn pre_reply_exit_failures_fail_over_with_replay_until_exhausted() {
     assert_eq!(hello, send(conn_of(&opened), 0, false, b"client hello"));
 
     let mut tried = vec![opened.exit];
-    for attempt in 1..EXIT_ATTEMPTS {
+    for attempt in 1..=7 {
         let conn = conn_of(&opened);
         if attempt % 2 == 0 {
-            tokio::time::advance(EXIT_FIRST_REPLY_DEADLINE).await;
+            tokio::time::advance(slow_link).await;
             let release = next_request(&mut requests).await;
             let expected = (opened.exit, send(conn, 1, true, b""));
             assert_eq!(
@@ -432,18 +435,27 @@ async fn pre_reply_exit_failures_fail_over_with_replay_until_exhausted() {
     );
     assert_eq!(lock(&conns).len(), 1, "only the live attempt registered");
 
-    refuse(&conns, conn_of(&opened), "connection refused");
-    let error = stream.read_to_end(&mut Vec::new()).await.unwrap_err();
-    assert_eq!(error.kind(), ErrorKind::ConnectionRefused);
-    let error = mixnet_error(error);
+    tokio::time::advance(MIXNET_PING_DEADLINE).await;
+    tokio::task::yield_now().await;
     assert!(
-        matches!(
-            &error,
-            ExitError::Exit { attempts: EXIT_ATTEMPTS, last: ExitFailure::Refused(reason) }
-                if reason == "connection refused"
-        ),
-        "{error:?}"
+        requests.try_recv().is_err(),
+        "silent past the floor, within the client's round trip: still waited for"
     );
+    data(&conns, conn_of(&opened), 0, false, b"server hello");
+    let mut hello = [0; 12];
+    stream.read_exact(&mut hello).await.unwrap();
+    assert_eq!(&hello, b"server hello", "eighth exit answers");
+
+    let mut orphaned = mixnet
+        .open("https://zec.rocks".parse().unwrap())
+        .await
+        .unwrap();
+    next_request(&mut requests).await;
+    orphaned.write_all(b"q").await.unwrap();
+    next_request(&mut requests).await;
+    lock(&conns).clear();
+    let error = orphaned.read(&mut [0; 8]).await.unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::ConnectionAborted, "client gone");
 
     let mut late = mixnet
         .open("https://zec.rocks".parse().unwrap())
@@ -489,18 +501,22 @@ fn exit_walk_is_a_fresh_permutation_every_round() {
 #[tokio::test(flavor = "multi_thread")]
 async fn live_nym_grpc_indexer_reaches_the_default_indexer_through_two_exits() {
     use crate::default_indexer::MAINNET_DEFAULT_INDEXER;
-    use crate::nym::NymConfig;
     use crate::time::ROUTED_RPC_TIMEOUT;
+    use crate::uplink::SendRoute;
     use crate::{GrpcIndexer, Indexer as _, NetworkAccess};
 
     let _one_at_a_time = crate::nym::LIVE_TEST.lock().await;
-    let access = NetworkAccess::start(Some(NymConfig::default()));
+    let access = NetworkAccess::start(SendRoute::default());
     let uri: http::Uri = MAINNET_DEFAULT_INDEXER.parse().expect("valid uri");
 
     let mut answers = Vec::new();
     for _ in 0..2 {
-        let channel = access.nym_grpc(uri.clone()).expect("https uri");
-        let mut indexer = GrpcIndexer::over_channel(channel);
+        let channel = access
+            .nym()
+            .expect("the access was started with a Nym configuration")
+            .exit_channel(uri.clone())
+            .expect("the default indexer URI has the https scheme");
+        let mut indexer = GrpcIndexer::over_channel(channel.into_channel());
         let info = indexer
             .get_lightd_info(ROUTED_RPC_TIMEOUT)
             .await

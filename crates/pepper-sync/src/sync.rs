@@ -2723,7 +2723,7 @@ where
                 interval.reset();
                 loop {
                     tokio::select! {
-                        mempool_stream_message = mempool_stream.message() => {
+                        mempool_stream_message = mempool_stream.next() => {
                             match mempool_stream_message {
                                 Ok(Some(raw_transaction)) => {
                                      // counted before sending so the drain verdict never observes a zero count
