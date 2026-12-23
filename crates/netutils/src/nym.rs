@@ -50,6 +50,9 @@ const RETRANSMISSIONS: u32 = 10;
 /// snapshot on disk well before the current one's cutoff)
 const CACHE_REFRESH: Duration = Duration::from_secs(30 * 60);
 
+/// Client started from the cache: its first directory refetch this long after the start
+const CACHED_START_REFRESH: Duration = Duration::from_secs(2 * 60);
+
 /// `cache`: directory for the topology + exit list snapshot (`None` = both from nym-api at every
 /// start); no key or identity is ever written
 ///
@@ -227,7 +230,9 @@ async fn bring_up(cache: Option<&Path>, schedule: Schedule) -> Result<ExitClient
 /// Until `exit`'s client is gone: `unstored` → `cache` at once, then a refetch from `api` (→
 /// `exit`'s exits, `cache`) every [`CACHE_REFRESH`]
 ///
-/// - started from the cache (`unstored` = `None`): first refetch at once (its exits = up to a rotation old)
+/// - started from the cache (`unstored` = `None`): first refetch after [`CACHED_START_REFRESH`]
+///   (≈ 1 MB = 16 s of a 500 kbit/s link, left to the start's own traffic; exits = up to a
+///   rotation old until then)
 async fn keep_directory(
     exit: ExitClient,
     api: nym_http_api_client::Client,
@@ -235,6 +240,12 @@ async fn keep_directory(
     unstored: Option<Directory>,
 ) {
     let mut unstored = unstored;
+    if unstored.is_none() {
+        tokio::select! {
+            () = exit.ended() => return,
+            () = tokio::time::sleep(CACHED_START_REFRESH) => {}
+        }
+    }
     loop {
         let directory = match unstored.take() {
             Some(directory) => Some(directory),
