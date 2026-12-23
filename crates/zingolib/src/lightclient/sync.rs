@@ -277,6 +277,7 @@ impl LightClient {
     /// capturing them while a continuous Sync Session runs.
     pub async fn await_sync(&mut self) -> Result<SyncResult, LightClientError> {
         let Some(sync_handle) = self.sync_handle.as_mut() else {
+            self.sync_mode.set(SyncMode::NotRunning);
             return Err(LightClientError::SyncNotRunning);
         };
         let joined = sync_handle.await;
@@ -470,6 +471,7 @@ mod tests {
     use zcash_protocol::consensus::H0;
 
     use crate::data::PollReport;
+    use crate::lightclient::error::LightClientError;
     use crate::lightclient::{LightClient, SyncResult};
     use crate::testutils::synthetic_wallet::SyntheticWalletBuilder;
 
@@ -492,6 +494,16 @@ mod tests {
         assert_eq!(client.sync_mode(), SyncMode::Paused);
         drop(guard);
         assert_eq!(client.sync_mode(), SyncMode::Running);
+    }
+
+    #[tokio::test]
+    async fn awaiting_a_session_whose_handle_is_gone_reports_no_session_and_resets_the_mode() {
+        let mut client = offline_client(SyncMode::Shutdown).await;
+        assert!(matches!(
+            client.await_sync().await,
+            Err(LightClientError::SyncNotRunning)
+        ));
+        assert_eq!(client.sync_mode(), SyncMode::NotRunning);
     }
 
     #[tokio::test]
