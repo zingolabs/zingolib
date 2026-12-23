@@ -22,7 +22,7 @@ use pepper_sync::{
     wallet::{NullifierMap, OutputId, SyncState, TransactionRecord, WalletBlock},
 };
 use secrecy::SecretVec;
-use zcash_protocol::consensus::{NetworkType, Parameters};
+use zcash_protocol::consensus::Parameters;
 use zl_common::address_book::{BookError, PqKeySource, TransparentAddressBook};
 use zl_common::price::PriceList;
 
@@ -77,8 +77,6 @@ pub(crate) fn transparent_book_of(
 ) -> Result<TransparentAddressBook, BookError> {
     let network = chain_type.network_type();
     let pq_key_source = match mnemonic {
-        // sole Mainnet refusal: librustzcash derives a Mainnet key when asked
-        Some(_) if network == NetworkType::Main => None,
         Some(mnemonic) => {
             // same ZIP 32 seed the account spending keys derive from
             let seed = SecretVec::new(mnemonic.to_seed("").to_vec());
@@ -552,10 +550,9 @@ mod tests {
     use orchard::tree::MerkleHashOrchard;
     use zcash_protocol::consensus::BlockHeight;
 
-    use zl_common::address_book::BookError;
+    use zcash_keys::address::TransparentReceiver;
 
     use super::LightWallet;
-    use super::error::KeyError;
     use crate::config::{ChainType, WalletConfig};
     use crate::testutils::default_test_wallet_settings;
 
@@ -575,15 +572,37 @@ mod tests {
     }
 
     #[test]
-    fn a_mainnet_wallet_has_no_post_quantum_address() {
+    fn a_mainnet_wallet_has_one_post_quantum_address_and_watches_its_receiver() {
         let wallet = mainnet_wallet(MAINNET_SAPLING_ACTIVATION);
 
-        assert!(matches!(
-            wallet.post_quantum_address(zip32::AccountId::ZERO),
-            Err(KeyError::TransparentAddressBook(
-                BookError::NoPostQuantumKeySource
-            ))
-        ));
+        let (address_id, address) = wallet
+            .post_quantum_address(zip32::AccountId::ZERO)
+            .expect("a seeded mainnet wallet holds a post-quantum address");
+        let receiver = *address
+            .pq_p2sh()
+            .expect("a post-quantum address holds a post-quantum receiver");
+
+        // mainnet transparent-only unified address, the same on every call and for a second wallet of the seed
+        let encoded = address.encode(&ChainType::Mainnet);
+        assert!(encoded.starts_with("tu1"), "{encoded}");
+        assert_eq!(
+            wallet.post_quantum_address(zip32::AccountId::ZERO).ok(),
+            Some((address_id, address.clone()))
+        );
+        assert_eq!(
+            mainnet_wallet(MAINNET_SAPLING_ACTIVATION)
+                .post_quantum_address(zip32::AccountId::ZERO)
+                .ok(),
+            Some((address_id, address))
+        );
+        // sync searches the receivers the book watches
+        assert!(
+            wallet
+                .transparent_book
+                .watched()
+                .any(|(id, watched)| id == address_id
+                    && watched == TransparentReceiver::PqP2sh(receiver))
+        );
     }
 
     #[test]

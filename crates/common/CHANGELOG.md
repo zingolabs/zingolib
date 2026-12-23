@@ -44,8 +44,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `BookError::PostQuantumIndexNotZero`. `pq_signing_key`
   gives the key origin and public key of a receiver. A book without a key
   source holds no post-quantum receiver, and `post_quantum_receiver` fails with
-  `BookError::NoPostQuantumKeySource`. The book accepts a Mainnet key source,
-  and zingolib gives it none.
+  `BookError::NoPostQuantumKeySource`. The book accepts a key source
+  of any network.
 - **Breaking:** a `wallet::TransparentOutput`, the wallet's record of an
   output it owns, holds an `OnChainTransparentOutput`, the output as its
   transaction carries it: a legacy `TxOut` or a ZIP 273 post-quantum output.

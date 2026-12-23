@@ -18,8 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that an earlier release scanned. An account that is added to a synced wallet
   is searched in the same way by the next sync.
 - **Application developers** change no call for this fix, and the wallet file
-  format does not change. Post-quantum receiving stays disabled on Mainnet, so
-  a Mainnet wallet gets this search only in a later release that enables it.
+  format does not change. A Mainnet wallet gets this search too, from the NU8
+  activation height of 3,685,000.
 
 ### Added
 - `LightClient::network_status`, a watch on
@@ -58,9 +58,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bound, so a wallet always looks at least one transparent receiver ahead in
   each scope it searches.
 - A wallet that holds its seed derives the ZIP 333 post-quantum receiver of
-  key index 0 of each account on testnet and regtest, and keeps it in its
-  transparent address book. It derives none
-  on mainnet, where zingolib keeps post-quantum receiving disabled.
+  key index 0 of each account on mainnet, testnet and regtest, and keeps it
+  in its transparent address book. From NU8 activation on, each sync of such
+  a wallet asks the indexer for the transactions of that receiver, so it
+  fails with the error of an indexer that refuses the request.
 - **Breaking:** `CalculateTransactionError` has the new variant
   `PostQuantumSigner`, which holds the new `PostQuantumSignerError`.
 - `LightClient::propose_shield`, `preview_shield` and `quick_shield` move the
