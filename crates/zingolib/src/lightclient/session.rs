@@ -87,7 +87,7 @@ impl Session {
     }
 
     /// - Panics if the session is already online.
-    #[cfg(any(test, feature = "experimental-testutils"))]
+    #[cfg(any(test, feature = "experimental"))]
     pub(crate) async fn go_online_over(
         &mut self,
         access: NetworkAccess,
@@ -154,7 +154,7 @@ impl Session {
     }
 
     /// As [`Self::connect_to`], dialling on first use; a retired access's shutdown not awaited
-    #[cfg(any(test, feature = "experimental-testutils"))]
+    #[cfg(any(test, feature = "experimental"))]
     pub(crate) fn connect_to_lazy(&mut self, uri: Uri) -> Result<(), GetClientError> {
         let (access, fresh) = self.access_for_setting();
         let channel = match access.grpc(uri.clone()) {
@@ -256,7 +256,7 @@ mod tests {
         matches!(session.transmitter(), Some(Ok(_)))
     }
 
-    #[cfg(feature = "experimental-nakednet")]
+    #[cfg(feature = "experimental")]
     #[tokio::test]
     async fn an_opted_in_session_goes_online_without_a_nym_client_and_offers_a_transmitter() {
         let mut session = Session::offline(None, SendRoute::Nakednet);
@@ -280,7 +280,7 @@ mod tests {
         assert!(!session.sends_over_nakednet());
     }
 
-    #[cfg(feature = "experimental-nakednet")]
+    #[cfg(feature = "experimental")]
     #[test]
     fn an_offline_session_with_a_nakednet_route_sends_over_nakednet() {
         let session = Session::offline(None, SendRoute::Nakednet);
@@ -288,7 +288,7 @@ mod tests {
         assert!(session.sends_over_nakednet());
     }
 
-    #[cfg(feature = "experimental-nakednet")]
+    #[cfg(feature = "experimental")]
     #[tokio::test]
     #[should_panic(expected = "go_online_over installs an access into an offline session only")]
     async fn an_online_session_refuses_a_second_access() {
@@ -305,7 +305,7 @@ mod tests {
 
     /// Lazy connects only (no dial): URI + indexer move together, a refused URI changes nothing,
     /// offline keeps the URI, no URI = typed refusal
-    #[cfg(feature = "experimental-nakednet")]
+    #[cfg(feature = "experimental")]
     #[tokio::test]
     async fn a_session_keeps_its_uri_and_indexer_together() {
         let mut bare = Session::offline(None, SendRoute::Nakednet);

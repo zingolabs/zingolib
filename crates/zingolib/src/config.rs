@@ -448,25 +448,19 @@ impl ClientConfigBuilder {
         self
     }
 
-    #[cfg(feature = "experimental-nakednet")]
+    #[cfg(feature = "experimental")]
     #[must_use]
     pub fn send_over_nakednet(mut self) -> Self {
         self.send_route = uplink::SendRoute::Nakednet;
         self
     }
 
-    #[cfg(all(
-        any(test, feature = "experimental-testutils"),
-        feature = "experimental-nakednet"
-    ))]
+    #[cfg(feature = "experimental")]
     pub(crate) fn send_over_nakednet_if_compiled(self) -> Self {
         self.send_over_nakednet()
     }
 
-    #[cfg(all(
-        any(test, feature = "experimental-testutils"),
-        not(feature = "experimental-nakednet")
-    ))]
+    #[cfg(all(test, not(feature = "experimental")))]
     pub(crate) fn send_over_nakednet_if_compiled(self) -> Self {
         self
     }

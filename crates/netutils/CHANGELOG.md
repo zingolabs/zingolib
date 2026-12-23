@@ -14,17 +14,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   replacement.
 
 ### Added
-- **Breaking:** the `experimental-testutils` feature, which replaces
+- **Breaking:** the `experimental` feature, which replaces
   `testutils`. It is never part of a shipped build. It exposes what
-  `testutils` exposed, and it leaves the route alone. A consumer that enabled
-  `testutils` must enable `experimental-testutils`.
-- The `experimental-nakednet` feature. It is never part of a shipped build.
-  With it, `SendRoute::Nakednet` exists, and an access started with that
-  route runs no Nym client and sends a transaction over a direct connection.
-  Without it, every access runs a Nym client. A `GET` exists only on a
-  `NymClient`, in every build.
+  `testutils` exposed. A consumer that enabled `testutils` must enable
+  `experimental`.
+- With the `experimental` feature, `SendRoute::Nakednet` exists, and an
+  access started with that route runs no Nym client and sends a transaction
+  over a direct connection. An access started with `SendRoute::Mixnet` runs a
+  Nym client, as it does without the feature. Without the feature, every
+  access runs a Nym client. A `GET` exists only on a `NymClient`, in every
+  build.
 - `Route<N>`, a send route that carries `N` on the mixnet: `Mixnet(N)`, or
-  `Nakednet` in an `experimental-nakednet` build. `Route::map` changes the
+  `Nakednet` in an `experimental` build. `Route::map` changes the
   carried value and keeps the route, `Route::mixnet` lends the value, and
   `Route::sends_over_nakednet` reports the route. The default is `Mixnet`
   with the default `N`.
@@ -32,14 +33,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when it starts a `NetworkAccess`. `SendRoute::with_nym` returns the route
   with a new Nym configuration, and it returns a nakednet route unchanged.
   `NetworkAccess::sends_over_nakednet` reports the route of the access.
-- The `experimental` feature, which enables both of the features above.
 - `Transmitter`, the one value that sends a transaction, and
   `TransmitterRoute`, the route it sends over. `NetworkAccess::transmitter`
   makes one over the route the access was started with: through a Nym exit
   for `SendRoute::Mixnet`, direct for `SendRoute::Nakednet`. A
   `Transmitter` also asks the indexer for a transaction by id.
   `TransmitterRoute::Nakednet` exists only in a build with
-  `experimental-nakednet`, as `SendRoute::Nakednet` does.
+  `experimental`, as `SendRoute::Nakednet` does.
   `TransmitterRoute::is_mixnet` reads the route in every build, so a
   dependent crate needs no feature gate to tell the two routes apart.
 - `NetworkAccess::nym`, the Nym client that the access started, or `None`.

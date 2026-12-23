@@ -9,20 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `ClientConfigBuilder::send_over_nakednet`, which exists only in a build with
-  the `experimental-nakednet` feature. It opts the client in to nakednet
+  the `experimental` feature. It opts the client in to nakednet
   sends, and the choice is fixed when the client is built. A later
   `ClientConfigBuilder::set_nym` leaves the opt-in in place.
 - `ClientConfig::send_route`, the `netutils::SendRoute` the client sends
   over. It replaces `ClientConfig::nym`.
 - `LightClient::new_for_test_with`, which exists only in a build with the
-  `experimental-testutils` feature. It wraps a wallet that is already built
+  `experimental` feature. It wraps a wallet that is already built
   and takes the indexer, the send route and the wallet path from a
   `ClientConfig`. `LightClient::new_for_test` keeps its signature and now
   builds its session from a default `ClientConfig`.
 - `LightClient::sends_over_nakednet`, which is true only when the build
-  compiles `experimental-nakednet` and the client opted in. While the session
+  compiles `experimental` and the client opted in. While the session
   is online, the answer is the route of its `NetworkAccess`.
-- **Breaking:** a build with `experimental-nakednet` no longer sends over
+- **Breaking:** a build with `experimental` no longer sends over
   nakednet by itself. A client that does not call
   `ClientConfigBuilder::send_over_nakednet` starts a Nym client and sends
   through the mixnet, as a default build does. A consumer that relied on the
@@ -32,15 +32,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `LightClient::os_reported_change`, for a host-reported network change.
 - The `netutils::SendRoute` re-export, the route a `NetworkAccess` is started
   with. Its `Nakednet` variant exists only in a build with the
-  `experimental-nakednet` feature.
-- `LightClient::go_online_over`, in an `experimental-testutils` build only. It
+  `experimental` feature.
+- `LightClient::go_online_over`, in an `experimental` build only. It
   takes the session online over a `NetworkAccess` the caller built.
-- The `experimental-nakednet` feature. It is off by default and is never part
-  of a shipped build. With it, a session starts no Nym client, and it sends,
-  shields and transmits migration parts over a direct connection. The price
-  fetch takes a `NymClient`, so such a build cannot fetch a price.
-- The `experimental` feature, which enables `experimental-testutils` and
-  `experimental-nakednet` together.
+- With the `experimental` feature, a client can opt in to nakednet sends. A
+  session of such a client starts no Nym client, and it sends, shields and
+  transmits migration parts over a direct connection. The price fetch takes a
+  `NymClient`, so such a session cannot fetch a price.
 - `data::parsed_address::ParsedAddress` implements `FromStr` and reads an
   encoded address into its chain and its `ParsedAddressKind`. A unified
   address carries its ZIP 316 revision, its receivers, the typecodes of its
@@ -63,11 +61,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   any transaction is built, where they returned
   `TransmissionError::TransmissionFailed`. A quick `OP_RETURN` send that is
   refused this way releases the refund address it reserved.
-- **Breaking:** the `testutils` feature is renamed `experimental-testutils`.
+- **Breaking:** the `testutils` feature is renamed `experimental`.
   It is off by default and is never part of a shipped build. It compiles the
-  test scaffolding and leaves the route alone. A consumer that enabled
-  `testutils` must enable `experimental-testutils`.
-- **Breaking:** in a default build, which has no `experimental-nakednet`
+  test scaffolding and the nakednet send route. A consumer that enabled
+  `testutils` must enable `experimental`.
+- **Breaking:** in a default build, which has no `experimental`
   feature, every online session runs a Nym client, and a send, a shield and a
   migration part go through the mixnet, where they transmitted over nakednet.
   Such a build cannot name the nakednet route, so it holds no code that
@@ -97,9 +95,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the `SendRoute::Mixnet` that `ClientConfig::send_route` returns.
 - **Breaking:** the optional Nym setting. `ClientConfigBuilder::set_nym` takes
   a `NymConfig`. The default is `NymConfig::default()`. A build without
-  `experimental-nakednet` therefore starts a Nym client in every online
+  `experimental` therefore starts a Nym client in every online
   session, and such a session can always transmit. A build with
-  `experimental-nakednet` starts none, so it transmits only over a direct
+  `experimental` starts none, so it transmits only over a direct
   connection and `LightClient::update_current_price` always answers
   `PriceError::SenderExposed`. A consumer that passed `None` must drop the
   argument's `Option`.

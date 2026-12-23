@@ -73,9 +73,7 @@ All features are **off by default**.
 |---|---|
 | `globally-public-transparent` | `TransparentIndexer` sub-trait: t-address balance, transaction history, and UTXO queries. Requires `tokio-stream`. |
 | `diag-serde` | Serialization of the `diag` types. |
-| `experimental-testutils` | Never shipped. `time::test`, the temporal parameters that tests own, the localhost certificate, and the server stubs for mock indexers. |
-| `experimental-nakednet` | Never shipped. A direct connection for a send from an access that runs no Nym client. |
-| `experimental` | Never shipped. Both of the features above. |
+| `experimental` | Never shipped. `time::test`, the temporal parameters that tests own, the localhost certificate, and the server stubs for mock indexers. Also a direct connection for a send from an access that runs no Nym client. |
 
 ## Error handling
 

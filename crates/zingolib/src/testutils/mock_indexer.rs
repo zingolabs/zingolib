@@ -20,7 +20,7 @@
 //! of those blocks reconstructs the same tree.
 //!
 //! Available to zingolib's own unit tests and, via the
-//! `experimental-testutils` feature, to downstream test crates (e.g. libtonode-tests), the
+//! `experimental` feature, to downstream test crates (e.g. libtonode-tests), the
 //! rescan-idempotence family's offline seam.
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};

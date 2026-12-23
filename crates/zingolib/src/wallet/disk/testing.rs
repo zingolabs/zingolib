@@ -1,5 +1,5 @@
 //! functionality for testing the save and load functions of `LightWallet`.
-//! do not compile experimental-testutils feature for production.
+//! do not compile experimental feature for production.
 
 use bip0039::Mnemonic;
 use secrecy::ExposeSecret;

@@ -17,8 +17,8 @@ license = "MIT"
 # `--nakednet-sends` session flag. A session that passes the flag starts no Nym
 # client, so it transmits over a direct connection. The nakednet
 # server-selection sweep also lives behind it, which ADR 0029 deletes from
-# other builds.
-experimental-nakednet = ["zingolib/experimental-nakednet"]
+# other builds. The feature also compiles zingolib's test scaffolding.
+experimental = ["zingolib/experimental"]
 
 [dependencies]
 # This consumer funnels through zingolib's re-exports (`zingolib::netutils`,
@@ -58,7 +58,7 @@ tempfile = { workspace = true }
 zingolib = { workspace = true, features = ["experimental"] }
 # The heartbeat and log-file tests read their temporal parameters from
 # `time::test`.
-zl-netutils = { workspace = true, features = ["experimental-testutils"] }
+zl-netutils = { workspace = true, features = ["experimental"] }
 # test-util powers the paused-clock heartbeat tests.
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "macros", "test-util"] }
 tonic = { workspace = true }

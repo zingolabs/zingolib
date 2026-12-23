@@ -18,17 +18,13 @@ perspective = []
 # with `wallet::sapling_params::set_directory`. The build embeds and downloads
 # no parameters. The consumer fetches the files.
 runtime-sapling-params = []
-# Never part of a shipped build. Both halves at once: the shape of zingolib's
-# own test targets.
-experimental = ["experimental-testutils", "experimental-nakednet"]
-# Never part of a shipped build. Starts no Nym client and transmits over a
-# direct connection. Without this feature such a session cannot transmit.
-experimental-nakednet = ["zl-netutils/experimental-nakednet"]
-# Never part of a shipped build. Compiles the test scaffolding. The route is
-# the shipped one: a session starts a Nym client.
-experimental-testutils = [
+# Never part of a shipped build. Compiles the test scaffolding and the
+# nakednet send route. A client that opts in with
+# `ClientConfigBuilder::send_over_nakednet` starts no Nym client and transmits
+# over a direct connection. Without this feature no client can opt in.
+experimental = [
     "perspective",
-    "zl-netutils/experimental-testutils",
+    "zl-netutils/experimental",
     "dep:portpicker",
     "dep:tempfile",
     "pepper-sync/test-features",
@@ -106,7 +102,7 @@ required-features = ["testnet"]
 zingolib = { path = ".", default-features = false, features = ["experimental"] }
 pepper-sync = { workspace = true, features = ["test-features"] }
 # The nym tests read their temporal parameters from `time::test`.
-zl-netutils = { workspace = true, features = ["experimental-testutils"] }
+zl-netutils = { workspace = true, features = ["experimental"] }
 # `test-util` enables paused-time tests (`start_paused`) for the attached-
 # transport falsifiers; dev-only, so the shipped graph is unchanged.
 tokio = { workspace = true, features = ["full", "test-util"] }

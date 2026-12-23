@@ -220,7 +220,7 @@ impl LightClient {
     }
 
     /// - Goes online on the current tokio runtime when `config` names an indexer.
-    #[cfg(any(test, feature = "experimental-testutils"))]
+    #[cfg(any(test, feature = "experimental"))]
     #[allow(clippy::result_large_err)]
     pub async fn new_for_test_with(
         wallet: LightWallet,
@@ -236,7 +236,7 @@ impl LightClient {
     /// client is genuinely offline rather than pointed at a never-contacted
     /// placeholder. The wallet path lives under the OS temp directory and is
     /// never written unless a test saves explicitly.
-    #[cfg(any(test, feature = "experimental-testutils"))]
+    #[cfg(any(test, feature = "experimental"))]
     pub async fn new_for_test(wallet: crate::wallet::LightWallet) -> Self {
         zl_netutils::ensure_default_crypto_provider();
         let config = ClientConfig::builder()
@@ -339,7 +339,7 @@ impl LightClient {
     /// which [`indexer_history::IndexerHistoryHandle::load`] reads for
     /// display or scoring.
     /// Sets the interval this client waits between transmit retries and queued-verdict probes.
-    #[cfg(feature = "experimental-testutils")]
+    #[cfg(feature = "experimental")]
     pub fn set_transmit_retry_interval(&mut self, interval: std::time::Duration) {
         self.transmit_retry_interval = interval;
     }
@@ -618,7 +618,7 @@ impl LightClient {
         Ok(uri)
     }
 
-    #[cfg(any(test, feature = "experimental-testutils"))]
+    #[cfg(any(test, feature = "experimental"))]
     pub async fn go_online_over(
         &mut self,
         access: zl_netutils::NetworkAccess,
@@ -643,7 +643,7 @@ impl LightClient {
         }
     }
 
-    #[cfg(any(test, feature = "experimental-testutils"))]
+    #[cfg(any(test, feature = "experimental"))]
     pub fn set_indexer_uri_lazy(
         &mut self,
         server: http::Uri,
@@ -1076,10 +1076,7 @@ mod tests {
                 .expect("a config that names no indexer dials nothing");
 
             assert!(!client.is_online());
-            assert_eq!(
-                client.sends_over_nakednet(),
-                cfg!(feature = "experimental-nakednet")
-            );
+            assert_eq!(client.sends_over_nakednet(), cfg!(feature = "experimental"));
             assert_eq!(client.wallet.wallet_path, wallet_path.to_path_buf());
         }
 
@@ -1093,10 +1090,7 @@ mod tests {
             let client = LightClient::new_for_test(wallet).await;
 
             assert!(!client.is_online());
-            assert_eq!(
-                client.sends_over_nakednet(),
-                cfg!(feature = "experimental-nakednet")
-            );
+            assert_eq!(client.sends_over_nakednet(), cfg!(feature = "experimental"));
         }
     }
 }

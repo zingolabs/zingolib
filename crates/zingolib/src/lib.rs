@@ -18,9 +18,9 @@ pub mod sync;
 pub mod utils;
 pub mod wallet;
 
-#[cfg(any(test, feature = "experimental-testutils"))]
+#[cfg(any(test, feature = "experimental"))]
 pub mod mocks;
-#[cfg(any(test, feature = "experimental-testutils"))]
+#[cfg(any(test, feature = "experimental"))]
 pub mod testutils;
 
 pub use zcash_protocol::local_consensus::LocalNetwork;

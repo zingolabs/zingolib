@@ -123,7 +123,7 @@ to the chain's Default Indexer.")
 
 const NAKEDNET_SENDS_FLAG: &str = "nakednet-sends";
 
-#[cfg(feature = "experimental-nakednet")]
+#[cfg(feature = "experimental")]
 fn with_nakednet_sends_option(session_options: clap::Command) -> clap::Command {
     session_options.arg(
         Arg::new(NAKEDNET_SENDS_FLAG)
@@ -134,7 +134,7 @@ fn with_nakednet_sends_option(session_options: clap::Command) -> clap::Command {
     )
 }
 
-#[cfg(not(feature = "experimental-nakednet"))]
+#[cfg(not(feature = "experimental"))]
 fn with_nakednet_sends_option(session_options: clap::Command) -> clap::Command {
     session_options
 }
@@ -994,7 +994,7 @@ pub(crate) struct CliConfigTemplate {
     sync: bool,
     waitsync: bool,
     chaintype: ChainType,
-    #[cfg(feature = "experimental-nakednet")]
+    #[cfg(feature = "experimental")]
     nakednet_sends: bool,
 }
 
@@ -1130,7 +1130,7 @@ impl CliConfigTemplate {
             sync,
             waitsync,
             chaintype,
-            #[cfg(feature = "experimental-nakednet")]
+            #[cfg(feature = "experimental")]
             nakednet_sends: opts_in_to_nakednet_sends(&matches),
         })
     }
@@ -1215,7 +1215,7 @@ async fn build_zingo_config(filled_template: &CliConfigTemplate) -> std::io::Res
         Some(server) => builder.set_indexer_uri(server),
         None => builder,
     };
-    #[cfg(feature = "experimental-nakednet")]
+    #[cfg(feature = "experimental")]
     let builder = match filled_template.nakednet_sends {
         true => builder.send_over_nakednet(),
         false => builder,

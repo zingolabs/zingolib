@@ -63,7 +63,7 @@ pub mod lightwallet_protocol {
     tonic::include_proto!("cash.z.wallet.sdk.rpc");
 
     pub use compact_tx_streamer_client::CompactTxStreamerClient;
-    #[cfg(feature = "experimental-testutils")]
+    #[cfg(feature = "experimental")]
     pub use compact_tx_streamer_server::{CompactTxStreamer, CompactTxStreamerServer};
 }
 pub use tonic::Status;
@@ -78,7 +78,7 @@ pub use globally_public::TransparentIndexer;
 pub mod nym;
 
 /// The committed localhost certificate and key.
-#[cfg(any(test, feature = "experimental-testutils"))]
+#[cfg(any(test, feature = "experimental"))]
 pub mod test_tls {
     /// The self-signed `localhost` certificate.
     pub const LOCALHOST_CERT_PEM: &[u8] = include_bytes!(concat!(
@@ -554,7 +554,7 @@ impl GrpcIndexer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransmitterRoute {
     Mixnet,
-    #[cfg(any(test, feature = "experimental-nakednet"))]
+    #[cfg(any(test, feature = "experimental"))]
     Nakednet,
 }
 
@@ -575,7 +575,7 @@ impl Transmitter {
         )
     }
 
-    #[cfg(any(test, feature = "experimental-nakednet"))]
+    #[cfg(any(test, feature = "experimental"))]
     pub(crate) fn over_nakednet_channel(channel: IndexerChannel) -> Self {
         Self(
             GrpcIndexer::over_channel(channel),

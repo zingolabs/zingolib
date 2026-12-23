@@ -95,7 +95,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - A send, a shield or a migration part on a session that runs no Nym client
   fails, where it transmitted over nakednet. The Binding Layer does not
-  enable zingolib's `experimental-nakednet` feature, and it always sets the
+  enable zingolib's `experimental` feature, and it always sets the
   mixnet, so a
   session it builds is not affected.
 - **Breaking:** `change_server` restarts a running or paused sync, running, on

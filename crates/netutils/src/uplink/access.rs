@@ -18,7 +18,7 @@ pub use crate::nym::{NymClient, NymConfig, NymStatus, RequestTiming};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route<N> {
     Mixnet(N),
-    #[cfg(any(test, feature = "experimental-nakednet"))]
+    #[cfg(any(test, feature = "experimental"))]
     Nakednet,
 }
 
@@ -28,7 +28,7 @@ impl<N> Route<N> {
     pub fn mixnet(&self) -> Option<&N> {
         match self {
             Route::Mixnet(mixnet) => Some(mixnet),
-            #[cfg(any(test, feature = "experimental-nakednet"))]
+            #[cfg(any(test, feature = "experimental"))]
             Route::Nakednet => None,
         }
     }
@@ -36,7 +36,7 @@ impl<N> Route<N> {
     pub fn map<M>(self, mixnet: impl FnOnce(N) -> M) -> Route<M> {
         match self {
             Route::Mixnet(current) => Route::Mixnet(mixnet(current)),
-            #[cfg(any(test, feature = "experimental-nakednet"))]
+            #[cfg(any(test, feature = "experimental"))]
             Route::Nakednet => Route::Nakednet,
         }
     }
@@ -240,7 +240,7 @@ impl NetworkAccess {
     pub fn transmitter(&self, uri: Uri) -> Result<Transmitter, GetClientError> {
         match &self.0.route {
             Route::Mixnet(nym) => nym.transmitter(uri),
-            #[cfg(any(test, feature = "experimental-nakednet"))]
+            #[cfg(any(test, feature = "experimental"))]
             Route::Nakednet => Ok(Transmitter::over_nakednet_channel(self.grpc(uri)?)),
         }
     }
