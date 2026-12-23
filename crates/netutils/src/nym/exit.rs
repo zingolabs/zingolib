@@ -40,7 +40,8 @@ const OUTBOUND_QUEUE: usize = 64;
 #[derive(Clone)]
 pub(super) struct ExitClient(Arc<Inner>);
 
-/// `Exit`: only once a stream's pre-reply writes outgrow its replay buffer (else it walks on)
+/// `Exit`: before the remote's first byte only once a stream can walk on no further (writes past
+/// its replay buffer, exits closing in a row); after it, any [`ExitFailure`]
 #[derive(Debug, thiserror::Error)]
 pub enum ExitError {
     #[error("nym client holds no network topology")]
@@ -59,13 +60,17 @@ pub enum ExitError {
     Exit { attempts: u32, last: ExitFailure },
 }
 
-/// Why one exit was given up before its first reply
+/// Why one exit was given up
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ExitFailure {
     #[error("refused the connection: {0}")]
     Refused(String),
+    #[error("closed the connection before any reply byte")]
+    Closed,
     #[error("sent no reply within {0:?}")]
     Silent(Duration),
+    #[error("left a gap in its replies for {0:?}")]
+    Gap(Duration),
 }
 
 impl From<ExitError> for std::io::Error {
@@ -78,7 +83,11 @@ impl From<ExitError> for std::io::Error {
                 ..
             } => ErrorKind::ConnectionRefused,
             ExitError::Exit {
-                last: ExitFailure::Silent(_),
+                last: ExitFailure::Closed,
+                ..
+            } => ErrorKind::ConnectionReset,
+            ExitError::Exit {
+                last: ExitFailure::Silent(_) | ExitFailure::Gap(_),
                 ..
             } => ErrorKind::TimedOut,
             _ => ErrorKind::Other,
@@ -214,9 +223,10 @@ impl Inner {
         let remote = remote_address(&uri).ok_or(ExitError::InvalidUri(uri))?;
         let exit = self.next_exit();
         let (conn_id, replies) = self.register();
-        if let Err(error) = self.connect(exit, conn_id, &remote).await {
+        let connect = Self::connect_message(exit, conn_id, &remote);
+        if self.outbound.send(connect).await.is_err() {
             self.deregister(conn_id);
-            return Err(error);
+            return Err(ExitError::Disconnected);
         }
         Ok(stream::open(self, remote, exit, conn_id, replies))
     }
@@ -245,29 +255,20 @@ impl Inner {
         lock(&self.conns).remove(&conn_id);
     }
 
-    async fn connect(
-        &self,
-        exit: Recipient,
-        conn_id: ConnectionId,
-        remote: &str,
-    ) -> Result<(), ExitError> {
+    fn connect_message(exit: Recipient, conn_id: ConnectionId, remote: &str) -> InputMessage {
         let payload = frame::connect(conn_id, remote).expect("remote_address bounds its length");
-        self.send(exit, conn_id, payload, CONNECT_SURBS).await
+        Self::message(exit, conn_id, payload, CONNECT_SURBS)
     }
 
-    async fn send(
-        &self,
+    /// Anonymous (exit never learns our address), on the stream's own lane
+    fn message(
         exit: Recipient,
         conn_id: ConnectionId,
         payload: Vec<u8>,
         reply_surbs: u32,
-    ) -> Result<(), ExitError> {
+    ) -> InputMessage {
         let lane = TransmissionLane::ConnectionId(conn_id);
-        let message = InputMessage::new_anonymous(exit, payload, reply_surbs, lane, None);
-        self.outbound
-            .send(message)
-            .await
-            .map_err(|_| ExitError::Disconnected)
+        InputMessage::new_anonymous(exit, payload, reply_surbs, lane, None)
     }
 }
 

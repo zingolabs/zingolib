@@ -88,6 +88,14 @@ pub const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(15);
 /// Empty `Send` cadence on an open mixnet stream (exits drop a stream silent for 5 min)
 pub const MIXNET_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(60);
 
+/// Replies held behind a missing one this long = stream failed (an exit resends a lost reply at
+/// most 10 times, ≈ 1.6 s apart)
+pub const MIXNET_REPLY_GAP: Duration = Duration::from_secs(30);
+
+/// Exit that has replied, then sends nothing this long = stream failed (exits send an empty reply
+/// every 60 s on an idle stream: two missed + margin)
+pub const MIXNET_EXIT_SILENCE: Duration = Duration::from_secs(150);
+
 /// Routed dial attempt, in client round trips; timed out or failed (exit closed mid-handshake) →
 /// next attempt on a fresh exit
 ///
