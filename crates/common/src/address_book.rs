@@ -252,7 +252,7 @@ fn count_through(index: NonHardenedChildIndex) -> Result<u32, BookError> {
 
 impl TransparentAddressBook {
     /// Derives every hd_keychain's `reserved` prefix and lookahead window.
-    /// `pq_key_source` = `None` for a wallet without its seed or on Mainnet: post-quantum hd_keychains stay empty.
+    /// `pq_key_source` = `None` for a wallet without its seed: post-quantum hd_keychains stay empty.
     pub fn new(
         keys: impl IntoIterator<Item = (AccountId, UnifiedFullViewingKey)>,
         pq_key_source: Option<PqKeySource>,
