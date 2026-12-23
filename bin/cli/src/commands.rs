@@ -2083,6 +2083,12 @@ pub(crate) enum CliCommand {
             address that holds the post-quantum receiver alone.
 
             An account has one such address. Every call shows the same one.
+
+            Every payment to the address is public and linked to the others on
+            chain, as for a legacy transparent address. `shield` moves the funds
+            into the shielded pool, and `send` does not spend them.
+
+            The wallet must hold its seed. A view-only wallet has no such address.
         "}
     )]
     PqAddress,
@@ -2302,6 +2308,9 @@ pub(crate) enum CliCommand {
         about = "List transparent addresses in the wallet.",
         long_about = indoc! {r"
             List the wallet's transparent addresses.
+
+            The post-quantum transparent address is not in this list: `pq_address`
+            shows it.
         "}
     )]
     TAddresses,

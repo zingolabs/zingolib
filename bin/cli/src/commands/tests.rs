@@ -921,6 +921,7 @@ mod offline_contract {
             let address = json::parse(&first).expect("pq_address returns JSON");
             assert_eq!(address["account"], 0);
             assert_eq!(address["address_index"], 0);
+            assert_eq!(address["scope"], "post_quantum");
             assert!(address["encoded_address"].is_string(), "{first}");
             assert_eq!(first, second);
         }
