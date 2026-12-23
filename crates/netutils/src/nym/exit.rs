@@ -40,8 +40,7 @@ const OUTBOUND_QUEUE: usize = 64;
 #[derive(Clone)]
 pub(super) struct ExitClient(Arc<Inner>);
 
-/// `Exit`: before the remote's first byte only once a stream can walk on no further (writes past
-/// its replay buffer, exits closing in a row); after it, any [`ExitFailure`]
+/// `Exit`: a stream's one exit failed (the next stream = the next exit)
 #[derive(Debug, thiserror::Error)]
 pub enum ExitError {
     #[error("nym client holds no network topology")]
@@ -56,17 +55,14 @@ pub enum ExitError {
     InvalidUri(http::Uri),
     #[error("exit client disconnected")]
     Disconnected,
-    #[error("{attempts} exits tried, the last {last}")]
-    Exit { attempts: u32, last: ExitFailure },
+    #[error("exit {0}")]
+    Exit(ExitFailure),
 }
 
-/// Why one exit was given up
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ExitFailure {
     #[error("refused the connection: {0}")]
     Refused(String),
-    #[error("closed the connection before any reply byte")]
-    Closed,
     #[error("sent no reply within {0:?}")]
     Silent(Duration),
     #[error("left a gap in its replies for {0:?}")]
@@ -78,18 +74,8 @@ impl From<ExitError> for std::io::Error {
         use std::io::ErrorKind;
         let kind = match &error {
             ExitError::Disconnected => ErrorKind::ConnectionAborted,
-            ExitError::Exit {
-                last: ExitFailure::Refused(_),
-                ..
-            } => ErrorKind::ConnectionRefused,
-            ExitError::Exit {
-                last: ExitFailure::Closed,
-                ..
-            } => ErrorKind::ConnectionReset,
-            ExitError::Exit {
-                last: ExitFailure::Silent(_) | ExitFailure::Gap(_),
-                ..
-            } => ErrorKind::TimedOut,
+            ExitError::Exit(ExitFailure::Refused(_)) => ErrorKind::ConnectionRefused,
+            ExitError::Exit(ExitFailure::Silent(_) | ExitFailure::Gap(_)) => ErrorKind::TimedOut,
             _ => ErrorKind::Other,
         };
         Self::new(kind, error)
@@ -228,7 +214,7 @@ impl Inner {
             self.deregister(conn_id);
             return Err(ExitError::Disconnected);
         }
-        Ok(stream::open(self, remote, exit, conn_id, replies))
+        Ok(stream::open(self, exit, conn_id, replies))
     }
 
     fn round_trip(&self) -> Duration {

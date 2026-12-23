@@ -114,12 +114,10 @@ pub const MIXNET_REPLY_GAP: Duration = Duration::from_secs(30);
 /// every 60 s on an idle stream: two missed + margin)
 pub const MIXNET_EXIT_SILENCE: Duration = Duration::from_secs(150);
 
-/// Routed dial attempt, in client round trips; timed out or failed (exit closed mid-handshake) →
-/// next attempt on a fresh exit
+/// Routed dial attempt, in client round trips; timed out or failed with no verdict on the server
+/// (exit refused, silent, or closed mid-handshake) → next attempt on a fresh exit
 ///
-/// - an exit that answers and then goes silent or closes has no failover of its own (bytes
-///   already exchanged)
-/// - = one silent exit + a handshake (≤ 9 s of 40 on mainnet, 2026-12-09)
+/// - a silent exit fails its stream after one round trip: this bounds the handshake after it
 pub const ROUTED_DIAL_ATTEMPT_DEADLINES: u32 = 2;
 
 /// Routed connect (incl. TLS, HTTP/2), all attempts, in client round trips

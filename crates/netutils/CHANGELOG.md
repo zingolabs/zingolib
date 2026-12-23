@@ -89,10 +89,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (20 → 80 → 160 ms per packet), shown as `Starting`; faster is tried again
   after 10 min, doubled per slowdown. It never falls back to `Immediate`.
 - Routed waits follow the client's round trip (4 × median self-ping, 10–30 s):
-  an exit's first reply, dial attempts (a handshake the exit closes → fresh
-  exit), the whole connect, and each RPC (a caller's shorter deadline raised to
-  3 round trips). Streams walk exits with no 5-exit cap. BREAKING:
+  an exit's first reply, dial attempts, the whole connect, and each RPC (a
+  caller's shorter deadline raised to 3 round trips). BREAKING:
   `time::EXIT_FIRST_REPLY_DEADLINE` removed.
+- A mixnet stream keeps its one exit: an exit that refuses, stays silent, or
+  leaves a reply gap fails the stream (`ExitError::Exit(ExitFailure)`), and the
+  indexer dial or the caller tries again on a fresh exit.
 - Every Nym start uses the cached directory while its rotation is valid, even
   after a failed start (the client refreshes its topology from nym-api).
 - The Nym client routes only through gateways at 95% performance or more (nym

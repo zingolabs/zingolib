@@ -155,10 +155,15 @@ fn require_h2<T>(stream: MaybeHttpsStream<T>) -> Result<MaybeHttpsStream<T>, H2N
     }
 }
 
-/// Peer closed the stream before the handshake finished (EOF, reset, abort anywhere in `error`'s
-/// chain): no verdict on the server
-fn closed_mid_handshake(error: &(dyn std::error::Error + 'static)) -> bool {
-    use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, UnexpectedEof};
+/// Attempt ended before the handshake finished with no verdict on the server, anywhere in
+/// `error`'s chain
+///
+/// - peer closed the stream: EOF, reset, abort
+/// - routed: the stream's exit refused (`ConnectionRefused`) or stayed silent (`TimedOut`)
+fn no_verdict_on_server(error: &(dyn std::error::Error + 'static)) -> bool {
+    use std::io::ErrorKind::{
+        BrokenPipe, ConnectionAborted, ConnectionRefused, ConnectionReset, TimedOut, UnexpectedEof,
+    };
     let mut source = Some(error);
     while let Some(error) = source {
         let Some(io) = error.downcast_ref::<std::io::Error>() else {
@@ -167,7 +172,12 @@ fn closed_mid_handshake(error: &(dyn std::error::Error + 'static)) -> bool {
         };
         if matches!(
             io.kind(),
-            UnexpectedEof | ConnectionReset | ConnectionAborted | BrokenPipe
+            UnexpectedEof
+                | ConnectionReset
+                | ConnectionAborted
+                | BrokenPipe
+                | ConnectionRefused
+                | TimedOut
         ) {
             return true;
         }
@@ -193,7 +203,7 @@ fn indexer_endpoint(uri: &http::Uri) -> Result<Endpoint, GetClientError> {
 /// `transport` yields
 /// - `deadlines()`, read at each dial = (whole dial, one attempt): an attempt stalled past its bound
 ///   is dropped for a fresh one (a routed transport's follow its link)
-/// - attempt < whole dial: one whose peer closed mid-handshake → next one too (routed: fresh exit)
+/// - attempt < whole dial: one ended by [`no_verdict_on_server`] → next one too (routed: fresh exit)
 fn indexer_dial_over<C, T>(
     uri: http::Uri,
     roots: rustls::RootCertStore,
@@ -229,10 +239,10 @@ where
                 let dialing = https.clone().oneshot(uri.clone());
                 match tokio::time::timeout(attempt, dialing).await {
                     Ok(Ok(dialed)) => return Ok(require_h2(dialed)?),
-                    Ok(Err(error)) if attempt >= connect || !closed_mid_handshake(&*error) => {
+                    Ok(Err(error)) if attempt >= connect || !no_verdict_on_server(&*error) => {
                         return Err(error);
                     }
-                    Ok(Err(_closed)) => {}
+                    Ok(Err(_no_verdict)) => {}
                     Err(_stalled) => {}
                 }
             }
@@ -1396,13 +1406,13 @@ mod tests {
         );
     }
 
-    /// Mixnet exits gone quiet or closing mid-handshake: transport's 1st stream answers nothing
-    /// (stalled), its 2nd is closed at once, its 3rd answers
+    /// Mixnet exits gone quiet, closing mid-handshake or refusing: transport's 1st stream answers
+    /// nothing (stalled), its 2nd is closed at once, its 3rd is refused, its 4th answers
     ///
-    /// - attempts < whole dial: each dropped for a fresh one, the 3rd completes the handshake
+    /// - attempts < whole dial: each dropped for a fresh one, the 4th completes the handshake
     /// - one attempt (= whole dial, a direct dial): the close = the dial's error, no 2nd attempt
     #[tokio::test]
-    async fn dial_attempts_stalled_or_closed_mid_handshake_give_way_to_fresh_ones() {
+    async fn dial_attempts_that_give_no_verdict_on_the_server_give_way_to_fresh_ones() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         let (answering, acceptor, uri) = localhost_h2_listener().await;
@@ -1411,11 +1421,14 @@ mod tests {
         let silent_address = silent.local_addr().expect("bound");
         let closing = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let closing_address = closing.local_addr().expect("bound");
+        let unbound = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let refusing_address = unbound.local_addr().expect("bound");
+        drop(unbound);
         let servers = tokio::spawn(async move {
             let (held_silent, _) = silent.accept().await.expect("first attempt");
             let (closed, _) = closing.accept().await.expect("second attempt");
             drop(closed);
-            let (socket, _) = answering.accept().await.expect("third attempt");
+            let (socket, _) = answering.accept().await.expect("fourth attempt");
             let handshaken = acceptor.accept(socket).await.expect("h2 offered");
             let (closed, _) = closing.accept().await.expect("one-attempt dial");
             drop(closed);
@@ -1427,7 +1440,8 @@ mod tests {
         let transport = tower::service_fn(move |_: http::Uri| {
             let address = match calls.fetch_add(1, Ordering::SeqCst) {
                 0 => silent_address,
-                2 => answering_address,
+                2 => refusing_address,
+                3 => answering_address,
                 _ => closing_address,
             };
             async move {
@@ -1449,10 +1463,10 @@ mod tests {
         let dialed = dialed.await;
         assert!(
             matches!(dialed, Ok(Ok(_))),
-            "third attempt completes the handshake: {:?}",
+            "fourth attempt completes the handshake: {:?}",
             dialed.as_ref().map(|dialed| dialed.as_ref().map(|_| ()))
         );
-        assert_eq!(transport_calls.load(Ordering::SeqCst), 3);
+        assert_eq!(transport_calls.load(Ordering::SeqCst), 4);
 
         let mut direct = indexer_dial_over(
             uri.clone(),
@@ -1467,7 +1481,7 @@ mod tests {
         );
         assert_eq!(
             transport_calls.load(Ordering::SeqCst),
-            4,
+            5,
             "no second attempt"
         );
         servers.abort();
