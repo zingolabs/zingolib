@@ -1,8 +1,10 @@
 #![allow(dead_code)]
 #![allow(unused_variables)]
 
+use crate::engine::{WalletBlockOps as _, WalletBlockParts};
 use crate::wallet::{
-    NullifierMap, OutputId, ScanTarget, ShardTrees, SyncState, TransactionRecord, WalletBlock,
+    NullifierMap, OutputId, ScanTarget, ShardTrees, SyncState, TransactionRecord, TreeBounds,
+    WalletBlock,
     traits::{
         SyncBlocks, SyncNullifiers, SyncOutPoints, SyncShardTrees, SyncTransactions, SyncWallet,
     },
@@ -16,6 +18,7 @@ use std::sync::{
     atomic::{self, AtomicUsize},
 };
 use tokio::sync::mpsc;
+use zcash_primitives::block::BlockHash;
 use zcash_protocol::{ShieldedPool, TxId, consensus::BlockHeight};
 use zl_common::config::TransparentAddressDiscovery;
 
@@ -97,6 +100,61 @@ fn answer_transaction(
         }
         other => Err(other),
     }
+}
+
+fn answer_compact_block(
+    block_hash_at: &impl Fn(BlockHeight) -> BlockHash,
+    fetch_request: client::FetchRequest,
+) -> Result<(), client::FetchRequest> {
+    match fetch_request {
+        client::FetchRequest::CompactBlock(reply_sender, block_height) => {
+            let reply = protocol::CompactBlock {
+                height: u64::from(block_height),
+                hash: block_hash_at(block_height).0.to_vec(),
+                ..Default::default()
+            };
+            let _ignore_error = reply_sender.send(Ok(reply));
+            Ok(())
+        }
+        other => Err(other),
+    }
+}
+
+pub(crate) fn spawn_block_fetcher(
+    block_hash_at: impl Fn(BlockHeight) -> BlockHash + Send + 'static,
+) -> mpsc::UnboundedSender<client::FetchRequest> {
+    spawn_fetcher(move |fetch_request| answer_compact_block(&block_hash_at, fetch_request))
+}
+
+pub(crate) fn spawn_tree_state_and_block_fetcher(
+    tree_state_at: impl Fn(BlockHeight) -> protocol::TreeState + Send + 'static,
+    block_hash_at: impl Fn(BlockHeight) -> BlockHash + Send + 'static,
+) -> mpsc::UnboundedSender<client::FetchRequest> {
+    spawn_fetcher(move |fetch_request| {
+        answer_tree_state(&tree_state_at, fetch_request)
+            .or_else(|fetch_request| answer_compact_block(&block_hash_at, fetch_request))
+    })
+}
+
+pub(crate) fn wallet_block(height: u32, block_hash: BlockHash) -> (BlockHeight, WalletBlock) {
+    (
+        BlockHeight::from_u32(height),
+        WalletBlock::from_parts(WalletBlockParts {
+            block_height: BlockHeight::from_u32(height),
+            block_hash,
+            prev_hash: BlockHash([0; BLOCK_HASH_BYTES]),
+            time: 0,
+            txids: Vec::new(),
+            tree_bounds: TreeBounds {
+                sapling_initial_tree_size: 0,
+                sapling_final_tree_size: 0,
+                orchard_initial_tree_size: 0,
+                orchard_final_tree_size: 0,
+                ironwood_initial_tree_size: 0,
+                ironwood_final_tree_size: 0,
+            },
+        }),
+    )
 }
 
 pub(crate) type TransactionReply = Result<protocol::RawTransaction, protocol::Status>;
