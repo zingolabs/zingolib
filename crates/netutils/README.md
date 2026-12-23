@@ -72,9 +72,8 @@ All features are **off by default**.
 | Feature | What it enables |
 |---|---|
 | `globally-public-transparent` | `TransparentIndexer` sub-trait: t-address balance, transaction history, and UTXO queries. Requires `tokio-stream`. |
-| `nym` | `nym::NymClient`, the in-process Nym client (nym-sdk 4.0): TCP streams through public exits, which a `NetworkAccess` uses for transmissions and HTTPS GET/POST. |
 | `diag-serde` | Serialization of the `diag` types. |
-| `testutils` | `time::test`, the temporal parameters that tests own. |
+| `experimental` | Never shipped. `time::test`, the temporal parameters that tests own, the localhost certificate, and the server stubs for mock indexers. Also a direct connection for a send from an access that runs no Nym client. |
 
 ## Error handling
 

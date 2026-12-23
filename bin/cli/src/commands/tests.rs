@@ -683,7 +683,6 @@ mod network_command_parsing {
              machine's IP)"
         );
 
-        #[cfg(feature = "nym")]
         assert_eq!(
             render_status(
                 Some(&NetworkStatus {
@@ -698,6 +697,27 @@ mod network_command_parsing {
             "Indexer: Connected, Nym: reconnecting, failure 2: exit client stopped \
              (transmissions and price-fetch travel the Nym mixnet)"
         );
+    }
+
+    #[test]
+    fn a_nym_client_decides_the_route_online_and_the_build_decides_it_offline() {
+        use zingolib::netutils::{NetworkStatus, NymStatus, UplinkStatus};
+
+        let with_nym = NetworkStatus {
+            indexer: UplinkStatus::Connected,
+            nym: Some(NymStatus::Ready),
+        };
+        let without_nym = NetworkStatus {
+            indexer: UplinkStatus::Connected,
+            nym: None,
+        };
+
+        assert!(travels_the_mixnet(Some(&with_nym), false));
+        assert!(travels_the_mixnet(Some(&with_nym), true));
+        assert!(!travels_the_mixnet(Some(&without_nym), false));
+        assert!(!travels_the_mixnet(Some(&without_nym), true));
+        assert!(travels_the_mixnet(None, false));
+        assert!(!travels_the_mixnet(None, true));
     }
 }
 
@@ -1233,18 +1253,9 @@ mod offline_contract {
             assert_refuses_offline_via_err(&mut funded_offline_client(), "migration", &["auto"]);
         }
 
-        #[cfg(feature = "nym")]
         #[test]
         fn current_price() {
             assert_refuses_offline_via_err(&mut offline_client(), "current_price", &[]);
-        }
-
-        #[cfg(not(feature = "nym"))]
-        #[test]
-        fn current_price_has_no_fetch_to_offer() {
-            let output = exec(&mut offline_client(), "current_price", &[])
-                .expect("current_price explains the absent fetch");
-            assert!(output.contains("no price fetch"), "{output}");
         }
     }
 }
@@ -1570,7 +1581,6 @@ mod posture_surface {
         assert!(!client.is_online());
     }
 
-    #[cfg(feature = "nym")]
     #[test]
     fn network_on_without_a_default_indexer_refuses_before_the_mixnet() {
         use zingolib::lightclient::LightClient;

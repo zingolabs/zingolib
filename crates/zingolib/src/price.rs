@@ -3,16 +3,15 @@
 //! Module for fetching ZEC prices.
 //!
 //! - USD only
-//! - every request = one `NetworkAccess::get`, one connection per source (routing policy: the caller's)
+//! - every request = one `NymClient::get`, one connection per source (routing policy: the caller's)
 
 use futures::StreamExt as _;
 use futures::stream::FuturesUnordered;
 use serde::Deserialize;
 use zl_common::price::Price;
-use zl_netutils::NetworkAccess;
 use zl_netutils::diag::chain_texts;
 use zl_netutils::time::PRICE_RACE_RETRY_INTERVAL;
-use zl_netutils::uplink::{HttpError, HttpLimits};
+use zl_netutils::uplink::{HttpError, HttpLimits, NymClient};
 
 /// Errors with price requests and parsing.
 // TODO: remove unused when historical data is implemented
@@ -130,10 +129,15 @@ impl PriceRaceFailure {
 ///   lasts (each fetch bounded by what remains of it)
 /// - every failure one no retry lifts (`fixed_refusal`) → returned at once
 /// - `limits.timeout` spent → the last race's typed failures
-pub async fn race(
-    access: &NetworkAccess,
-    limits: HttpLimits,
-) -> Result<RacedPrice, PriceRaceFailure> {
+///
+/// ```compile_fail
+/// # use zl_netutils::NetworkAccess;
+/// # use zl_netutils::uplink::HttpLimits;
+/// # async fn fetch(access: NetworkAccess, limits: HttpLimits) {
+/// let _ = zingolib::price::race(&access, limits).await;
+/// # }
+/// ```
+pub async fn race(nym: &NymClient, limits: HttpLimits) -> Result<RacedPrice, PriceRaceFailure> {
     let deadline = tokio::time::Instant::now() + limits.timeout;
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -141,7 +145,7 @@ pub async fn race(
             timeout: remaining,
             max_body: limits.max_body,
         };
-        let failure = match race_once(access, attempt).await {
+        let failure = match race_once(nym, attempt).await {
             Ok(raced) => return Ok(raced),
             Err(failure) => failure,
         };
@@ -184,13 +188,10 @@ fn fixed_refusal(error: &PriceError) -> bool {
     }
 }
 
-async fn race_once(
-    access: &NetworkAccess,
-    limits: HttpLimits,
-) -> Result<RacedPrice, PriceRaceFailure> {
+async fn race_once(nym: &NymClient, limits: HttpLimits) -> Result<RacedPrice, PriceRaceFailure> {
     let mut running: FuturesUnordered<_> = RACED_SOURCES
         .iter()
-        .map(|&source| async move { (source, get_source_price(source, access, limits).await) })
+        .map(|&source| async move { (source, get_source_price(source, nym, limits).await) })
         .collect();
     let mut failures = Vec::new();
     while let Some((source, outcome)) = running.next().await {
@@ -607,11 +608,11 @@ fn parse_kucoin_histories(body: &str) -> Result<Price, PriceError> {
 /// One source's price over `access`, within `limits`
 pub async fn get_source_price(
     source: PriceSource,
-    access: &NetworkAccess,
+    nym: &NymClient,
     limits: HttpLimits,
 ) -> Result<Price, PriceError> {
     let url = http::Uri::from_static(source.url());
-    let response = access.get(url, limits).await?;
+    let response = nym.get(url, limits).await?;
     if !response.status.is_success() {
         return Err(PriceError::Status(response.status));
     }
@@ -622,35 +623,6 @@ pub async fn get_source_price(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test(start_paused = true)]
-    async fn a_race_every_source_refuses_before_sending_is_not_raced_again() {
-        let access = NetworkAccess::start(None);
-        let limits = HttpLimits {
-            timeout: std::time::Duration::from_millis(2500),
-            max_body: 1 << 20,
-        };
-        let started = tokio::time::Instant::now();
-
-        let raced = race(&access, limits).await;
-
-        let failure = raced.expect_err("mixnet off: every source refused");
-        assert_eq!(
-            started.elapsed(),
-            std::time::Duration::ZERO,
-            "mixnet off on every retry too"
-        );
-        assert_eq!(failure.failures.len(), RACED_SOURCES.len());
-        assert!(
-            failure.failures.iter().all(|(_, error)| matches!(
-                error,
-                PriceError::RequestFailed(HttpError::SenderExposed)
-            )),
-            "{}",
-            failure.report()
-        );
-        access.shutdown().await;
-    }
 
     /// HYPOTHESIS: the race report renders a source's two-link cause chain
     /// exactly as the one sanctioned chain walk joined by this module's

@@ -8,29 +8,113 @@ use hyper::body::Bytes;
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
 
-#[cfg(feature = "nym")]
 use super::LeastDeadline;
 use super::watch::PathWatch;
 use super::{IndexerChannel, PathReport, PathStatus};
-use crate::GetClientError;
+use crate::{GetClientError, Transmitter};
 
-#[cfg(feature = "nym")]
 pub use crate::nym::{NymClient, NymConfig, NymStatus, RequestTiming};
 
-/// Uninhabited: a build without `nym` cannot ask for the mixnet
-#[cfg(not(feature = "nym"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NymConfig {}
+pub enum Route<N> {
+    Mixnet(N),
+    #[cfg(any(test, feature = "experimental"))]
+    Nakednet,
+}
 
-/// Uninhabited: a build without `nym` has no mixnet to report on
-#[cfg(not(feature = "nym"))]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NymStatus {}
+pub type SendRoute = Route<NymConfig>;
 
-#[cfg(not(feature = "nym"))]
-impl std::fmt::Display for NymStatus {
-    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match *self {}
+impl<N> Route<N> {
+    pub fn mixnet(&self) -> Option<&N> {
+        match self {
+            Route::Mixnet(mixnet) => Some(mixnet),
+            #[cfg(any(test, feature = "experimental"))]
+            Route::Nakednet => None,
+        }
+    }
+
+    pub fn map<M>(self, mixnet: impl FnOnce(N) -> M) -> Route<M> {
+        match self {
+            Route::Mixnet(current) => Route::Mixnet(mixnet(current)),
+            #[cfg(any(test, feature = "experimental"))]
+            Route::Nakednet => Route::Nakednet,
+        }
+    }
+
+    pub fn sends_over_nakednet(&self) -> bool {
+        self.mixnet().is_none()
+    }
+}
+
+impl SendRoute {
+    #[must_use]
+    pub fn with_nym(self, nym: NymConfig) -> Self {
+        self.map(|_| nym)
+    }
+}
+
+impl<N: Default> Default for Route<N> {
+    fn default() -> Self {
+        Route::Mixnet(N::default())
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ExitChannel(IndexerChannel);
+
+impl ExitChannel {
+    pub(crate) fn into_channel(self) -> IndexerChannel {
+        self.0
+    }
+}
+
+impl NymClient {
+    pub fn transmitter(&self, uri: Uri) -> Result<Transmitter, GetClientError> {
+        Ok(Transmitter::over_channel(self.exit_channel(uri)?))
+    }
+
+    pub(crate) fn exit_channel(&self, uri: Uri) -> Result<ExitChannel, GetClientError> {
+        let endpoint = crate::indexer_endpoint(&uri)?;
+        let transport = crate::nym_indexer_transport(&uri, self)?;
+        let deadlines = {
+            let nym = self.clone();
+            move || nym.routed_deadlines()
+        };
+        let dial = crate::indexer_dial_over(uri, crate::mozilla_roots(), transport, deadlines);
+        let channel = endpoint.connect_with_connector_lazy(dial);
+        let least_deadline = LeastDeadline::RoundTrips(self.clone());
+        Ok(ExitChannel(IndexerChannel::routed(channel, least_deadline)))
+    }
+
+    /// - Opens one fresh Nym exit and sends one `GET` request through it.
+    pub async fn get(&self, url: Uri, limits: HttpLimits) -> Result<HttpResponse, HttpError> {
+        let request = http::Request::get(url).body(http_body_util::Full::new(Bytes::new()))?;
+        self.send(request, limits).await
+    }
+
+    /// - Opens one fresh Nym exit and sends one `POST` request through it.
+    pub async fn post(
+        &self,
+        url: Uri,
+        body: Bytes,
+        content_type: http::HeaderValue,
+        limits: HttpLimits,
+    ) -> Result<HttpResponse, HttpError> {
+        let request = http::Request::post(url)
+            .header(http::header::CONTENT_TYPE, content_type)
+            .body(http_body_util::Full::new(body))?;
+        self.send(request, limits).await
+    }
+
+    async fn send(
+        &self,
+        request: http::Request<http_body_util::Full<Bytes>>,
+        limits: HttpLimits,
+    ) -> Result<HttpResponse, HttpError> {
+        if request.uri().scheme_str() != Some("https") {
+            return Err(HttpError::NotHttps);
+        }
+        fetch(crate::nym_transport(self), request, limits).await
     }
 }
 
@@ -42,7 +126,7 @@ pub struct NetworkStatus {
     pub nym: Option<NymStatus>,
 }
 
-/// Caller's bounds on one [`NetworkAccess::get`] / [`NetworkAccess::post`], taken as given
+/// Caller's bounds on one [`NymClient::get`] / [`NymClient::post`], taken as given
 ///
 /// - `timeout`: whole call (exit, TLS, request, body), never stretched on a slow link (a fetch at
 ///   the README's design floor takes 30–90 s)
@@ -82,8 +166,7 @@ pub enum HttpError {
 /// `path`: OS's word, read by every [`NetworkAccess::grpc`] channel (redial) and the Nym client
 /// (restart, wait while down)
 struct Inner {
-    #[cfg(feature = "nym")]
-    nym: Option<NymClient>,
+    route: Route<NymClient>,
     path: watch::Sender<PathReport>,
     resolver: crate::dns::NetworkResolver,
     status: watch::Receiver<NetworkStatus>,
@@ -93,6 +176,16 @@ struct Inner {
 
 /// One per online session: owns the path watch and the Nym client, opens channels to any server
 /// (another server = another [`Self::grpc`], same Nym client)
+/// ```compile_fail
+/// # use zl_netutils::NetworkAccess;
+/// # async fn fetch(access: NetworkAccess, url: http::Uri) {
+/// # let limits = zl_netutils::uplink::HttpLimits {
+/// #     timeout: std::time::Duration::from_secs(1),
+/// #     max_body: 1,
+/// # };
+/// let _ = access.get(url, limits).await;
+/// # }
+/// ```
 #[derive(Clone)]
 pub struct NetworkAccess(Arc<Inner>);
 
@@ -103,24 +196,17 @@ impl std::fmt::Debug for NetworkAccess {
 }
 
 impl NetworkAccess {
-    /// Returns at once, dials nothing. `nym`: `Some` = mixnet on, its client started here.
-    /// Needs a tokio runtime
-    pub fn start(nym: Option<NymConfig>) -> Self {
+    /// - Spawns the path watch on the current tokio runtime.
+    /// - Starts the Nym client of a [`SendRoute::Mixnet`] on the current tokio runtime.
+    pub fn start(route: SendRoute) -> Self {
         let path = watch::Sender::new(PathReport {
             status: PathStatus::Unknown,
             changes: 0,
         });
         let os_changed = Arc::new(Notify::new());
         let mut tasks = JoinSet::new();
-        #[cfg(feature = "nym")]
-        let nym = nym.map(|config| NymClient::start(config, path.subscribe()));
-        #[cfg(feature = "nym")]
-        let nym_status = nym.as_ref().map(NymClient::status);
-        #[cfg(not(feature = "nym"))]
-        let nym_status = match nym {
-            Some(unconstructible) => match unconstructible {},
-            None => None::<watch::Receiver<NymStatus>>,
-        };
+        let route = route.map(|config| NymClient::start(config, path.subscribe()));
+        let nym_status = route.mixnet().map(NymClient::status);
         let first = NetworkStatus {
             path: PathStatus::Unknown,
             nym: nym_status.as_ref().map(|nym| nym.borrow().clone()),
@@ -130,8 +216,7 @@ impl NetworkAccess {
         tasks.spawn(publish(path.subscribe(), nym_status, status_tx));
         let resolver = crate::dns::NetworkResolver::new(path.subscribe());
         Self(Arc::new(Inner {
-            #[cfg(feature = "nym")]
-            nym,
+            route,
             path,
             resolver,
             status,
@@ -152,62 +237,20 @@ impl NetworkAccess {
         IndexerChannel::redialled(uri, self.0.resolver.clone(), self.0.path.subscribe())
     }
 
-    /// Lazy channel to `uri` (`https` only) through the Nym client: one fresh exit per connection
-    /// - unobserved (mixnet timings say nothing of the server); mixnet off = `MixnetOff`
-    #[cfg_attr(not(feature = "nym"), expect(unused_variables))]
-    pub fn nym_grpc(&self, uri: Uri) -> Result<IndexerChannel, GetClientError> {
-        #[cfg(feature = "nym")]
-        if let Some(nym) = &self.0.nym {
-            let endpoint = crate::indexer_endpoint(&uri)?;
-            let transport = crate::nym_indexer_transport(&uri, nym)?;
-            let deadlines = {
-                let nym = nym.clone();
-                move || nym.routed_deadlines()
-            };
-            let dial = crate::indexer_dial_over(uri, crate::mozilla_roots(), transport, deadlines);
-            let channel = endpoint.connect_with_connector_lazy(dial);
-            let least_deadline = LeastDeadline::RoundTrips(nym.clone());
-            return Ok(IndexerChannel::routed(channel, least_deadline));
+    pub fn transmitter(&self, uri: Uri) -> Result<Transmitter, GetClientError> {
+        match &self.0.route {
+            Route::Mixnet(nym) => nym.transmitter(uri),
+            #[cfg(any(test, feature = "experimental"))]
+            Route::Nakednet => Ok(Transmitter::over_nakednet_channel(self.grpc(uri)?)),
         }
-        Err(GetClientError::MixnetOff)
     }
 
-    /// `GET url` through a fresh Nym exit per call (calls stay unlinkable)
-    /// - mixnet off: refused (the host would see the wallet's IP)
-    /// - never retried: [`HttpError::Unreached`] / [`HttpError::Lost`] name how far it got
-    pub async fn get(&self, url: Uri, limits: HttpLimits) -> Result<HttpResponse, HttpError> {
-        let request = http::Request::get(url).body(http_body_util::Full::new(Bytes::new()))?;
-        self.send(request, limits).await
+    pub fn nym(&self) -> Option<&NymClient> {
+        self.0.route.mixnet()
     }
 
-    /// `POST url` with `body` as `content_type`, like [`Self::get`]
-    pub async fn post(
-        &self,
-        url: Uri,
-        body: Bytes,
-        content_type: http::HeaderValue,
-        limits: HttpLimits,
-    ) -> Result<HttpResponse, HttpError> {
-        let request = http::Request::post(url)
-            .header(http::header::CONTENT_TYPE, content_type)
-            .body(http_body_util::Full::new(body))?;
-        self.send(request, limits).await
-    }
-
-    #[cfg_attr(not(feature = "nym"), expect(unused_variables))]
-    async fn send(
-        &self,
-        request: http::Request<http_body_util::Full<Bytes>>,
-        limits: HttpLimits,
-    ) -> Result<HttpResponse, HttpError> {
-        if request.uri().scheme_str() != Some("https") {
-            return Err(HttpError::NotHttps);
-        }
-        #[cfg(feature = "nym")]
-        if let Some(nym) = &self.0.nym {
-            return fetch(crate::nym_transport(nym), request, limits).await;
-        }
-        Err(HttpError::SenderExposed)
+    pub fn sends_over_nakednet(&self) -> bool {
+        self.0.route.sends_over_nakednet()
     }
 
     /// Host's report of a network change (Android `ConnectivityManager`: no route monitor there)
@@ -221,8 +264,7 @@ impl NetworkAccess {
         let mut tasks =
             std::mem::take(&mut *tasks.unwrap_or_else(|poisoned| poisoned.into_inner()));
         tasks.shutdown().await;
-        #[cfg(feature = "nym")]
-        if let Some(nym) = &self.0.nym {
+        if let Some(nym) = self.nym() {
             nym.disconnect().await;
         }
     }
@@ -282,7 +324,6 @@ async fn watch_path(path: watch::Sender<PathReport>, os_changed: Arc<Notify>) {
     }
 }
 
-#[cfg(feature = "nym")]
 async fn fetch<C>(
     transport: C,
     request: http::Request<http_body_util::Full<Bytes>>,

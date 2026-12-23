@@ -841,6 +841,7 @@ impl LightClient {
             .into_iter()
             .next()
             .expect("unsplit plan has at least one round");
+        let target = self.preflight_transmit()?;
         let txids = self
             .build_transactions(&round, &(), |wallet, planned| {
                 wallet.build_note_split_transaction(account, planned)
@@ -866,6 +867,7 @@ impl LightClient {
 
         let transmitted = self
             .transmit_transactions(
+                target,
                 NonEmpty::from_vec(txids.clone()).expect("planned rounds are never empty"),
             )
             .await;
@@ -952,8 +954,15 @@ impl LightClient {
     fn migration_transmission_client(
         &self,
     ) -> Result<transmission_grpc::GrpcTransmissionClient, LightClientError> {
-        let route = self.network.route().ok_or(LightClientError::Offline)?;
-        Ok(transmission_grpc::GrpcTransmissionClient::new(route))
+        let (uri, access) = self
+            .network
+            .indexer_uri()
+            .zip(self.network.access())
+            .ok_or(LightClientError::Offline)?;
+        Ok(transmission_grpc::GrpcTransmissionClient::new(
+            access.clone(),
+            uri.clone(),
+        )?)
     }
 
     /// Materializes and transmits every part whose bucket window is open.
@@ -1930,6 +1939,7 @@ impl LightClient {
         progress: &impl BuildProgressSink,
         build: impl Fn(&mut LightWallet, &T) -> Result<TxId, WalletError>,
     ) -> Result<Vec<TxId>, LightClientError> {
+        let target = self.preflight_transmit()?;
         let txids = self.build_transactions(planned, progress, build).await?;
 
         // Build is done; the transmit loop below publishes "sent i/N". No-op
@@ -1939,6 +1949,7 @@ impl LightClient {
 
         let transmitted = self
             .transmit_transactions(
+                target,
                 NonEmpty::from_vec(txids.clone()).expect("planned batches are never empty"),
             )
             .await;

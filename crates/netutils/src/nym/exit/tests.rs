@@ -501,18 +501,22 @@ fn exit_walk_is_a_fresh_permutation_every_round() {
 #[tokio::test(flavor = "multi_thread")]
 async fn live_nym_grpc_indexer_reaches_the_default_indexer_through_two_exits() {
     use crate::default_indexer::MAINNET_DEFAULT_INDEXER;
-    use crate::nym::NymConfig;
     use crate::time::ROUTED_RPC_TIMEOUT;
+    use crate::uplink::SendRoute;
     use crate::{GrpcIndexer, Indexer as _, NetworkAccess};
 
     let _one_at_a_time = crate::nym::LIVE_TEST.lock().await;
-    let access = NetworkAccess::start(Some(NymConfig::default()));
+    let access = NetworkAccess::start(SendRoute::default());
     let uri: http::Uri = MAINNET_DEFAULT_INDEXER.parse().expect("valid uri");
 
     let mut answers = Vec::new();
     for _ in 0..2 {
-        let channel = access.nym_grpc(uri.clone()).expect("https uri");
-        let mut indexer = GrpcIndexer::over_channel(channel);
+        let channel = access
+            .nym()
+            .expect("the access was started with a Nym configuration")
+            .exit_channel(uri.clone())
+            .expect("the default indexer URI has the https scheme");
+        let mut indexer = GrpcIndexer::over_channel(channel.into_channel());
         let info = indexer
             .get_lightd_info(ROUTED_RPC_TIMEOUT)
             .await

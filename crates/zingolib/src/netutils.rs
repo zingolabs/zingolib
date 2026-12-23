@@ -39,13 +39,12 @@ pub use zl_netutils::{IndexerError, IndexerStream, SendRejection, SendTransactio
 
 // Session network: mixnet setting + the indexer label apps show
 pub use crate::lightclient::NetworkStatus;
-#[cfg(feature = "nym")]
-pub use zl_netutils::uplink::RequestTiming;
-pub use zl_netutils::uplink::{NymConfig, NymStatus, Severity, UplinkStatus};
+pub use zl_netutils::uplink::{
+    NymConfig, NymStatus, RequestTiming, SendRoute, Severity, UplinkStatus,
+};
 
 // HTTPS over Nym (`LightClient::https_get`/`https_post`, `update_current_price`)
 pub use zl_netutils::uplink::{Bytes, HttpError, HttpLimits, HttpResponse};
 
 // In-process Nym client
-#[cfg(feature = "nym")]
 pub use zl_netutils::nym;

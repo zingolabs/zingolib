@@ -7,7 +7,6 @@ use zcash_protocol::TxId;
 use pepper_sync::error::{SyncError, SyncModeError};
 use zl_netutils::GetClientError;
 
-#[cfg(feature = "nym")]
 use crate::wallet::error::PriceError;
 use crate::wallet::{
     error::{CalculateTransactionError, ProposeSendError, ProposeShieldError, WalletError},
@@ -54,9 +53,7 @@ pub enum LightClientError {
     /// HTTPS GET or POST through Nym failed
     #[error("HTTPS request failed.")]
     HttpError(#[from] zl_netutils::uplink::HttpError),
-    /// Price fetch error. Exists only in nym builds: the fetch compiles
-    /// only with the mixnet stack, so other builds have no fetch to fail.
-    #[cfg(feature = "nym")]
+    /// Price fetch error.
     #[error("Price fetch error.")]
     PriceError(#[from] PriceError),
 }
@@ -148,6 +145,8 @@ pub enum SendError {
     /// No proposal found in the wallet.
     #[error("No proposal found in the wallet.")]
     NoStoredProposal,
+    #[error("No route to the indexer for a transmission. {0}")]
+    Unroutable(zl_netutils::GetClientError),
     /// Transmission error.
     #[error("Transmission error.")]
     TransmissionError(#[from] TransmissionError),

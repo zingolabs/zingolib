@@ -12,13 +12,13 @@ mod channel;
 mod record;
 pub mod watch;
 
-#[cfg(feature = "nym")]
-pub use access::RequestTiming;
+pub(crate) use access::ExitChannel;
 pub use access::{
-    HttpError, HttpLimits, HttpResponse, NetworkAccess, NetworkStatus, NymConfig, NymStatus,
+    HttpError, HttpLimits, HttpResponse, NetworkAccess, NetworkStatus, NymClient, NymConfig,
+    NymStatus, RequestTiming, Route, SendRoute,
 };
-pub(crate) use channel::LeastDeadline;
 pub use channel::{IndexerChannel, ObservedCall};
+pub(crate) use channel::{LeastDeadline, Observed};
 pub use hyper::body::Bytes;
 pub use record::ServerRecorder;
 

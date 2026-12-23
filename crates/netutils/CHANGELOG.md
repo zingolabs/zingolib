@@ -14,10 +14,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   replacement.
 
 ### Added
-- `NetworkAccess`: `start(nym)`, `grpc(uri)`, `nym_grpc(uri)`,
-  `get(url, limits)`, `post(url, body, content_type, limits)`, `status()`,
-  `os_reported_change()`, `shutdown()`. One per session, any number of
-  servers, one Nym client.
+- **Breaking:** the `experimental` feature, which replaces
+  `testutils`. It is never part of a shipped build. It exposes what
+  `testutils` exposed. A consumer that enabled `testutils` must enable
+  `experimental`.
+- With the `experimental` feature, `SendRoute::Nakednet` exists, and an
+  access started with that route runs no Nym client and sends a transaction
+  over a direct connection. An access started with `SendRoute::Mixnet` runs a
+  Nym client, as it does without the feature. Without the feature, every
+  access runs a Nym client. A `GET` exists only on a `NymClient`, in every
+  build.
+- `Route<N>`, a send route that carries `N` on the mixnet: `Mixnet(N)`, or
+  `Nakednet` in an `experimental` build. `Route::map` changes the
+  carried value and keeps the route, `Route::mixnet` lends the value, and
+  `Route::sends_over_nakednet` reports the route. The default is `Mixnet`
+  with the default `N`.
+- `SendRoute`, an alias of `Route<NymConfig>`: the route a caller chooses
+  when it starts a `NetworkAccess`. `SendRoute::with_nym` returns the route
+  with a new Nym configuration, and it returns a nakednet route unchanged.
+  `NetworkAccess::sends_over_nakednet` reports the route of the access.
+- `Transmitter`, the one value that sends a transaction, and
+  `TransmitterRoute`, the route it sends over. `NetworkAccess::transmitter`
+  makes one over the route the access was started with: through a Nym exit
+  for `SendRoute::Mixnet`, direct for `SendRoute::Nakednet`. A
+  `Transmitter` also asks the indexer for a transaction by id.
+  `TransmitterRoute::Nakednet` exists only in a build with
+  `experimental`, as `SendRoute::Nakednet` does.
+  `TransmitterRoute::is_mixnet` reads the route in every build, so a
+  dependent crate needs no feature gate to tell the two routes apart.
+- `NetworkAccess::nym`, the Nym client that the access started, or `None`.
+- `NymClient::transmitter`, `NymClient::get(url, limits)` and
+  `NymClient::post(url, body, content_type, limits)`, which always use a Nym
+  exit.
+- `parse_send_response` is public.
+- `NetworkAccess`: `start(route)`, `grpc(uri)`, `transmitter(uri)`, `nym()`,
+  `status()`, `os_reported_change()`, `shutdown()`. One per session, any
+  number of servers, one Nym client.
 - `uplink::HttpLimits { timeout, max_body }`: the caller's bounds on a
   `get`/`post`, taken as given. `uplink::HttpError` names each failure
   (`BodyTooLarge`, `Deadline`, `SenderExposed`, ...).
@@ -72,6 +104,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 
 ### Removed
+- BREAKING: the `nym` feature. Every build compiles the in-process Nym
+  client and its `nym-sdk` dependencies. The `nym` module, `NymClient`,
+  `NymConfig` and `NymStatus` exist in every build. The uninhabited
+  `NymConfig`, `NymClient` and `NymStatus` of a build without the feature
+  are gone. A consumer that named the feature must drop it.
+- BREAKING: `Indexer::send_transaction`. Send with a `Transmitter`.
+- BREAKING: `NetworkAccess::nym_grpc`. Use `NetworkAccess::transmitter`.
+- BREAKING: `NetworkAccess::get` and `HttpGetError::SenderExposed`. Call
+  `NymClient::get` on `NetworkAccess::nym`, so no `GET` can be written
+  without a Nym client.
+- BREAKING: `GrpcIndexer::get_nakednet_client`. `IndexerChannel` is no longer
+  a `tower::Service`, so no generated client can be built over one.
 - BREAKING: `GrpcIndexer::{new, new_with_resolver, new_lazy,
   new_lazy_with_resolver, over_nym}`. Use `GrpcIndexer::over_channel` with
   a channel from `NetworkAccess` or `indexer_channel`.

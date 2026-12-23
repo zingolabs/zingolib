@@ -4818,7 +4818,7 @@ mod session_indexer_offline {
     }
 
     #[tokio::test]
-    async fn a_nakednet_send_goes_to_the_session_indexer() {
+    async fn a_send_is_handed_to_the_mock_chain_of_the_session_indexer() {
         let (net, mut recipient) = stage().await;
 
         let reports = send(&mut recipient).await.unwrap();

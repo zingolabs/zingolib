@@ -177,7 +177,6 @@ fn usage(command: &str, detail: impl std::fmt::Display) -> CommandError {
 const JSON_INDENT: u16 = 2;
 
 /// `currentprice`: sources raced until 90 s (a Nym fetch at the README's design floor takes 30–90 s)
-#[cfg(feature = "nym")]
 const PRICE_LIMITS: zingolib::netutils::HttpLimits = zingolib::netutils::HttpLimits {
     timeout: std::time::Duration::from_secs(90),
     max_body: 1 << 20,
@@ -269,7 +268,6 @@ async fn decline(lightclient: &mut LightClient) -> Result<String, CommandError> 
     Ok(object! { "result" => "success" }.pretty(JSON_INDENT))
 }
 
-#[cfg(feature = "nym")]
 async fn current_price(lightclient: &mut LightClient) -> Result<String, CommandError> {
     match lightclient.update_current_price(PRICE_LIMITS).await {
         Ok(fetch) => Ok(format!(
@@ -280,16 +278,6 @@ async fn current_price(lightclient: &mut LightClient) -> Result<String, CommandE
         )),
         Err(e) => Err(not_yet_typed(e)),
     }
-}
-
-#[cfg(not(feature = "nym"))]
-async fn current_price(_lightclient: &mut LightClient) -> Result<String, CommandError> {
-    Ok(
-        "This build has no price fetch: price travels only over the Nym mixnet (ADR 0011), \
-         and this build switched off the default mixnet support at build time. Rebuild with \
-         default features (plain `cargo build`, or `makers run-cli`) to compile it in."
-            .to_string(),
-    )
 }
 
 async fn doctor(lightclient: &mut LightClient) -> Result<String, CommandError> {
@@ -1055,11 +1043,6 @@ pub enum NetworkCommandError {
         #[source]
         source: zingolib::lightclient::ChooseIndexerError,
     },
-    #[error(
-        "this build has no mixnet capability, so Offline Mode is its only mode. Rebuild with \
-         default features (plain `cargo build`, or `makers run-cli`) to go online."
-    )]
-    NoMixnet,
 }
 
 /// A parsed `network` command, its arguments parsed completely at the clap
@@ -1193,6 +1176,25 @@ fn render_status(status: Option<&zingolib::netutils::NetworkStatus>, mixnet: boo
     }
 }
 
+fn render_live_status(lightclient: &LightClient) -> String {
+    let status = lightclient.network_status();
+    let status = status.borrow();
+    render_status(
+        status.as_ref(),
+        travels_the_mixnet(status.as_ref(), lightclient.sends_over_nakednet()),
+    )
+}
+
+fn travels_the_mixnet(
+    status: Option<&zingolib::netutils::NetworkStatus>,
+    nakednet_sends: bool,
+) -> bool {
+    match status {
+        Some(status) => status.nym.is_some(),
+        None => !nakednet_sends,
+    }
+}
+
 /// Shown alongside every uplink status
 const IP_CORRELATION_DISCLAIMER: &str = "\
 IP-correlation risk: the mixnet covers only transaction transmission and \
@@ -1210,29 +1212,28 @@ async fn network_command(
     match sub {
         NetworkSubCommand::Status => Ok(format!(
             "{}\n\n{IP_CORRELATION_DISCLAIMER}",
-            render_status(
-                lightclient.network_status().borrow().as_ref(),
-                lightclient.nym().is_some(),
-            ),
+            render_live_status(lightclient),
         )),
         NetworkSubCommand::On => {
             // In an offline session `network on` is itself the Connectivity
             // Consent act (ADR 0026), for this session only. A session that
             // already holds an Indexer keeps it (zingo-adrs zingolib/0063).
-            let indexer = match lightclient.connected_indexer_uri() {
-                Some(held) => held,
-                None if !crate::ONLINE_CAPABLE => return Err(NetworkCommandError::NoMixnet),
-                None => lightclient
-                    .go_online()
-                    .await
-                    .map_err(|source| NetworkCommandError::Indexer { source })?,
-            };
-            Ok(format!(
-                "Session Indexer {indexer}. {}",
-                render_status(
-                    lightclient.network_status().borrow().as_ref(),
-                    lightclient.nym().is_some(),
+            let (indexer, went_online) = match lightclient.connected_indexer_uri() {
+                Some(held) => (held, false),
+                None => (
+                    lightclient
+                        .go_online()
+                        .await
+                        .map_err(|source| NetworkCommandError::Indexer { source })?,
+                    true,
                 ),
+            };
+            let notice = crate::nakednet_notice(went_online, lightclient.sends_over_nakednet())
+                .map(|notice| format!("{notice}\n\n"))
+                .unwrap_or_default();
+            Ok(format!(
+                "{notice}Session Indexer {indexer}. {}",
+                render_live_status(lightclient),
             ))
         }
         NetworkSubCommand::Off => {
@@ -1802,7 +1803,7 @@ pub(crate) enum CliCommand {
             whenever the session's transport would show the price source this
             machine's IP — the nakednet consent covers sends, never price,
             because the price source is a third party outside the Zcash
-            ecosystem. A build without the `nym` feature has no price fetch.
+            ecosystem.
         "}
     )]
     CurrentPrice,

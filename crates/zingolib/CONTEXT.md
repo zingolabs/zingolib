@@ -355,4 +355,4 @@
 
 **zl-file-format** — A published crates.io library split out of zingolib. Holds the Wallet File as one data type with the readers of every Wallet Version and the writer of the current one.
 
-**price module** — The ZEC price fetch: the price sources, their parsers and one source's fetch over the session's Route. It is the `price` module of zingolib, built only with the `nym` feature. The `Price` and `PriceList` it fetches into live in zl-common.
+**price module** — The ZEC price fetch: the price sources, their parsers and one source's fetch over the session's Uplink. It is the `price` module of zingolib. The `Price` and `PriceList` it fetches into live in zl-common.

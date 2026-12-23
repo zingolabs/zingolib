@@ -17,11 +17,23 @@ use super::{Dial, PathReport, ServerRecorder, ServerStatus};
 use crate::GetClientError;
 use crate::dns::NetworkResolver;
 use crate::error::StreamCut;
-#[cfg(feature = "nym")]
 use crate::time::ROUTED_RPC_DEADLINES;
 
+/// ```compile_fail
+/// # use zl_netutils::lightwallet_protocol::{CompactTxStreamerClient, RawTransaction};
+/// # use zl_netutils::{GetClientError, NetworkAccess};
+/// # async fn send(access: NetworkAccess, uri: http::Uri) -> Result<(), GetClientError> {
+/// let mut raw_client = CompactTxStreamerClient::new(access.grpc(uri)?);
+/// let transaction = RawTransaction { data: vec![], height: 0 };
+/// let _ = raw_client.send_transaction(transaction).await;
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Debug, Clone)]
-pub struct IndexerChannel {
+pub struct IndexerChannel(pub(crate) Observed);
+
+#[derive(Debug, Clone)]
+pub(crate) struct Observed {
     channel: Channel,
     recorder: Option<ServerRecorder>,
     redial: Option<Redial>,
@@ -34,7 +46,6 @@ pub struct IndexerChannel {
 pub(crate) enum LeastDeadline {
     Fixed(Duration),
     /// [`ROUTED_RPC_DEADLINES`] of the client's round trip
-    #[cfg(feature = "nym")]
     RoundTrips(crate::nym::NymClient),
 }
 
@@ -42,7 +53,6 @@ impl LeastDeadline {
     fn now(&self) -> Duration {
         match self {
             Self::Fixed(least) => *least,
-            #[cfg(feature = "nym")]
             Self::RoundTrips(nym) => nym.round_trip().saturating_mul(ROUTED_RPC_DEADLINES),
         }
     }
@@ -161,20 +171,20 @@ impl Redial {
 
 impl IndexerChannel {
     pub(crate) fn unobserved(channel: Channel) -> Self {
-        Self {
+        Self(Observed {
             channel,
             recorder: None,
             redial: None,
             least_deadline: None,
-        }
+        })
     }
 
     /// Unobserved, each call's deadline at least `least_deadline`
     pub(crate) fn routed(channel: Channel, least_deadline: LeastDeadline) -> Self {
-        Self {
+        Self(Observed {
             least_deadline: Some(least_deadline),
-            ..Self::unobserved(channel)
-        }
+            ..Self::unobserved(channel).0
+        })
     }
 
     /// Lazy hardened nakednet channel to `uri`, observed, redialled after each change of `path`
@@ -198,21 +208,21 @@ impl IndexerChannel {
             current: Arc::new(Mutex::new((built, channel.clone()))),
             built,
         };
-        Ok(Self {
+        Ok(Self(Observed {
             channel,
             recorder: Some(recorder),
             redial: Some(redial),
             least_deadline: None,
-        })
+        }))
     }
 
     /// This channel's server, `None` on an unobserved channel
     pub fn status(&self) -> Option<watch::Receiver<ServerStatus>> {
-        self.recorder.as_ref().map(ServerRecorder::status)
+        self.0.recorder.as_ref().map(ServerRecorder::status)
     }
 }
 
-impl tower::Service<http::Request<Body>> for IndexerChannel {
+impl tower::Service<http::Request<Body>> for Observed {
     type Response = http::Response<Body>;
     type Error = Error;
     type Future = ObservedCall;
