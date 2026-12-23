@@ -605,6 +605,11 @@ impl LightClient {
         })
     }
 
+    /// This session's way out, to send requests over without holding the client (`None` = offline)
+    pub fn network_access(&self) -> Option<zl_netutils::NetworkAccess> {
+        self.network.access().cloned()
+    }
+
     fn require_indexer(&self) -> Result<&zl_netutils::GrpcIndexer, LightClientError> {
         self.network.indexer().ok_or(LightClientError::Offline)
     }
