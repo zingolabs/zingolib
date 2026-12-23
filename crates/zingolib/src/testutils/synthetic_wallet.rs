@@ -51,6 +51,8 @@ use crate::wallet::LightWallet;
 use crate::wallet::keys::unified::ReceiverSelection;
 #[cfg(test)]
 use zcash_address::ZcashAddress;
+#[cfg(test)]
+use zcash_keys::keys::transparent::pq;
 
 /// Builds an offline [`LightWallet`] whose fabricated orchard funds pass
 /// every spendability gate, so `propose_send` (and balance/summary logic)
@@ -442,6 +444,37 @@ pub(crate) fn external_tex_address() -> String {
         external_transparent_pubkey_hash(),
         &stranger_wallet().chain_type(),
     )
+}
+
+/// - Inserts into `wallet` a transaction confirmed at `height` that pays `value` to the post-quantum
+///   address of account zero.
+/// - Panics when the wallet's chain has no NU8 activation height.
+#[cfg(test)]
+pub(crate) fn inject_confirmed_post_quantum_output(
+    wallet: &mut LightWallet,
+    height: BlockHeight,
+    value: Zatoshis,
+) -> OutputId {
+    let (address_id, address) = wallet
+        .post_quantum_address(zip32::AccountId::ZERO)
+        .expect("a seeded wallet on an NU8 chain has a post-quantum address");
+    let receiver = address
+        .pq_p2sh()
+        .expect("a post-quantum address holds a post-quantum receiver");
+    // above the txid ranges of the builder
+    let txid = TxId::from_bytes([0xF0; 32]);
+    let output_id = OutputId::new(txid, 0);
+    let output = TransparentOutput::from_parts(
+        output_id,
+        address_id,
+        OnChainTransparentOutput::PostQuantum(pq::receiver_output(receiver, value)),
+    );
+    wallet.wallet_transactions.insert(
+        txid,
+        TransactionRecord::new_for_test(txid, ConfirmationStatus::Confirmed(height))
+            .with_transparent_outputs_for_test(vec![output]),
+    );
+    output_id
 }
 
 /// - Sets the spending transaction of every orchard note of `wallet` that `selects` accepts to `spending_txid`.

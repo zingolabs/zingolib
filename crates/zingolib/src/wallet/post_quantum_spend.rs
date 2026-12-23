@@ -153,10 +153,11 @@ mod tests {
     use zl_common::engine::TransparentOutputOps;
     use zl_common::status::ConfirmationStatus;
 
-    use pepper_sync::wallet::{OutputId, TransactionRecord, TransparentOutput};
+    use pepper_sync::sync::{ScanPriority, ScanRange};
+    use pepper_sync::wallet::{OutputId, SyncState, TransactionRecord, TransparentOutput};
 
     use super::*;
-    use crate::testutils::synthetic_wallet::SyntheticWalletBuilder;
+    use crate::testutils::synthetic_wallet::{self, SyntheticWalletBuilder};
 
     #[test]
     fn the_wallet_offers_a_post_quantum_output_of_the_account_once_it_has_the_confirmations_asked()
@@ -232,5 +233,68 @@ mod tests {
                 .and_then(|metadata| metadata.pq_key_index()),
             None
         );
+    }
+
+    #[test]
+    fn a_post_quantum_output_is_offered_only_once_no_range_that_may_hold_its_spend_awaits_a_scan() {
+        const TIP: u32 = 20;
+        const OUTPUT_HEIGHT: BlockHeight = BlockHeight::from_u32(10);
+        let nu8_from_block_1 =
+            LocalNetwork::new(&[(NetworkUpgrade::Nu8, BlockHeight::from_u32(1))])
+                .expect("one activation step is in order");
+        let mut wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .activation_heights(nu8_from_block_1)
+        .tip(TIP)
+        .build();
+        let held = synthetic_wallet::inject_confirmed_post_quantum_output(
+            &mut wallet,
+            OUTPUT_HEIGHT,
+            Zatoshis::const_from_u64(1_000_000),
+        );
+        let mut offered_with_the_range_above_at = |priority: ScanPriority| {
+            let range = |start: BlockHeight, end: BlockHeight, priority| {
+                ScanRange::from_parts(start..end, priority)
+            };
+            let range_above = OUTPUT_HEIGHT + 1;
+            let last_range = OUTPUT_HEIGHT + 5;
+            wallet.sync_state = SyncState::new_for_test(vec![
+                range(BlockHeight::from_u32(1), range_above, ScanPriority::Scanned),
+                range(range_above, last_range, priority),
+                range(
+                    last_range,
+                    BlockHeight::from_u32(TIP + 1),
+                    ScanPriority::Scanned,
+                ),
+            ]);
+            wallet
+                .spendable_post_quantum_inputs(
+                    zip32::AccountId::ZERO,
+                    BlockHeight::from_u32(TIP + 1),
+                    1,
+                    CoinbaseFilter::NonCoinbaseOnly,
+                )
+                .iter()
+                .map(|input| input.outpoint().clone())
+                .collect::<Vec<OutPoint>>()
+        };
+
+        // a range known to hold a transaction of the wallet, which may be the spend
+        for unresolved in [ScanPriority::FoundNote, ScanPriority::Scanning] {
+            assert_eq!(
+                offered_with_the_range_above_at(unresolved),
+                vec![],
+                "{unresolved:?}"
+            );
+        }
+        // a range scanned, or known to hold no transaction of a transparent receiver of the wallet
+        for resolved in [ScanPriority::Scanned, ScanPriority::Historic] {
+            assert_eq!(
+                offered_with_the_range_above_at(resolved),
+                vec![OutPoint::from(held)],
+                "{resolved:?}"
+            );
+        }
     }
 }

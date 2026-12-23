@@ -82,6 +82,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A send to a transparent-only unified address (`tu`) with a P2PKH or P2SH
   receiver names that address in its value transfer, read from the change
   memo, where it named the bare transparent address.
+- A shield spends a transparent output only once the wallet has scanned every
+  block range above it that may hold its spend. Through 9.0.0 a shield during
+  a sync could select an output whose spend the wallet had not scanned yet.
 
 ## [9.0.0] - 2026-12-17
 
