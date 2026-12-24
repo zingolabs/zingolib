@@ -1984,7 +1984,7 @@ mod sync_pause_contract {
     /// (or leaked) is the code under test's own.
     async fn client_with_running_engine(wallet: LightWallet) -> LightClient {
         let client = LightClient::new_for_test(wallet).await;
-        client.sync_mode.set(SyncMode::Running);
+        client.sync_mode.set_for_test(SyncMode::Running);
         client
     }
 

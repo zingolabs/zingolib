@@ -6,7 +6,6 @@ use futures::FutureExt;
 use pepper_sync::config::SyncConfig;
 use pepper_sync::error::{SyncError, SyncModeError, SyncRecoveryObservables};
 use pepper_sync::wallet::{SyncMode, SyncModeHandle};
-use tokio::time::timeout;
 
 use crate::data::PollReport;
 use crate::wallet::error::WalletError;
@@ -15,8 +14,6 @@ use super::LightClient;
 use super::SyncResult;
 use super::error::LightClientError;
 
-use zl_netutils::time::SYNC_START_TIMEOUT;
-
 /// A change of mode a consumer requests of the sync engine through [`LightClient::request_sync_mode`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SyncModeRequest {
@@ -24,33 +21,6 @@ pub enum SyncModeRequest {
     Pause,
     /// Resume a paused engine.
     Resume,
-}
-
-/// The transition a [`SyncModeRequest`] specifies for the engine.
-struct SyncModeTransition {
-    /// The mode the request moves the engine from.
-    from: SyncMode,
-    /// The mode the request moves the engine to.
-    to: SyncMode,
-    /// The error the request fails with when the engine holds a mode other than `from`.
-    error: SyncModeError,
-}
-
-impl SyncModeRequest {
-    fn transition(self) -> SyncModeTransition {
-        match self {
-            Self::Pause => SyncModeTransition {
-                from: SyncMode::Running,
-                to: SyncMode::Paused,
-                error: SyncModeError::SyncNotRunning,
-            },
-            Self::Resume => SyncModeTransition {
-                from: SyncMode::Paused,
-                to: SyncMode::Running,
-                error: SyncModeError::SyncNotPaused,
-            },
-        }
-    }
 }
 
 /// Minted log marker opening the sync engine's span.
@@ -77,19 +47,13 @@ impl LightClient {
     /// Launches sync as [`Self::sync`] does, with `sync_config` in place of the wallet's
     /// stored sync config. The stored config is not modified.
     async fn sync_with_config(&mut self, sync_config: SyncConfig) -> Result<(), LightClientError> {
-        if self.sync_mode() != SyncMode::NotRunning {
-            return Err(LightClientError::SyncModeError(
-                SyncModeError::SyncAlreadyRunning,
-            ));
-        }
-
         let client = self
             .require_indexer()?
             .clone()
             .with_vocabulary::<pepper_sync::vocabulary::Zcash>();
+        let session = self.sync_mode.begin_session()?;
         let chain_type = self.chain_type();
         let wallet = self.wallet().clone();
-        let sync_mode = self.sync_mode.clone();
         let (progress_sender, progress_receiver) = tokio::sync::watch::channel(None);
         self.sync_progress = progress_receiver;
         let sync_handle = tokio::spawn(async move {
@@ -102,7 +66,7 @@ impl LightClient {
                 client,
                 &chain_type,
                 wallet,
-                sync_mode,
+                session,
                 progress_sender,
                 sync_config,
             )
@@ -115,41 +79,6 @@ impl LightClient {
             outcome
         });
         self.sync_handle = Some(sync_handle);
-
-        let mut sync_mode_changes = self.sync_mode.subscribe();
-        if timeout(
-            SYNC_START_TIMEOUT,
-            sync_mode_changes.wait_for(|mode| *mode != SyncMode::NotRunning),
-        )
-        .await
-        .is_err()
-        {
-            match self.poll_sync() {
-                PollReport::Ready(sync_result) => {
-                    // sync can only return an error in this context so ignore success and return errror.
-                    let _ignore_sync_success = sync_result?;
-                }
-                PollReport::Panicked(text) => {
-                    return Err(LightClientError::SyncPanicked(text));
-                }
-                PollReport::NotReady => {
-                    // this error should never be reached.
-                    // timeout only occurs when sync has returned an error so handle will always be ready.
-                    // cleans up sync handle and sets sync mode back to 'not running'.
-                    if let Some(sync_handle) = self.sync_handle.take() {
-                        sync_handle.abort();
-                        let _ignore_cancelled = sync_handle.await;
-                    }
-                    self.sync_mode.set(SyncMode::NotRunning);
-                    return Err(LightClientError::SyncLaunchError);
-                }
-                PollReport::NoHandle => {
-                    // this error should never be reached.
-                    // sync handle must exist in this scope.
-                    return Err(LightClientError::SyncLaunchError);
-                }
-            }
-        }
 
         Ok(())
     }
@@ -173,7 +102,7 @@ impl LightClient {
         if let Some(sync_handle) = self.sync_handle.take() {
             let _session_outcome = sync_handle.await;
         }
-        self.sync_mode.set(SyncMode::NotRunning);
+        self.wait_for_sync().await;
     }
 
     /// Returns the sync engine's most recently published status without touching the wallet lock.
@@ -214,11 +143,19 @@ impl LightClient {
     /// Fails with [`SyncModeError::SyncNotRunning`] for a pause of an engine that is not running. Fails with
     /// [`SyncModeError::SyncNotPaused`] for a resume of an engine that is not paused.
     pub fn request_sync_mode(&self, request: SyncModeRequest) -> Result<(), SyncModeError> {
-        let SyncModeTransition { from, to, error } = request.transition();
-        if self.sync_mode.transition(from, to) == from {
-            Ok(())
-        } else {
-            Err(error)
+        match request {
+            SyncModeRequest::Pause => match self.sync_mode.pause() {
+                SyncMode::Running => Ok(()),
+                SyncMode::NotRunning | SyncMode::Paused | SyncMode::Shutdown => {
+                    Err(SyncModeError::SyncNotRunning)
+                }
+            },
+            SyncModeRequest::Resume => match self.sync_mode.resume() {
+                SyncMode::Paused => Ok(()),
+                SyncMode::NotRunning | SyncMode::Running | SyncMode::Shutdown => {
+                    Err(SyncModeError::SyncNotPaused)
+                }
+            },
         }
     }
 
@@ -226,13 +163,9 @@ impl LightClient {
     ///
     /// Returns an error if sync is not running.
     pub fn stop_sync(&self) -> Result<(), SyncModeError> {
-        let stop_unless_idle = |mode| match mode {
-            SyncMode::NotRunning => SyncMode::NotRunning,
-            _ => SyncMode::Shutdown,
-        };
-        match self.sync_mode.apply(stop_unless_idle) {
+        match self.sync_mode.stop() {
             SyncMode::NotRunning => Err(SyncModeError::SyncNotRunning),
-            _ => Ok(()),
+            SyncMode::Running | SyncMode::Paused | SyncMode::Shutdown => Ok(()),
         }
     }
 
@@ -240,14 +173,12 @@ impl LightClient {
     pub fn poll_sync(&mut self) -> PollReport<SyncResult, SyncError<WalletError>> {
         if let Some(mut sync_handle) = self.sync_handle.take() {
             if let Some(sync_result) = sync_handle.borrow_mut().now_or_never() {
-                self.sync_mode.set(SyncMode::NotRunning);
                 PollReport::from_join(sync_result)
             } else {
                 self.sync_handle = Some(sync_handle);
                 PollReport::NotReady
             }
         } else {
-            self.sync_mode.set(SyncMode::NotRunning);
             PollReport::NoHandle
         }
     }
@@ -258,8 +189,10 @@ impl LightClient {
     /// The session's result remains with the client for [`Self::await_sync`], which collects
     /// it and refreshes the migration part witnesses.
     pub async fn wait_for_sync(&self) {
-        let mut status = self.subscribe_sync_status();
-        while status.changed().await.is_ok() {}
+        let mut sync_mode = self.sync_mode.subscribe();
+        let _engine_returned = sync_mode
+            .wait_for(|mode| *mode == SyncMode::NotRunning)
+            .await;
     }
 
     /// Awaits until sync has successfully completed or failed.
@@ -277,12 +210,10 @@ impl LightClient {
     /// capturing them while a continuous Sync Session runs.
     pub async fn await_sync(&mut self) -> Result<SyncResult, LightClientError> {
         let Some(sync_handle) = self.sync_handle.as_mut() else {
-            self.sync_mode.set(SyncMode::NotRunning);
             return Err(LightClientError::SyncNotRunning);
         };
         let joined = sync_handle.await;
         self.sync_handle = None;
-        self.sync_mode.set(SyncMode::NotRunning);
         let result = match PollReport::from_join(joined) {
             PollReport::Ready(result) => result.map_err(LightClientError::SyncError),
             PollReport::Panicked(text) => return Err(LightClientError::SyncPanicked(text)),
@@ -350,11 +281,7 @@ impl LightClient {
         loop {
             let resume_on_drop = match self.sync_mode() {
                 SyncMode::Running => {
-                    if self
-                        .sync_mode
-                        .transition(SyncMode::Running, SyncMode::Paused)
-                        != SyncMode::Running
-                    {
+                    if self.sync_mode.pause() != SyncMode::Running {
                         // The engine changed state between the read and the
                         // exchange; reclassify from the fresh mode.
                         continue;
@@ -362,7 +289,7 @@ impl LightClient {
                     true
                 }
                 SyncMode::Paused | SyncMode::NotRunning => false,
-                SyncMode::Shutdown => return Err(SyncModeError::SyncAlreadyRunning),
+                SyncMode::Shutdown => return Err(SyncModeError::SyncStopping),
             };
             return Ok(SyncPauseGuard {
                 sync_mode: self.sync_mode.clone(),
@@ -457,9 +384,7 @@ impl Drop for SyncPauseGuard {
         if self.resume_on_drop {
             // Resume only if the engine is still paused: a stop_sync issued
             // while the guard was held must win over the resume.
-            let _ignore_raced_transition = self
-                .sync_mode
-                .transition(SyncMode::Paused, SyncMode::Running);
+            let _ignore_raced_transition = self.sync_mode.resume();
         }
     }
 }
@@ -471,7 +396,6 @@ mod tests {
     use zcash_protocol::consensus::H0;
 
     use crate::data::PollReport;
-    use crate::lightclient::error::LightClientError;
     use crate::lightclient::{LightClient, SyncResult};
     use crate::testutils::synthetic_wallet::SyntheticWalletBuilder;
 
@@ -483,7 +407,7 @@ mod tests {
         )
         .build();
         let client = LightClient::new_for_test(wallet).await;
-        client.sync_mode.set(mode);
+        client.sync_mode.set_for_test(mode);
         client
     }
 
@@ -494,16 +418,6 @@ mod tests {
         assert_eq!(client.sync_mode(), SyncMode::Paused);
         drop(guard);
         assert_eq!(client.sync_mode(), SyncMode::Running);
-    }
-
-    #[tokio::test]
-    async fn awaiting_a_session_whose_handle_is_gone_reports_no_session_and_resets_the_mode() {
-        let mut client = offline_client(SyncMode::Shutdown).await;
-        assert!(matches!(
-            client.await_sync().await,
-            Err(LightClientError::SyncNotRunning)
-        ));
-        assert_eq!(client.sync_mode(), SyncMode::NotRunning);
     }
 
     #[tokio::test]
@@ -562,7 +476,11 @@ mod tests {
 
     #[tokio::test]
     async fn the_wait_and_the_subscription_end_with_the_engine() {
-        let mut client = offline_client(SyncMode::Running).await;
+        let mut client = offline_client(SyncMode::NotRunning).await;
+        let session = client
+            .sync_mode
+            .begin_session()
+            .expect("no engine runs in an offline client, so a session begins");
         let (engine, status) = tokio::sync::watch::channel(None);
         client.sync_progress = status;
         let mut subscriber = client.subscribe_sync_status();
@@ -578,6 +496,7 @@ mod tests {
         );
 
         drop(engine);
+        drop(session);
         assert!(
             client.wait_for_sync().now_or_never().is_some(),
             "the engine returning releases the wait"
@@ -593,10 +512,14 @@ mod tests {
     /// Falsified if the engine is cancelled before it acts on the request.
     #[tokio::test]
     async fn going_offline_waits_for_the_engine_to_shut_down() {
-        let mut client = offline_client(SyncMode::Running).await;
+        let mut client = offline_client(SyncMode::NotRunning).await;
         let sync_mode = client.sync_mode.clone();
+        let session = sync_mode
+            .begin_session()
+            .expect("no engine runs in an offline client, so a session begins");
         let (shut_down, engine_shut_down) = tokio::sync::oneshot::channel();
         client.sync_handle = Some(tokio::spawn(async move {
+            let _session = session;
             sync_mode
                 .subscribe()
                 .wait_for(|mode| *mode == SyncMode::Shutdown)
