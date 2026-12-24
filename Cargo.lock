@@ -6654,6 +6654,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ordered-float"
+version = "2.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "68f19d67e5a2795c94e73e0bb1cc1a7edeb2e28efd39e2e1c9b7a40c1108b11c"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
 name = "p256"
 version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7345,10 +7354,13 @@ version = "0.16.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "01b80ea363c31af2de2b92e3c07ed1156628f7838c4afb4df75ee78a37fedbd1"
 dependencies = [
+ "base64 0.22.1",
  "logos",
  "miette",
  "prost 0.14.4",
  "prost-types",
+ "serde",
+ "serde-value",
 ]
 
 [[package]]
@@ -8342,6 +8354,16 @@ version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f05da0d153dd4595bdffd5099dc0e9ce425b205ee648eb93437ff7302af8c9a5"
 dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "serde-value"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f3a1a3341211875ef120e117ea7fd5228530ae7e7036a779fdc9117be6b3282c"
+dependencies = [
+ "ordered-float",
  "serde",
 ]
 
@@ -11405,10 +11427,12 @@ dependencies = [
  "async-trait",
  "hickory-resolver",
  "http",
+ "http-body",
  "http-body-util",
  "hyper",
  "hyper-rustls",
  "hyper-util",
+ "libc",
  "n0-watcher",
  "netwatch",
  "nym-http-api-client",
@@ -11416,13 +11440,13 @@ dependencies = [
  "nym-sdk",
  "nym-validator-client",
  "prost 0.14.4",
+ "prost-reflect",
  "protox",
  "rand 0.10.2",
  "rustls 0.23.46",
  "rustls-pemfile",
  "serde",
  "serde_json",
- "socket2",
  "tempfile",
  "thiserror 2.0.19",
  "tokio",

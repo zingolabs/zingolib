@@ -133,7 +133,7 @@ async fn server_roots(grpc_client: &mut GrpcIndexer, pool: ShieldedPool) -> Vec<
         .await
         .expect("the indexer streams its subtree roots");
     while let Some(root) = stream
-        .message()
+        .next()
         .await
         .expect("the subtree root stream delivers every root")
     {
@@ -182,6 +182,7 @@ async fn add_subtree_roots() {
     let temp_dir = TempDir::new().expect("the host provides a temporary wallet directory");
     let config = ClientConfig::builder()
         .set_indexer_uri(uri)
+        .send_over_nakednet()
         .set_chain_type(ChainType::Testnet)
         .set_wallet_dir(temp_dir.path().to_path_buf())
         .set_wallet_config(WalletConfig::MnemonicPhrase {

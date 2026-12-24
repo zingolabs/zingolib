@@ -2415,6 +2415,137 @@ async fn stored_shield_proposal_pauses_continuous_sync_until_declined() {
         .expect("a stopped session over the mock chain completes without error");
 }
 
+/// Indexer switch (#3422 findings 1-3): an active sync restarts fresh on the new indexer
+///
+/// - running or paused → stopped, restarted `Running` (scans what the new indexer serves)
+/// - stopping (`stop_sync` first, the old FFI order) → not restarted, its own outcome kept
+/// - unreachable indexer → `Err`, URI + sync untouched
+#[tokio::test]
+async fn an_indexer_switch_restarts_an_active_sync_on_the_new_indexer() {
+    use pepper_sync::wallet::SyncMode;
+
+    let mut net = MockNet::launch().await;
+    net.chain.write().await.mine_empty_blocks(10);
+    let mut client = net
+        .client(HOSPITAL_MUSEUM, Some(continuous_sync_wallet_settings()))
+        .await;
+    client.sync().await.expect("continuous sync launches");
+    // tips bound first (a chain guard in the argument starves the engine's chain reads)
+    let tip = net.chain.read().await.tip();
+    wait_until_scanned_to(&client, tip).await;
+
+    client
+        .set_indexer_uri(net.indexer_uri())
+        .await
+        .expect("the mock indexer answers");
+    assert_eq!(client.sync_mode(), SyncMode::Running);
+    net.chain.write().await.mine_empty_blocks(2);
+    let tip = net.chain.read().await.tip();
+    wait_until_scanned_to(&client, tip).await;
+
+    client.pause_sync().expect("running, so pausable");
+    client
+        .set_indexer_uri(net.indexer_uri())
+        .await
+        .expect("the mock indexer answers");
+    assert_eq!(
+        client.sync_mode(),
+        SyncMode::Running,
+        "paused → fresh running"
+    );
+    net.chain.write().await.mine_empty_blocks(2);
+    let tip = net.chain.read().await.tip();
+    wait_until_scanned_to(&client, tip).await;
+
+    let unreachable: http::Uri = "http://127.0.0.1:1".parse().expect("static uri");
+    assert!(client.set_indexer_uri(unreachable).await.is_err());
+    assert_eq!(
+        client.indexer_uri(),
+        Some(net.indexer_uri()),
+        "failed switch = no switch"
+    );
+    assert_eq!(client.sync_mode(), SyncMode::Running);
+
+    client.stop_sync().expect("running, so stoppable");
+    client
+        .set_indexer_uri(net.indexer_uri())
+        .await
+        .expect("the mock indexer answers");
+    client
+        .await_sync()
+        .await
+        .expect("the stopped session's own outcome, not discarded by a restart");
+    assert_eq!(client.sync_mode(), SyncMode::NotRunning);
+    client
+        .sync()
+        .await
+        .expect("nothing relaunched behind the caller's back");
+    client.stop_sync().expect("running, so stoppable");
+    client
+        .await_sync()
+        .await
+        .expect("stopped session completes");
+}
+
+/// Indexer switch under a stored proposal: proposal dropped, sync restarted fresh
+///
+/// - proposal built on the old indexer's chain → gone (`send_stored_proposal` refused)
+/// - paused session (the proposal's pause) → restarted `Running`, a payment mined after the switch
+///   found
+#[tokio::test]
+async fn an_indexer_switch_drops_a_stored_proposal_and_restarts_sync() {
+    use pepper_sync::wallet::SyncMode;
+    use zcash_protocol::ShieldedPool;
+
+    let mut net = MockNet::launch().await;
+    net.chain.write().await.mine_empty_blocks(10);
+    let mut client = net
+        .client(HOSPITAL_MUSEUM, Some(continuous_sync_wallet_settings()))
+        .await;
+    client.sync().await.expect("continuous sync launches");
+    fund_transparent_under_continuous_sync(&net, &client).await;
+    client
+        .propose_shield(zip32::AccountId::ZERO)
+        .await
+        .expect("the confirmed transparent funds can be shielded");
+    assert_eq!(client.sync_mode(), SyncMode::Paused);
+
+    client
+        .set_indexer_uri(net.indexer_uri())
+        .await
+        .expect("the mock indexer answers");
+    assert_eq!(client.sync_mode(), SyncMode::Running, "restarted running");
+    assert!(
+        matches!(
+            client.send_stored_proposal(true).await,
+            Err(crate::lightclient::error::LightClientError::SendError(
+                crate::lightclient::error::SendError::NoStoredProposal
+            ))
+        ),
+        "proposal dropped by the switch"
+    );
+
+    let transactions_before = client.wallet().read().await.wallet_transactions.len();
+    let orchard = get_base_address(&client, PoolType::Shielded(ShieldedPool::Orchard)).await;
+    let payment = net
+        .funding_transaction(vec![(orchard.as_str(), 70_000, None)])
+        .await;
+    net.chain.write().await.mine_block(vec![payment]);
+    let tip = net.chain.read().await.tip();
+    wait_until_scanned_to(&client, tip).await;
+    assert_eq!(
+        client.wallet().read().await.wallet_transactions.len(),
+        transactions_before + 1,
+        "the payment mined after the switch found"
+    );
+
+    client.stop_sync().expect("running, so stoppable");
+    client
+        .await_sync()
+        .await
+        .expect("stopped session completes");
+}
+
 /// The previews are what a consumer calls to show a fee without proposing
 /// (issue #3104): `preview_shield` and `preview_send` store no proposal and
 /// leave a continuous sync session running, so the new blocks mined after
@@ -2649,10 +2780,10 @@ async fn mempool_stream_closes_when_sync_returns_an_error() {
     client.sync().await.expect("continuous sync launches");
     wait_until_open_mempool_streams(&net, 1).await;
 
-    // the chain tip request of the session's next new block check fails.
+    // the chain tip request of the session's next new block check is refused (not retried).
     net.chain.write().await.faults.inject(
         Rpc::LatestBlock,
-        Fault::Fail(Code::Unavailable, "mock outage".to_string()),
+        Fault::Fail(Code::Internal, "mock refusal".to_string()),
     );
     client
         .await_sync()
@@ -4171,7 +4302,7 @@ mod strict_chain {
         for _ in 0..BLOCK_FETCH_FAILURES {
             chain.faults.inject(
                 Rpc::BlockRange,
-                Fault::Fail(Code::Unavailable, "mock outage".to_string()),
+                Fault::Fail(Code::Internal, "mock refusal".to_string()),
             );
         }
     }
@@ -4591,7 +4722,7 @@ mod strict_chain {
             for _ in 0..TRANSACTION_FETCH_FAILURES {
                 chain.faults.inject(
                     Rpc::Transaction,
-                    Fault::Fail(Code::Unavailable, "mock outage".to_string()),
+                    Fault::Fail(Code::Internal, "mock refusal".to_string()),
                 );
             }
         }
@@ -4687,7 +4818,7 @@ mod session_indexer_offline {
     }
 
     #[tokio::test]
-    async fn a_nakednet_send_goes_to_the_session_indexer() {
+    async fn a_send_is_handed_to_the_mock_chain_of_the_session_indexer() {
         let (net, mut recipient) = stage().await;
 
         let reports = send(&mut recipient).await.unwrap();

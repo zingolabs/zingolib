@@ -29,22 +29,29 @@ replace the two `.proto` files with those of its commit or tag.
 ```rust
 use std::time::Duration;
 
-use zl_netutils::{GrpcIndexer, Indexer};
+use zl_netutils::{GrpcIndexer, Indexer, NetworkAccess};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 let uri: http::Uri = "https://zec.global:443".parse()?;
-let mut indexer = GrpcIndexer::new(uri).await?;
+let access = NetworkAccess::start(None);
+let mut indexer = GrpcIndexer::over_channel(access.grpc(uri)?);
 
 let info = indexer.get_lightd_info(REQUEST_TIMEOUT).await?;
 let tip = indexer.get_latest_block(REQUEST_TIMEOUT).await?;
 ```
 
-`GrpcIndexer::new` validates the URI and connects. The scheme must be `http`
-or `https`, and the authority must be present. It returns
-`Result<Self, GetClientError>`, so a `GrpcIndexer` always holds a channel.
-`GrpcIndexer::new_lazy` validates the URI and connects on the first request.
-`new_with_resolver` and `new_lazy_with_resolver` take a `dns::Resolver`.
+A `GrpcIndexer` is built only with `GrpcIndexer::over_channel`. The
+channel decides the route:
+
+- `NetworkAccess::grpc` gives a lazy nakednet channel. Its dials and calls
+  feed the server's status, and a change of the OS path makes it dial again.
+- `NetworkAccess::nym_grpc` gives a lazy channel through the Nym client.
+- `indexer_channel` connects before it returns, with no `NetworkAccess`
+  behind it.
+
+The scheme must be `http` or `https`, and the authority must be present.
+Otherwise the channel is a `GetClientError`.
 
 Every method takes a `Duration` as its timeout, except the two that open a
 stream with no natural end: `get_mempool_stream` and
@@ -65,9 +72,8 @@ All features are **off by default**.
 | Feature | What it enables |
 |---|---|
 | `globally-public-transparent` | `TransparentIndexer` sub-trait: t-address balance, transaction history, and UTXO queries. Requires `tokio-stream`. |
-| `nym` | `nym::NymClient`, the in-process Nym client (nym-sdk 4.0): TCP streams through public exits, which an `Uplink` uses for transmissions and HTTPS GETs. |
 | `diag-serde` | Serialization of the `diag` types. |
-| `testutils` | `time::test`, the temporal parameters that tests own. |
+| `experimental` | Never shipped. `time::test`, the temporal parameters that tests own, the localhost certificate, and the server stubs for mock indexers. Also a direct connection for a send from an access that runs no Nym client. |
 
 ## Error handling
 

@@ -14,9 +14,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   replacement.
 
 ### Added
-- `NetworkAccess`: `start(nym)`, `grpc(uri)`, `nym_grpc(uri)`, `get(url)`,
+- `NymClient::unary_json(server, method, request, timeout)`: any unary
+  lightwallet-protocol method over a fresh Nym exit, proto3 JSON in and out,
+  failing with `JsonCallError`. `timeout` bounds the whole call as given.
+- **Breaking:** the `experimental` feature, which replaces
+  `testutils`. It is never part of a shipped build. It exposes what
+  `testutils` exposed. A consumer that enabled `testutils` must enable
+  `experimental`.
+- With the `experimental` feature, `SendRoute::Nakednet` exists, and an
+  access started with that route runs no Nym client and sends a transaction
+  over a direct connection. An access started with `SendRoute::Mixnet` runs a
+  Nym client, as it does without the feature. Without the feature, every
+  access runs a Nym client. A `GET` exists only on a `NymClient`, in every
+  build.
+- `Route<N>`, a send route that carries `N` on the mixnet: `Mixnet(N)`, or
+  `Nakednet` in an `experimental` build. `Route::map` changes the
+  carried value and keeps the route, `Route::mixnet` lends the value, and
+  `Route::sends_over_nakednet` reports the route. The default is `Mixnet`
+  with the default `N`.
+- `SendRoute`, an alias of `Route<NymConfig>`: the route a caller chooses
+  when it starts a `NetworkAccess`. `SendRoute::with_nym` returns the route
+  with a new Nym configuration, and it returns a nakednet route unchanged.
+  `NetworkAccess::sends_over_nakednet` reports the route of the access.
+- `Transmitter`, the one value that sends a transaction, and
+  `TransmitterRoute`, the route it sends over. `NetworkAccess::transmitter`
+  makes one over the route the access was started with: through a Nym exit
+  for `SendRoute::Mixnet`, direct for `SendRoute::Nakednet`. A
+  `Transmitter` also asks the indexer for a transaction by id.
+  `TransmitterRoute::Nakednet` exists only in a build with
+  `experimental`, as `SendRoute::Nakednet` does.
+  `TransmitterRoute::is_mixnet` reads the route in every build, so a
+  dependent crate needs no feature gate to tell the two routes apart.
+- `NetworkAccess::nym`, the Nym client that the access started, or `None`.
+- `NymClient::transmitter`, `NymClient::get(url, limits)` and
+  `NymClient::post(url, body, content_type, limits)`, which always use a Nym
+  exit.
+- `parse_send_response` is public.
+- `NetworkAccess`: `start(route)`, `grpc(uri)`, `transmitter(uri)`, `nym()`,
   `status()`, `os_reported_change()`, `shutdown()`. One per session, any
   number of servers, one Nym client.
+- `uplink::HttpLimits { timeout, max_body }`: the caller's bounds on a
+  `get`/`post`, taken as given. `uplink::HttpError` names each failure
+  (`BodyTooLarge`, `Deadline`, `SenderExposed`, ...).
 - Attributed status: `PathStatus` on `NetworkAccess::status`, `ServerStatus`
   on `IndexerChannel::status`; `UplinkStatus::of` joins them into one label.
 - `nym::NymClient` (`nym` feature), an in-process nym-sdk 4.0 client that
@@ -28,10 +67,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ring`.
 - Indexer sockets set TCP keepalive and `TCP_USER_TIMEOUT`, so the kernel
   drops a half-open connection within about 30 seconds.
+- BREAKING: `PathStatus` is the OS's report only: `Unknown`, `Down`, `Up`.
+  `Down` = no address; an address with no default route read = `Unknown`.
+- BREAKING: speed is each server's median answer time,
+  `ServerStatus::Answering { answer }`; `Overloaded` only when the server
+  says so. `ServerRecorder::new` is now `default()`.
+- Nym is `Ready` after two self-pings in a row back within 10 s; a later one
+  shows `Stalled`. Only two not back within 30 s replace the client, so a slow
+  link no longer restarts it.
+- Each Nym start that times out gives the next one 60 s more, up to 180 s.
+- Nym client tuning: loop cover 1/s (default 5/s), ack wait 6 s (default
+  1.5 s), at most 10 resends per packet (default: forever).
+- BREAKING: `Indexer` and `TransparentIndexer` return `IndexerError`
+  (`Unreached`, `Lost`, `Deadline`, `Answered`), and streams come back as
+  `IndexerStream`. A stream cut before the server's `grpc-status` is `Lost`
+  (it never ends cleanly). `Streaming` and `TimeoutExpired` are no longer
+  re-exported.
+- BREAKING: `SendTransactionError::Rpc` is `Failed(IndexerError)`;
+  `GetClientError::Unreachable` is `ProbeFailed(IndexerError)`;
+  `HttpError::Fetch`/`Body` are `Unreached` (nothing sent) / `Lost`.
+- BREAKING: `NymConfig.request_timing`: `RequestTiming::Hidden` (default,
+  constant-rate sending hides when the wallet talks) or `Immediate`. A link
+  whose gateway acknowledges under 60% of the stream for a minute (not on
+  Windows) restarts `Hidden` at the rate it carries (20, 80 or 160 ms per
+  packet), shown as `Starting`; faster is tried again after 10 min, doubled
+  per slowdown. It never falls back to `Immediate`.
+- Routed waits follow the client's round trip (4 × median self-ping, 10–30 s):
+  an exit's first reply, dial attempts, the whole connect, and each RPC (a
+  caller's shorter deadline raised to 3 round trips). BREAKING:
+  `time::EXIT_FIRST_REPLY_DEADLINE` removed.
+- A mixnet stream keeps its one exit: an exit that refuses, stays silent, or
+  leaves a reply gap fails the stream (`ExitError::Exit(ExitFailure)`), and the
+  indexer dial or the caller tries again on a fresh exit.
+- Every Nym start uses the cached directory while its rotation is valid, even
+  after a failed start (the client refreshes its topology from nym-api).
+- The Nym client routes only through gateways at 95% performance or more (nym
+  default 50% admitted lossy gateways that stalled a fresh client).
+- An OS path change redials `grpc` channels and restarts the Nym client at
+  once; with no network the client waits for one instead of retrying.
 
 ### Deprecated
 
 ### Removed
+- BREAKING: the `nym` feature. Every build compiles the in-process Nym
+  client and its `nym-sdk` dependencies. The `nym` module, `NymClient`,
+  `NymConfig` and `NymStatus` exist in every build. The uninhabited
+  `NymConfig`, `NymClient` and `NymStatus` of a build without the feature
+  are gone. A consumer that named the feature must drop it.
+- BREAKING: `Indexer::send_transaction`. Send with a `Transmitter`.
+- BREAKING: `NetworkAccess::nym_grpc`. Use `NetworkAccess::transmitter`.
+- BREAKING: `NetworkAccess::get` and `HttpGetError::SenderExposed`. Call
+  `NymClient::get` on `NetworkAccess::nym`, so no `GET` can be written
+  without a Nym client.
+- BREAKING: `GrpcIndexer::get_nakednet_client`. `IndexerChannel` is no longer
+  a `tower::Service`, so no generated client can be built over one.
 - BREAKING: `GrpcIndexer::{new, new_with_resolver, new_lazy,
   new_lazy_with_resolver, over_nym}`. Use `GrpcIndexer::over_channel` with
   a channel from `NetworkAccess` or `indexer_channel`.
@@ -39,8 +128,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Socks5Indexer`, `ConduitDial`, `ProxyHosting`, the `exit`, `provider` and
   `arm_race` modules, the `socks5-transmit` and `socks5-fetch` features, and
   the `zingolib-nym-proxy-ffi` crate.
+- BREAKING: `diag::NetOpStage::{ProxyLaunch, LocalProxyConnect, SocksHandshake}`.
+- BREAKING: the reference dials to 1.1.1.1 and 8.8.8.8, with `PathRecorder`,
+  `PathChange`, `PathObservations`, `UplinkStatus::Intermittent` and
+  `NymClient::{start, network_changed}` (`NetworkAccess` starts the client).
 
 ### Fixed
+- A Nym start after a network change no longer hangs about 30 s on a nym-api
+  socket from the old network: each start gets its own nym-api client and
+  DNS resolver, used by the mixnet client too, with 3 retries.
+- `grpc` channels resolve names on the current network: `NetworkAccess`
+  rebuilds its encrypted resolver on each OS-reported change.
 
 ## [8.0.0] - 2026-12-17
 
