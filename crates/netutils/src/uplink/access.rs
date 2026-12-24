@@ -9,6 +9,7 @@ use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
 
 use super::LeastDeadline;
+use super::headers;
 use super::watch::PathWatch;
 use super::{IndexerChannel, PathReport, PathStatus};
 use crate::{GetClientError, Transmitter};
@@ -87,35 +88,56 @@ impl NymClient {
     }
 
     /// - Opens one fresh Nym exit and sends one `GET` request through it.
-    pub async fn get(&self, url: Uri, limits: HttpLimits) -> Result<HttpResponse, HttpError> {
-        let request = http::Request::get(url).body(http_body_util::Full::new(Bytes::new()))?;
-        self.send(request, limits).await
+    pub async fn get(
+        &self,
+        url: Uri,
+        headers: http::HeaderMap,
+        limits: HttpLimits,
+    ) -> Result<HttpResponse, HttpError> {
+        self.send(http::Method::GET, url, headers, Bytes::new(), limits)
+            .await
     }
 
     /// - Opens one fresh Nym exit and sends one `POST` request through it.
     pub async fn post(
         &self,
         url: Uri,
+        headers: http::HeaderMap,
         body: Bytes,
-        content_type: http::HeaderValue,
         limits: HttpLimits,
     ) -> Result<HttpResponse, HttpError> {
-        let request = http::Request::post(url)
-            .header(http::header::CONTENT_TYPE, content_type)
-            .body(http_body_util::Full::new(body))?;
-        self.send(request, limits).await
+        self.send(http::Method::POST, url, headers, body, limits)
+            .await
     }
 
     async fn send(
         &self,
-        request: http::Request<http_body_util::Full<Bytes>>,
+        method: http::Method,
+        url: Uri,
+        headers: http::HeaderMap,
+        body: Bytes,
         limits: HttpLimits,
     ) -> Result<HttpResponse, HttpError> {
-        if request.uri().scheme_str() != Some("https") {
-            return Err(HttpError::NotHttps);
-        }
-        fetch(crate::nym_transport(self), request, limits).await
+        let request = request(method, url, headers, body)?;
+        let roots = crate::mozilla_roots();
+        fetch(crate::nym_transport(self), roots, request, limits).await
     }
+}
+
+pub(crate) fn request(
+    method: http::Method,
+    url: Uri,
+    headers: http::HeaderMap,
+    body: Bytes,
+) -> Result<http::Request<http_body_util::Full<Bytes>>, HttpError> {
+    if url.scheme_str() != Some("https") {
+        return Err(HttpError::NotHttps);
+    }
+    let mut request = http::Request::new(http_body_util::Full::new(body));
+    *request.method_mut() = method;
+    *request.uri_mut() = url;
+    *request.headers_mut() = headers::sealed(headers)?;
+    Ok(request)
 }
 
 /// What every channel shares: the device's path and the Nym client (`None` = mixnet off).
@@ -140,6 +162,7 @@ pub struct HttpLimits {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpResponse {
     pub status: http::StatusCode,
+    pub headers: http::HeaderMap,
     pub body: Bytes,
 }
 
@@ -151,8 +174,8 @@ pub enum HttpError {
     NotHttps,
     #[error("refused: mixnet off, the host would see the wallet's IP")]
     SenderExposed,
-    #[error("invalid request: {0}")]
-    Request(#[from] http::Error),
+    #[error(transparent)]
+    HeaderRefused(#[from] headers::HeaderRefused),
     #[error("host not reached: {0}")]
     Unreached(hyper_util::client::legacy::Error),
     #[error("connection lost mid-request: {0}")]
@@ -324,8 +347,9 @@ async fn watch_path(path: watch::Sender<PathReport>, os_changed: Arc<Notify>) {
     }
 }
 
-async fn fetch<C>(
+pub(crate) async fn fetch<C>(
     transport: C,
+    roots: rustls::RootCertStore,
     request: http::Request<http_body_util::Full<Bytes>>,
     limits: HttpLimits,
 ) -> Result<HttpResponse, HttpError>
@@ -339,7 +363,7 @@ where
     use hyper_util::rt::TokioExecutor;
 
     let https = HttpsConnectorBuilder::new()
-        .with_tls_config(crate::client_tls_config(crate::mozilla_roots()))
+        .with_tls_config(crate::client_tls_config(roots))
         .https_only()
         .enable_http1()
         .enable_http2()
@@ -353,16 +377,15 @@ where
                 true => HttpError::Unreached(error),
                 false => HttpError::Lost(error.into()),
             })?;
-        let status = response.status();
-        let body = Limited::new(response.into_body(), limits.max_body)
-            .collect()
-            .await;
+        let (answer, body) = response.into_parts();
+        let body = Limited::new(body, limits.max_body).collect().await;
         let body = body.map_err(|error| match error.is::<LengthLimitError>() {
             true => HttpError::BodyTooLarge(limits.max_body),
             false => HttpError::Lost(error),
         })?;
         Ok(HttpResponse {
-            status,
+            status: answer.status,
+            headers: headers::hidden_from_debug(answer.headers),
             body: body.to_bytes(),
         })
     };

@@ -65,6 +65,14 @@ floor can meet; a fetch at the floor takes 30–90 s. Retry on
 `HttpError::Unreached` (nothing was sent). After `Lost` the host may have acted
 on the request, so repeat only an idempotent one.
 
+Both calls send the request headers you pass and return every response header.
+zingolib adds no header, keeps none between calls, and follows no redirect. It
+refuses a header that names the device (`Forwarded`, `X-Forwarded-For`,
+`X-Real-IP` and their kind), `Host`, and the hop-by-hop headers. A header with
+the same value on every call lets the host link those calls across exits: an
+API key shared by every user of an app narrows the caller to that app, and a
+value unique to one user is a pseudonym.
+
 Rust consumers use the same calls on `LightClient`: `network_status()` (a
 `watch` that spans reconnects), `os_reported_change()` and `set_indexer_uri()`.
 

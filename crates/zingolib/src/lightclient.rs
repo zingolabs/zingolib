@@ -496,36 +496,33 @@ impl LightClient {
     pub fn https_get(
         &self,
         url: http::Uri,
+        headers: http::HeaderMap,
         limits: zl_netutils::uplink::HttpLimits,
     ) -> impl Future<Output = Result<zl_netutils::uplink::HttpResponse, LightClientError>> + Send + use<>
     {
-        let access = self.network.access().cloned();
-        async move {
-            let access = access.ok_or(LightClientError::Offline)?;
-            let nym = access
-                .nym()
-                .ok_or(zl_netutils::uplink::HttpError::SenderExposed)?;
-            Ok(nym.get(url, limits).await?)
-        }
+        let nym = self.sender_hiding_client();
+        async move { Ok(nym?.get(url, headers, limits).await?) }
+    }
+
+    fn sender_hiding_client(&self) -> Result<zl_netutils::uplink::NymClient, LightClientError> {
+        let access = self.network.access().ok_or(LightClientError::Offline)?;
+        let nym = access
+            .nym()
+            .ok_or(zl_netutils::uplink::HttpError::SenderExposed)?;
+        Ok(nym.clone())
     }
 
     /// `POST url` like [`Self::https_get`] ([`zl_netutils::uplink::NymClient::post`])
     pub fn https_post(
         &self,
         url: http::Uri,
+        headers: http::HeaderMap,
         body: zl_netutils::uplink::Bytes,
-        content_type: http::HeaderValue,
         limits: zl_netutils::uplink::HttpLimits,
     ) -> impl Future<Output = Result<zl_netutils::uplink::HttpResponse, LightClientError>> + Send + use<>
     {
-        let access = self.network.access().cloned();
-        async move {
-            let access = access.ok_or(LightClientError::Offline)?;
-            let nym = access
-                .nym()
-                .ok_or(zl_netutils::uplink::HttpError::SenderExposed)?;
-            Ok(nym.post(url, body, content_type, limits).await?)
-        }
+        let nym = self.sender_hiding_client();
+        async move { Ok(nym?.post(url, headers, body, limits).await?) }
     }
 
     /// One unary lightwallet-protocol call to `server` through a fresh Nym exit, request and answer

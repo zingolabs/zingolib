@@ -97,6 +97,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   three proposing calls now say so.
 
 ### Changed
+- **Breaking:** `nym_http_get(url, headers, limits)` and
+  `nym_http_post(url, headers, body, limits)` take the request headers as a
+  list of `HttpHeader { name, value }`. The `content_type` argument of
+  `nym_http_post` is gone: pass `content-type` in `headers`. A repeated name
+  is sent once per entry, in the order given.
+- **Breaking:** `HttpResponse` carries `headers`, every response header in
+  the order the host sent it. Names are lowercase. A value that is not UTF-8
+  has each invalid byte replaced by U+FFFD.
+- `NymRequestError::InvalidHeader { index, fault }` reports a header that is
+  not legal HTTP by its position in the list, and never shows its text.
+  `NymRequestError::HeaderRefused { name, reason }` reports a header that the
+  library refuses to send: one that names the device (`Forwarded`, `Via`,
+  `X-Forwarded-For`, `X-Real-IP` and their kind), `Host`, or a hop-by-hop
+  header. Both fail before anything is sent.
+- Privacy of request headers. The library adds no header, stores no header
+  between calls, and follows no redirect. A header whose value is the same on
+  every call lets the host link those calls across fresh exits: a key shared
+  by every user of an app narrows the caller to that app, and a value unique
+  to an install or a user is a lasting pseudonym. Sending back a `Set-Cookie`
+  or an `ETag` links calls the same way. The Rust `Debug` output of
+  `HttpHeader` hides the value, but the Kotlin and Swift text forms of the
+  record print it, so do not log a header.
 - A send, a shield or a migration part on a session that runs no Nym client
   fails, where it transmitted over nakednet. The Binding Layer does not
   enable zingolib's `experimental` feature, and it always sets the

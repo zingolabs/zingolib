@@ -57,6 +57,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `RequestFailed(HttpError::Deadline)`).
 
 ### Changed
+- **Breaking:** `LightClient::https_get(url, headers, limits)` and
+  `https_post(url, headers, body, limits)` take the caller's request headers
+  as an `http::HeaderMap`, and the `content_type` argument of `https_post` is
+  gone. The `HttpResponse` they return carries every response header.
+  `netutils::HeaderRefused` and `netutils::HeaderRefusal` describe a header
+  that zingolib refuses to send: one that names the device, `Host`, or a
+  hop-by-hop header. The `zl-netutils` changelog states what a request header
+  reveals to the host.
 - **Breaking:** `SendError::Unroutable` is a new variant. It carries the
   `GetClientError` of a session that is online and cannot make a
   `Transmitter` for its indexer, for example a mixnet route to an `http`
