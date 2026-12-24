@@ -1,9 +1,8 @@
 //! Wallet persistence for [`crate::lightclient::LightClient`].
 
-use futures::FutureExt as _;
 use log::error;
 
-use std::{borrow::BorrowMut as _, fs::remove_file, sync::atomic};
+use std::{fs::remove_file, sync::atomic};
 
 use super::LightClient;
 use crate::data::PollReport;
@@ -99,16 +98,7 @@ impl LightClient {
 
     /// Polls the save task, returning [`self::PollReport`].
     fn poll_save_task(&mut self) -> PollReport<(), std::io::Error> {
-        if let Some(mut save_handle) = self.save_handle.take() {
-            if let Some(save_result) = save_handle.borrow_mut().now_or_never() {
-                PollReport::from_join(save_result)
-            } else {
-                self.save_handle = Some(save_handle);
-                PollReport::NotReady
-            }
-        } else {
-            PollReport::NoHandle
-        }
+        PollReport::poll(&mut self.save_handle)
     }
 
     /// Checks the save task handle in case of failure.

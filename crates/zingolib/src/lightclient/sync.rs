@@ -1,8 +1,5 @@
 //! Sync implementations for [`crate::lightclient::LightClient`] and related types.
 
-use std::borrow::BorrowMut;
-
-use futures::FutureExt;
 use pepper_sync::config::SyncConfig;
 use pepper_sync::error::{SyncError, SyncModeError, SyncRecoveryObservables};
 use pepper_sync::wallet::{SyncMode, SyncModeHandle};
@@ -176,16 +173,7 @@ impl LightClient {
 
     /// Polls the sync task, returning [`self::PollReport`].
     pub fn poll_sync(&mut self) -> PollReport<SyncResult, SyncError<WalletError>> {
-        if let Some(mut sync_handle) = self.sync_handle.take() {
-            if let Some(sync_result) = sync_handle.borrow_mut().now_or_never() {
-                PollReport::from_join(sync_result)
-            } else {
-                self.sync_handle = Some(sync_handle);
-                PollReport::NotReady
-            }
-        } else {
-            PollReport::NoHandle
-        }
+        PollReport::poll(&mut self.sync_handle)
     }
 
     /// Waits until the engine of the Sync Session the latest [`Self::sync`] launched has

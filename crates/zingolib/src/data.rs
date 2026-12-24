@@ -2,7 +2,8 @@
 
 use std::any::Any;
 
-use tokio::task::JoinError;
+use futures::FutureExt as _;
+use tokio::task::{self, JoinError};
 use zl_netutils::lightwallet_protocol;
 
 pub mod parsed_address;
@@ -45,6 +46,20 @@ impl<T, E> PollReport<T, E> {
                 PollReport::Panicked(panic_text(join_error.into_panic().as_ref()))
             }
             Err(join_error) => PollReport::Panicked(join_error.to_string()),
+        }
+    }
+
+    /// - Takes the handle out of `handle` when its task has ended.
+    pub(crate) fn poll(handle: &mut Option<task::JoinHandle<Result<T, E>>>) -> Self {
+        let Some(mut running) = handle.take() else {
+            return PollReport::NoHandle;
+        };
+        match (&mut running).now_or_never() {
+            Some(joined) => PollReport::from_join(joined),
+            None => {
+                *handle = Some(running);
+                PollReport::NotReady
+            }
         }
     }
 }
