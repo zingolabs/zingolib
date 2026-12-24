@@ -24,6 +24,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a shutdown request are handled when they are made. The 50 ms tick, the
   one-second pause tick and the 50 ms shutdown polls of the session-start
   requests and of the mempool monitor are gone with it.
+- BREAKING: `sync` takes a `wallet::SyncSessionGuard` in place of the
+  `wallet::SyncModeHandle`. `SyncModeHandle::begin_session` moves the mode
+  from `NotRunning` to `Running` and returns the guard, and the guard moves
+  the mode to `NotRunning` when the engine returns, panics or is dropped. A
+  consumer no longer resets the mode after a session.
+- BREAKING: a consumer changes the mode with `SyncModeHandle::pause`,
+  `resume` and `stop` alone. `new`, `set`, `apply` and `transition` are no
+  longer public, so no consumer can write `NotRunning`.
+- BREAKING: `SyncModeError::SyncStopping` is a new variant.
+  `begin_session` returns it while a session shuts down.
 - The scanner dispatches loads and scan tasks on the events the loader and
   the workers send: a load ready, the loader idle, a worker's results. The
   wallet write lock is taken on those events alone, where a timer took it

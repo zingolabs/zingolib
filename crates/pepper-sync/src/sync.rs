@@ -35,8 +35,7 @@ use crate::engine::{
     InitialSyncStateOps, ScanTargetOps, ShardTreesOps, SyncStateOps, TransactionRecordOps,
 };
 use crate::error::{
-    ContinuityError, MempoolError, ScanError, ServerError, SyncError, SyncModeError,
-    SyncStatusError,
+    ContinuityError, MempoolError, ScanError, ServerError, SyncError, SyncStatusError,
 };
 use crate::keys::transparent::TransparentAddressId;
 use crate::scan::ScanResults;
@@ -49,7 +48,7 @@ use crate::wallet::traits::{
 };
 use crate::wallet::{
     KeyIdInterface, NoteInterface, NullifierMap, OutputId, OutputInterface, PoolActivation,
-    ScanTarget, SyncMode, SyncModeHandle, TransactionRecord, WalletBlock,
+    ScanTarget, SyncMode, SyncModeHandle, SyncSessionGuard, TransactionRecord, WalletBlock,
 };
 use crate::witness::{ANCHOR_RETENTION_INTERVALS, LocatedTreeData};
 
@@ -206,10 +205,8 @@ where
 
 /// Syncs a wallet to the latest state of the blockchain.
 ///
-/// `sync_mode` is a clone of the handle held by the struct that owns the wallet(s) (i.e. lightclient). The sync
-/// engine will set the `sync_mode` to `Running` at the start of sync.
-/// However, the consumer is required to set the `sync_mode` back to `NotRunning` when sync is succussful or returns an
-/// error. This allows more flexibility and safety with sync task handles etc.
+/// `session` is the guard of [`SyncModeHandle::begin_session`], which set the mode to `Running`. The mode returns
+/// to `NotRunning` when this future ends, whether it returns, panics or is dropped.
 /// `sync_mode` may also be set to `Paused` externally to pause scanning so the wallet lock can be acquired multiple
 /// times in quick sucession without the sync engine interrupting.
 /// Set `sync_mode` back to `Running` to resume scanning.
@@ -222,7 +219,7 @@ pub async fn sync<C, P, W>(
     client: C,
     consensus_parameters: &P,
     wallet: Arc<RwLock<W>>,
-    sync_mode: SyncModeHandle,
+    session: SyncSessionGuard,
     progress: watch::Sender<Option<SyncStatus>>,
     config: SyncConfig,
 ) -> Result<SyncResult, SyncError<W::Error>>
@@ -242,9 +239,7 @@ where
         + SyncShardTrees
         + Send,
 {
-    if sync_mode.transition(SyncMode::NotRunning, SyncMode::Running) != SyncMode::NotRunning {
-        return Err(SyncModeError::SyncAlreadyRunning.into());
-    }
+    let sync_mode = session.mode().clone();
 
     tracing::info!("Starting sync...");
 

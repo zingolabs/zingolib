@@ -19,6 +19,7 @@ use crate::wallet::keys::unified::ReceiverSelection;
 
 mod nu8;
 mod property;
+mod sync_mode_agreement;
 mod twins;
 
 const HOSPITAL_MUSEUM: &str = crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED;

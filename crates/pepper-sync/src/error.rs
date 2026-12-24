@@ -485,6 +485,8 @@ pub enum SyncModeError {
     /// Sync is not paused.
     #[error("sync is not paused")]
     SyncNotPaused,
+    #[error("sync is stopping")]
+    SyncStopping,
 }
 
 #[cfg(test)]

@@ -85,6 +85,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - BREAKING: `LightClient::request_sync_mode` takes a `SyncModeRequest`,
   `Pause` or `Resume`, in place of `pause_sync` and `resume_sync`, which
   were one transition written twice.
+- `LightClient::sync_mode` reads `NotRunning` exactly when no sync engine
+  runs. The engine's own guard resets the mode, so a session that returned,
+  failed or was aborted reads `NotRunning` without a call to `poll_sync` or
+  `await_sync`. `LightClient::wait_for_sync` waits for that mode.
+- BREAKING: `LightClient::sync` and `pause_sync_scoped` fail with
+  `SyncModeError::SyncStopping` while a session shuts down, where they
+  failed with `SyncAlreadyRunning`. `sync` no longer waits for the engine
+  to start, and it no longer returns `SyncLaunchError`.
 - `LightClient` holds its sync mode as `pepper_sync::wallet::SyncModeHandle`,
   so the engine is notified of each pause, resume and stop request. The sync
   launch, `await_sync` and `rescan` await the engine in place of polling it
