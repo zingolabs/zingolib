@@ -50,12 +50,14 @@ fails. Below that floor it stays `Stalled` or `Reconnecting` and never reports
 `Ready`.
 
 **Rate hiding:** Nym sends at a constant rate, so even a global observer cannot
-tell when the wallet is active. On a slow link Nym lowers that rate by itself.
-On a link too slow even for the lowest rate, zingolib drops the constant rate
-for 10 minutes (longer each time), then tries it again: servers still never see
-the device's IP, but an observer of its link sees when the wallet sends. That is
-`RequestTiming::BestEffort`, the default. `Hidden` never drops the constant
-rate (a slow link stays `Stalled`); `Immediate` never uses it.
+tell when the wallet is active. On a slow link (measured on the gateway socket,
+not on Windows) zingolib restarts Nym at the constant rate the link
+carries (about 7 s, shown as `Starting`), and tries the faster rate again
+after 10 minutes (longer each time) once nothing is in flight. A link too slow
+for the lowest rate stays `Stalled`; the constant rate is never dropped. That
+is `RequestTiming::Hidden`, the default. `Immediate` sends with no constant
+rate: servers still never see the device's IP, but an observer of its link sees
+when the wallet sends.
 
 `LightClient::https_get` and `https_post` (Rust) are the exception: they take your
 `HttpLimits { timeout, max_body }` as given and never retry. Pick a timeout the

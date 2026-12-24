@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::io::ErrorKind;
+use std::time::Duration;
 
 use nym_sdk::mixnet::{
     AnonymousSenderTag, InputMessage, Recipient, ReconstructedMessage, TransmissionLane,
@@ -7,11 +8,13 @@ use nym_sdk::mixnet::{
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use super::frame::{self, FrameError, Reply};
 use super::{Conns, ExitClient, ExitError, ExitFailure, Exits, Pings, lock, remote_address, route};
-use crate::time::{MIXNET_KEEPALIVE_INTERVAL, MIXNET_PING_DEADLINE};
+use crate::time::{
+    MIXNET_EXIT_SILENCE, MIXNET_KEEPALIVE_INTERVAL, MIXNET_PING_DEADLINE, MIXNET_REPLY_GAP,
+};
 
 /// Mainnet network requesters (2026-11-24 scout), parsed only, never dialled
 const EXITS: [&str; 3] = [
@@ -29,10 +32,21 @@ fn exits() -> Vec<Recipient> {
         .collect()
 }
 
-/// [`fake_mixnet`] for the supervisor's tests: requests receiver dropped = the nym client gone
-pub(in crate::nym) fn fake_client(seed: u64) -> (ExitClient, mpsc::Receiver<InputMessage>) {
-    let (mixnet, requests, _conns) = fake_mixnet(seed);
-    (mixnet, requests)
+/// Supervisor tests' nym client: requests receiver dropped = the client gone; sender = readings of
+/// the bytes its gateway acknowledged
+pub(in crate::nym) fn fake_client(
+    seed: u64,
+) -> (
+    ExitClient,
+    mpsc::Receiver<InputMessage>,
+    watch::Sender<Option<u64>>,
+) {
+    let (outbound, requests) = mpsc::channel(64);
+    let walk = Exits::new(exits(), StdRng::seed_from_u64(seed)).expect("non-empty");
+    let (address, conns, pings) = (exits()[0], Conns::default(), Pings::default());
+    let (readings, acked) = watch::channel(None);
+    let client = ExitClient::from_parts(address, outbound, conns, pings, walk, acked, None);
+    (client, requests, readings)
 }
 
 /// Supervisor tests' mixnet: `ping` (a request of [`fake_client`]) delivered back to `mixnet`
@@ -52,8 +66,10 @@ fn fake_mixnet(seed: u64) -> (ExitClient, mpsc::Receiver<InputMessage>, Conns) {
     let conns = Conns::default();
     let walk = Exits::new(exits(), StdRng::seed_from_u64(seed)).expect("non-empty");
     let (address, pings) = (exits()[0], Pings::default());
-    let mixnet = ExitClient::from_parts(address, outbound, conns.clone(), pings, walk, None);
-    (mixnet, requests, conns)
+    let (_no_readings, acked) = watch::channel(None);
+    let conns_seen = conns.clone();
+    let mixnet = ExitClient::from_parts(address, outbound, conns, pings, walk, acked, None);
+    (mixnet, requests, conns_seen)
 }
 
 /// Exit's side of the wire format (layout pinned by the golden bytes in the wire-format test)
@@ -379,72 +395,85 @@ async fn concurrent_streams_through_distinct_exits_are_demuxed() {
     );
 }
 
-/// - silent past the client's round trip (link-stretched) or refused → next exit, replayed, with no
-///   cap while the client lives; within the round trip = still waited for
-/// - client gone → `Disconnected`; refused after a reply → no failover
+/// Before the remote's first byte, one exit per stream (the next stream = the next exit)
+///
+/// - refused, or silent past the client's round trip (link-stretched) = the stream's error, exit
+///   released
+/// - exit frames carrying no in-order remote byte (keepalive, reply past a gap) = still silent
+/// - exit's close (a connect that failed there) = EOF; client gone = `Disconnected`
 #[tokio::test(start_paused = true)]
-async fn pre_reply_exit_failures_walk_exits_until_one_answers() {
+async fn an_exit_that_fails_before_the_remotes_first_byte_fails_its_stream() {
     let (mixnet, mut requests, conns) = fake_mixnet(3);
-    // all advances < MIXNET_KEEPALIVE_INTERVAL (no keepalive interleaved)
-    let slow_link = MIXNET_PING_DEADLINE + std::time::Duration::from_secs(5);
+    // every wait < MIXNET_KEEPALIVE_INTERVAL (no keepalive interleaved)
+    let slow_link = MIXNET_PING_DEADLINE + Duration::from_secs(5);
     mixnet.set_round_trip(slow_link);
-    let mut stream = mixnet
+
+    let mut refused = mixnet
         .open("https://zec.rocks".parse().unwrap())
         .await
         .unwrap();
-    let mut opened = next_request(&mut requests).await;
-    stream.write_all(b"client hello").await.unwrap();
+    let first = next_request(&mut requests).await;
+    let conn = conn_of(&first);
+    assert_eq!(first.request, connect(conn, "zec.rocks:443"));
+    refused.write_all(b"client hello").await.unwrap();
     let hello = next_request(&mut requests).await.request;
-    assert_eq!(hello, send(conn_of(&opened), 0, false, b"client hello"));
-
-    let mut tried = vec![opened.exit];
-    for attempt in 1..=7 {
-        let conn = conn_of(&opened);
-        if attempt % 2 == 0 {
-            tokio::time::advance(slow_link).await;
-            let release = next_request(&mut requests).await;
-            let expected = (opened.exit, send(conn, 1, true, b""));
-            assert_eq!(
-                (release.exit, release.request),
-                expected,
-                "silent exit released"
-            );
-        } else {
-            refuse(&conns, conn, "connection refused");
-        }
-        opened = next_request(&mut requests).await;
-        let next = conn_of(&opened);
-        assert_eq!(
-            opened.request,
-            connect(next, "zec.rocks:443"),
-            "attempt {attempt}"
-        );
-        let replay = next_request(&mut requests).await;
-        let expected = (opened.exit, send(next, 0, false, b"client hello"));
-        assert_eq!((replay.exit, replay.request), expected, "attempt {attempt}");
-        tried.push(opened.exit);
-    }
-    let first_round: HashSet<_> = tried[..EXITS.len()]
-        .iter()
-        .map(ToString::to_string)
-        .collect();
-    assert_eq!(
-        first_round.len(),
-        EXITS.len(),
-        "every exit once per round: {tried:?}"
-    );
-    assert_eq!(lock(&conns).len(), 1, "only the live attempt registered");
-
-    tokio::time::advance(MIXNET_PING_DEADLINE).await;
-    tokio::task::yield_now().await;
+    assert_eq!(hello, send(conn, 0, false, b"client hello"));
+    refuse(&conns, conn, "connection refused");
+    let error = refused.read(&mut [0; 8]).await.unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::ConnectionRefused);
+    let error = mixnet_error(error);
     assert!(
-        requests.try_recv().is_err(),
-        "silent past the floor, within the client's round trip: still waited for"
+        matches!(&error, ExitError::Exit(ExitFailure::Refused(reason)) if reason == "connection refused"),
+        "{error:?}"
     );
-    data(&conns, conn_of(&opened), 0, false, b"server hello");
-    let mut hello = [0; 12];
-    stream.read_exact(&mut hello).await.unwrap();
-    assert_eq!(&hello, b"server hello", "eighth exit answers");
+    let release = next_request(&mut requests).await;
+    assert_eq!(
+        (release.exit, release.request),
+        (first.exit, send(conn, 1, true, b"")),
+        "refusing exit released"
+    );
+
+    let mut silent = mixnet
+        .open("https://zec.rocks".parse().unwrap())
+        .await
+        .unwrap();
+    let second = next_request(&mut requests).await;
+    let conn = conn_of(&second);
+    assert_ne!(second.exit, first.exit, "next stream, next exit");
+    silent.write_all(b"client hello").await.unwrap();
+    next_request(&mut requests).await;
+    data(&conns, conn, 0, false, b"");
+    data(&conns, conn, 2, false, b"past a gap");
+    let written = tokio::time::Instant::now();
+    let error = silent.read(&mut [0; 8]).await.unwrap_err();
+    assert_eq!(
+        written.elapsed(),
+        slow_link,
+        "keepalive + out-of-order reply: silent until the client's round trip"
+    );
+    assert_eq!(error.kind(), ErrorKind::TimedOut);
+    let error = mixnet_error(error);
+    assert!(
+        matches!(error, ExitError::Exit(ExitFailure::Silent(within)) if within == slow_link),
+        "{error:?}"
+    );
+    let release = next_request(&mut requests).await;
+    assert_eq!(
+        (release.exit, release.request),
+        (second.exit, send(conn, 1, true, b"")),
+        "silent exit released"
+    );
+
+    let mut closed = mixnet
+        .open("https://zec.rocks".parse().unwrap())
+        .await
+        .unwrap();
+    let conn = conn_of(&next_request(&mut requests).await);
+    closed.write_all(b"client hello").await.unwrap();
+    next_request(&mut requests).await;
+    data(&conns, conn, 0, true, b"");
+    let read = closed.read(&mut [0; 8]).await.unwrap();
+    assert_eq!(read, 0, "exit's close at seq 0 = EOF");
 
     let mut orphaned = mixnet
         .open("https://zec.rocks".parse().unwrap())
@@ -456,26 +485,59 @@ async fn pre_reply_exit_failures_walk_exits_until_one_answers() {
     lock(&conns).clear();
     let error = orphaned.read(&mut [0; 8]).await.unwrap_err();
     assert_eq!(error.kind(), ErrorKind::ConnectionAborted, "client gone");
+    tokio::task::yield_now().await;
+    assert!(lock(&conns).is_empty(), "ended streams deregistered");
+}
 
-    let mut late = mixnet
+/// After the remote's first byte: a reply gap or a silent exit fails the stream, an idle one lives
+#[tokio::test(start_paused = true)]
+async fn replied_stream_fails_on_a_reply_gap_or_a_silent_exit() {
+    let (mixnet, mut requests, conns) = fake_mixnet(6);
+
+    let mut gapped = mixnet
         .open("https://zec.rocks".parse().unwrap())
         .await
         .unwrap();
     let conn = conn_of(&next_request(&mut requests).await);
-    late.write_all(b"q").await.unwrap();
+    gapped.write_all(b"q").await.unwrap();
     next_request(&mut requests).await;
     data(&conns, conn, 0, false, b"a");
-    late.read_exact(&mut [0]).await.unwrap();
-    refuse(&conns, conn, "reset by peer");
-    let error = late.read(&mut [0; 8]).await.unwrap_err();
-    assert_eq!(
-        error.kind(),
-        ErrorKind::ConnectionRefused,
-        "after a reply: no failover"
-    );
+    data(&conns, conn, 2, false, b"c");
+    gapped.read_exact(&mut [0]).await.unwrap();
+    let started = tokio::time::Instant::now();
+    let error = gapped.read(&mut [0; 8]).await.unwrap_err();
+    assert_eq!(started.elapsed(), MIXNET_REPLY_GAP);
+    assert_eq!(error.kind(), ErrorKind::TimedOut);
     let error = mixnet_error(error);
     assert!(
-        matches!(&error, ExitError::Exit { attempts: 1, last: ExitFailure::Refused(reason) } if reason == "reset by peer"),
+        matches!(error, ExitError::Exit(ExitFailure::Gap(gap)) if gap == MIXNET_REPLY_GAP),
+        "{error:?}"
+    );
+    let release = next_request(&mut requests).await.request;
+    assert_eq!(release, send(conn, 1, true, b""), "gapped exit released");
+
+    let mut idle = mixnet
+        .open("https://zec.rocks".parse().unwrap())
+        .await
+        .unwrap();
+    let conn = conn_of(&next_request(&mut requests).await);
+    idle.write_all(b"q").await.unwrap();
+    next_request(&mut requests).await;
+    data(&conns, conn, 0, false, b"a");
+    idle.read_exact(&mut [0]).await.unwrap();
+    tokio::time::advance(MIXNET_EXIT_SILENCE - Duration::from_secs(1)).await;
+    data(&conns, conn, 1, false, b"");
+    tokio::time::advance(MIXNET_EXIT_SILENCE - Duration::from_secs(1)).await;
+    data(&conns, conn, 2, false, b"b");
+    let mut late = [0];
+    idle.read_exact(&mut late).await.unwrap();
+    assert_eq!(&late, b"b", "exit keepalives kept the idle stream");
+    let started = tokio::time::Instant::now();
+    let error = idle.read(&mut [0; 8]).await.unwrap_err();
+    assert_eq!(started.elapsed(), MIXNET_EXIT_SILENCE);
+    let error = mixnet_error(error);
+    assert!(
+        matches!(error, ExitError::Exit(ExitFailure::Silent(silence)) if silence == MIXNET_EXIT_SILENCE),
         "{error:?}"
     );
 }
