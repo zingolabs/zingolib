@@ -13,7 +13,7 @@ pub struct HeaderRefused {
 }
 
 pub fn refusal(name: &http::HeaderName) -> Option<HeaderRefusal> {
-    match name.as_str() {
+    match name.as_str().replace('_', "-").as_str() {
         "forwarded"
         | "forwarded-for"
         | "via"
@@ -33,7 +33,10 @@ pub fn refusal(name: &http::HeaderName) -> Option<HeaderRefusal> {
         | "cf-connecting-ipv6"
         | "fastly-client-ip"
         | "x-envoy-external-address"
-        | "x-appengine-user-ip" => Some(HeaderRefusal::NamesTheDevice),
+        | "x-appengine-user-ip"
+        | "x-azure-clientip"
+        | "x-proxyuser-ip"
+        | "wl-proxy-client-ip" => Some(HeaderRefusal::NamesTheDevice),
         "host" => Some(HeaderRefusal::OwnedByTheUrl),
         "connection"
         | "proxy-connection"
@@ -73,7 +76,17 @@ pub(super) fn sealed(headers: http::HeaderMap) -> Result<http::HeaderMap, Header
 mod tests {
     use super::{HeaderRefusal, HeaderRefused, hidden_from_debug, refusal, sealed};
 
-    const DEVICE_NAMING: [&str; 20] = [
+    const UNDERSCORE_SPELLINGS: [&str; 4] = [
+        "x_forwarded_for",
+        "x_real_ip",
+        "x-forwarded_for",
+        "true_client_ip",
+    ];
+
+    const DEVICE_NAMING: [&str; 23] = [
+        "x-azure-clientip",
+        "x-proxyuser-ip",
+        "wl-proxy-client-ip",
         "forwarded",
         "forwarded-for",
         "via",
@@ -139,6 +152,14 @@ mod tests {
         assert_eq!(
             reasons(&DEVICE_NAMING),
             vec![Some(HeaderRefusal::NamesTheDevice); DEVICE_NAMING.len()]
+        );
+    }
+
+    #[test]
+    fn a_device_naming_header_is_refused_when_spelled_with_underscores() {
+        assert_eq!(
+            reasons(&UNDERSCORE_SPELLINGS),
+            vec![Some(HeaderRefusal::NamesTheDevice); UNDERSCORE_SPELLINGS.len()]
         );
     }
 
