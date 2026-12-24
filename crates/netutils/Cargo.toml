@@ -66,6 +66,10 @@ async-trait = { version = "0.1" }
 serde_json.workspace = true
 tracing.workspace = true
 
+# Nym gateway socket's delivered bytes (`TCP_INFO`, `TCP_CONNECTION_INFO`)
+[target.'cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))'.dependencies]
+libc = { version = "0.2" }
+
 [features]
 globally-public-transparent = []
 diag-serde = []

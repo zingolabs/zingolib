@@ -21,7 +21,7 @@ use nym_sdk::mixnet::{
     InputMessage, MixnetClient, MixnetMessageSender as _, Recipient, ReconstructedMessage,
     TransmissionLane,
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_stream::StreamExt as _;
 
@@ -94,6 +94,7 @@ struct Inner {
     pings: Pings,
     exits: Mutex<Exits>,
     round_trip: Mutex<Duration>,
+    acked: watch::Receiver<Option<u64>>,
     client: Mutex<Option<ClientTask>>,
 }
 
@@ -117,7 +118,14 @@ struct ClientTask {
 
 impl ExitClient {
     /// Reply router on `client` (connected), streams through `exits`
-    pub(super) fn start(client: MixnetClient, exits: Exits) -> Self {
+    ///
+    /// - `acked`: bytes the gateway has acknowledged on `client`'s socket (`None` = no reading on
+    ///   this OS)
+    pub(super) fn start(
+        client: MixnetClient,
+        exits: Exits,
+        acked: watch::Receiver<Option<u64>>,
+    ) -> Self {
         let address = *client.nym_address();
         let (outbound, outbound_rx) = mpsc::channel(OUTBOUND_QUEUE);
         let (conns, pings) = (Conns::default(), Pings::default());
@@ -125,7 +133,11 @@ impl ExitClient {
         let driving = drive(client, outbound_rx, conns.clone(), pings.clone(), stopped);
         let task = tokio::spawn(driving);
         let client = Some(ClientTask { stop, task });
-        Self::from_parts(address, outbound, conns, pings, exits, client)
+        Self::from_parts(address, outbound, conns, pings, exits, acked, client)
+    }
+
+    pub(super) fn acked(&self) -> watch::Receiver<Option<u64>> {
+        self.0.acked.clone()
     }
 
     /// One message to our own address: out through the gateway, three mix hops, back in through
@@ -185,6 +197,7 @@ impl ExitClient {
         conns: Conns,
         pings: Pings,
         exits: Exits,
+        acked: watch::Receiver<Option<u64>>,
         client: Option<ClientTask>,
     ) -> Self {
         Self(Arc::new(Inner {
@@ -194,6 +207,7 @@ impl ExitClient {
             pings,
             exits: Mutex::new(exits),
             round_trip: Mutex::new(MIXNET_PING_DEADLINE),
+            acked,
             client: Mutex::new(client),
         }))
     }

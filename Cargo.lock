@@ -11410,6 +11410,7 @@ dependencies = [
  "hyper",
  "hyper-rustls",
  "hyper-util",
+ "libc",
  "n0-watcher",
  "netwatch",
  "nym-http-api-client",

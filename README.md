@@ -50,8 +50,9 @@ fails. Below that floor it stays `Stalled` or `Reconnecting` and never reports
 `Ready`.
 
 **Rate hiding:** Nym sends at a constant rate, so even a global observer cannot
-tell when the wallet is active. On a slow link zingolib restarts Nym at a lower
-constant rate (about 7 s, shown as `Starting`), and tries the faster rate again
+tell when the wallet is active. On a slow link (measured on the gateway socket,
+not on Windows) zingolib restarts Nym at the constant rate the link
+carries (about 7 s, shown as `Starting`), and tries the faster rate again
 after 10 minutes (longer each time) once nothing is in flight. A link too slow
 for the lowest rate stays `Stalled`; the constant rate is never dropped. That
 is `RequestTiming::Hidden`, the default. `Immediate` sends with no constant

@@ -39,7 +39,7 @@ pub const MIXNET_RESTART_BACKOFF_MAX: Duration = Duration::from_secs(30);
 /// `Ready` held this long clears the failure count (a client that flaps keeps its backoff)
 pub const MIXNET_STABLE_AFTER: Duration = Duration::from_secs(60);
 
-/// Self-ping cadence of a running Nym client (fixed: its window samples the link evenly)
+/// Self-ping cadence of a running Nym client (proof the mixnet round trip is alive)
 pub const MIXNET_PING_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Mean gap between a rate-hidden client's main stream packets (2.4 kB each), fastest first
@@ -53,11 +53,12 @@ pub const MIXNET_SEND_DELAYS: [Duration; 3] = [
     Duration::from_millis(160),
 ];
 
-/// Median self-ping past it = link too slow for the current [`MIXNET_SEND_DELAYS`] step
-///
-/// - right step: median 0.7–1.4 s on a short path; 4–6 s at the README floor (reached at the last
-///   step only)
-pub const MIXNET_SLOW_PING: Duration = Duration::from_secs(3);
+/// Gateway socket's delivered bytes read this often (every OS but Windows)
+pub const MIXNET_DELIVERY_SAMPLE: Duration = Duration::from_secs(1);
+
+/// Under 60% of the stream acknowledged over this = link too slow for the current
+/// [`MIXNET_SEND_DELAYS`] step (30 s: jitter and loss at the README floor trip it)
+pub const MIXNET_DELIVERY_WINDOW: Duration = Duration::from_secs(60);
 
 /// Slowed Nym client restarted one [`MIXNET_SEND_DELAYS`] step faster (while no stream is open)
 /// after `MIN`, doubled per slowdown on one network up to `MAX`
