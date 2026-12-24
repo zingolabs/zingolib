@@ -109,8 +109,8 @@ async fn sync_finds_a_post_quantum_payment_and_its_spend_once_the_chain_admits_a
         chain.mine_empty_blocks(1);
     }
 
-    // sync sees the payment spent and the change: 1_000_000 - 100_000 - fee of 55_000
-    // (11 ZIP 317 Revision 3 actions for the post-quantum input, at the 5_000 zatoshis the indexer reports as its standard fee)
+    // sync sees the payment spent and the change: 1_000_000 - 100_000 - fee of 50_000
+    // (10 ZIP 317 Revision 3 actions for the post-quantum input, at the 5_000 zatoshis the indexer reports as its standard fee)
     client
         .sync_and_await()
         .await
@@ -122,7 +122,7 @@ async fn sync_finds_a_post_quantum_payment_and_its_spend_once_the_chain_admits_a
         .confirmed_transparent_balance;
     assert_eq!(
         balance_after_spending,
-        Some(Zatoshis::const_from_u64(845_000))
+        Some(Zatoshis::const_from_u64(850_000))
     );
 }
 
@@ -346,7 +346,7 @@ async fn a_send_spends_no_post_quantum_output_and_pays_from_it_once_it_is_shield
         Some(Zatoshis::const_from_u64(1_000_000))
     );
 
-    // shield: fee = 13 actions at 5_000 (11 for the post-quantum input, 2 Ironwood actions)
+    // shield: fee = 12 actions at 5_000 (10 for the post-quantum input, 2 Ironwood actions)
     shield_and_mine(&net, &mut client).await;
     assert_eq!(
         synced_transparent_balance(&mut client).await,
@@ -354,7 +354,7 @@ async fn a_send_spends_no_post_quantum_output_and_pays_from_it_once_it_is_shield
     );
     assert_eq!(
         confirmed_balance(&client, ShieldedPool::Ironwood).await,
-        935_000
+        940_000
     );
 
     // the same send of 100_000: the shielded note pays it, at a fee of 3 actions
@@ -371,12 +371,12 @@ async fn a_send_spends_no_post_quantum_output_and_pays_from_it_once_it_is_shield
     );
     assert_eq!(
         confirmed_balance(&client, ShieldedPool::Ironwood).await,
-        820_000
+        825_000
     );
 }
 
 const ACTION_FEE: u64 = 5_000;
-const POST_QUANTUM_INPUT_ACTIONS: u64 = 11;
+const POST_QUANTUM_INPUT_ACTIONS: u64 = 10;
 const SHIELDED_OUTPUT_ACTIONS: u64 = 2;
 
 async fn mine_payments_of(net: &MockNet, receiver: &unified::PqP2shReceiver, values: &[u64]) {
@@ -451,7 +451,8 @@ async fn one_shield_moves_post_quantum_and_legacy_outputs_together() {
         synced_transparent_balance(&mut client).await,
         Some(Zatoshis::ZERO)
     );
-    let fee = (1 + POST_QUANTUM_INPUT_ACTIONS + SHIELDED_OUTPUT_ACTIONS) * ACTION_FEE;
+    // inputs = ceil((5 * 151 legacy bytes + 7_903 post-quantum bytes) / 800) = 11 actions, 2 Ironwood actions
+    let fee = 13 * ACTION_FEE;
     assert_eq!(
         confirmed_balance(&client, ShieldedPool::Ironwood).await,
         LEGACY_PAYMENT + PAYMENT - fee

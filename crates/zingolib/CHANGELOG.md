@@ -68,7 +68,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   post-quantum transparent outputs of the account into the shielded pool beside
   its legacy ones, in one version 7 transaction. That transaction links the
   post-quantum address to the legacy addresses on chain. Each post-quantum input
-  costs 11 logical actions under ZIP 317 Revision 3, and an output worth less
+  costs 10 logical actions under ZIP 317 Revision 3, and an output worth less
   than that fee stays in the wallet. A shield takes the most valuable outputs
   that fit, so a wallet with many post-quantum outputs needs more than one. A
   post-quantum output needs the confirmations the wallet asks of a note.

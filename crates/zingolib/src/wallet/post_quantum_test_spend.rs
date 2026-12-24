@@ -375,13 +375,13 @@ mod tests {
         assert_eq!(bundle.vout()[0].value(), Zatoshis::const_from_u64(100_000));
         assert_eq!(bundle.vout()[0].recipient_address(), Some(recipient));
 
-        // change returns to the receiver of the spent output: 1_000_000 - 100_000 - fee of 11_000
-        // (11 ZIP 317 Revision 3 actions for the post-quantum input, 1_000 zatoshis each from NU7)
+        // change returns to the receiver of the spent output: 1_000_000 - 100_000 - fee of 10_000
+        // (10 ZIP 317 Revision 3 actions for the post-quantum input, 1_000 zatoshis each from NU7)
         assert_eq!(bundle.pq_outputs().len(), 1);
         assert_eq!(bundle.pq_outputs()[0].commitment(), held.commitment());
         assert_eq!(
             bundle.pq_outputs()[0].value(),
-            Zatoshis::const_from_u64(889_000)
+            Zatoshis::const_from_u64(890_000)
         );
 
         // the input's Bonsai signature verifies against the output it spends
