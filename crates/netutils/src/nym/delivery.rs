@@ -5,12 +5,12 @@
 //! - queue depth and round trip not used (jitter and loss swing both seconds deep on a link that
 //!   carries the stream)
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, time::Duration};
 
-use crate::time::{MIXNET_DELIVERY_SAMPLE, MIXNET_DELIVERY_WINDOW};
+use crate::time::{MIXNET_DELIVERY_RECENT, MIXNET_DELIVERY_SAMPLE, MIXNET_DELIVERY_WINDOW};
 
-/// Stream's share (%) a link must acknowledge over the window to keep its rate (measured: links
-/// carrying it ≥ 63, slower ones ≤ 52)
+/// Stream's share (%) a link must acknowledge over [`MIXNET_DELIVERY_WINDOW`] to keep its rate
+/// (measured: links carrying it ≥ 63, slower ones ≤ 52)
 const KEPT_SHARE: u64 = 60;
 
 /// Readings in a row without one byte acknowledged = an outage, never a slow link
@@ -42,6 +42,8 @@ impl Delivery {
     /// stream too fast for it
     ///
     /// - too fast: under [`KEPT_SHARE`] of the stream acknowledged over [`MIXNET_DELIVERY_WINDOW`]
+    ///   → carries [`MIXNET_DELIVERY_RECENT`]'s rate (window's own = 60% of the stream by
+    ///   construction, its start predates the slowdown)
     /// - count gone down = another socket: judged afresh after [`WARM_UP_READINGS`]
     /// - [`OUTAGE_READINGS`] without progress: window dropped (link down ≠ link slow)
     pub(super) fn sample(&mut self, acked: u64) -> Option<u64> {
@@ -65,21 +67,58 @@ impl Delivery {
             return None;
         }
         self.window.push_back(acked);
-        let readings = MIXNET_DELIVERY_WINDOW.as_secs() / MIXNET_DELIVERY_SAMPLE.as_secs();
-        let readings = usize::try_from(readings).ok()?;
-        if self.window.len() <= readings {
+        if self.window.len() > readings(MIXNET_DELIVERY_WINDOW) + 1 {
+            self.window.pop_front();
+        }
+        let carried = self.carried_over(MIXNET_DELIVERY_WINDOW)?;
+        let kept = self.rate.saturating_mul(KEPT_SHARE) / 100;
+        if carried >= kept {
             return None;
         }
-        let first = self.window.pop_front()?;
-        let carried = (acked - first) / MIXNET_DELIVERY_WINDOW.as_secs();
-        let kept = self.rate.saturating_mul(KEPT_SHARE) / 100;
-        (carried < kept).then_some(carried)
+        self.carried_over(MIXNET_DELIVERY_RECENT)
     }
+
+    /// Bytes/s acknowledged over the last `span`, `None` until the window holds that much
+    fn carried_over(&self, span: Duration) -> Option<u64> {
+        let last = self.window.back()?;
+        let first_index = self.window.len().checked_sub(readings(span) + 1)?;
+        let first = self.window.get(first_index)?;
+        Some((last - first) / span.as_secs())
+    }
+}
+
+/// Readings one `span` holds, one per [`MIXNET_DELIVERY_SAMPLE`]
+fn readings(span: Duration) -> usize {
+    let readings = span.as_secs() / MIXNET_DELIVERY_SAMPLE.as_secs();
+    usize::try_from(readings).unwrap_or(usize::MAX)
 }
 
 #[cfg(test)]
 mod tests {
     use super::Delivery;
+
+    /// 20 ms stream (135 kB/s) on a link that carried it for 50 s, then carries 30 kB/s
+    ///
+    /// - too fast at the 31st slow reading (60 s window: 29 fast + 31 slow = 80.75 kB/s, under 60%)
+    /// - carried = the last 15 s (30 kB/s), never the window's 80.75 kB/s
+    #[test]
+    fn a_link_slowed_inside_the_window_is_measured_by_its_last_15_seconds() {
+        let mut delivery = Delivery::new(135_000);
+        for reading in 0..30 {
+            assert_eq!(delivery.sample(reading), None, "warm-up reading {reading}");
+        }
+        let mut acked = 0;
+        for second in 0..50 {
+            acked += 135_000;
+            assert_eq!(delivery.sample(acked), None, "fast second {second}");
+        }
+        for second in 0..30 {
+            acked += 30_000;
+            assert_eq!(delivery.sample(acked), None, "slow second {second}");
+        }
+        acked += 30_000;
+        assert_eq!(delivery.sample(acked), Some(30_000));
+    }
 
     /// 20 ms stream (135 kB/s), one reading per second, 30 warm-up readings skipped
     ///

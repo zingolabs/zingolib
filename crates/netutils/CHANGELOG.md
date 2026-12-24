@@ -89,9 +89,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - BREAKING: `NymConfig.request_timing`: `RequestTiming::Hidden` (default,
   constant-rate sending hides when the wallet talks) or `Immediate`. A link
   whose gateway acknowledges under 60% of the stream for a minute (not on
-  Windows) restarts `Hidden` at the rate it carries (20, 80 or 160 ms per
-  packet), shown as `Starting`; faster is tried again after 10 min, doubled
-  per slowdown. It never falls back to `Immediate`.
+  Windows) restarts `Hidden` at the rate it carried over the last 15 s (20,
+  80 or 160 ms per packet), shown as `Starting`; faster is tried again after
+  10 min, doubled per slowdown. It never falls back to `Immediate`.
 - Routed waits follow the client's round trip (4 × median self-ping, 10–30 s):
   an exit's first reply, dial attempts, the whole connect, and each RPC (a
   caller's shorter deadline raised to 3 round trips). BREAKING:
