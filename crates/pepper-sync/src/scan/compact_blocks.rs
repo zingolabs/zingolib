@@ -1070,7 +1070,7 @@ mod tests {
     fn book_reserving_external_zero(ufvk: &UnifiedFullViewingKey) -> TransparentAddressBook {
         TransparentAddressBook::new(
             [(AccountId::ZERO, ufvk.clone())],
-            None,
+            [],
             TransparentAddressDiscovery {
                 gap_limit: GAP_LIMIT,
                 scopes: TransparentAddressDiscoveryScopes {

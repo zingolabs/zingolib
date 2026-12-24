@@ -7,9 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 use std::num::NonZeroU32;
-use std::sync::Arc;
 
-use secrecy::SecretVec;
 use zcash_keys::address::{Address, TransparentReceiver};
 use zcash_keys::keys::transparent::gap_limits::{
     AddressStore, GapAddressesError, ReconcileOutcome, generate_address_list,
@@ -57,74 +55,28 @@ pub enum BookError {
     PostQuantumIndexNotZero,
 }
 
-/// Seed-backed source of an account's ZIP 333 public keys.
-#[derive(Debug, Clone)]
-pub struct PqKeySource {
+/// ZIP 333 origin + public key of an account's one post-quantum receiver (public data, no seed).
+pub type PqKey = (PqKeyOrigin, PublicKey);
+
+/// Key of ZIP 333 index 0 that the seed of `signer` gives `account` on `network`.
+/// - scope = external, scheme = Bonsai (only values ZIP 333 lets a signer derive)
+/// - mode = regular (ZIP 333 default; one mode for every key of an account)
+pub fn derive_pq_key(
+    signer: &SeedPqSigner,
     network: NetworkType,
-    signer: Arc<SeedPqSigner>,
-}
+    account: AccountId,
+) -> Result<PqKey, PqDerivationError> {
+    let origin = PqKeyOrigin::zip333(
+        network,
+        account,
+        zip32::Scope::External,
+        PqKeyIndex::ZERO,
+        Scheme::BONSAI,
+        KeyMode::Regular,
+    );
+    let public_key = signer.public_key(&origin)?;
 
-impl PqKeySource {
-    pub fn new(network: NetworkType, seed: SecretVec<u8>) -> Result<Self, PqDerivationError> {
-        let signer = SeedPqSigner::new(seed)?;
-
-        Ok(Self {
-            network,
-            signer: Arc::new(signer),
-        })
-    }
-
-    /// ZIP 333 origin of the key behind `account`'s post-quantum receiver `index`.
-    /// - scope = external, scheme = Bonsai (only values ZIP 333 lets a signer derive)
-    /// - mode = regular (ZIP 333 default; one mode for every key of an account)
-    fn origin(
-        &self,
-        account: AccountId,
-        scope: zip32::Scope,
-        index: NonHardenedChildIndex,
-    ) -> Option<PqKeyOrigin> {
-        let key_index = PqKeyIndex::from_u32(index.index())?;
-
-        Some(PqKeyOrigin::zip333(
-            self.network,
-            account,
-            scope,
-            key_index,
-            Scheme::BONSAI,
-            KeyMode::Regular,
-        ))
-    }
-
-    fn derive_index_zero(
-        &self,
-        account: AccountId,
-        scope: TransparentScope,
-    ) -> Result<DerivedPqReceiver, BookError> {
-        let DerivationScheme::Zip333(zip333_scope) = scope.scheme() else {
-            return Err(BookError::UnsupportedScope);
-        };
-        let index = NonHardenedChildIndex::ZERO;
-        let origin = self
-            .origin(account, zip333_scope, index)
-            .ok_or(BookError::IndexSpaceExhausted)?;
-        let public_key = self
-            .signer
-            .public_key(&origin)
-            .map_err(BookError::PostQuantumDerivation)?;
-
-        Ok(DerivedPqReceiver {
-            id: TransparentAddressId::new(account, scope, index),
-            receiver: TransparentReceiver::PqP2sh(pq_receiver(&public_key)),
-            public_key,
-        })
-    }
-}
-
-#[derive(Debug)]
-struct DerivedPqReceiver {
-    id: TransparentAddressId,
-    receiver: TransparentReceiver,
-    public_key: PublicKey,
+    Ok((origin, public_key))
 }
 
 impl From<UnsupportedTransparentKeyScope> for BookError {
@@ -232,11 +184,10 @@ impl FromIterator<Entry> for ReceiverIds {
 #[derive(Debug, Clone)]
 pub struct TransparentAddressBook {
     keys: BTreeMap<AccountId, UnifiedFullViewingKey>,
-    pq_key_source: Option<PqKeySource>,
+    pq_keys: BTreeMap<AccountId, PqKey>,
     discovery: TransparentAddressDiscovery,
     hd_keychains: BTreeMap<(AccountId, TransparentScope), HDKeyChain>,
     ids: ReceiverIds,
-    pq_public_keys: BTreeMap<TransparentAddressId, PublicKey>,
 }
 
 fn child_index(count: u32) -> Result<NonHardenedChildIndex, BookError> {
@@ -252,20 +203,19 @@ fn count_through(index: NonHardenedChildIndex) -> Result<u32, BookError> {
 
 impl TransparentAddressBook {
     /// Derives every hd_keychain's `reserved` prefix and lookahead window.
-    /// `pq_key_source` = `None` for a wallet without its seed: post-quantum hd_keychains stay empty.
+    /// Account without an entry in `pq_keys` (wallet without its seed): its post-quantum hd_keychain stays empty.
     pub fn new(
         keys: impl IntoIterator<Item = (AccountId, UnifiedFullViewingKey)>,
-        pq_key_source: Option<PqKeySource>,
+        pq_keys: impl IntoIterator<Item = (AccountId, PqKey)>,
         discovery: TransparentAddressDiscovery,
         reserved: impl IntoIterator<Item = TransparentAddressId>,
     ) -> Result<Self, BookError> {
         let mut book = Self {
             keys: keys.into_iter().collect(),
-            pq_key_source,
+            pq_keys: pq_keys.into_iter().collect(),
             discovery,
             hd_keychains: BTreeMap::new(),
             ids: ReceiverIds::default(),
-            pq_public_keys: BTreeMap::new(),
         };
         let accounts: Vec<AccountId> = book.keys.keys().copied().collect();
         for account in accounts {
@@ -283,15 +233,20 @@ impl TransparentAddressBook {
     }
 
     /// Starts every BIP 44 hd_keychain of `account` with nothing reserved and derives its lookahead windows.
+    /// `pq_key` = `None` (wallet without its seed): no post-quantum receiver for the account.
     pub fn add_account(
         &mut self,
         account: AccountId,
         key: UnifiedFullViewingKey,
+        pq_key: Option<PqKey>,
     ) -> Result<NewlyWatched, BookError> {
         if self.keys.contains_key(&account) {
             return Err(BookError::AccountExists);
         }
         self.keys.insert(account, key);
+        if let Some(pq_key) = pq_key {
+            self.pq_keys.insert(account, pq_key);
+        }
         let mut newly_watched = NewlyWatched::default();
         for scope in TransparentScope::ALL {
             self.hd_keychains
@@ -323,18 +278,15 @@ impl TransparentAddressBook {
 
     /// ZIP 333 origin and public key behind a post-quantum receiver (what a signer registers to spend from it).
     #[must_use]
-    pub fn pq_signing_key(&self, id: TransparentAddressId) -> Option<(PqKeyOrigin, PublicKey)> {
-        let public_key = *self.pq_public_keys.get(&id)?;
-        let DerivationScheme::Zip333(zip333_scope) = id.scope().scheme() else {
+    pub fn pq_signing_key(&self, id: TransparentAddressId) -> Option<PqKey> {
+        if id.scope() != TransparentScope::PQExternal {
             return None;
-        };
-        let origin = self.pq_key_source.as_ref()?.origin(
-            id.account_id(),
-            zip333_scope,
-            id.address_index(),
-        )?;
+        }
+        if id.address_index() != NonHardenedChildIndex::ZERO {
+            return None;
+        }
 
-        Some((origin, public_key))
+        self.pq_keys.get(&id.account_id()).copied()
     }
 
     /// Account's one post-quantum receiver (ZIP 333 key index 0).
@@ -522,15 +474,12 @@ impl TransparentAddressBook {
         account: AccountId,
         scope: TransparentScope,
     ) -> Result<Entry, BookError> {
-        let DerivedPqReceiver {
-            id,
-            receiver,
-            public_key,
-        } = self
-            .pq_key_source
-            .as_ref()
-            .ok_or(BookError::NoPostQuantumKeySource)?
-            .derive_index_zero(account, scope)?;
+        let (_origin, public_key) = self
+            .pq_keys
+            .get(&account)
+            .ok_or(BookError::NoPostQuantumKeySource)?;
+        let id = TransparentAddressId::new(account, scope, NonHardenedChildIndex::ZERO);
+        let receiver = TransparentReceiver::PqP2sh(pq_receiver(public_key));
         let hd_keychain = self
             .hd_keychains
             .get_mut(&(account, scope))
@@ -541,7 +490,6 @@ impl TransparentAddressBook {
         hd_keychain.receivers.push(receiver);
         hd_keychain.reserved = count_through(id.address_index())?;
         self.ids.insert(receiver, id);
-        self.pq_public_keys.insert(id, public_key);
 
         Ok((id, receiver))
     }
@@ -552,7 +500,7 @@ impl TransparentAddressBook {
         account: AccountId,
         scope: TransparentScope,
     ) -> Result<NewlyWatched, BookError> {
-        if self.pq_key_source.is_none() {
+        if !self.pq_keys.contains_key(&account) {
             return Ok(NewlyWatched::default());
         }
         let hd_keychain = self
@@ -737,7 +685,7 @@ mod tests {
             scopes: TransparentAddressDiscoveryScopes::recovery(),
         };
         let book =
-            TransparentAddressBook::new([(ACCOUNT, ufvk.clone())], None, every_scope_two_ahead, [])
+            TransparentAddressBook::new([(ACCOUNT, ufvk.clone())], [], every_scope_two_ahead, [])
                 .unwrap();
 
         let watched_ids: Vec<(TransparentScope, u32)> = book
@@ -777,7 +725,7 @@ mod tests {
             .unwrap()
             .to_unified_full_viewing_key();
         let mut book =
-            TransparentAddressBook::new([(ACCOUNT, ufvk)], None, external_only(3), []).unwrap();
+            TransparentAddressBook::new([(ACCOUNT, ufvk)], [], external_only(3), []).unwrap();
         assert_eq!(child_indexes(book.reserved()), [] as [u32; 0]);
         assert_eq!(child_indexes(book.watched()), [0, 1, 2]);
 
@@ -821,7 +769,7 @@ mod tests {
             .unwrap()
             .to_unified_full_viewing_key();
         let mut book =
-            TransparentAddressBook::new([(ACCOUNT, ufvk)], None, external_only(3), []).unwrap();
+            TransparentAddressBook::new([(ACCOUNT, ufvk)], [], external_only(3), []).unwrap();
         for expected_index in 0..4 {
             let handed_out = book
                 .reserve_next(ACCOUNT, TransparentScope::External)
@@ -867,7 +815,7 @@ mod tests {
         let ufvk = UnifiedSpendingKey::from_seed(&MAIN_NETWORK, &[7; 32], ACCOUNT)
             .unwrap()
             .to_unified_full_viewing_key();
-        let mut book = TransparentAddressBook::new([], None, external_only(3), []).unwrap();
+        let mut book = TransparentAddressBook::new([], [], external_only(3), []).unwrap();
         let external_zero = TransparentAddressId::new(
             ACCOUNT,
             TransparentScope::External,
@@ -887,13 +835,13 @@ mod tests {
             Err(BookError::UnknownAccount)
         ));
 
-        let newly_watched = book.add_account(ACCOUNT, ufvk.clone()).unwrap();
+        let newly_watched = book.add_account(ACCOUNT, ufvk.clone(), None).unwrap();
         assert_eq!(child_indexes(newly_watched), [0, 1, 2]);
         assert_eq!(child_indexes(book.reserved()), [] as [u32; 0]);
         assert_eq!(child_indexes(book.watched()), [0, 1, 2]);
 
         assert!(matches!(
-            book.add_account(ACCOUNT, ufvk),
+            book.add_account(ACCOUNT, ufvk, None),
             Err(BookError::AccountExists)
         ));
     }
@@ -951,8 +899,10 @@ mod tests {
         let ufvk = UnifiedSpendingKey::from_seed(&TEST_NETWORK, &[7; 32], ACCOUNT)
             .expect("a 32-byte seed derives the spending key of account zero")
             .to_unified_full_viewing_key();
-        let key_source = PqKeySource::new(NetworkType::Test, SecretVec::new(vec![7; 32]))
-            .expect("a 32-byte seed is a valid key source");
+        let signer = SeedPqSigner::new(secrecy::SecretVec::new(vec![7; 32]))
+            .expect("a 32-byte seed is a valid signer seed");
+        let pq_key = derive_pq_key(&signer, NetworkType::Test, ACCOUNT)
+            .expect("a valid seed derives the key of account zero");
         let discovery = TransparentAddressDiscovery {
             gap_limit: bounded(gap_limit),
             scopes: TransparentAddressDiscoveryScopes {
@@ -962,7 +912,7 @@ mod tests {
             },
         };
 
-        TransparentAddressBook::new([(ACCOUNT, ufvk)], Some(key_source), discovery, [])
+        TransparentAddressBook::new([(ACCOUNT, ufvk)], [(ACCOUNT, pq_key)], discovery, [])
             .expect("a viewing key derived from a valid seed derives its receivers")
     }
 
@@ -999,13 +949,32 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_of_the_book_derives_no_post_quantum_key_for_an_account_added_to_it() {
+        let mut copy = post_quantum_book(10).clone();
+        let added = AccountId::const_from_u32(1);
+        let ufvk = UnifiedSpendingKey::from_seed(&TEST_NETWORK, &[7; 32], added)
+            .expect("a 32-byte seed derives the spending key of account one")
+            .to_unified_full_viewing_key();
+
+        let newly_watched = copy
+            .add_account(added, ufvk, None)
+            .expect("the copy holds no account one");
+
+        assert_eq!(child_indexes(newly_watched), [] as [u32; 0]);
+        assert!(matches!(
+            copy.post_quantum_receiver(added),
+            Err(BookError::NoPostQuantumKeySource)
+        ));
+    }
+
+    #[test]
     fn post_quantum_keys_need_a_seed() {
         let ufvk = UnifiedSpendingKey::from_seed(&TEST_NETWORK, &[7; 32], ACCOUNT)
             .unwrap()
             .to_unified_full_viewing_key();
 
         let seedless_book =
-            TransparentAddressBook::new([(ACCOUNT, ufvk)], None, external_only(1), [])
+            TransparentAddressBook::new([(ACCOUNT, ufvk)], [], external_only(1), [])
                 .expect("a viewing key derived from a valid seed derives its receivers");
         assert!(
             seedless_book
