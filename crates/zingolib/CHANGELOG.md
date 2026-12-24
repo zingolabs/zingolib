@@ -100,6 +100,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `LightClient::sync` fails with it when the last session has returned and
   no call to `poll_sync` or `await_sync` has collected its result. The
   result stays with the client. A launch never discards it.
+- BREAKING: `LightClient::pause_sync_scoped` and `SyncPauseGuard` are
+  private to the crate. Every function that takes the guard was already
+  private, so no consumer could use it. A consumer pauses and resumes the
+  engine with `LightClient::request_sync_mode`.
 - `LightClient` holds its sync mode as `pepper_sync::wallet::SyncModeHandle`,
   so the engine is notified of each pause, resume and stop request. The sync
   launch, `await_sync` and `rescan` await the engine in place of polling it

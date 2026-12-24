@@ -1787,7 +1787,7 @@ impl LightClient {
     /// [`Self::migrate_immediately`] self-syncs and so stops a consumer's
     /// continuous sync, and the internal
     /// `migrate_immediately_presynced` takes a
-    /// [`SyncPauseGuard`] that cannot cross FFI. The caller keeps the wallet
+    /// `SyncPauseGuard` that cannot cross FFI. The caller keeps the wallet
     /// synced, exactly as it must before any send.
     ///
     /// Preview the plan first with [`Self::plan_immediate_migration`] (its

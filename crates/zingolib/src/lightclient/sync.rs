@@ -283,7 +283,7 @@ impl LightClient {
     /// final batch, so it is *not* paused. The call fails with
     /// [`SyncModeError::SyncStopping`] and the caller should await
     /// shutdown first.
-    pub fn pause_sync_scoped(&self) -> Result<SyncPauseGuard, SyncModeError> {
+    pub(crate) fn pause_sync_scoped(&self) -> Result<SyncPauseGuard, SyncModeError> {
         loop {
             let resume_on_drop = match self.sync_mode() {
                 SyncMode::Running => {
@@ -368,7 +368,7 @@ impl LightClient {
 /// its writes. That turns the requirement into a compile-time contract: the
 /// racy call shape (planning against a wallet a running sync is still
 /// mutating) has no well-typed spelling.
-pub struct SyncPauseGuard {
+pub(crate) struct SyncPauseGuard {
     sync_mode: SyncModeHandle,
     resume_on_drop: bool,
 }
