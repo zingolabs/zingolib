@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `LightClient::sync_session` returns a `lightclient::sync::SyncSession`:
+  `Idle`, `Running`, `Paused`, `Stopping` or `Finished`. It reads the sync
+  mode and the task of the session together. `Finished` means that the
+  engine returned and its result waits for `poll_sync` or `await_sync`.
+  `LightClient::sync_mode` reads `NotRunning` in that state.
 - `LightClient::grpc_json`: one unary lightwallet-protocol call to any server
   over Nym, proto3 JSON in and out. `LightClientError::JsonCallError` and
   `netutils::JsonCallError` carry its failure.

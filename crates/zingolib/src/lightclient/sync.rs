@@ -3,6 +3,7 @@
 use pepper_sync::config::SyncConfig;
 use pepper_sync::error::{SyncError, SyncModeError, SyncRecoveryObservables};
 use pepper_sync::wallet::{SyncMode, SyncModeHandle};
+use tokio::task;
 
 use crate::data::PollReport;
 use crate::wallet::error::WalletError;
@@ -18,6 +19,45 @@ pub enum SyncModeRequest {
     Pause,
     /// Resume a paused engine.
     Resume,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncSession {
+    Idle,
+    Running,
+    Paused,
+    Stopping,
+    Finished,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SyncTask {
+    Absent,
+    Unfinished,
+    Finished,
+}
+
+impl SyncTask {
+    fn of<T>(handle: Option<&task::JoinHandle<T>>) -> Self {
+        match handle {
+            None => Self::Absent,
+            Some(handle) if handle.is_finished() => Self::Finished,
+            Some(_) => Self::Unfinished,
+        }
+    }
+}
+
+impl SyncSession {
+    pub(crate) fn of(mode: SyncMode, task: SyncTask) -> Self {
+        match (mode, task) {
+            (SyncMode::NotRunning, SyncTask::Absent) => Self::Idle,
+            (SyncMode::NotRunning, SyncTask::Unfinished) => Self::Stopping,
+            (SyncMode::NotRunning, SyncTask::Finished) => Self::Finished,
+            (SyncMode::Running, _) => Self::Running,
+            (SyncMode::Paused, _) => Self::Paused,
+            (SyncMode::Shutdown, _) => Self::Stopping,
+        }
+    }
 }
 
 /// Minted log marker opening the sync engine's span.
@@ -44,12 +84,13 @@ impl LightClient {
     /// Launches sync as [`Self::sync`] does, with `sync_config` in place of the wallet's
     /// stored sync config. The stored config is not modified.
     async fn sync_with_config(&mut self, sync_config: SyncConfig) -> Result<(), LightClientError> {
-        if self.sync_handle.is_some() {
-            return Err(match self.sync_mode() {
-                SyncMode::NotRunning => LightClientError::SyncResultUncollected,
-                SyncMode::Running | SyncMode::Paused => SyncModeError::SyncAlreadyRunning.into(),
-                SyncMode::Shutdown => SyncModeError::SyncStopping.into(),
-            });
+        match self.sync_session() {
+            SyncSession::Idle => {}
+            SyncSession::Finished => return Err(LightClientError::SyncResultUncollected),
+            SyncSession::Running | SyncSession::Paused => {
+                return Err(SyncModeError::SyncAlreadyRunning.into());
+            }
+            SyncSession::Stopping => return Err(SyncModeError::SyncStopping.into()),
         }
         let client = self
             .require_indexer()?
@@ -169,6 +210,10 @@ impl LightClient {
             SyncMode::NotRunning => Err(SyncModeError::SyncNotRunning),
             SyncMode::Running | SyncMode::Paused | SyncMode::Shutdown => Ok(()),
         }
+    }
+
+    pub fn sync_session(&self) -> SyncSession {
+        SyncSession::of(self.sync_mode(), SyncTask::of(self.sync_handle.as_ref()))
     }
 
     /// Polls the sync task, returning [`self::PollReport`].
@@ -461,6 +506,67 @@ mod tests {
         );
     }
 
+    #[test]
+    fn every_mode_and_task_pair_has_one_session_state() {
+        use super::{SyncSession, SyncTask};
+
+        let table = [
+            (SyncMode::NotRunning, SyncTask::Absent, SyncSession::Idle),
+            (
+                SyncMode::NotRunning,
+                SyncTask::Unfinished,
+                SyncSession::Stopping,
+            ),
+            (
+                SyncMode::NotRunning,
+                SyncTask::Finished,
+                SyncSession::Finished,
+            ),
+            (SyncMode::Running, SyncTask::Absent, SyncSession::Running),
+            (
+                SyncMode::Running,
+                SyncTask::Unfinished,
+                SyncSession::Running,
+            ),
+            (SyncMode::Running, SyncTask::Finished, SyncSession::Running),
+            (SyncMode::Paused, SyncTask::Absent, SyncSession::Paused),
+            (SyncMode::Paused, SyncTask::Unfinished, SyncSession::Paused),
+            (SyncMode::Paused, SyncTask::Finished, SyncSession::Paused),
+            (SyncMode::Shutdown, SyncTask::Absent, SyncSession::Stopping),
+            (
+                SyncMode::Shutdown,
+                SyncTask::Unfinished,
+                SyncSession::Stopping,
+            ),
+            (
+                SyncMode::Shutdown,
+                SyncTask::Finished,
+                SyncSession::Stopping,
+            ),
+        ];
+        for (mode, task, session) in table {
+            assert_eq!(SyncSession::of(mode, task), session, "{mode:?} {task:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_client_reads_its_session_from_its_mode_and_its_task() {
+        use super::SyncSession;
+
+        let mut client = offline_client(SyncMode::NotRunning).await;
+        assert_eq!(client.sync_session(), SyncSession::Idle);
+
+        client.sync_handle = Some(tokio::spawn(std::future::pending()));
+        assert_eq!(client.sync_session(), SyncSession::Stopping);
+
+        let returned_session = tokio::spawn(async { Ok(session_without_scanning()) });
+        while !returned_session.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        client.sync_handle = Some(returned_session);
+        assert_eq!(client.sync_session(), SyncSession::Finished);
+    }
+
     #[tokio::test]
     async fn a_launch_over_an_uncollected_session_is_refused_with_the_state_of_that_session() {
         let returned = offline_client(SyncMode::NotRunning).await;
@@ -469,7 +575,11 @@ mod tests {
         let stopping = offline_client(SyncMode::Shutdown).await;
         for mut client in [returned, running, paused, stopping] {
             let mode = client.sync_mode();
-            client.sync_handle = Some(tokio::spawn(async { Ok(session_without_scanning()) }));
+            let returned_session = tokio::spawn(async { Ok(session_without_scanning()) });
+            while !returned_session.is_finished() {
+                tokio::task::yield_now().await;
+            }
+            client.sync_handle = Some(returned_session);
 
             let launched = client.sync().await;
 
