@@ -526,6 +526,26 @@ impl LightClient {
         }
     }
 
+    /// One unary lightwallet-protocol call to `server` through a fresh Nym exit, request and answer
+    /// as proto3 JSON ([`zl_netutils::uplink::NymClient::unary_json`]), refused off the mixnet;
+    /// returned future borrows nothing (drop the client's lock before awaiting it)
+    pub fn grpc_json(
+        &self,
+        server: http::Uri,
+        method: String,
+        request: String,
+        timeout: std::time::Duration,
+    ) -> impl Future<Output = Result<String, LightClientError>> + Send + use<> {
+        let access = self.network.access().cloned();
+        async move {
+            let access = access.ok_or(LightClientError::Offline)?;
+            let nym = access
+                .nym()
+                .ok_or(zl_netutils::JsonCallError::SenderExposed)?;
+            Ok(nym.unary_json(server, &method, &request, timeout).await?)
+        }
+    }
+
     pub fn connected_indexer_uri(&self) -> Option<http::Uri> {
         self.network.connected().map(|(uri, _indexer)| uri.clone())
     }

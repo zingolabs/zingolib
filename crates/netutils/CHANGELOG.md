@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   replacement.
 
 ### Added
+- `NymClient::unary_json(server, method, request, timeout)`: any unary
+  lightwallet-protocol method over a fresh Nym exit, proto3 JSON in and out,
+  failing with `JsonCallError`. `timeout` bounds the whole call as given.
 - **Breaking:** the `experimental` feature, which replaces
   `testutils`. It is never part of a shipped build. It exposes what
   `testutils` exposed. A consumer that enabled `testutils` must enable
@@ -69,13 +72,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - BREAKING: speed is each server's median answer time,
   `ServerStatus::Answering { answer }`; `Overloaded` only when the server
   says so. `ServerRecorder::new` is now `default()`.
-- Nym is `Ready` only while self-pings come back within 10 s; a later one shows
-  `Stalled` and is retried at once. Only two not back within 30 s replace the
-  client, so a slow link no longer restarts it.
+- Nym is `Ready` after two self-pings in a row back within 10 s; a later one
+  shows `Stalled`. Only two not back within 30 s replace the client, so a slow
+  link no longer restarts it.
 - Each Nym start that times out gives the next one 60 s more, up to 180 s.
-- The Nym gateway socket's send buffer is capped at 125 kB (`SO_SNDBUF`, every
-  Unix), so Nym slows its own sending on a slow uplink; loop cover 1/s (Nym
-  default 5/s).
+- Nym client tuning: loop cover 1/s (default 5/s), ack wait 6 s (default
+  1.5 s), at most 10 resends per packet (default: forever).
 - BREAKING: `Indexer` and `TransparentIndexer` return `IndexerError`
   (`Unreached`, `Lost`, `Deadline`, `Answered`), and streams come back as
   `IndexerStream`. A stream cut before the server's `grpc-status` is `Lost`
@@ -84,16 +86,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - BREAKING: `SendTransactionError::Rpc` is `Failed(IndexerError)`;
   `GetClientError::Unreachable` is `ProbeFailed(IndexerError)`;
   `HttpError::Fetch`/`Body` are `Unreached` (nothing sent) / `Lost`.
-- BREAKING: `NymConfig.request_timing`: `RequestTiming::BestEffort` (default),
-  `Hidden` (constant-rate sending hides when the wallet talks) or `Immediate`.
-  `BestEffort` stays rate-hidden on a slow link (Nym slows its own stream). A
-  link too slow even for that (median of 8 self-pings late) gets `Immediate`
-  for 10 min, doubled per fallback, then rate hiding is tried again.
+- BREAKING: `NymConfig.request_timing`: `RequestTiming::Hidden` (default,
+  constant-rate sending hides when the wallet talks) or `Immediate`. A link
+  whose gateway acknowledges under 60% of the stream for a minute (not on
+  Windows) restarts `Hidden` at the rate it carries (20, 80 or 160 ms per
+  packet), shown as `Starting`; faster is tried again after 10 min, doubled
+  per slowdown. It never falls back to `Immediate`.
 - Routed waits follow the client's round trip (4 × median self-ping, 10–30 s):
-  an exit's first reply, dial attempts (a handshake the exit closes → fresh
-  exit), the whole connect, and each RPC (a caller's shorter deadline raised to
-  3 round trips). Streams walk exits with no 5-exit cap. BREAKING:
+  an exit's first reply, dial attempts, the whole connect, and each RPC (a
+  caller's shorter deadline raised to 3 round trips). BREAKING:
   `time::EXIT_FIRST_REPLY_DEADLINE` removed.
+- A mixnet stream keeps its one exit: an exit that refuses, stays silent, or
+  leaves a reply gap fails the stream (`ExitError::Exit(ExitFailure)`), and the
+  indexer dial or the caller tries again on a fresh exit.
 - Every Nym start uses the cached directory while its rotation is valid, even
   after a failed start (the client refreshes its topology from nym-api).
 - The Nym client routes only through gateways at 95% performance or more (nym
