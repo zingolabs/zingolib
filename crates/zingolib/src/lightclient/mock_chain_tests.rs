@@ -4948,7 +4948,7 @@ mod boundary_pruning {
     use crate::testutils::mock_indexer::{Fault, MockChain, MockNet, Rpc};
     use crate::wallet::LightWallet;
     use crate::wallet::migration::parts::SkipReason;
-    use crate::wallet::migration::{MigrationParams, PartState, PrepareResult};
+    use crate::wallet::migration::{MigrationParams, PartState, PrepareOutcome};
 
     use super::{HOSPITAL_MUSEUM, fund};
 
@@ -5138,13 +5138,13 @@ mod boundary_pruning {
             .prepare_part(account, &mut probe, &params)
             .expect("an unavailable boundary is a skip, not an error")
         {
-            PrepareResult::Skip(SkipReason::MissedBoundary { boundary }) => {
+            PrepareOutcome::Skip(SkipReason::MissedBoundary { boundary }) => {
                 assert_eq!(boundary, anchor_boundary);
             }
-            PrepareResult::Skip(other) => {
+            PrepareOutcome::Skip(other) => {
                 panic!("the part skipped for the wrong reason: {other:?}")
             }
-            PrepareResult::Ready { .. } => {
+            PrepareOutcome::Ready { .. } => {
                 panic!("the anchor boundary's tree state must be unavailable")
             }
         }

@@ -151,20 +151,20 @@ fn split_outcome_json(outcome: migrate::SplitOutcome) -> json::JsonValue {
     }
 }
 
-fn part_result_json(result: &migrate::PartSendResult) -> json::JsonValue {
+fn part_result_json(result: &migrate::PartSendOutcome) -> json::JsonValue {
     match result {
-        migrate::PartSendResult::Sent(txid) => object! {
+        migrate::PartSendOutcome::Sent(txid) => object! {
             "kind" => "sent",
             "txid" => txid.to_string(),
         },
-        migrate::PartSendResult::Slid => object! { "kind" => "slid" },
-        migrate::PartSendResult::NotDue {
+        migrate::PartSendOutcome::Slid => object! { "kind" => "slid" },
+        migrate::PartSendOutcome::NotDue {
             window_opens_unix_time,
         } => object! {
             "kind" => "not_due",
             "window_opens_unix_time" => *window_opens_unix_time,
         },
-        migrate::PartSendResult::Failed { error } => object! {
+        migrate::PartSendOutcome::Failed { error } => object! {
             "kind" => "failed",
             "error" => error.clone(),
         },

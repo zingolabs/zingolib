@@ -21,7 +21,7 @@ use zcash_transparent::address::TransparentAddress;
 use pepper_sync::{
     error::SyncError,
     keys::transparent::TransparentAddressId,
-    sync::{SyncResult, SyncStatus},
+    sync::{SyncReport, SyncStatus},
     wallet::SyncMode,
 };
 use zl_netutils::Indexer as _;
@@ -124,7 +124,7 @@ pub struct LightClient {
     network: session::Session,
     wallet: WalletMeta,
     sync_mode: Arc<AtomicU8>,
-    sync_handle: Option<JoinHandle<Result<SyncResult, SyncError<WalletError>>>>,
+    sync_handle: Option<JoinHandle<Result<SyncReport, SyncError<WalletError>>>>,
     /// The receiving end of the sync engine's progress channel, answering status queries without the wallet lock.
     sync_progress: tokio::sync::watch::Receiver<Option<SyncStatus>>,
     save_active: Arc<AtomicBool>,

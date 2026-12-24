@@ -64,7 +64,7 @@ pub(crate) mod transmission;
 pub use immediate::{ImmediateMigrationPlan, ImmediateMigrationTx};
 pub use params::MigrationParams;
 pub use parts::{
-    BoundNote, BoundaryWitness, PartId, PartRecord, PartState, PrepareResult, ProvedPart,
+    BoundNote, BoundaryWitness, PartId, PartRecord, PartState, PrepareOutcome, ProvedPart,
     SigningStrategy,
 };
 pub use quantize::{Denominations, decompose};

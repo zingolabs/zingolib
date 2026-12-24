@@ -85,6 +85,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `LightClientError::IndexerError` carries `netutils::IndexerError`.
   `update_current_price` returns at once when every source is refused before
   sending (e.g. mixnet off).
+- **Breaking:** five types are renamed, with their fields and variants
+  unchanged. `lightclient::migrate::PartSendResult` is `PartSendOutcome`.
+  `lightclient::migrate::MigrationSummary` is `MigrationReport`.
+  `lightclient::migrate::ImmediateMigrationSummary` is
+  `ImmediateMigrationReport`. `wallet::migration::parts::PrepareResult` is
+  `PrepareOutcome`. `pepper_sync::sync::SyncResult` is `SyncReport`.
 
 ### Deprecated
 

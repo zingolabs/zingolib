@@ -25,7 +25,7 @@ use zcash_protocol::value::Zatoshis;
 use zingolib::data::parsed_address::parse_address_json;
 use zingolib::data::{PollReport, proposal};
 use zingolib::lightclient::migrate::{
-    ImmediateMigrationPhase, ImmediateMigrationStatus, PartSendResult, SplitOutcome, SplitPhase,
+    ImmediateMigrationPhase, ImmediateMigrationStatus, PartSendOutcome, SplitOutcome, SplitPhase,
     SplitStatus, SplitStep,
 };
 use zingolib::lightclient::{LightClient, SaveShutdown, TransmitProgressHandle};
@@ -1455,12 +1455,12 @@ async fn run_migration(
                         "part" => outcome.part.0,
                         "denomination" => outcome.denomination,
                         "result" => match &outcome.result {
-                            PartSendResult::Sent(txid) => object! { "sent" => txid.to_string() },
-                            PartSendResult::Slid => object! { "slid" => true },
-                            PartSendResult::NotDue { window_opens_unix_time } => {
+                            PartSendOutcome::Sent(txid) => object! { "sent" => txid.to_string() },
+                            PartSendOutcome::Slid => object! { "slid" => true },
+                            PartSendOutcome::NotDue { window_opens_unix_time } => {
                                 object! { "not_due_until" => *window_opens_unix_time }
                             }
-                            PartSendResult::Failed { error } => {
+                            PartSendOutcome::Failed { error } => {
                                 object! { "failed" => error.clone() }
                             }
                         },

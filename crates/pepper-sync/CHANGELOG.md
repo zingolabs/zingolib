@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Every request is retried up to 3 times, 3 s apart, after a failure the same
   server may recover from (`MaybeRecoverableServer`). A cut block or
   subtree-root stream resumes after the last item received.
+- **Breaking:** `sync::SyncResult` is renamed `sync::SyncReport`. Its fields
+  are unchanged.
 
 ### Deprecated
 

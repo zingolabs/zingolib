@@ -17,7 +17,7 @@ use crate::data::PollReport;
 use crate::wallet::error::WalletError;
 
 use super::LightClient;
-use super::SyncResult;
+use super::SyncReport;
 use super::error::LightClientError;
 
 use zl_netutils::time::SYNC_START_TIMEOUT;
@@ -228,7 +228,7 @@ impl LightClient {
     }
 
     /// Polls the sync task, returning [`self::PollReport`].
-    pub fn poll_sync(&mut self) -> PollReport<SyncResult, SyncError<WalletError>> {
+    pub fn poll_sync(&mut self) -> PollReport<SyncReport, SyncError<WalletError>> {
         if let Some(mut sync_handle) = self.sync_handle.take() {
             if let Some(sync_result) = sync_handle.borrow_mut().now_or_never() {
                 self.sync_mode
@@ -256,7 +256,7 @@ impl LightClient {
     }
 
     /// Awaits until sync has successfully completed or failed.
-    /// Returns [`pepper_sync::sync::SyncResult`] if successful.
+    /// Returns [`pepper_sync::sync::SyncReport`] if successful.
     /// Returns [`crate::lightclient::error::LightClientError`] on failure.
     ///
     /// A continuous Sync Session, one with `shutdown_on_completion` unset,
@@ -268,7 +268,7 @@ impl LightClient {
     /// A successful session's return is also when the migration part
     /// witnesses are captured. See [`Self::capture_migration_witnesses`] for
     /// capturing them while a continuous Sync Session runs.
-    pub async fn await_sync(&mut self) -> Result<SyncResult, LightClientError> {
+    pub async fn await_sync(&mut self) -> Result<SyncReport, LightClientError> {
         // Completion-detection quantum: at 500ms this added up to half a
         // second of pure quantization to every sync_and_await, a visible
         // fraction of every test's sync cost.
@@ -295,7 +295,7 @@ impl LightClient {
     }
 
     /// Calls [`crate::lightclient::LightClient::sync`] and then [`crate::lightclient::LightClient::await_sync`].
-    pub async fn sync_and_await(&mut self) -> Result<SyncResult, LightClientError> {
+    pub async fn sync_and_await(&mut self) -> Result<SyncReport, LightClientError> {
         self.sync().await?;
         self.await_sync().await
     }
@@ -310,7 +310,7 @@ impl LightClient {
     /// A running or paused sync is stopped and awaited first, and its result is discarded.
     /// The stopped sync is not relaunched: a consumer that keeps sync running relaunches it
     /// with [`Self::sync`] when this returns.
-    pub async fn sync_to_tip_and_await(&mut self) -> Result<SyncResult, LightClientError> {
+    pub async fn sync_to_tip_and_await(&mut self) -> Result<SyncReport, LightClientError> {
         if self.stop_sync().is_ok() {
             let _stopped_session_result = self.await_sync().await;
         }
@@ -327,7 +327,7 @@ impl LightClient {
     }
 
     /// Calls [`crate::lightclient::LightClient::rescan`] and then [`crate::lightclient::LightClient::await_sync`].
-    pub async fn rescan_and_await(&mut self) -> Result<SyncResult, LightClientError> {
+    pub async fn rescan_and_await(&mut self) -> Result<SyncReport, LightClientError> {
         self.rescan().await?;
         self.await_sync().await
     }
@@ -464,7 +464,7 @@ mod tests {
 
     use super::atomic;
     use crate::data::PollReport;
-    use crate::lightclient::{LightClient, SyncResult};
+    use crate::lightclient::{LightClient, SyncReport};
     use crate::testutils::synthetic_wallet::SyntheticWalletBuilder;
 
     /// An offline client whose sync-mode atomic the tests drive directly.
@@ -606,9 +606,9 @@ mod tests {
     }
 
     /// The result of a session that was stopped before it scanned a block.
-    fn session_without_scanning() -> SyncResult {
+    fn session_without_scanning() -> SyncReport {
         const NOTHING_SCANNED: u32 = 0;
-        SyncResult {
+        SyncReport {
             sync_start_height: H0,
             sync_end_height: H0,
             blocks_scanned: NOTHING_SCANNED,
