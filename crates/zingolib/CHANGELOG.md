@@ -17,9 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   post-quantum receiver from NU8 activation, and it finds payments in blocks
   that an earlier release scanned. An account that is added to a synced wallet
   is searched in the same way by the next sync.
-- **Application developers** change no call for this fix, and the wallet file
-  format does not change. A Mainnet wallet gets this search too, from the NU8
-  activation height of 3,685,000.
+- **Application developers** change no call for this fix. The wallet file is
+  Wallet Version 46, which 9.0.0 and earlier releases refuse to read. A Mainnet
+  wallet gets this search too, from the NU8 activation height of 3,685,000.
 
 ### Added
 - `LightClient::network_status`, a watch on

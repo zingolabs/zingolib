@@ -298,7 +298,7 @@ impl LightWallet {
     }
 
     /// The shield operation consumes a proposal that transfers value
-    /// into the Orchard pool.
+    /// into the Orchard pool, or into the Ironwood pool from NU6.3 activation on.
     ///
     /// The proposal is generated with this method, which operates on
     /// the balance transparent pool, without other input.
@@ -318,7 +318,7 @@ impl LightWallet {
         );
         let chain_type = self.chain_type;
 
-        // no post-quantum receiver (wallet without its seed, or Mainnet) → legacy sources alone
+        // no post-quantum receiver (wallet without its seed) → legacy sources alone
         let post_quantum_receiver = self
             .transparent_book
             .post_quantum_receiver(account_id)
