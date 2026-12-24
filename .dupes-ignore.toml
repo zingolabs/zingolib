@@ -269,3 +269,7 @@ reason = "FFI export pair send_all_shielded_funds/preview_send_all_shielded_fund
 [[ignore]]
 fingerprint = "951708b4f685840f"
 reason = "FFI export pair shield/preview_shield: the same call under the write lock storing and under the read lock previewing (zingolib#3104)"
+
+[[ignore]]
+fingerprint = "f316ddfd066401ac"
+reason = "LightClient::https_post and LightClient::grpc_json: one Nym request each behind the same session check, kept apart by the owner's ruling on zingolib#3470"

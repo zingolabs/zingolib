@@ -29,7 +29,7 @@ impl ZingolibError::text(&self) -> String
 #[derive(uniffi::Record)] NetworkStatus { indexer: UplinkReport, nym: Option<NymStatus> }
 #[derive(uniffi::Record)] HttpLimits { timeout_ms: u64, max_body: u64 }
 #[derive(uniffi::Record)] HttpResponse { status: u16, body: Vec<u8> }
-#[derive(uniffi::Error)] NymRequestError = Offline | MixnetOff | NotHttps | InvalidRequest { detail: String } | UnknownMethod { method: String } | Unreached { detail: String } | Lost { detail: String } | BodyTooLarge { limit: u64 } | Deadline { after_ms: u64 } | GrpcStatus { code: i32, message: String } | Internal { detail: String }
+#[derive(uniffi::Error)] NymRequestError = Offline | MixnetOff | NotHttps | InvalidRequest { detail: String } | UnknownMethod { method: String } | Unreached { detail: String } | Lost { detail: String } | BodyTooLarge { limit: u64 } | Deadline { after_ms: u64 } | GrpcStatus { code: i32, detail: String } | Internal { detail: String }
 init_logging() -> Result<String, ZingolibError>
 init_new(connection: IndexerConnection, birthday: u32) -> Result<String, ZingolibError>
 init_from_seed(seed: String, birthday: u32, connection: IndexerConnection) -> Result<String, ZingolibError>

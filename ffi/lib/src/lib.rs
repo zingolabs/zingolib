@@ -4339,8 +4339,9 @@ pub enum NymRequestError {
     BodyTooLarge { limit: u64 },
     #[error("no answer within {after_ms} ms")]
     Deadline { after_ms: u64 },
-    #[error("server answered gRPC status {code}: {message}")]
-    GrpcStatus { code: i32, message: String },
+    // no field named `message`: Kotlin's `Throwable.message` collides with it
+    #[error("server answered gRPC status {code}: {detail}")]
+    GrpcStatus { code: i32, detail: String },
     #[error("internal: {detail}")]
     Internal { detail: String },
 }
@@ -4377,7 +4378,7 @@ fn nym_request_error(error: LightClientError) -> NymRequestError {
             JsonCallError::Lost(_) => NymRequestError::Lost { detail },
             JsonCallError::Answered(status) => NymRequestError::GrpcStatus {
                 code: i32::from(status.code()),
-                message: status.message().to_owned(),
+                detail: status.message().to_owned(),
             },
             JsonCallError::Deadline(after) => NymRequestError::Deadline {
                 after_ms: millis(after),
@@ -4518,7 +4519,7 @@ mod nym_request_tests {
                 JsonCallError::Answered(Status::not_found("no such block")).into(),
                 NymRequestError::GrpcStatus {
                     code: 5,
-                    message: "no such block".to_string(),
+                    detail: "no such block".to_string(),
                 },
             ),
             (
