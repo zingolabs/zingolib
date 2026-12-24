@@ -11,6 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 use shardtree::ShardTree;
 use shardtree::store::memory::MemoryShardStore;
 use tokio::sync::{RwLock, mpsc, watch};
+use tokio::task;
 use tokio_util::sync::CancellationToken;
 use zcash_transparent::address::TransparentAddress;
 
@@ -580,49 +581,29 @@ where
                 .wait_for(|mode| *mode != SyncMode::Paused)
                 .await
                 .expect("the engine holds a sync mode handle");
-            match sync_mode_enum {
-                SyncMode::Shutdown => {
-                    let drain = settled_mempool_drain(
-                        &shutdown_mempool,
-                        &unprocessed_mempool_transactions_count,
-                        *mempool_shutdown_timer.get_or_insert_with(Instant::now),
-                        &mut mempool_stream_connected_at,
-                    )
-                    .await;
-                    tracing::debug!("Sync stage: shutdown requested, mempool drain {drain:?}.");
-                    match drain {
-                        MempoolDrain::Complete => break 'continuous_sync,
-                        MempoolDrain::Pending => (),
-                    }
+            match scan_step_for_mode(
+                sync_mode_enum,
+                &sync_mode,
+                &mut scanner,
+                &wallet,
+                check_for_new_blocks,
+                nullifier_map_limit_exceeded,
+                config.shutdown_on_completion,
+                &shutdown_mempool,
+                &unprocessed_mempool_transactions_count,
+                &mut mempool_shutdown_timer,
+                &mut mempool_stream_connected_at,
+            )
+            .await?
+            {
+                ScanStep::EndSession => break 'continuous_sync,
+                ScanStep::CheckForNewBlocks => {
+                    check_for_new_blocks = false;
+                    first_verification_complete = true;
+                    continue 'continuous_sync;
                 }
-                SyncMode::Running => {
-                    if check_for_new_blocks && scanner.is_verified() {
-                        tracing::debug!("Sync stage: leaving the scan to check for new blocks.");
-                        check_for_new_blocks = false;
-                        first_verification_complete = true;
-                        continue 'continuous_sync;
-                    }
-
-                    scanner
-                        .update(&mut *wallet.write().await, nullifier_map_limit_exceeded)
-                        .await?;
-
-                    if check_for_new_blocks && scanner.is_verified() {
-                        continue 'scan;
-                    }
-
-                    if matches!(scanner.state, ScannerState::Complete)
-                        && config.shutdown_on_completion
-                    {
-                        tracing::debug!("Sync stage: the scan is complete, requesting shutdown.");
-                        let _ignore_mode_before_completion =
-                            sync_mode.apply(SyncMode::on_completion);
-                    }
-                }
-                SyncMode::NotRunning => {
-                    panic!("sync mode should not be manually set to NotRunning!");
-                }
-                SyncMode::Paused => unreachable!("a pause is waited out above"),
+                ScanStep::Reevaluate => continue 'scan,
+                ScanStep::AwaitEvents => (),
             }
 
             tokio::select! {
@@ -710,14 +691,7 @@ where
 
     tracing::debug!("Sync stage: the scan loop ended, stopping the workers.");
     // shutdown workers and loader
-    while scanner.worker_poolsize() != 0 {
-        let worker_id = scanner
-            .workers
-            .first()
-            .expect("non empty in this scope!")
-            .id();
-        scanner.shutdown_worker(worker_id).await;
-    }
+    shutdown_workers(&mut scanner).await;
     tracing::debug!("Sync stage: stopping the loader.");
     scanner.shutdown_loader().await?;
     tracing::debug!("Sync stage: publishing the final sync status.");
@@ -726,18 +700,7 @@ where
     wallet_guard
         .set_save_flag()
         .map_err(SyncError::WalletError)?;
-    let sync_status = match sync_status(&*wallet_guard).await {
-        Ok(status) => status,
-        Err(SyncStatusError::WalletError(e)) => {
-            return Err(SyncError::WalletError(e));
-        }
-        Err(SyncStatusError::NoSyncData) => {
-            panic!("sync data must exist!");
-        }
-        Err(SyncStatusError::SyncProgressChannelClosed) => {
-            panic!("unreachable. outside of the context of progress channel.");
-        }
-    };
+    let sync_status = final_sync_status(&*wallet_guard).await?;
     // error is ignored as correct sync status data will be returned in the SyncResult return
     let _ignore_error = progress.send(Some(sync_status.clone()));
 
@@ -756,12 +719,7 @@ where
     // the fetcher is aborted rather than joined: the only request it can still be serving is one that a shutdown
     // abandoned, whose reply nobody awaits, and a slow server must not hold the shutdown for it.
     tracing::debug!("Sync stage: joining the fetcher.");
-    fetcher_handle.abort();
-    if let Err(join_error) = fetcher_handle.await
-        && join_error.is_panic()
-    {
-        std::panic::resume_unwind(join_error.into_panic());
-    }
+    abort_and_join_fetcher(fetcher_handle).await;
     tracing::info!("Sync successfully shutdown.");
 
     // a session shut down before its first scan range was created ends where it started.
@@ -783,6 +741,117 @@ where
         total_outputs: sync_status.total_outputs,
         nullifier_retrieval_pending: sync_status.nullifier_retrieval_pending(),
     })
+}
+
+/// - Shuts down every scan worker and waits for each to end.
+async fn shutdown_workers<P>(scanner: &mut Scanner<P>)
+where
+    P: consensus::Parameters + Sync + Send + 'static,
+{
+    while let Some(worker_id) = scanner.workers.first().map(|worker| worker.id()) {
+        scanner.shutdown_worker(worker_id).await;
+    }
+}
+
+/// - Panics when the wallet holds no sync data.
+async fn final_sync_status<W>(wallet: &W) -> Result<SyncStatus, SyncError<W::Error>>
+where
+    W: SyncWallet + SyncBlocks,
+{
+    match sync_status(wallet).await {
+        Ok(status) => Ok(status),
+        Err(SyncStatusError::WalletError(e)) => Err(SyncError::WalletError(e)),
+        Err(SyncStatusError::NoSyncData) => {
+            panic!("sync data must exist!");
+        }
+        Err(SyncStatusError::SyncProgressChannelClosed) => {
+            panic!("unreachable. outside of the context of progress channel.");
+        }
+    }
+}
+
+/// - Aborts the fetcher task and waits for it to end.
+/// - Resumes a panic of the fetcher task on the calling task.
+async fn abort_and_join_fetcher(fetcher_handle: task::JoinHandle<()>) {
+    fetcher_handle.abort();
+    if let Err(join_error) = fetcher_handle.await
+        && join_error.is_panic()
+    {
+        std::panic::resume_unwind(join_error.into_panic());
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScanStep {
+    EndSession,
+    CheckForNewBlocks,
+    Reevaluate,
+    AwaitEvents,
+}
+
+/// - Takes the wallet write lock while the scanner updates.
+/// - Starts `mempool_shutdown_timer` on the first shutdown step.
+/// - Moves a running engine to `Shutdown` through `sync_mode` when the scan is complete and
+///   `shutdown_on_completion` is set.
+/// - Panics when `mode` is `NotRunning` or `Paused`.
+#[allow(clippy::too_many_arguments)]
+async fn scan_step_for_mode<P, W>(
+    mode: SyncMode,
+    sync_mode: &SyncModeHandle,
+    scanner: &mut Scanner<P>,
+    wallet: &RwLock<W>,
+    check_for_new_blocks: bool,
+    nullifier_map_limit_exceeded: bool,
+    shutdown_on_completion: bool,
+    shutdown_mempool: &CancellationToken,
+    unprocessed_mempool_transactions_count: &AtomicU32,
+    mempool_shutdown_timer: &mut Option<Instant>,
+    mempool_stream_connected_at: &mut watch::Receiver<Option<Instant>>,
+) -> Result<ScanStep, SyncError<W::Error>>
+where
+    P: consensus::Parameters + Sync + Send + 'static,
+    W: SyncWallet + SyncBlocks + SyncNullifiers + SyncTransactions,
+{
+    match mode {
+        SyncMode::Shutdown => {
+            let drain = settled_mempool_drain(
+                shutdown_mempool,
+                unprocessed_mempool_transactions_count,
+                *mempool_shutdown_timer.get_or_insert_with(Instant::now),
+                mempool_stream_connected_at,
+            )
+            .await;
+            tracing::debug!("Sync stage: shutdown requested, mempool drain {drain:?}.");
+            match drain {
+                MempoolDrain::Complete => Ok(ScanStep::EndSession),
+                MempoolDrain::Pending => Ok(ScanStep::AwaitEvents),
+            }
+        }
+        SyncMode::Running => {
+            if check_for_new_blocks && scanner.is_verified() {
+                tracing::debug!("Sync stage: leaving the scan to check for new blocks.");
+                return Ok(ScanStep::CheckForNewBlocks);
+            }
+
+            scanner
+                .update(&mut *wallet.write().await, nullifier_map_limit_exceeded)
+                .await?;
+
+            if check_for_new_blocks && scanner.is_verified() {
+                return Ok(ScanStep::Reevaluate);
+            }
+
+            if matches!(scanner.state, ScannerState::Complete) && shutdown_on_completion {
+                tracing::debug!("Sync stage: the scan is complete, requesting shutdown.");
+                let _ignore_mode_before_completion = sync_mode.apply(SyncMode::on_completion);
+            }
+            Ok(ScanStep::AwaitEvents)
+        }
+        SyncMode::NotRunning => {
+            panic!("sync mode should not be manually set to NotRunning!");
+        }
+        SyncMode::Paused => unreachable!("a pause is waited out above"),
+    }
 }
 
 /// This ensures that the wallet height used to calculate the lower bound for scan range creation is valid.
