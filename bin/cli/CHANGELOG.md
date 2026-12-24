@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- The `--nakednet-sends` session flag, which exists only in a build with the
+  `experimental` feature. It opts the session in to nakednet sends
+  and is never stored. A default build refuses the flag.
+- `network on` prints the nakednet warning when it takes a `--nakednet-sends`
+  session online. The warning formerly printed only for a session that was
+  online at launch.
+- **Breaking:** a build with `experimental` no longer sends over
+  nakednet by itself. Without `--nakednet-sends` it starts a Nym client and
+  sends through the mixnet. `makers run-cli --nakednet` passes the flag.
 - `parse_address` prints `can_receive_memo` for every address and
   `transparent_receiver` (`p2pkh`, `p2sh` or `pq_p2sh`) for a transparent
   address, a TEX address and a unified address that holds one. A unified
@@ -15,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `expiry_height` and `expiry_time`.
 
 ### Changed
+- **Breaking:** the `nakednet-test-mode` feature is renamed
+  `experimental`. It stays off by default and is never part of a
+  shipped build. It now turns on zingolib's `experimental` feature, which
+  compiles the nakednet send route and the test scaffolding of zingolib.
 - `nym` build: sends and price fetches go through Nym exits, chain reads go
   to the indexer directly.
 - `nym` build: Nym client state is kept under `<data-dir>/nym`, and
@@ -27,6 +40,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 
 ### Removed
+- **Breaking:** the `nym` feature, and with it the default feature set.
+  Every build compiles the mixnet transport, so no build is limited to
+  Offline Mode. The `experimental` feature alone selects the route: a
+  build with it starts no Nym client and connects directly, and a build without it
+  starts one at the go-online moment. A build with `nakednet-test-mode` formerly
+  started a Nym client unless it also passed `--no-default-features`.
+  `NetworkCommandError::NoMixnet` and the refusals that told the user to
+  rebuild are gone.
 - **Breaking:** `--nym-proxy`, `ZINGO_NYM_PROXY`, the proxy path argument of
   `network on`, and `network probe`.
 - The `Mixnet Mode:` line of `network status`.

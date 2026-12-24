@@ -38,6 +38,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   task will read is recorded directly, with its spend. A wallet that gains
   post-quantum keys or an account after a sync therefore finds its older
   payments. Legacy receivers keep their start height.
+- **Breaking:** `ServerError::RequestFailed` carries `zl_netutils::IndexerError`.
+  A stalled stream is `ServerError::StreamStalled`.
+- Every request is retried up to 3 times, 3 s apart, after a failure the same
+  server may recover from (`MaybeRecoverableServer`). A cut block or
+  subtree-root stream resumes after the last item received.
 
 ### Deprecated
 

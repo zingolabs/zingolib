@@ -67,23 +67,11 @@ The container-test task runs tests inside a reproducible container image:
 Build or refresh the local image:
   makers build-image
 
-Run the same nextest command on the host:
-  makers local-run
-
-The local-run task mirrors the PR test defaults:
-  cargo nextest run --workspace --profile ci --retries 0
-
 Forward extra nextest flags after the task name:
   makers container-test -p zl-common
 
 Filter with a nextest expression:
   makers test -E 'package(zingolib) & not test(slow)'
-
-Reproduce the latest failing or incomplete nextest run:
-  makers rerun
-
-Run ignored tests explicitly:
-  makers run-ignored
 
 Launch the wallet CLI with the mixnet transport compiled in. The CLI
 starts its in-process Nym client only at an Online session's start
@@ -276,17 +264,6 @@ else
   export CONTAINER_RUNTIME="${runtime}"
   makers build-image
 fi
-'''
-
-[tasks.local-run]
-clear = true
-description = "Run reproducible workspace tests on the host with the same defaults used by PR CI"
-script_runner = "bash"
-extend = "base-script"
-script.main = '''
-args=()
-while IFS= read -r line; do args+=("${line}"); done < <(nextest_args "$@")
-cargo nextest run "${args[@]}"
 '''
 
 [tasks.container-test]
@@ -495,25 +472,4 @@ args = [
     "--",
     "${@}",
 ]
-
-[tasks.rerun]
-clear = true
-description = "Rerun tests that failed or did not complete in the latest recorded nextest run"
-dependencies = ["ensure-image-exists"]
-script_runner = "bash"
-extend = "base-script"
-script.main = '''
-container_nextest_run --rerun latest "$@"
-'''
-
-[tasks.run-ignored]
-clear = true
-description = "Run ignored tests with the reproducible nextest profile"
-script_runner = "bash"
-extend = "base-script"
-script.main = '''
-args=()
-while IFS= read -r line; do args+=("${line}"); done < <(nextest_args --run-ignored all "$@")
-cargo nextest run "${args[@]}"
-'''
 

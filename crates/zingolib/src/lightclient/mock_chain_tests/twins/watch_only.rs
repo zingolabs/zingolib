@@ -255,6 +255,7 @@ async fn test_scanning_in_watch_only_mode() {
             tempfile::TempDir::new().expect("the host provides a temporary wallet directory");
         let zingo_config = ClientConfig::builder()
             .set_indexer_uri(net.indexer_uri())
+            .send_over_nakednet_if_compiled()
             .set_chain_type(net.chain_type())
             .set_wallet_dir(wallet_dir.path().to_path_buf())
             .set_wallet_config(WalletConfig::Ufvk {
