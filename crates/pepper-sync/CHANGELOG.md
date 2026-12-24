@@ -32,12 +32,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The wallet watches one post-quantum receiver per account, that of ZIP 333
   key index 0. No gap limit applies to it, and a payment to it adds no
   receiver to the search.
-- Transparent address discovery searches each post-quantum receiver from NU8
-  activation in every sync session. Before, it started `MAX_REORG_ALLOWANCE`
-  blocks below the last known chain height. A payment in a block that no scan
-  task will read is recorded directly, with its spend. A wallet that gains
-  post-quantum keys or an account after a sync therefore finds its older
-  payments. Legacy receivers keep their start height.
 
 ### Deprecated
 

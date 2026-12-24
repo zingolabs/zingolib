@@ -9,17 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Required updates for post-quantum receiving
 - **Indexer operators** must run zingod 1.3.0 or later, with the
-  transparent-address index and the compact-block index enabled. A wallet
-  finds older post-quantum payments through the transparent-address index. An
-  indexer without it cannot return them.
-- **Wallet users** must update to this release and then complete one sync. The
-  wallet needs no rescan and no restore from seed. The sync searches each
-  post-quantum receiver from NU8 activation, and it finds payments in blocks
-  that an earlier release scanned. An account that is added to a synced wallet
-  is searched in the same way by the next sync.
-- **Application developers** change no call for this fix. The wallet file is
-  Wallet Version 46, which 9.0.0 and earlier releases refuse to read. A Mainnet
-  wallet gets this search too, from the NU8 activation height of 3,685,000.
+  transparent-address index and the compact-block index enabled.
+- **Wallet users**: a wallet that an earlier release synced past NU8
+  activation, and an account added to a synced wallet, need one `rescan` to
+  find post-quantum payments in the blocks already scanned.
+- **Application developers**: the wallet file is Wallet Version 46, which
+  9.0.0 and earlier releases refuse to read.
 
 ### Added
 - `LightClient::network_status`, a watch on

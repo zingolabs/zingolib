@@ -1,9 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
-    convert::Infallible,
-    fmt::Debug,
-    marker::PhantomData,
-    ops::Range,
+    collections::BTreeMap, convert::Infallible, fmt::Debug, marker::PhantomData, ops::Range,
 };
 
 use incrementalmerkletree::Position;
@@ -416,23 +412,6 @@ impl TransactionRecordOps for TransactionRecord {
         }
         for note in self.ironwood_notes.as_mut_slice() {
             note.refetch_nullifier_ranges = refetch_nullifier_ranges.to_vec();
-        }
-    }
-
-    fn with_transparent_outputs_of(self, scanned: Self) -> Self {
-        let held: BTreeSet<OutputId> = self
-            .transparent_outputs
-            .iter()
-            .map(TransparentOutput::output_id)
-            .collect();
-        let unheld = scanned
-            .transparent_outputs
-            .into_iter()
-            .filter(|output| !held.contains(&output.output_id()));
-
-        Self {
-            transparent_outputs: self.transparent_outputs.into_iter().chain(unheld).collect(),
-            ..self
         }
     }
 }

@@ -3077,59 +3077,6 @@ pub fn post_quantum_funding_transaction(
         .expect("the faucet's post-quantum payment builds")
 }
 
-/// - Runs the Halo2 prover for the Ironwood bundle.
-/// - Panics unless NU8 is active at `height`.
-pub async fn post_quantum_and_ironwood_funding_transaction(
-    activation_heights: LocalNetwork,
-    height: BlockHeight,
-    receiver: &PqP2shReceiver,
-    unified_address: &str,
-    value: u64,
-) -> Vec<u8> {
-    let branch_id = BranchId::for_height(&ChainType::Regtest(activation_heights), height);
-    let parse = |bytes: Vec<u8>| {
-        Transaction::read(bytes.as_slice(), branch_id)
-            .expect("the faucet's own transaction parses on the branch it was aimed at")
-    };
-    let post_quantum = parse(post_quantum_funding_transaction(
-        activation_heights,
-        height,
-        receiver,
-        value,
-    ));
-    let shielded = parse(
-        faucet_funding_transaction_on(
-            activation_heights,
-            height,
-            vec![(unified_address, value, None)],
-        )
-        .await,
-    );
-    let transparent_fee = post_quantum
-        .fee_amount()
-        .expect("a version 7 transaction states its fee");
-    let held_by_the_faucet = Zatoshis::const_from_u64(value + FAUCET_HEADROOM);
-    let mut bytes = vec![];
-    TransactionData::<Authorized>::from_parts_v7_balanced(
-        branch_id,
-        post_quantum.lock_time(),
-        post_quantum.expiry_height(),
-        ZatBalance::from(transparent_fee),
-        |_| Some(held_by_the_faucet),
-        Zatoshis::ZERO,
-        post_quantum.transparent_bundle().cloned(),
-        None,
-        None,
-        shielded.ironwood_bundle().cloned(),
-    )
-    .expect("each bundle pays its own fee, so their sum is a fee in range")
-    .freeze()
-    .expect("a transaction with authorized bundles freezes")
-    .write(&mut bytes)
-    .expect("in-memory serialization is infallible");
-    bytes
-}
-
 /// - Runs the Sapling and Halo2 provers for the built bundles.
 /// - Panics when an activation in `activation_heights` falls between `height` and the faucet's
 ///   proposal height, one above its clamped tip.
