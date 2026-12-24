@@ -318,6 +318,7 @@ fn ffi_error(e: LightClientError) -> ZingolibError {
     match e {
         LightClientError::SyncLaunchError
         | LightClientError::SyncNotRunning
+        | LightClientError::SyncResultUncollected
         | LightClientError::SyncError(_)
         | LightClientError::SyncModeError(_) => FailureKind::Sync.with(detail),
         LightClientError::SyncPanicked(panic_message) => FailureKind::Panic.with(panic_message),
@@ -2485,6 +2486,9 @@ fn run_sync() -> Result<String, ZingolibError> {
                     // (historically benign) second launch.
                     Err(LightClientError::SyncModeError(SyncModeError::SyncAlreadyRunning)) => {
                         Ok("Sync task already running.".to_string())
+                    }
+                    Err(LightClientError::SyncModeError(SyncModeError::SyncStopping)) => {
+                        Ok("Sync task stopping.".to_string())
                     }
                     Err(e) => Err(ffi_error(e)),
                 }

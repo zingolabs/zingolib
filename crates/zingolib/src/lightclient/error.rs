@@ -21,6 +21,8 @@ pub enum LightClientError {
     /// Sync not running.
     #[error("No sync handle. Sync is not running.")]
     SyncNotRunning,
+    #[error("The last sync session returned and its result is not collected.")]
+    SyncResultUncollected,
     /// Sync error.
     #[error("Sync error.")]
     SyncError(#[from] SyncError<WalletError>),

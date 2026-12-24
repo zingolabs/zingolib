@@ -47,6 +47,13 @@ impl LightClient {
     /// Launches sync as [`Self::sync`] does, with `sync_config` in place of the wallet's
     /// stored sync config. The stored config is not modified.
     async fn sync_with_config(&mut self, sync_config: SyncConfig) -> Result<(), LightClientError> {
+        if self.sync_handle.is_some() {
+            return Err(match self.sync_mode() {
+                SyncMode::NotRunning => LightClientError::SyncResultUncollected,
+                SyncMode::Running | SyncMode::Paused => SyncModeError::SyncAlreadyRunning.into(),
+                SyncMode::Shutdown => SyncModeError::SyncStopping.into(),
+            });
+        }
         let client = self
             .require_indexer()?
             .clone()
@@ -96,9 +103,7 @@ impl LightClient {
     /// return, so the session ends between batches with the wallet as the last batch left it.
     /// The session's result is discarded.
     pub(crate) async fn shutdown_sync(&mut self) {
-        if self.sync_mode() != SyncMode::NotRunning {
-            self.stop_sync().expect("infallible in this scope");
-        }
+        let _mode_before_the_stop = self.sync_mode.stop();
         if let Some(sync_handle) = self.sync_handle.take() {
             let _session_outcome = sync_handle.await;
         }
@@ -247,7 +252,8 @@ impl LightClient {
     /// The stopped sync is not relaunched: a consumer that keeps sync running relaunches it
     /// with [`Self::sync`] when this returns.
     pub async fn sync_to_tip_and_await(&mut self) -> Result<SyncResult, LightClientError> {
-        if self.stop_sync().is_ok() {
+        let _mode_before_the_stop = self.sync_mode.stop();
+        if self.sync_handle.is_some() {
             let _stopped_session_result = self.await_sync().await;
         }
         let mut sync_config = self
@@ -275,7 +281,7 @@ impl LightClient {
     /// changes nothing. In particular, dropping it never resumes a pause
     /// somebody else established. A shutting-down engine still scans its
     /// final batch, so it is *not* paused. The call fails with
-    /// [`SyncModeError::SyncAlreadyRunning`] and the caller should await
+    /// [`SyncModeError::SyncStopping`] and the caller should await
     /// shutdown first.
     pub fn pause_sync_scoped(&self) -> Result<SyncPauseGuard, SyncModeError> {
         loop {
@@ -392,10 +398,12 @@ impl Drop for SyncPauseGuard {
 #[cfg(test)]
 mod tests {
     use futures::FutureExt as _;
+    use pepper_sync::error::SyncModeError;
     use pepper_sync::wallet::SyncMode;
     use zcash_protocol::consensus::H0;
 
     use crate::data::PollReport;
+    use crate::lightclient::error::LightClientError;
     use crate::lightclient::{LightClient, SyncResult};
     use crate::testutils::synthetic_wallet::SyntheticWalletBuilder;
 
@@ -463,6 +471,56 @@ mod tests {
             SyncMode::Shutdown,
             "the drop must not overwrite a shutdown request"
         );
+    }
+
+    #[tokio::test]
+    async fn a_launch_over_an_uncollected_session_is_refused_with_the_state_of_that_session() {
+        let returned = offline_client(SyncMode::NotRunning).await;
+        let running = offline_client(SyncMode::Running).await;
+        let paused = offline_client(SyncMode::Paused).await;
+        let stopping = offline_client(SyncMode::Shutdown).await;
+        for mut client in [returned, running, paused, stopping] {
+            let mode = client.sync_mode();
+            client.sync_handle = Some(tokio::spawn(async { Ok(session_without_scanning()) }));
+
+            let launched = client.sync().await;
+
+            let refused_with_the_state = match mode {
+                SyncMode::NotRunning => {
+                    matches!(launched, Err(LightClientError::SyncResultUncollected))
+                }
+                SyncMode::Running | SyncMode::Paused => matches!(
+                    launched,
+                    Err(LightClientError::SyncModeError(
+                        SyncModeError::SyncAlreadyRunning
+                    ))
+                ),
+                SyncMode::Shutdown => matches!(
+                    launched,
+                    Err(LightClientError::SyncModeError(SyncModeError::SyncStopping))
+                ),
+            };
+            assert!(
+                refused_with_the_state,
+                "mode {mode:?} answered {launched:?}"
+            );
+            assert!(
+                client.sync_handle.is_some(),
+                "the refused launch leaves the result for its collector"
+            );
+            assert_eq!(client.sync_mode(), mode);
+        }
+    }
+
+    #[tokio::test]
+    async fn shutdown_sync_returns_when_the_engine_has_already_returned() {
+        let mut client = offline_client(SyncMode::NotRunning).await;
+        client.sync_handle = Some(tokio::spawn(async { Ok(session_without_scanning()) }));
+
+        client.shutdown_sync().await;
+
+        assert!(client.sync_handle.is_none());
+        assert_eq!(client.sync_mode(), SyncMode::NotRunning);
     }
 
     #[tokio::test]

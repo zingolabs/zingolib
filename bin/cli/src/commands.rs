@@ -415,7 +415,7 @@ async fn relaunch_sync(lightclient: &mut LightClient) {
     match lightclient.sync().await {
         Ok(())
         | Err(zingolib::lightclient::error::LightClientError::SyncModeError(
-            zingolib::SyncModeError::SyncAlreadyRunning,
+            zingolib::SyncModeError::SyncAlreadyRunning | zingolib::SyncModeError::SyncStopping,
         )) => (),
         Err(e) => eprintln!("Error: failed to relaunch sync. {}", render_error_chain(&e)),
     }
@@ -826,6 +826,9 @@ async fn sync(sub: SyncSubCommand, lightclient: &mut LightClient) -> Result<Stri
                     Err(zingolib::lightclient::error::LightClientError::SyncModeError(
                         zingolib::SyncModeError::SyncAlreadyRunning,
                     )) => Ok("Sync task already running.".to_string()),
+                    Err(zingolib::lightclient::error::LightClientError::SyncModeError(
+                        zingolib::SyncModeError::SyncStopping,
+                    )) => Ok("Sync task stopping.".to_string()),
                     Err(e) => Err(not_yet_typed(e)),
                 }
             }

@@ -96,6 +96,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `SyncModeError::SyncStopping` while a session shuts down, where they
   failed with `SyncAlreadyRunning`. `sync` no longer waits for the engine
   to start, and it no longer returns `SyncLaunchError`.
+- BREAKING: `LightClientError::SyncResultUncollected` is a new variant.
+  `LightClient::sync` fails with it when the last session has returned and
+  no call to `poll_sync` or `await_sync` has collected its result. The
+  result stays with the client. A launch never discards it.
 - `LightClient` holds its sync mode as `pepper_sync::wallet::SyncModeHandle`,
   so the engine is notified of each pause, resume and stop request. The sync
   launch, `await_sync` and `rescan` await the engine in place of polling it
