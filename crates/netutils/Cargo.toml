@@ -19,6 +19,7 @@ tokio-rustls.workspace = true
 tonic.workspace = true
 webpki-roots.workspace = true
 prost.workspace = true
+prost-reflect.workspace = true
 tonic-prost.workspace = true
 tokio-stream.workspace = true
 

@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `LightClient::grpc_json`: one unary lightwallet-protocol call to any server
+  over Nym, proto3 JSON in and out. `LightClientError::JsonCallError` and
+  `netutils::JsonCallError` carry its failure.
 - `ClientConfigBuilder::send_over_nakednet`, which exists only in a build with
   the `experimental` feature. It opts the client in to nakednet
   sends, and the choice is fixed when the client is built. A later

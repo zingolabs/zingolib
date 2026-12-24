@@ -45,7 +45,9 @@ pub mod default_indexer;
 pub mod diag;
 pub mod dns;
 pub mod error;
+mod json_call;
 pub mod uplink;
+pub use json_call::JsonCallError;
 
 pub use crypto::ensure_default_crypto_provider;
 

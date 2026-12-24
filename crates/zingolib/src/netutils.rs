@@ -46,5 +46,8 @@ pub use zl_netutils::uplink::{
 // HTTPS over Nym (`LightClient::https_get`/`https_post`, `update_current_price`)
 pub use zl_netutils::uplink::{Bytes, HttpError, HttpLimits, HttpResponse};
 
+// Any unary lightwallet-protocol method over Nym, JSON in and out (`LightClient::grpc_json`)
+pub use zl_netutils::JsonCallError;
+
 // In-process Nym client
 pub use zl_netutils::nym;

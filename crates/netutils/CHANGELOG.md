@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   replacement.
 
 ### Added
+- `NymClient::unary_json(server, method, request, timeout)`: any unary
+  lightwallet-protocol method over a fresh Nym exit, proto3 JSON in and out,
+  failing with `JsonCallError`. `timeout` bounds the whole call as given.
 - **Breaking:** the `experimental` feature, which replaces
   `testutils`. It is never part of a shipped build. It exposes what
   `testutils` exposed. A consumer that enabled `testutils` must enable

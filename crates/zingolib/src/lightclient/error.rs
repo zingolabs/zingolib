@@ -53,6 +53,9 @@ pub enum LightClientError {
     /// HTTPS GET or POST through Nym failed
     #[error("HTTPS request failed.")]
     HttpError(#[from] zl_netutils::uplink::HttpError),
+    /// Unary gRPC call through Nym failed
+    #[error("gRPC call over Nym failed.")]
+    JsonCallError(#[from] zl_netutils::JsonCallError),
     /// Price fetch error.
     #[error("Price fetch error.")]
     PriceError(#[from] PriceError),

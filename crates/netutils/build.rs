@@ -13,6 +13,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed={INCLUDE_DIR}");
 
     let descriptors = protox::compile(DEFINITIONS, [INCLUDE_DIR])?;
+    // read back by `json_call` (JSON ↔ protobuf by reflection)
+    let embedded = std::path::Path::new(&std::env::var("OUT_DIR")?).join("walletrpc.fds");
+    std::fs::write(
+        embedded,
+        protox::prost::Message::encode_to_vec(&descriptors),
+    )?;
     let serves_mock_indexers = std::env::var_os("CARGO_FEATURE_EXPERIMENTAL").is_some();
     tonic_prost_build::configure()
         .build_server(serves_mock_indexers)
