@@ -43,8 +43,9 @@ use zl_common::address_book::ReceiverIds;
 
 use crate::{
     client::{self, FetchRequest},
-    error::{ScanError, ServerError, status_is_network_weather},
+    error::{ScanError, ServerError, answer_is_passing},
     keys::{self, KeyId},
+    protocol::IndexerError,
     wallet::{
         IronwoodNote, NullifierMap, OnChainTransparentOutput, OrchardNote, OutgoingIronwoodNote,
         OutgoingNote, OutgoingNoteInterface, OutgoingOrchardNote, OutgoingSaplingNote, OutputId,
@@ -156,7 +157,8 @@ pub(crate) async fn scan_transactions(
         match reply {
             Ok(_) => {}
             // the wallet has no use for a cover transaction, so one the server does not serve is passed over.
-            Err(ServerError::RequestFailed(status)) if !status_is_network_weather(&status) => {}
+            Err(ServerError::RequestFailed(IndexerError::Answered(status)))
+                if !answer_is_passing(&status) => {}
             Err(e) => {
                 return Err(e.into());
             }
@@ -183,9 +185,11 @@ pub(crate) async fn scan_transactions(
             // the server answered that it does not serve the transaction. a consumer's target may name a txid
             // that never existed, or one a re-org removed, and is dropped rather than failing every scan of its
             // range. a target the sync engine discovered came from the served data, so the same answer is an
-            // inconsistency in that data and is reported with the recommendation to change server. network
-            // weather is neither and is reported as the transient failure it is.
-            Err(ServerError::RequestFailed(status)) if !status_is_network_weather(&status) => {
+            // inconsistency in that data and is reported with the recommendation to change server. a failed
+            // connection or a passing answer is neither and is reported as the transient failure it is.
+            Err(ServerError::RequestFailed(IndexerError::Answered(status)))
+                if !answer_is_passing(&status) =>
+            {
                 match scan_target.origin() {
                     ScanTargetOrigin::External => {
                         tracing::warn!(
@@ -762,25 +766,25 @@ mod tests {
         wallet::TreeBounds,
     };
 
-    // A fetcher that answers every transaction request with `status`.
-    fn fetcher_answering(status: protocol::Status) -> mpsc::UnboundedSender<FetchRequest> {
-        mocks::spawn_transaction_fetcher(move |_txid| Some(Err(status.clone())))
+    // A fetcher that answers every transaction request with `failure`.
+    fn fetcher_answering(failure: IndexerError) -> mpsc::UnboundedSender<FetchRequest> {
+        mocks::spawn_transaction_fetcher(move |_txid| Some(Err(failure.clone())))
     }
 
     async fn scan(scan_target: ScanTarget) -> Result<ScannedTransactions, ScanError> {
         scan_against(
             scan_target,
-            protocol::Status::not_found("no such transaction"),
+            IndexerError::Answered(protocol::Status::not_found("no such transaction")),
         )
         .await
     }
 
     async fn scan_against(
         scan_target: ScanTarget,
-        status: protocol::Status,
+        failure: IndexerError,
     ) -> Result<ScannedTransactions, ScanError> {
         scan_among(
-            fetcher_answering(status),
+            fetcher_answering(failure),
             BTreeSet::from([scan_target]),
             &BTreeMap::new(),
         )
@@ -912,7 +916,9 @@ mod tests {
         let (requested_txid_sender, requested_txids) = std::sync::mpsc::channel();
         let fetch_request_sender = mocks::spawn_transaction_fetcher(move |txid| {
             let _ignore_error = requested_txid_sender.send(txid);
-            Some(Err(protocol::Status::not_found("no such transaction")))
+            Some(Err(IndexerError::Answered(protocol::Status::not_found(
+                "no such transaction",
+            ))))
         });
         let target = target_in_block(LOWER_TARGET_HEIGHT);
 
@@ -953,17 +959,31 @@ mod tests {
         ));
     }
 
-    // Network weather is not an answer about the transaction: the request failure is reported as the transient
-    // failure it is, and a consumer's target is not dropped for it.
-    #[tokio::test]
-    async fn network_weather_is_reported_and_drops_no_target() {
+    // A lost connection or a passing answer says nothing about the transaction: reported (after the request's
+    // retries) as the transient failure it is, and no target dropped for it.
+    #[tokio::test(start_paused = true)]
+    async fn a_transient_failure_is_reported_and_drops_no_target() {
         for scan_target in [
             ScanTarget::new(BlockHeight::from_u32(100), Some(TxId::from_bytes([1; 32]))),
             ScanTarget::internal(BlockHeight::from_u32(100), TxId::from_bytes([1; 32])),
         ] {
             assert!(matches!(
-                scan_against(scan_target, protocol::Status::unavailable("down")).await,
-                Err(ScanError::ServerError(ServerError::RequestFailed(status)))
+                scan_against(
+                    scan_target,
+                    IndexerError::Lost(protocol::Status::unknown("reset"))
+                )
+                .await,
+                Err(ScanError::ServerError(ServerError::RequestFailed(
+                    IndexerError::Lost(_)
+                )))
+            ));
+            assert!(matches!(
+                scan_against(
+                    scan_target,
+                    IndexerError::Answered(protocol::Status::unavailable("overloaded"))
+                )
+                .await,
+                Err(ScanError::ServerError(ServerError::RequestFailed(IndexerError::Answered(status))))
                     if status.code() == protocol::Code::Unavailable
             ));
         }

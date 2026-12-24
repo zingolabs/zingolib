@@ -19,8 +19,8 @@
 //! appends every output to its commitment trees and the wallet's scan
 //! of those blocks reconstructs the same tree.
 //!
-//! Available to zingolib's own unit tests and, via the `testutils`
-//! feature, to downstream test crates (e.g. libtonode-tests), the
+//! Available to zingolib's own unit tests and, via the
+//! `experimental` feature, to downstream test crates (e.g. libtonode-tests), the
 //! rescan-idempotence family's offline seam.
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -2908,6 +2908,7 @@ impl MockNet {
         let builder = ClientConfig::builder()
             .set_chain_type(self.chain_type)
             .set_indexer_uri(self.indexer_uri.clone())
+            .send_over_nakednet_if_compiled()
             .set_wallet_dir(wallet_dir.path().to_path_buf());
         self.wallet_dirs.push(wallet_dir);
         builder
@@ -2967,6 +2968,7 @@ impl MockNet {
         let config = ClientConfig::builder()
             .set_chain_type(self.chain_type)
             .set_indexer_uri(self.indexer_uri.clone())
+            .send_over_nakednet_if_compiled()
             .set_wallet_dir(wallet_dir.path().to_path_buf())
             .set_wallet_config(WalletConfig::Read)
             .build()

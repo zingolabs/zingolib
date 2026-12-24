@@ -1,114 +1,26 @@
-//! Sample sinks, status republished on change: one [`PathRecorder`] per device, one
-//! [`ServerRecorder`] per observed channel
+//! [`ServerRecorder`]: one per observed channel, its server's status republished on change
 //!
 //! - no timed hold on a status (`WINDOW` + `OFFLINE_AFTER` already damp single samples; held label = stale label)
 
-use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use tokio::sync::watch;
 use tonic::Code;
 
-use super::{
-    Call, Dial, Limits, PathChange, PathObservations, PathStatus, ServerObservations, ServerStatus,
-    diagnostics,
-};
-
-fn lock_samples<Samples>(samples: &Mutex<Samples>) -> MutexGuard<'_, Samples> {
-    samples
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-#[derive(Debug, Clone)]
-pub struct PathRecorder(Arc<PathShared>);
-
-/// `verified`: last reference round, when it began + whether any reference answered
-#[derive(Debug)]
-struct PathShared {
-    samples: Mutex<PathObservations>,
-    status: watch::Sender<PathStatus>,
-    references: Vec<SocketAddr>,
-    verified: tokio::sync::Mutex<Option<(Instant, bool)>>,
-}
-
-impl PathRecorder {
-    pub fn new(limits: Limits, references: Vec<SocketAddr>) -> Self {
-        let observations = PathObservations::new(limits);
-        Self(Arc::new(PathShared {
-            status: watch::Sender::new(observations.status()),
-            samples: Mutex::new(observations),
-            references,
-            verified: tokio::sync::Mutex::new(None),
-        }))
-    }
-
-    pub fn status(&self) -> watch::Receiver<PathStatus> {
-        self.0.status.subscribe()
-    }
-
-    pub fn path_changed(&self, change: PathChange) {
-        self.record(|samples| samples.path_changed(change));
-    }
-
-    /// Path round trip: one transport dial's time
-    pub fn transport_dialled(&self, took: Duration) {
-        self.record(|samples| samples.rtt(took));
-    }
-
-    /// Something came back from a server
-    pub fn proven(&self) {
-        self.record(PathObservations::proven);
-    }
-
-    fn rtt(&self) -> Option<Duration> {
-        lock_samples(&self.0.samples).rtt
-    }
-
-    /// Was the path up for a contact that went unanswered at `unanswered`? `true` = its server's fault
-    ///
-    /// - one reference round at a time; a round begun after `unanswered` answers for it too
-    pub async fn verify(&self, unanswered: Instant) -> bool {
-        let mut verified = self.0.verified.lock().await;
-        if let Some((began, up)) = *verified
-            && began >= unanswered
-        {
-            return up;
-        }
-        let began = Instant::now();
-        let up = diagnostics::any_answers(&self.0.references).await;
-        self.record(|samples| {
-            samples.reference(match up {
-                true => Dial::Connected,
-                false => Dial::Failed,
-            });
-        });
-        *verified = Some((began, up));
-        up
-    }
-
-    fn record(&self, sample: impl FnOnce(&mut PathObservations)) {
-        let mut samples = lock_samples(&self.0.samples);
-        sample(&mut samples);
-        let status = samples.status();
-        self.0
-            .status
-            .send_if_modified(|published| std::mem::replace(published, status) != status);
-    }
-}
+use super::{Call, Dial, ServerObservations, ServerStatus};
 
 #[derive(Debug, Clone)]
 pub struct ServerRecorder(Arc<ServerShared>);
 
 #[derive(Debug)]
 struct ServerShared {
-    path: PathRecorder,
     samples: Mutex<ServerSamples>,
     status: watch::Sender<ServerStatus>,
 }
 
-/// `connected` / `dial_failed`: last dial outcome (a call waiting on a lazy dial ≠ server time or a second failure)
+/// `connected` / `dial_failed`: last dial outcome (a call waiting on a lazy dial ≠ answer time or a
+/// second failure)
 #[derive(Debug)]
 struct ServerSamples {
     observations: ServerObservations,
@@ -116,11 +28,10 @@ struct ServerSamples {
     dial_failed: Option<Instant>,
 }
 
-impl ServerRecorder {
-    pub fn new(path: PathRecorder, limits: Limits) -> Self {
-        let observations = ServerObservations::new(limits);
+impl Default for ServerRecorder {
+    fn default() -> Self {
+        let observations = ServerObservations::default();
         Self(Arc::new(ServerShared {
-            path,
             status: watch::Sender::new(observations.status()),
             samples: Mutex::new(ServerSamples {
                 observations,
@@ -129,26 +40,22 @@ impl ServerRecorder {
             }),
         }))
     }
+}
 
+impl ServerRecorder {
     pub fn status(&self) -> watch::Receiver<ServerStatus> {
         self.0.status.subscribe()
     }
 
     pub fn dialled(&self, outcome: Dial) {
         let now = Instant::now();
-        match outcome {
-            Dial::Connected => {
-                self.0.path.proven();
-                self.record(|samples| {
-                    samples.connected = Some(now);
-                    samples.observations.dial(Dial::Connected);
-                });
+        self.record(|samples| {
+            match outcome {
+                Dial::Connected => samples.connected = Some(now),
+                Dial::Failed => samples.dial_failed = Some(now),
             }
-            Dial::Failed => {
-                self.record(|samples| samples.dial_failed = Some(now));
-                self.charge_if_path_up(now, |server| server.dial(Dial::Failed));
-            }
-        }
+            samples.observations.dial(outcome);
+        });
     }
 
     /// `answer` = response headers of a call begun at `started`
@@ -160,42 +67,17 @@ impl ServerRecorder {
                 matches!(status.code(), Code::Unavailable | Code::ResourceExhausted)
             })
         };
-        match answer {
-            Err(_) => {
-                // failed dial already handled by `dialled`
-                let dial_failed = lock_samples(&self.0.samples)
-                    .dial_failed
-                    .is_some_and(|at| at >= started);
-                if !dial_failed {
-                    self.charge_if_path_up(now, |server| server.call(Call::Failed));
-                }
-            }
+        self.record(|samples| match answer {
+            // failed dial already recorded by `dialled`
+            Err(_) if samples.dial_failed.is_some_and(|at| at >= started) => {}
+            Err(_) => samples.observations.call(Call::Failed),
             Ok(response) => {
-                self.0.path.proven();
-                let rtt = self.0.path.rtt().unwrap_or_default();
-                let overloaded = overloaded(response);
-                self.record(|samples| {
-                    let sent = samples.connected.map_or(started, |at| at.max(started));
-                    let think = now.saturating_duration_since(sent).saturating_sub(rtt);
-                    samples.observations.call(match overloaded {
-                        true => Call::Overloaded,
-                        false => Call::Answered { think },
-                    });
+                let sent = samples.connected.map_or(started, |at| at.max(started));
+                let took = now.saturating_duration_since(sent);
+                samples.observations.call(match overloaded(response) {
+                    true => Call::Overloaded,
+                    false => Call::Answered { took },
                 });
-            }
-        }
-    }
-
-    /// `failure` recorded only if a reference answers for `unanswered` (else: the path's fault)
-    fn charge_if_path_up(
-        &self,
-        unanswered: Instant,
-        failure: impl FnOnce(&mut ServerObservations) + Send + 'static,
-    ) {
-        let server = self.clone();
-        tokio::spawn(async move {
-            if server.0.path.verify(unanswered).await {
-                server.record(|samples| failure(&mut samples.observations));
             }
         });
     }
@@ -208,4 +90,10 @@ impl ServerRecorder {
             .status
             .send_if_modified(|published| std::mem::replace(published, status) != status);
     }
+}
+
+fn lock_samples<Samples>(samples: &Mutex<Samples>) -> MutexGuard<'_, Samples> {
+    samples
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }

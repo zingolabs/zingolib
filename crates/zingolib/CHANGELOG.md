@@ -22,9 +22,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   activation height of 3,685,000.
 
 ### Added
+- `LightClient::grpc_json`: one unary lightwallet-protocol call to any server
+  over Nym, proto3 JSON in and out. `LightClientError::JsonCallError` and
+  `netutils::JsonCallError` carry its failure.
+- `ClientConfigBuilder::send_over_nakednet`, which exists only in a build with
+  the `experimental` feature. It opts the client in to nakednet
+  sends, and the choice is fixed when the client is built. A later
+  `ClientConfigBuilder::set_nym` leaves the opt-in in place.
+- `ClientConfig::send_route`, the `netutils::SendRoute` the client sends
+  over. It replaces `ClientConfig::nym`.
+- `LightClient::new_for_test_with`, which exists only in a build with the
+  `experimental` feature. It wraps a wallet that is already built
+  and takes the indexer, the send route and the wallet path from a
+  `ClientConfig`. `LightClient::new_for_test` keeps its signature and now
+  builds its session from a default `ClientConfig`.
+- `LightClient::sends_over_nakednet`, which is true only when the build
+  compiles `experimental` and the client opted in. While the session
+  is online, the answer is the route of its `NetworkAccess`.
+- **Breaking:** a build with `experimental` no longer sends over
+  nakednet by itself. A client that does not call
+  `ClientConfigBuilder::send_over_nakednet` starts a Nym client and sends
+  through the mixnet, as a default build does. A consumer that relied on the
+  feature alone must add the call.
 - `LightClient::network_status`, a watch on
   `netutils::NetworkStatus { indexer, nym }`, `None` while offline.
 - `LightClient::os_reported_change`, for a host-reported network change.
+- The `netutils::SendRoute` re-export, the route a `NetworkAccess` is started
+  with. Its `Nakednet` variant exists only in a build with the
+  `experimental` feature.
+- `LightClient::go_online_over`, in an `experimental` build only. It
+  takes the session online over a `NetworkAccess` the caller built.
+- With the `experimental` feature, a client can opt in to nakednet sends. A
+  session of such a client starts no Nym client, and it sends, shields and
+  transmits migration parts over a direct connection. The price fetch takes a
+  `NymClient`, so such a session cannot fetch a price.
 - `data::parsed_address::ParsedAddress` implements `FromStr` and reads an
   encoded address into its chain and its `ParsedAddressKind`. A unified
   address carries its ZIP 316 revision, its receivers, the typecodes of its
@@ -46,13 +77,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or shield them yet: that arrives with post-quantum spending in
   `zcash_client_backend` (zcash/librustzcash#3540). The ZIP 333 key
   derivation is provisional, so an address may change when the ZIP is final.
+- `LightClient::https_get` and `https_post`: HTTPS through a fresh Nym exit,
+  bounded by the caller's `HttpLimits`. The returned future holds no borrow.
+- **Breaking:** `update_current_price(limits)` races every source again until
+  the caller's `limits.timeout`; its future holds no borrow. `REQUEST_TIMEOUT`
+  and `PriceError::TimedOut` are gone (a timeout is
+  `RequestFailed(HttpError::Deadline)`).
 
 ### Changed
+- **Breaking:** `SendError::Unroutable` is a new variant. It carries the
+  `GetClientError` of a session that is online and cannot make a
+  `Transmitter` for its indexer, for example a mixnet route to an `http`
+  indexer. A send, a shield and a stored-proposal confirm return it before
+  any transaction is built, where they returned
+  `TransmissionError::TransmissionFailed`. A quick `OP_RETURN` send that is
+  refused this way releases the refund address it reserved.
+- **Breaking:** the `testutils` feature is renamed `experimental`.
+  It is off by default and is never part of a shipped build. It compiles the
+  test scaffolding and the nakednet send route. A consumer that enabled
+  `testutils` must enable `experimental`.
+- **Breaking:** in a default build, which has no `experimental`
+  feature, every online session runs a Nym client, and a send, a shield and a
+  migration part go through the mixnet, where they transmitted over nakednet.
+  Such a build cannot name the nakednet route, so it holds no code that
+  transmits over a direct connection.
+- **Breaking:** `price::race` and `price::get_source_price` take a
+  `NymClient` in place of a `NetworkAccess`.
+- **Breaking:** `GrpcTransmissionClient::new` is no longer public.
 - **Breaking:** the `nym` feature builds the in-process nym-sdk 4.0 client in
   place of the SOCKS5 proxy. `update_current_price` refuses with
   `PriceError::SenderExposed` unless the uplink sends through Nym.
-- **Breaking:** `set_indexer_uri` returns `LightClientError` and restarts a
-  running sync on the new indexer once it answers.
+- **Breaking:** `set_indexer_uri` returns `GetClientError`; an error changes
+  nothing. It drops a stored proposal and restarts a running or paused sync,
+  running, on the new indexer. `ChooseIndexerError::Resync` is gone.
+- **Breaking:** `LightClientError::IndexerError` carries `netutils::IndexerError`.
+  `update_current_price` returns at once when every source is refused before
+  sending (e.g. mixnet off).
 - **Breaking:** The transparent gap limit is a `wallet::GapLimit`, from 1 to
   100, where it was a `u8`. `GapLimit::new` returns `None` outside those
   bounds. A wallet file that stores 0 or more than 100 loads with the nearest
@@ -67,13 +127,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 
 ### Removed
+- **Breaking:** `LightClient::set_nym`. The Nym setting of a client is fixed
+  when the client is built, through `ClientConfigBuilder::set_nym`. A session
+  keeps the network access it started until it goes offline.
+- **Breaking:** `LightClient::nym`. A consumer that asked it whether the
+  mixnet is on calls `LightClient::sends_over_nakednet`.
+- **Breaking:** `ClientConfig::nym`. A consumer reads the Nym setting from
+  the `SendRoute::Mixnet` that `ClientConfig::send_route` returns.
+- **Breaking:** the optional Nym setting. `ClientConfigBuilder::set_nym` takes
+  a `NymConfig`. The default is `NymConfig::default()`. A build without
+  `experimental` therefore starts a Nym client in every online
+  session, and such a session can always transmit. A build with
+  `experimental` starts none, so it transmits only over a direct
+  connection and `LightClient::update_current_price` always answers
+  `PriceError::SenderExposed`. A consumer that passed `None` must drop the
+  argument's `Option`.
+- **Breaking:** the `nym` feature. Every build compiles the in-process Nym
+  client. The `price` module, `PriceFetch`, `PriceError`,
+  `LightClientError::PriceError`, `LightClient::update_current_price` and
+  the `netutils::nym` re-export exist in every build. The `testnet` feature
+  no longer turns another feature on. A consumer that named the feature
+  must drop it.
 - **Breaking:** the `mixnet` module and `LightClient::fetch_over_mixnet`.
-  `netutils::uplink::Uplink` replaces them.
+  `netutils::NetworkAccess` replaces them.
+- **Breaking:** `netutils::UplinkStatus::Intermittent` (the path is the OS's
+  report alone).
 
 ### Fixed
 - A send to a transparent-only unified address (`tu`) with a P2PKH or P2SH
   receiver names that address in its value transfer, read from the change
   memo, where it named the bare transparent address.
+- A migration part and the price fetch take their route from the running
+  session, as a send does. After `LightClient::set_nym(None)` on a session
+  that ran the mixnet, a part went over nakednet while a send still used a
+  Nym exit. A nakednet send dials its own channel.
 
 ## [9.0.0] - 2026-12-17
 

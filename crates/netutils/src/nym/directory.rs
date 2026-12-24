@@ -7,10 +7,13 @@
 //! - no client needed to fetch or store it (plain HTTPS to nym-api)
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use nym_sdk::mixnet::{NymTopology, Recipient, TopologyProvider};
-use nym_sdk::{DebugConfig, NymApiTopologyProvider, NymNetworkDetails};
+use nym_sdk::{
+    DebugConfig, NymApiTopologyProvider, NymApiTopologyProviderConfig, NymNetworkDetails,
+};
 use nym_validator_client::nym_api::NymApiClientExt as _;
 
 use super::{ExitError, NymError};
@@ -26,6 +29,20 @@ const CUTOFF_MARGIN: Duration = Duration::from_secs(5 * 60);
 /// As the client's own routes (nym-client-core's default): a gateway's epoch role not required
 const IGNORE_EGRESS_EPOCH_ROLE: bool = true;
 
+/// Per call, across nym-api's URLs and fronts (nym-client-core's own default)
+const NYM_API_RETRIES: usize = 3;
+
+/// Gateway floor, % (nym default 50 admits gateways dropping most packets: Stalled ~40 s after
+/// Ready); nym-sdk picks the client's gateway uniformly among those left
+const MIN_GATEWAY_PERFORMANCE: u8 = 95;
+
+/// Topology filter for both the snapshot and the client's refreshes (egress gateways included)
+fn topology_config() -> NymApiTopologyProviderConfig {
+    let mut topology = DebugConfig::default().topology;
+    topology.minimum_gateway_performance = MIN_GATEWAY_PERFORMANCE;
+    topology.into()
+}
+
 /// `exits`: network requesters on exit-policy whose gateway `topology` routes to (non-empty)
 #[derive(Debug, Clone)]
 pub(super) struct Directory {
@@ -33,12 +50,11 @@ pub(super) struct Directory {
     pub(super) exits: Vec<Recipient>,
 }
 
-/// Current directory from nym-api, each query within [`DISCOVERY_TIMEOUT`]
+/// Current directory from `api`, each query within [`DISCOVERY_TIMEOUT`]
 ///
 /// - no per-exit `ExitPolicy` query: a policy refusal = `ConnectionError` → next exit
-pub(super) async fn fetch() -> Result<Directory, NymError> {
-    let api = nym_api()?;
-    let mut topologies = NymApiTopologyProvider::new(DebugConfig::default().topology, api.clone());
+pub(super) async fn fetch(api: &nym_http_api_client::Client) -> Result<Directory, NymError> {
+    let mut topologies = NymApiTopologyProvider::new(topology_config(), api.clone());
     let topology = tokio::time::timeout(DISCOVERY_TIMEOUT, topologies.get_new_topology())
         .await
         .map_err(|_| ExitError::DirectoryTimeout(DISCOVERY_TIMEOUT))?
@@ -63,7 +79,8 @@ pub(super) async fn fetch() -> Result<Directory, NymError> {
     Ok(Directory { topology, exits })
 }
 
-/// First refresh = the snapshot, later ones = nym-api (the client's periodic refresh)
+/// First call = the snapshot, later ones = nym-api
+/// - nym-sdk spends the first on gateway choice: routing starts on its own refresh (nym-api)
 struct SnapshotFirst {
     snapshot: Option<NymTopology>,
     api: NymApiTopologyProvider,
@@ -79,28 +96,38 @@ impl TopologyProvider for SnapshotFirst {
     }
 }
 
-fn nym_api() -> Result<nym_http_api_client::Client, NymError> {
-    let network = NymNetworkDetails::new_mainnet();
-    let url = network
-        .nym_api_urls()
-        .first()
-        .ok_or(NymError::NoNymApi)?
-        .url
-        .clone();
-    nym_http_api_client::Client::builder(url.as_str())
-        .and_then(|builder| builder.build())
+/// One start's nym-api client: every mainnet URL, fronted, [`NYM_API_RETRIES`] (as nym-client-core's)
+///
+/// - own pool + DoH/DoT resolver (`dns_resolver` → `non_shared`): nym's process-wide ones keep the
+///   old network's sockets after a move (next start hung ~33 s on the pool)
+pub(super) fn nym_api() -> Result<nym_http_api_client::Client, NymError> {
+    let urls = NymNetworkDetails::new_mainnet().nym_api_urls();
+    if urls.is_empty() {
+        return Err(NymError::NoNymApi);
+    }
+    let resolver: nym_http_api_client::HickoryDnsResolver =
+        nym_http_api_client::HickoryDnsResolver::thread_resolver();
+    let resolver = Arc::new(resolver);
+    nym_http_api_client::ClientBuilder::new_with_fronted_urls(urls)
+        .and_then(|builder| {
+            builder
+                .with_retries(NYM_API_RETRIES)
+                .dns_resolver(resolver)
+                .build()
+        })
         .map_err(|error| NymError::NymApi(error.to_string()))
 }
 
-/// Topology provider starting a client from `snapshot`
+/// Topology provider starting a client from `snapshot`, refreshing from `api`
 pub(super) fn provider(
     snapshot: NymTopology,
-) -> Result<Box<dyn TopologyProvider + Send + Sync>, NymError> {
-    let api = NymApiTopologyProvider::new(DebugConfig::default().topology, nym_api()?);
-    Ok(Box::new(SnapshotFirst {
+    api: nym_http_api_client::Client,
+) -> Box<dyn TopologyProvider + Send + Sync> {
+    let api = NymApiTopologyProvider::new(topology_config(), api);
+    Box::new(SnapshotFirst {
         snapshot: Some(snapshot),
         api,
-    }))
+    })
 }
 
 fn unix_now() -> u64 {
@@ -164,9 +191,13 @@ async fn ensure_dir(dir: &Path) -> Result<(), NymError> {
         })
 }
 
-/// `directory` + its rotation's cutoff under `dir` (the schedule = nym-api's key rotation info)
-pub(super) async fn store(dir: &Path, directory: &Directory) -> Result<(), NymError> {
-    let info = tokio::time::timeout(DISCOVERY_TIMEOUT, nym_api()?.get_key_rotation_info())
+/// `directory` + its rotation's cutoff under `dir` (the schedule = `api`'s key rotation info)
+pub(super) async fn store(
+    dir: &Path,
+    directory: &Directory,
+    api: &nym_http_api_client::Client,
+) -> Result<(), NymError> {
+    let info = tokio::time::timeout(DISCOVERY_TIMEOUT, api.get_key_rotation_info())
         .await
         .map_err(|_| ExitError::DirectoryTimeout(DISCOVERY_TIMEOUT))?;
     let details = info

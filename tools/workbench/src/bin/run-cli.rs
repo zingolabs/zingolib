@@ -11,9 +11,9 @@
 //! directory, which is how two differently-featured builds stand side by
 //! side without either rebuilding the other.
 //!
-//! The default run builds the CLI with its default features, which carry
-//! the mixnet transport in process (ADR 0026). `--nakednet` opts out of the
-//! default features: a plain build with no mixnet capability.
+//! Every build carries the mixnet transport in process. `--nakednet` adds
+//! the `experimental` feature: a build whose session starts no Nym
+//! client and connects directly.
 //!
 //! The launched session decides its own connectivity: first boot is offline,
 //! and only a consent act — a stored standing Connectivity Consent from a
@@ -32,6 +32,18 @@ const PROG: &str = "run-cli";
 
 /// The flag naming the cargo features the build adds.
 const FEATURES_FLAG: &str = "--features";
+
+const NAKEDNET_FEATURE: &str = "experimental";
+
+const NAKEDNET_SENDS_FLAG: &str = "--nakednet-sends";
+
+const OFFLINE_FLAG: &str = "--offline";
+
+fn adds_the_opt_in(cli_args: &[&String]) -> bool {
+    !cli_args
+        .iter()
+        .any(|arg| [NAKEDNET_SENDS_FLAG, OFFLINE_FLAG].contains(&arg.as_str()))
+}
 
 /// The flag naming the directory the build writes its artifacts to.
 const TARGET_DIR_FLAG: &str = "--target-dir";
@@ -140,9 +152,7 @@ fn launch(args: &[String]) -> Result<i32, Vec<String>> {
         build.arg("--release");
     }
     if !nym {
-        // The mixnet transport rides zingolib-cli's default features (ADR 0026);
-        // a nakednet build is the explicit opt-out.
-        build.arg("--no-default-features");
+        build.arg(FEATURES_FLAG).arg(NAKEDNET_FEATURE);
     }
     // Named by the caller, never chosen here: a feature that suspends a
     // ratified refusal is the caller's deliberate act, and burying the
@@ -170,10 +180,34 @@ fn launch(args: &[String]) -> Result<i32, Vec<String>> {
     }
 
     let cli = beside.join(format!("zingolib-cli{}", std::env::consts::EXE_SUFFIX));
-    let cli_status = Command::new(&cli)
+    let mut session = Command::new(&cli);
+    if !nym && adds_the_opt_in(&cli_args) {
+        session.arg(NAKEDNET_SENDS_FLAG);
+    }
+    let cli_status = session
         .args(&cli_args)
         .status()
         .map_err(|e| vec![format!("failed to launch {}: {e}", cli.display())]);
 
     Ok(cli_status?.code().unwrap_or(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{adds_the_opt_in, NAKEDNET_SENDS_FLAG, OFFLINE_FLAG};
+
+    fn forwarded(args: &[&str]) -> Vec<String> {
+        args.iter().map(|arg| (*arg).to_string()).collect()
+    }
+
+    #[test]
+    fn the_launcher_adds_the_opt_in_unless_the_session_is_offline_or_already_opts_in() {
+        let online = forwarded(&["--online", "balance"]);
+        let offline = forwarded(&[OFFLINE_FLAG]);
+        let opted_in = forwarded(&[NAKEDNET_SENDS_FLAG, "--online"]);
+
+        assert!(adds_the_opt_in(&online.iter().collect::<Vec<_>>()));
+        assert!(!adds_the_opt_in(&offline.iter().collect::<Vec<_>>()));
+        assert!(!adds_the_opt_in(&opted_in.iter().collect::<Vec<_>>()));
+    }
 }

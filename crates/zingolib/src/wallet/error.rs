@@ -145,8 +145,7 @@ pub enum WalletError {
     TransparentBuild(String),
 }
 
-/// Price error (`nym` builds only: the fetch never runs over nakednet)
-#[cfg(feature = "nym")]
+/// Price error
 #[derive(Debug, thiserror::Error)]
 pub enum PriceError {
     /// Price error

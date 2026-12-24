@@ -47,7 +47,7 @@ pub mod locks;
 pub mod migration;
 pub(crate) mod note_selection;
 pub mod output;
-#[cfg(any(test, feature = "testutils"))]
+#[cfg(any(test, feature = "experimental"))]
 pub(crate) mod post_quantum_test_spend;
 pub mod propose;
 pub mod sapling_params;
