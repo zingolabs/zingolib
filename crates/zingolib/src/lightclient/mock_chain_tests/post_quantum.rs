@@ -1,12 +1,10 @@
 use pepper_sync::config::TransparentAddressDiscovery;
 use zcash_address::unified;
 use zcash_client_backend::proposal::MaxTransactionSize;
-use zcash_keys::address::TransparentReceiver;
 use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
 use zcash_protocol::local_consensus::LocalNetwork;
 use zcash_protocol::value::Zatoshis;
 use zcash_protocol::{PoolType, ShieldedPool};
-use zcash_transparent::address::TransparentAddress;
 use zl_common::engine;
 
 use super::{confirmed_balance, fund_client};
@@ -68,37 +66,42 @@ async fn sync_finds_a_post_quantum_payment_and_its_spend_once_the_chain_admits_a
         Some(Zatoshis::const_from_u64(1_000_000))
     );
 
-    // a Bonsai-signed transaction spends the payment: 100_000 zatoshis to a legacy address, change to the receiver
-    let target_height = net.chain.read().await.next_height();
-    let spend = client
+    // the wallet signs a shield of the payment and does not send it yet
+    let proposed = client.propose_shield(zip32::AccountId::ZERO).await;
+    assert!(proposed.is_ok(), "{proposed:?}");
+    let shield_txids = client
+        .calculate_stored_proposal()
+        .await
+        .expect("the wallet holds the seed that signs the post-quantum input");
+    let mut shield = vec![];
+    client
         .wallet()
         .read()
         .await
-        .build_post_quantum_send_raw(
-            zip32::AccountId::ZERO,
-            &TransparentReceiver::Legacy(TransparentAddress::PublicKeyHash([2; 20])),
-            Zatoshis::const_from_u64(100_000),
-            target_height,
-        )
-        .expect("the synced wallet holds 1_000_000 zatoshis, enough for 100_000 and the fee");
+        .wallet_transactions
+        .get(shield_txids.first())
+        .expect("the wallet records the transaction it calculated")
+        .transaction()
+        .write(&mut shield)
+        .expect("in-memory serialization is infallible");
 
-    // the chain refuses the spend with the last byte of its signature flipped
+    // the chain refuses the shield with the last byte of its signature flipped
     // (input script = 3-byte push prefix + 7_812-byte signature + revealed body)
-    let signature_start = spend
+    let signature_start = shield
         .windows(3)
         .position(|bytes| bytes == [0x4d, 0x84, 0x1e])
         .expect("the input script opens with the push of a 7_812-byte signature")
         + 3;
-    let mut altered = spend.clone();
+    let mut altered = shield.clone();
     altered[signature_start + 7_811] ^= 1;
-    let refused = net.chain.write().await.submit_transaction(altered);
+    let refused = net.chain.read().await.validate(&altered);
     assert!(
         matches!(refused, Err(Rejection::InvalidPostQuantumSpend(_))),
         "{refused:?}"
     );
 
-    // the chain admits the spend as signed, and mines it
-    let admitted = net.chain.write().await.submit_transaction(spend);
+    // the chain admits the shield as signed, and mines it
+    let admitted = client.transmit_calculated(shield_txids).await;
     assert!(admitted.is_ok(), "{admitted:?}");
     {
         let mut chain = net.chain.write().await;
@@ -106,20 +109,23 @@ async fn sync_finds_a_post_quantum_payment_and_its_spend_once_the_chain_admits_a
         chain.mine_empty_blocks(1);
     }
 
-    // sync sees the payment spent and the change: 1_000_000 - 100_000 - fee of 50_000
-    // (10 ZIP 317 Revision 3 actions for the post-quantum input, at the 5_000 zatoshis the indexer reports as its standard fee)
+    // sync sees the payment spent and the shielded note: 1_000_000 - fee of 60_000
+    // (10 ZIP 317 Revision 3 actions for the post-quantum input and 2 Ironwood actions, at 5_000 zatoshis each)
     client
         .sync_and_await()
         .await
         .expect("the mock indexer serves every request of a sync");
-    let balance_after_spending = client
+    let balance_after_shielding = client
         .account_balance(zip32::AccountId::ZERO)
         .await
-        .expect("account zero exists in the wallet")
-        .confirmed_transparent_balance;
+        .expect("account zero exists in the wallet");
     assert_eq!(
-        balance_after_spending,
-        Some(Zatoshis::const_from_u64(850_000))
+        balance_after_shielding.confirmed_transparent_balance,
+        Some(Zatoshis::ZERO)
+    );
+    assert_eq!(
+        balance_after_shielding.confirmed_ironwood_balance,
+        Some(Zatoshis::const_from_u64(940_000))
     );
 }
 

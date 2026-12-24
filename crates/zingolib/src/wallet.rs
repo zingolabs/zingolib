@@ -48,8 +48,6 @@ pub mod migration;
 pub(crate) mod note_selection;
 pub mod output;
 mod post_quantum_spend;
-#[cfg(any(test, feature = "testutils"))]
-pub(crate) mod post_quantum_test_spend;
 pub mod propose;
 pub mod sapling_params;
 pub mod send;

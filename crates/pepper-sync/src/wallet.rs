@@ -37,7 +37,6 @@ pub use zl_common::wallet::{
     OutgoingNoteInterface, OutgoingOrchardNote, OutgoingSaplingNote, OutputId, OutputInterface,
     PoolActivation, Sapling, SaplingNote, SaplingShardStore, ScanTarget, ShardTrees,
     TransactionRecord, TransparentOutput, TreeBounds, WalletBlock, WalletNote, pool_upgrade,
-    post_quantum_output,
 };
 
 /// Sync modes.
