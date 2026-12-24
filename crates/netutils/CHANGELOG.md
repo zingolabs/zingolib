@@ -63,6 +63,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   crossed the mixnet and returned. No key is written to disk.
 
 ### Changed
+- **Breaking:** `NymClient::get(url, headers, limits)` and
+  `NymClient::post(url, headers, body, limits)` take the caller's request
+  headers as an `http::HeaderMap`. The `content_type` argument of `post` is
+  gone: a caller that sends a body passes `content-type` in `headers`.
+- **Breaking:** `uplink::HttpResponse` carries `headers`, every response
+  header as the host sent it.
+- **Breaking:** `HttpError::HeaderRefused(HeaderRefused { name, reason })`
+  replaces `HttpError::Request`. A request with a refused header fails before
+  an exit is opened. `uplink::HeaderRefusal` names the reason:
+  `NamesTheDevice` (`Forwarded`, `Via`, `X-Forwarded-For`, `X-Real-IP` and
+  their kind), `OwnedByTheUrl` (`Host`), or `OwnedByTheConnection`
+  (`Connection`, `Content-Length`, `Transfer-Encoding` and the other
+  hop-by-hop headers).
+- Privacy of request headers. zingolib adds no header, stores no header
+  between calls, and follows no redirect, so a header reaches only the host of
+  the URL. The exit sees the request's encrypted length, which grows with the
+  headers. A header whose value is the same on every call lets the host link
+  those calls across fresh exits: a key shared by every user of an app narrows
+  the caller to that app, and a value unique to an install or a user is a
+  lasting pseudonym. A `Cookie` or an `If-None-Match` that the caller sends
+  back links calls the same way. The list of device-naming headers cannot be
+  complete, so a caller must not put the device's address in any header.
+- Request and response header values are marked sensitive, so the `Debug`
+  output of a header map shows no value.
 - The `nym` feature builds on Nym 4.0.0 with aws-lc-rs and no longer links
   `ring`.
 - Indexer sockets set TCP keepalive and `TCP_USER_TIMEOUT`, so the kernel

@@ -614,11 +614,14 @@ async fn live_nym_access_reaches_the_indexer_and_fetches_through_exits() {
         timeout: ROUTED_RPC_TIMEOUT,
         max_body: 1 << 20,
     };
-    let page = nym.get(uri.clone(), limits).await;
+    let page = nym.get(uri.clone(), http::HeaderMap::new(), limits).await;
     assert!(page.is_ok(), "GET through a fresh exit: {page:?}");
-    let json = http::HeaderValue::from_static("application/json");
+    let json = http::HeaderMap::from_iter([(
+        http::header::CONTENT_TYPE,
+        http::HeaderValue::from_static("application/json"),
+    )]);
     let posted = nym
-        .post(uri, hyper::body::Bytes::from_static(b"{}"), json, limits)
+        .post(uri, json, hyper::body::Bytes::from_static(b"{}"), limits)
         .await;
     assert!(posted.is_ok(), "POST through a fresh exit: {posted:?}");
     access.shutdown().await;

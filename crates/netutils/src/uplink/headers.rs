@@ -1,0 +1,222 @@
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeaderRefusal {
+    NamesTheDevice,
+    OwnedByTheUrl,
+    OwnedByTheConnection,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("request header {name} refused: {reason:?}")]
+pub struct HeaderRefused {
+    pub name: http::HeaderName,
+    pub reason: HeaderRefusal,
+}
+
+pub fn refusal(name: &http::HeaderName) -> Option<HeaderRefusal> {
+    match name.as_str() {
+        "forwarded"
+        | "forwarded-for"
+        | "via"
+        | "x-forwarded"
+        | "x-forwarded-for"
+        | "x-forwarded-server"
+        | "x-original-forwarded-for"
+        | "x-real-ip"
+        | "x-client-ip"
+        | "client-ip"
+        | "x-cluster-client-ip"
+        | "x-originating-ip"
+        | "x-remote-ip"
+        | "x-remote-addr"
+        | "true-client-ip"
+        | "cf-connecting-ip"
+        | "cf-connecting-ipv6"
+        | "fastly-client-ip"
+        | "x-envoy-external-address"
+        | "x-appengine-user-ip" => Some(HeaderRefusal::NamesTheDevice),
+        "host" => Some(HeaderRefusal::OwnedByTheUrl),
+        "connection"
+        | "proxy-connection"
+        | "keep-alive"
+        | "proxy-authenticate"
+        | "proxy-authorization"
+        | "te"
+        | "trailer"
+        | "transfer-encoding"
+        | "upgrade"
+        | "content-length" => Some(HeaderRefusal::OwnedByTheConnection),
+        _ => None,
+    }
+}
+
+pub(super) fn hidden_from_debug(mut headers: http::HeaderMap) -> http::HeaderMap {
+    headers
+        .values_mut()
+        .for_each(|value| value.set_sensitive(true));
+    headers
+}
+
+pub(super) fn sealed(headers: http::HeaderMap) -> Result<http::HeaderMap, HeaderRefused> {
+    let refused = headers.keys().find_map(|name| {
+        refusal(name).map(|reason| HeaderRefused {
+            name: name.clone(),
+            reason,
+        })
+    });
+    match refused {
+        Some(refused) => Err(refused),
+        None => Ok(hidden_from_debug(headers)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HeaderRefusal, HeaderRefused, hidden_from_debug, refusal, sealed};
+
+    const DEVICE_NAMING: [&str; 20] = [
+        "forwarded",
+        "forwarded-for",
+        "via",
+        "x-forwarded",
+        "x-forwarded-for",
+        "x-forwarded-server",
+        "x-original-forwarded-for",
+        "x-real-ip",
+        "x-client-ip",
+        "client-ip",
+        "x-cluster-client-ip",
+        "x-originating-ip",
+        "x-remote-ip",
+        "x-remote-addr",
+        "true-client-ip",
+        "cf-connecting-ip",
+        "cf-connecting-ipv6",
+        "fastly-client-ip",
+        "x-envoy-external-address",
+        "x-appengine-user-ip",
+    ];
+
+    const CONNECTION_OWNED: [&str; 10] = [
+        "connection",
+        "proxy-connection",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+        "content-length",
+    ];
+
+    const CALLER_OWNED: [&str; 8] = [
+        "x-api-key",
+        "authorization",
+        "content-type",
+        "accept",
+        "user-agent",
+        "cookie",
+        "x-forwarded-proto",
+        "x-request-id",
+    ];
+
+    fn reasons(names: &[&'static str]) -> Vec<Option<HeaderRefusal>> {
+        names
+            .iter()
+            .map(|name| refusal(&http::HeaderName::from_static(name)))
+            .collect()
+    }
+
+    fn one_header(name: &'static str, value: &'static str) -> http::HeaderMap {
+        http::HeaderMap::from_iter([(
+            http::HeaderName::from_static(name),
+            http::HeaderValue::from_static(value),
+        )])
+    }
+
+    #[test]
+    fn every_device_naming_header_is_refused_as_naming_the_device() {
+        assert_eq!(
+            reasons(&DEVICE_NAMING),
+            vec![Some(HeaderRefusal::NamesTheDevice); DEVICE_NAMING.len()]
+        );
+    }
+
+    #[test]
+    fn a_device_naming_header_is_refused_in_any_letter_case() {
+        let name = http::HeaderName::from_bytes(b"X-Forwarded-For")
+            .expect("the bytes are a valid header name, which the parser lowercases");
+        assert_eq!(refusal(&name), Some(HeaderRefusal::NamesTheDevice));
+    }
+
+    #[test]
+    fn the_host_header_is_refused_as_owned_by_the_url() {
+        assert_eq!(reasons(&["host"]), vec![Some(HeaderRefusal::OwnedByTheUrl)]);
+    }
+
+    #[test]
+    fn every_connection_header_is_refused_as_owned_by_the_connection() {
+        assert_eq!(
+            reasons(&CONNECTION_OWNED),
+            vec![Some(HeaderRefusal::OwnedByTheConnection); CONNECTION_OWNED.len()]
+        );
+    }
+
+    #[test]
+    fn a_header_the_caller_owns_is_not_refused() {
+        assert_eq!(reasons(&CALLER_OWNED), vec![None; CALLER_OWNED.len()]);
+    }
+
+    #[test]
+    fn sealing_refuses_a_device_naming_header_among_permitted_ones() {
+        let mut headers = one_header("x-api-key", "key");
+        headers.insert(
+            http::HeaderName::from_static("x-real-ip"),
+            http::HeaderValue::from_static("203.0.113.7"),
+        );
+        assert_eq!(
+            sealed(headers),
+            Err(HeaderRefused {
+                name: http::HeaderName::from_static("x-real-ip"),
+                reason: HeaderRefusal::NamesTheDevice,
+            })
+        );
+    }
+
+    #[test]
+    fn sealing_keeps_every_permitted_header_and_value() {
+        let mut headers = one_header("x-api-key", "key");
+        headers.append(
+            http::HeaderName::from_static("accept"),
+            http::HeaderValue::from_static("application/json"),
+        );
+        headers.append(
+            http::HeaderName::from_static("accept"),
+            http::HeaderValue::from_static("image/png"),
+        );
+        assert_eq!(sealed(headers.clone()), Ok(headers));
+    }
+
+    #[test]
+    fn sealing_marks_every_value_sensitive() {
+        let mut headers = one_header("x-api-key", "key");
+        headers.append(
+            http::HeaderName::from_static("accept"),
+            http::HeaderValue::from_static("application/json"),
+        );
+        let sealed = sealed(headers).expect("neither header is on a refusal list");
+        let sensitive: Vec<bool> = sealed
+            .values()
+            .map(http::HeaderValue::is_sensitive)
+            .collect();
+        assert_eq!(sensitive, vec![true; 2]);
+    }
+
+    #[test]
+    fn a_hidden_value_does_not_change_the_debug_output() {
+        let debug_of = |value: &'static str| {
+            format!("{:?}", hidden_from_debug(one_header("x-api-key", value)))
+        };
+        assert_eq!(debug_of("first-secret"), debug_of("second-secret"));
+    }
+}

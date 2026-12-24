@@ -170,7 +170,7 @@ fn fixed_refusal(error: &PriceError) -> bool {
         PriceError::RequestFailed(
             HttpError::NotHttps
             | HttpError::SenderExposed
-            | HttpError::Request(_)
+            | HttpError::HeaderRefused(_)
             | HttpError::BodyTooLarge(_),
         ) => true,
         PriceError::RequestFailed(
@@ -612,7 +612,7 @@ pub async fn get_source_price(
     limits: HttpLimits,
 ) -> Result<Price, PriceError> {
     let url = http::Uri::from_static(source.url());
-    let response = nym.get(url, limits).await?;
+    let response = nym.get(url, http::HeaderMap::new(), limits).await?;
     if !response.status.is_success() {
         return Err(PriceError::Status(response.status));
     }
