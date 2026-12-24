@@ -34,6 +34,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   longer public, so no consumer can write `NotRunning`.
 - BREAKING: `SyncModeError::SyncStopping` is a new variant.
   `begin_session` returns it while a session shuts down.
+- A shutdown request made before the mempool stream connects no longer
+  holds the scan loop. The engine still reads scan results and mempool
+  messages while it waits for the stream or for
+  `zl_netutils::time::MEMPOOL_DRAIN_CEILING`.
 - The scanner dispatches loads and scan tasks on the events the loader and
   the workers send: a load ready, the loader idle, a worker's results. The
   wallet write lock is taken on those events alone, where a timer took it

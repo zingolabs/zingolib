@@ -576,7 +576,7 @@ where
                 .wait_for(|mode| *mode != SyncMode::Paused)
                 .await
                 .expect("the engine holds a sync mode handle");
-            match scan_step_for_mode(
+            let mempool_drain_wait = match scan_step_for_mode(
                 sync_mode_enum,
                 &sync_mode,
                 &mut scanner,
@@ -598,8 +598,9 @@ where
                     continue 'continuous_sync;
                 }
                 ScanStep::Reevaluate => continue 'scan,
-                ScanStep::AwaitEvents => (),
-            }
+                ScanStep::AwaitEvents => None,
+                ScanStep::AwaitMempoolDrain(wait) => Some(wait),
+            };
 
             tokio::select! {
                 Some((load, scan_results)) = scan_results_receiver.recv() => {
@@ -673,6 +674,10 @@ where
                 changed = sync_mode_changes.changed() => {
                     changed.expect("the engine holds a sync mode handle");
                 }
+
+                () = tokio::time::sleep(mempool_drain_wait.unwrap_or_default()), if mempool_drain_wait.is_some() => (),
+
+                Ok(()) = mempool_stream_connected_at.changed(), if mempool_drain_wait.is_some() => (),
 
                 _check_new_block_mined = continuous_sync_interval.tick() => {
                     // if the mempool has not triggered a new block within the time expected, force a new block check.
@@ -782,6 +787,7 @@ enum ScanStep {
     CheckForNewBlocks,
     Reevaluate,
     AwaitEvents,
+    AwaitMempoolDrain(Duration),
 }
 
 /// - Takes the wallet write lock while the scanner updates.
@@ -809,17 +815,21 @@ where
 {
     match mode {
         SyncMode::Shutdown => {
-            let drain = settled_mempool_drain(
+            let drain = mempool_drain(
                 shutdown_mempool,
                 unprocessed_mempool_transactions_count,
-                *mempool_shutdown_timer.get_or_insert_with(Instant::now),
-                mempool_stream_connected_at,
-            )
-            .await;
+                mempool_shutdown_timer
+                    .get_or_insert_with(Instant::now)
+                    .elapsed(),
+                mempool_stream_connected_at
+                    .borrow_and_update()
+                    .map(|at| at.elapsed()),
+            );
             tracing::debug!("Sync stage: shutdown requested, mempool drain {drain:?}.");
             match drain {
                 MempoolDrain::Complete => Ok(ScanStep::EndSession),
                 MempoolDrain::Pending => Ok(ScanStep::AwaitEvents),
+                MempoolDrain::Waiting(wait) => Ok(ScanStep::AwaitMempoolDrain(wait)),
             }
         }
         SyncMode::Running => {
@@ -1252,94 +1262,36 @@ pub(crate) fn set_transactions_failed_unchecked(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MempoolDrainVerdict {
-    ///  The mempool stream has been connected for sufficient duration to be shutdown and all recieved mempool
-    /// transactions are processed.
-    ShutdownAndDrainComplete,
-    ///  The mempool stream has been connected for sufficient duration to be shutdown but not all recieved mempool
-    /// transactions have been processed.
-    ShutdownNotDrained,
-    /// The mempool stream has not been connected for sufficient duration to be shutdown.
-    NotShutdown,
+enum MempoolDrain {
+    Complete,
+    Pending,
+    Waiting(Duration),
 }
 
-async fn mempool_drain_verdict(
+/// - Cancels `shutdown_mempool` unless the answer is [`MempoolDrain::Waiting`].
+fn mempool_drain(
     shutdown_mempool: &CancellationToken,
     unprocessed_mempool_transactions_count: &AtomicU32,
-    mempool_shutdown_timer: Duration,
-    mempool_stream_connection_timer: Option<Duration>,
-) -> MempoolDrainVerdict {
+    since_shutdown_request: Duration,
+    since_stream_connected: Option<Duration>,
+) -> MempoolDrain {
     use zl_netutils::time::{MEMPOOL_DRAIN_CEILING, MEMPOOL_DRAIN_SETTLE};
 
-    if mempool_shutdown_timer < MEMPOOL_DRAIN_CEILING {
-        let Some(mempool_elapsed) = mempool_stream_connection_timer else {
-            // if mempool stream has not connected yet, continue scanning unless its timed out
-            return MempoolDrainVerdict::NotShutdown;
-        };
-        // wait if the mempool stream has not been connected for sufficient time to receive mempool transactions
-        if let Some(mempool_startup_remaining) = MEMPOOL_DRAIN_SETTLE.checked_sub(mempool_elapsed) {
-            tokio::time::sleep(mempool_startup_remaining).await;
-        }
+    let until_ceiling = MEMPOOL_DRAIN_CEILING.saturating_sub(since_shutdown_request);
+    let until_settled = match since_stream_connected {
+        None => until_ceiling,
+        Some(connected_for) => MEMPOOL_DRAIN_SETTLE.saturating_sub(connected_for),
+    };
+    let wait = until_settled.min(until_ceiling);
+    if !wait.is_zero() {
+        return MempoolDrain::Waiting(wait);
     }
 
-    // shutdown mempool monitor
     shutdown_mempool.cancel();
-
-    // continue scanning if mempool transaction have been received but haven't finished being preocessed
     if unprocessed_mempool_transactions_count.load(atomic::Ordering::Acquire) > 0 {
-        return MempoolDrainVerdict::ShutdownNotDrained;
-    }
-
-    MempoolDrainVerdict::ShutdownAndDrainComplete
-}
-
-/// The state of the mempool drain after a shutdown request is evaluated.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MempoolDrain {
-    /// The mempool monitor is shut down and every received mempool transaction is processed.
-    Complete,
-    /// The mempool monitor is shut down and received mempool transactions remain to process.
-    Pending,
-}
-
-/// Evaluates the mempool drain for a shutdown request. While the mempool stream has not connected and the drain
-/// ceiling has not passed, waits for either and evaluates again.
-async fn settled_mempool_drain(
-    shutdown_mempool: &CancellationToken,
-    unprocessed_mempool_transactions_count: &AtomicU32,
-    mempool_shutdown_timer: Instant,
-    mempool_stream_connected_at: &mut watch::Receiver<Option<Instant>>,
-) -> MempoolDrain {
-    use zl_netutils::time::MEMPOOL_DRAIN_CEILING;
-
-    loop {
-        let mempool_stream_connection_timer =
-            mempool_stream_connected_at.borrow().map(|at| at.elapsed());
-        match mempool_drain_verdict(
-            shutdown_mempool,
-            unprocessed_mempool_transactions_count,
-            mempool_shutdown_timer.elapsed(),
-            mempool_stream_connection_timer,
-        )
-        .await
-        {
-            MempoolDrainVerdict::ShutdownAndDrainComplete => return MempoolDrain::Complete,
-            MempoolDrainVerdict::ShutdownNotDrained => return MempoolDrain::Pending,
-            MempoolDrainVerdict::NotShutdown => (),
-        }
-        let ceiling_remaining =
-            MEMPOOL_DRAIN_CEILING.saturating_sub(mempool_shutdown_timer.elapsed());
-        let monitor_exited = matches!(
-            tokio::time::timeout(
-                ceiling_remaining,
-                mempool_stream_connected_at.wait_for(Option::is_some),
-            )
-            .await,
-            Ok(Err(_))
-        );
-        if monitor_exited {
-            tokio::time::sleep(ceiling_remaining).await;
-        }
+        MempoolDrain::Pending
+    } else {
+        MempoolDrain::Complete
     }
 }
 
@@ -3855,92 +3807,80 @@ mod test {
         use tokio_util::sync::CancellationToken;
         use zl_netutils::time::MEMPOOL_DRAIN_CEILING;
 
-        use crate::sync::{MempoolDrainVerdict, mempool_drain_verdict};
+        use zl_netutils::time::MEMPOOL_DRAIN_SETTLE;
 
-        /// One row of the drain-policy table:
-        /// (workers, unprocessed, connected_for, poll_elapsed, verdict, label).
-        type DrainCase = (
-            CancellationToken,
-            AtomicU32,
-            Duration,
-            Option<Duration>,
-            MempoolDrainVerdict,
-            &'static str,
-        );
+        use crate::sync::{MempoolDrain, mempool_drain};
 
-        #[tokio::test]
-        async fn table() {
+        const NO_TIME: Duration = Duration::ZERO;
+        const SHORT_OF_SETTLED: Duration = Duration::from_millis(50);
+        const SINCE_REQUEST_WHILE_SETTLING: Duration = Duration::from_millis(100);
+        const LONG_PAST_THE_CEILING: Duration = Duration::from_millis(3_000);
+        const UNPROCESSED_TRANSACTIONS: u32 = 3;
+
+        type DrainCase = (u32, Duration, Option<Duration>, MempoolDrain, &'static str);
+
+        #[test]
+        fn table() {
             let cases: &[DrainCase] = &[
-                // The reported bug: first-loop shutdown on a fully
-                // synced chain, stream not yet connected. Hold the
-                // session open instead of closing it instantly.
                 (
-                    CancellationToken::new(),
-                    AtomicU32::new(0),
-                    Duration::from_millis(0),
+                    0,
+                    NO_TIME,
                     None,
-                    MempoolDrainVerdict::NotShutdown,
+                    MempoolDrain::Waiting(MEMPOOL_DRAIN_CEILING),
                     "no stream yet",
                 ),
-                // Connected but inside the settle window: waits before checking whether there is work to process.
                 (
-                    CancellationToken::new(),
-                    AtomicU32::new(0),
-                    Duration::from_millis(100),
-                    Some(Duration::from_millis(50)),
-                    MempoolDrainVerdict::ShutdownAndDrainComplete,
+                    0,
+                    SINCE_REQUEST_WHILE_SETTLING,
+                    Some(SHORT_OF_SETTLED),
+                    MempoolDrain::Waiting(MEMPOOL_DRAIN_SETTLE - SHORT_OF_SETTLED),
                     "settling",
                 ),
-                // The typical session: stream connected long ago,
-                // scanner drained. Immediate shutdown, no added cost.
                 (
-                    CancellationToken::new(),
-                    AtomicU32::new(0),
-                    Duration::from_millis(0),
-                    Some(Duration::from_millis(1_400)),
-                    MempoolDrainVerdict::ShutdownAndDrainComplete,
+                    0,
+                    MEMPOOL_DRAIN_CEILING - SHORT_OF_SETTLED,
+                    Some(NO_TIME),
+                    MempoolDrain::Waiting(SHORT_OF_SETTLED),
+                    "settling ends at the ceiling",
+                ),
+                (
+                    0,
+                    NO_TIME,
+                    Some(MEMPOOL_DRAIN_SETTLE),
+                    MempoolDrain::Complete,
                     "settled and drained",
                 ),
-                // Unprocessed work always re-enters the processing
-                // loop, whatever the stream state. No deadline caps
-                // the processing itself.
                 (
-                    CancellationToken::new(),
-                    AtomicU32::new(3),
-                    Duration::from_millis(3_000),
-                    Some(Duration::from_millis(1_400)),
-                    MempoolDrainVerdict::ShutdownNotDrained,
+                    UNPROCESSED_TRANSACTIONS,
+                    LONG_PAST_THE_CEILING,
+                    Some(MEMPOOL_DRAIN_SETTLE),
+                    MempoolDrain::Pending,
                     "unprocessed work",
                 ),
-                // Ceiling with a stream that never connected: the
-                // pre-c90f8d309 semantics. A dead stream must not
-                // hold the session open.
-                // Written as the ceiling itself: a literal chosen against
-                // one value of it stops testing the ceiling the moment the
-                // constant moves.
                 (
-                    CancellationToken::new(),
-                    AtomicU32::new(0),
+                    0,
                     MEMPOOL_DRAIN_CEILING,
                     None,
-                    MempoolDrainVerdict::ShutdownAndDrainComplete,
+                    MempoolDrain::Complete,
                     "ceiling without stream",
                 ),
             ];
-            for (shutdown_mempool, unprocessed, connected_ms, elapsed_ms, expected, name) in cases {
-                assert_eq!(
-                    mempool_drain_verdict(
-                        shutdown_mempool,
-                        unprocessed,
-                        *connected_ms,
-                        *elapsed_ms,
-                    )
-                    .await,
-                    *expected,
-                    "{name}"
+            for (unprocessed, since_request, since_connected, expected, name) in cases {
+                let shutdown_mempool = CancellationToken::new();
+
+                let drain = mempool_drain(
+                    &shutdown_mempool,
+                    &AtomicU32::new(*unprocessed),
+                    *since_request,
+                    *since_connected,
                 );
 
-                // TODO: assert shutdown_mempool is true is cases where mempool should be shutdown
+                assert_eq!(drain, *expected, "{name}");
+                assert_eq!(
+                    shutdown_mempool.is_cancelled(),
+                    !matches!(expected, MempoolDrain::Waiting(_)),
+                    "{name}: the monitor is stopped exactly when the wait is over"
+                );
             }
         }
     }
