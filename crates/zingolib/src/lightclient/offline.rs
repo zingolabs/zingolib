@@ -71,6 +71,37 @@ mod test {
         assert_eq!(lc.indexer_uri(), Some(named));
     }
 
+    const CLOSE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+
+    async fn access_closes(
+        mut status: tokio::sync::watch::Receiver<zl_netutils::uplink::NetworkStatus>,
+    ) -> bool {
+        tokio::time::timeout(CLOSE_DEADLINE, async {
+            while status.changed().await.is_ok() {}
+        })
+        .await
+        .is_ok()
+    }
+
+    #[tokio::test]
+    async fn a_dropped_client_without_a_request_closes_its_access() {
+        let named: http::Uri = "https://indexer.test:443"
+            .parse()
+            .expect("the literal is a well-formed https URI");
+        let mut lc = create_offline_client().await;
+        lc.set_indexer_uri_lazy(named)
+            .expect("a lazy connect to an https URI dials nothing");
+        let status = lc
+            .network
+            .access()
+            .expect("a lazy connect puts the session online")
+            .status();
+
+        drop(lc);
+
+        assert!(access_closes(status).await);
+    }
+
     #[tokio::test]
     async fn offline_testnet_client_holds_the_default_indexer_undialed() {
         let lc = create_offline_client_for(crate::config::ChainType::Testnet).await;
