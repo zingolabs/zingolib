@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `nym_http_get`, `nym_http_post` and `nym_grpc_call` send a request to any
+  server over Nym and fail with the typed `NymRequestError`. `nym_grpc_call`
+  calls any unary lightwallet-protocol method by its path, with proto3 JSON in
+  and out.
 - `network_status()` answers `NetworkStatus { indexer, nym }`, absent while
   offline: `indexer` is an `UplinkReport { status, label, severity }` and
   `nym` a `NymStatus`. The library restarts a lost Nym client by itself.

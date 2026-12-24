@@ -39,16 +39,44 @@ pub const MIXNET_RESTART_BACKOFF_MAX: Duration = Duration::from_secs(30);
 /// `Ready` held this long clears the failure count (a client that flaps keeps its backoff)
 pub const MIXNET_STABLE_AFTER: Duration = Duration::from_secs(60);
 
-/// Self-ping cadence of a running Nym client (a miss is retried at once)
+/// Self-ping cadence of a running Nym client (proof the mixnet round trip is alive)
 pub const MIXNET_PING_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Mean gap between a rate-hidden client's main stream packets (2.4 kB each), fastest first
+///
+/// - 20 ms = nym default (≈ 1.1 Mbit/s up), 80 ms ≈ 280 kbit/s, 160 ms ≈ 150 kbit/s
+/// - README floor (500 kbit/s, 2 s round trip, 1% loss): requests complete at 160 ms, not at 20 ms
+///   (2026-12-23)
+pub const MIXNET_SEND_DELAYS: [Duration; 3] = [
+    Duration::from_millis(20),
+    Duration::from_millis(80),
+    Duration::from_millis(160),
+];
+
+/// Gateway socket's delivered bytes read this often (every OS but Windows)
+pub const MIXNET_DELIVERY_SAMPLE: Duration = Duration::from_secs(1);
+
+/// Under 60% of the stream acknowledged over this = link too slow for the current
+/// [`MIXNET_SEND_DELAYS`] step (30 s: jitter and loss at the README floor trip it)
+pub const MIXNET_DELIVERY_WINDOW: Duration = Duration::from_secs(60);
+
+/// Slowed Nym client restarted one [`MIXNET_SEND_DELAYS`] step faster (while no stream is open)
+/// after `MIN`, doubled per slowdown on one network up to `MAX`
+pub const MIXNET_FASTER_RETRY_MIN: Duration = Duration::from_secs(10 * 60);
+pub const MIXNET_FASTER_RETRY_MAX: Duration = Duration::from_secs(2 * 60 * 60);
+
+/// Nym's wait for a packet's ack, on top of the packet's own mix delays (nym default 1.5 s)
+///
+/// - default < the README floor's 2 s round trip: every packet sent twice there
+pub const MIXNET_ACK_WAIT: Duration = Duration::from_secs(6);
 
 /// Mean gap between the Nym client's loop cover packets (nym default 200 ms)
 ///
-/// - 1/s × ~2.7 kB ≈ 22 kbit/s: + main stream at nym's full backoff (6 × 20 ms) ≈ 240 kbit/s
-///   measured (half the README's 500 kbit/s uplink floor)
+/// - 1/s × ~2.7 kB ≈ 22 kbit/s on top of the main stream
 pub const MIXNET_LOOP_COVER_INTERVAL: Duration = Duration::from_secs(1);
 
-/// Self-ping back within it = `Ready`, later = `Stalled` (link below the README's design floor)
+/// Self-ping back within it = in time ([`MIXNET_READY_PINGS`] in a row = `Ready`), later = `Stalled`
+/// (link below the README's design floor)
 ///
 /// - also the floor of a client's round trip: slower links stretch that (exits, routed dials and
 ///   RPCs wait as long) to [`MIXNET_PING_DEADLINE_RTTS`] × the median returned ping
@@ -64,20 +92,11 @@ pub const MIXNET_PING_DEADLINE_RTTS: u32 = 4;
 ///   (2026-12-18)
 pub const MIXNET_PING_LOST: Duration = Duration::from_secs(30);
 
-/// Consecutive missed self-pings that restart the Nym client
+/// Consecutive missed self-pings that restart the Nym client (= how a dead gateway socket is found)
 pub const MIXNET_PING_MISSES: u32 = 2;
 
-/// `BestEffort` Nym client found too slow to hide its send rate: restarted without rate hiding for
-/// `MIN`, doubled per fallback on one network up to `MAX`, then restarted with it (while no stream
-/// is open)
-pub const MIXNET_HIDE_RETRY_MIN: Duration = Duration::from_secs(10 * 60);
-pub const MIXNET_HIDE_RETRY_MAX: Duration = Duration::from_secs(2 * 60 * 60);
-
-/// Gateway socket's `TCP_USER_TIMEOUT`: unacknowledged this long = the kernel drops the connection
-///
-/// - cover traffic never stops, so a half-open socket always holds unacknowledged bytes
-/// - without it: 948 s until the kernel gave up after a NAT rebind (2026-12-17)
-pub const MIXNET_GATEWAY_UNACKED: Duration = Duration::from_secs(20);
+/// Consecutive in-time self-pings that make a client `Ready` (the second sent at once)
+pub const MIXNET_READY_PINGS: u32 = 2;
 
 /// One Nym client's teardown; past it the client is abandoned (logged)
 pub const MIXNET_TEARDOWN: Duration = Duration::from_secs(10);
@@ -88,12 +107,18 @@ pub const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(15);
 /// Empty `Send` cadence on an open mixnet stream (exits drop a stream silent for 5 min)
 pub const MIXNET_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(60);
 
-/// Routed dial attempt, in client round trips; timed out or failed (exit closed mid-handshake) →
-/// next attempt on a fresh exit
+/// Replies held behind a missing one this long = stream failed (an exit resends a lost reply at
+/// most 10 times, ≈ 1.6 s apart)
+pub const MIXNET_REPLY_GAP: Duration = Duration::from_secs(30);
+
+/// Exit that has replied, then sends nothing this long = stream failed (exits send an empty reply
+/// every 60 s on an idle stream: two missed + margin)
+pub const MIXNET_EXIT_SILENCE: Duration = Duration::from_secs(150);
+
+/// Routed dial attempt, in client round trips; timed out or failed with no verdict on the server
+/// (exit refused, silent, or closed mid-handshake) → next attempt on a fresh exit
 ///
-/// - an exit that answers and then goes silent or closes has no failover of its own (bytes
-///   already exchanged)
-/// - = one silent exit + a handshake (≤ 9 s of 40 on mainnet, 2026-12-09)
+/// - a silent exit fails its stream after one round trip: this bounds the handshake after it
 pub const ROUTED_DIAL_ATTEMPT_DEADLINES: u32 = 2;
 
 /// Routed connect (incl. TLS, HTTP/2), all attempts, in client round trips
