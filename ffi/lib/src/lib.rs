@@ -4195,15 +4195,15 @@ pub enum UplinkSeverity {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
-pub struct UplinkReport {
+pub struct UplinkSummary {
     pub status: UplinkStatus,
     pub label: String,
     pub severity: UplinkSeverity,
 }
 
-fn uplink_report(status: zingolib::netutils::UplinkStatus) -> UplinkReport {
+fn uplink_summary(status: zingolib::netutils::UplinkStatus) -> UplinkSummary {
     use zingolib::netutils::{Severity, UplinkStatus as Status};
-    UplinkReport {
+    UplinkSummary {
         status: match status {
             Status::Connecting => UplinkStatus::Connecting,
             Status::Fast => UplinkStatus::Fast,
@@ -4260,13 +4260,13 @@ fn nym_report(status: zingolib::netutils::NymStatus) -> NymStatus {
 /// price fetches go through, `None` with the mixnet off.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct NetworkStatus {
-    pub indexer: UplinkReport,
+    pub indexer: UplinkSummary,
     pub nym: Option<NymStatus>,
 }
 
 fn network_report(status: zingolib::netutils::NetworkStatus) -> NetworkStatus {
     NetworkStatus {
-        indexer: uplink_report(status.indexer),
+        indexer: uplink_summary(status.indexer),
         nym: status.nym.map(nym_report),
     }
 }
@@ -4568,7 +4568,7 @@ mod nym_request_tests {
 }
 
 #[cfg(test)]
-mod uplink_report_tests {
+mod uplink_summary_tests {
     use super::*;
 
     #[test]
@@ -4583,7 +4583,7 @@ mod uplink_report_tests {
         assert_eq!(
             network_report(reconnecting),
             NetworkStatus {
-                indexer: UplinkReport {
+                indexer: UplinkSummary {
                     status: UplinkStatus::Connected,
                     label: "Connected".to_string(),
                     severity: UplinkSeverity::Good,
@@ -4602,7 +4602,7 @@ mod uplink_report_tests {
         assert_eq!(
             network_report(mixnet_off),
             NetworkStatus {
-                indexer: UplinkReport {
+                indexer: UplinkSummary {
                     status: UplinkStatus::Slow,
                     label: "Slow".to_string(),
                     severity: UplinkSeverity::Warn,
@@ -4620,19 +4620,19 @@ mod uplink_report_tests {
                 zingolib::netutils::UplinkStatus::Slow,
                 zingolib::netutils::UplinkStatus::ServerOffline,
             ]
-            .map(uplink_report),
+            .map(uplink_summary),
             [
-                UplinkReport {
+                UplinkSummary {
                     status: UplinkStatus::Connected,
                     label: "Connected".to_string(),
                     severity: UplinkSeverity::Good,
                 },
-                UplinkReport {
+                UplinkSummary {
                     status: UplinkStatus::Slow,
                     label: "Slow".to_string(),
                     severity: UplinkSeverity::Warn,
                 },
-                UplinkReport {
+                UplinkSummary {
                     status: UplinkStatus::ServerOffline,
                     label: "Server Offline".to_string(),
                     severity: UplinkSeverity::Bad,

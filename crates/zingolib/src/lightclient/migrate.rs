@@ -56,7 +56,7 @@ use crate::wallet::migration::{
     ChainView, ConsentBinding, ImmediateMigrationPlan, MigrationMode, MigrationParams,
     MigrationPhase, MigrationPlan, MigrationState, PartId, PartState, PrepareOutcome, ProvedPart,
     RecommendedAction, ReconcileReport, SigningStrategy, TransmissionClient, TransmissionWindow,
-    WindowReport, due_now_parts, plan_hash, plan_migration, plan_schedule, reconcile, schedule,
+    WindowSummary, due_now_parts, plan_hash, plan_migration, plan_schedule, reconcile, schedule,
 };
 
 pub mod transmission_grpc;
@@ -1632,7 +1632,7 @@ impl LightClient {
     /// parameters, so a client can render the ZIP 318 calendar before the
     /// user has consented to anything. `None` only when the wallet has no
     /// chain height yet.
-    pub async fn window_timeline(&self) -> Result<Option<Vec<WindowReport>>, LightClientError> {
+    pub async fn window_timeline(&self) -> Result<Option<Vec<WindowSummary>>, LightClientError> {
         let wallet = self.wallet().read().await;
         let Some(now_height) = wallet.sync_state.last_known_chain_height() else {
             return Ok(None);

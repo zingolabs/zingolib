@@ -34,7 +34,7 @@ use crate::{
         LightWallet, RecoveryInfo, WalletSettings,
         balance::AccountBalance,
         error::{BalanceError, KeyError, SummaryError, WalletError},
-        fees::StandardFeeReport,
+        fees::StandardFeeSummary,
         keys::unified::{ReceiverSelection, UnifiedAddressId},
         summary::data::TransactionSummaries,
     },
@@ -557,7 +557,7 @@ impl LightClient {
     /// serve the RPC (an old lightwalletd answers `Unimplemented`). Priced
     /// by the wallet's effective fee rule, which never pays below the ZIP 317
     /// standard marginal fee whatever the report says.
-    pub async fn standard_fee(&self) -> Option<StandardFeeReport> {
+    pub async fn standard_fee(&self) -> Option<StandardFeeSummary> {
         self.wallet().read().await.standard_fee()
     }
 

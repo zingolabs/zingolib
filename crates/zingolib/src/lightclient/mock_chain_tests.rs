@@ -14,7 +14,7 @@ use crate::testutils::lightclient::{from_inputs, get_base_address};
 use crate::testutils::mock_indexer::{Fault, MockChain, MockNet, Rpc};
 use crate::testutils::synthetic_wallet;
 use crate::wallet::error::ProposeSendError;
-use crate::wallet::fees::StandardFeeReport;
+use crate::wallet::fees::StandardFeeSummary;
 use crate::wallet::keys::unified::ReceiverSelection;
 
 mod nu8;
@@ -2176,7 +2176,7 @@ async fn sync_rejects_server_below_minimum_lightwallet_protocol_version() {
 #[tokio::test]
 async fn a_backend_fee_above_standard_raises_the_effective_rule() {
     let mut net = MockNet::launch().await;
-    net.chain.write().await.standard_fee = StandardFeeReport {
+    net.chain.write().await.standard_fee = StandardFeeSummary {
         fee_zat: 7_000,
         estimator_version: 0,
     };
@@ -2184,7 +2184,7 @@ async fn a_backend_fee_above_standard_raises_the_effective_rule() {
 
     assert_eq!(
         client.standard_fee().await,
-        Some(StandardFeeReport {
+        Some(StandardFeeSummary {
             fee_zat: 7_000,
             estimator_version: 0,
         })
@@ -2210,7 +2210,7 @@ async fn a_backend_fee_in_the_revision_2_band_is_honored() {
     for fee_zat in [1_000, 5_000] {
         let mut net = MockNet::launch().await;
         net.chain.write().await.mine_empty_blocks(SYNCED_TIP_HEIGHT);
-        net.chain.write().await.standard_fee = StandardFeeReport {
+        net.chain.write().await.standard_fee = StandardFeeSummary {
             fee_zat,
             estimator_version: 0,
         };
@@ -2229,7 +2229,7 @@ async fn a_backend_fee_in_the_revision_2_band_is_honored() {
 
     let mut net = MockNet::launch().await;
     net.chain.write().await.mine_empty_blocks(SYNCED_TIP_HEIGHT);
-    net.chain.write().await.standard_fee = StandardFeeReport {
+    net.chain.write().await.standard_fee = StandardFeeSummary {
         fee_zat: 100,
         estimator_version: 0,
     };
@@ -2283,7 +2283,7 @@ async fn an_unimplemented_standard_fee_keeps_the_standard_rule() {
 async fn an_unknown_estimator_version_is_never_priced() {
     let mut net = MockNet::launch().await;
     net.chain.write().await.mine_empty_blocks(SYNCED_TIP_HEIGHT);
-    net.chain.write().await.standard_fee = StandardFeeReport {
+    net.chain.write().await.standard_fee = StandardFeeSummary {
         fee_zat: 7_000,
         estimator_version: 1,
     };
@@ -2295,7 +2295,7 @@ async fn an_unknown_estimator_version_is_never_priced() {
 
     assert_eq!(
         client.standard_fee().await,
-        Some(StandardFeeReport {
+        Some(StandardFeeSummary {
             fee_zat: 7_000,
             estimator_version: 1,
         })
@@ -2316,7 +2316,7 @@ async fn a_1_000_report_never_underpays_before_the_reduction() {
         crate::config::ChainType::DEFAULT_REGTEST_NETWORK,
     ))
     .await;
-    net.chain.write().await.standard_fee = StandardFeeReport {
+    net.chain.write().await.standard_fee = StandardFeeSummary {
         fee_zat: 1_000,
         estimator_version: 0,
     };

@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   calls any unary lightwallet-protocol method by its path, with proto3 JSON in
   and out.
 - `network_status()` answers `NetworkStatus { indexer, nym }`, absent while
-  offline: `indexer` is an `UplinkReport { status, label, severity }` and
+  offline: `indexer` is an `UplinkSummary { status, label, severity }` and
   `nym` a `NymStatus`. The library restarts a lost Nym client by itself.
 - `os_reported_change()` tells the uplink the host's network changed.
 - `parse_address` answers `can_receive_memo` for every address and

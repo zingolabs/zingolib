@@ -140,12 +140,12 @@ async fn lookup_uri_addrs(
 /// DoH/DoT sockets = the old network's after a move)
 #[derive(Clone)]
 pub(crate) struct NetworkResolver {
-    path: tokio::sync::watch::Receiver<crate::uplink::PathReport>,
+    path: tokio::sync::watch::Receiver<crate::uplink::PathSummary>,
     built: sync::Arc<sync::Mutex<Option<(u64, hickory_resolver::TokioResolver)>>>,
 }
 
 impl NetworkResolver {
-    pub(crate) fn new(path: tokio::sync::watch::Receiver<crate::uplink::PathReport>) -> Self {
+    pub(crate) fn new(path: tokio::sync::watch::Receiver<crate::uplink::PathSummary>) -> Self {
         Self {
             path,
             built: sync::Arc::default(),

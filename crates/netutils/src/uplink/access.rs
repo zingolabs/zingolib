@@ -10,7 +10,7 @@ use tokio::task::JoinSet;
 
 use super::LeastDeadline;
 use super::watch::PathWatch;
-use super::{IndexerChannel, PathReport, PathStatus};
+use super::{IndexerChannel, PathStatus, PathSummary};
 use crate::{GetClientError, Transmitter};
 
 pub use crate::nym::{NymClient, NymConfig, NymStatus, RequestTiming};
@@ -167,7 +167,7 @@ pub enum HttpError {
 /// (restart, wait while down)
 struct Inner {
     route: Route<NymClient>,
-    path: watch::Sender<PathReport>,
+    path: watch::Sender<PathSummary>,
     resolver: crate::dns::NetworkResolver,
     status: watch::Receiver<NetworkStatus>,
     os_changed: Arc<Notify>,
@@ -199,7 +199,7 @@ impl NetworkAccess {
     /// - Spawns the path watch on the current tokio runtime.
     /// - Starts the Nym client of a [`SendRoute::Mixnet`] on the current tokio runtime.
     pub fn start(route: SendRoute) -> Self {
-        let path = watch::Sender::new(PathReport {
+        let path = watch::Sender::new(PathSummary {
             status: PathStatus::Unknown,
             changes: 0,
         });
@@ -272,7 +272,7 @@ impl NetworkAccess {
 
 /// `path` + `nym` → `to`, republished whenever either changes
 async fn publish(
-    mut path: watch::Receiver<PathReport>,
+    mut path: watch::Receiver<PathSummary>,
     mut nym: Option<watch::Receiver<NymStatus>>,
     to: watch::Sender<NetworkStatus>,
 ) {
@@ -300,7 +300,7 @@ async fn publish(
 
 /// OS path events → `path`: first report = status only, each later one = a change too
 /// (monitor unavailable: `Unknown` for good)
-async fn watch_path(path: watch::Sender<PathReport>, os_changed: Arc<Notify>) {
+async fn watch_path(path: watch::Sender<PathSummary>, os_changed: Arc<Notify>) {
     let Ok(mut watch) = PathWatch::start().await else {
         return;
     };
@@ -310,7 +310,7 @@ async fn watch_path(path: watch::Sender<PathReport>, os_changed: Arc<Notify>) {
         tokio::select! {
             change = watch.changed() => match change {
                 Ok(status) => path.send_modify(|path| {
-                    *path = PathReport {
+                    *path = PathSummary {
                         status,
                         changes: path.changes.wrapping_add(1),
                     };
