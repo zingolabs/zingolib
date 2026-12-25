@@ -12,17 +12,21 @@ pub struct HeaderRefused {
     pub reason: HeaderRefusal,
 }
 
-const DEVICE_NAMING_FRAGMENTS: [&str; 10] = [
+const DEVICE_NAMING_FRAGMENTS: [&str; 14] = [
     "client-ip",
     "clientip",
     "connecting-ip",
     "connection-ip",
+    "external-address",
     "forwarded-for",
     "forwarded-ip",
+    "originating-ip",
     "pseudo-ip",
     "real-ip",
     "remote-addr",
+    "remote-ip",
     "socketip",
+    "user-ip",
 ];
 
 fn holds_a_device_naming_fragment(name: &str) -> bool {
@@ -33,15 +37,9 @@ fn holds_a_device_naming_fragment(name: &str) -> bool {
 
 pub fn refusal(name: &http::HeaderName) -> Option<HeaderRefusal> {
     match name.as_str().replace('_', "-").as_str() {
-        "forwarded"
-        | "via"
-        | "x-forwarded"
-        | "x-forwarded-server"
-        | "x-originating-ip"
-        | "x-remote-ip"
-        | "x-envoy-external-address"
-        | "x-appengine-user-ip"
-        | "x-proxyuser-ip" => Some(HeaderRefusal::NamesTheDevice),
+        "forwarded" | "via" | "x-forwarded" | "x-forwarded-server" => {
+            Some(HeaderRefusal::NamesTheDevice)
+        }
         name if holds_a_device_naming_fragment(name) => Some(HeaderRefusal::NamesTheDevice),
         "host" => Some(HeaderRefusal::OwnedByTheUrl),
         "connection"
@@ -106,7 +104,12 @@ mod tests {
         "true_client_ip",
     ];
 
-    const UNLISTED_SPELLINGS: [&str; 12] = [
+    const UNLISTED_SPELLINGS: [&str; 17] = [
+        "remote-ip",
+        "x-original-remote-ip",
+        "originating-ip",
+        "x-user-ip",
+        "x-external-address",
         "x-sucuri-clientip",
         "ali-cdn-real-ip",
         "x-original-real-ip",
