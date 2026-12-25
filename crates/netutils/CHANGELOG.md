@@ -76,7 +76,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `HttpError::Lost`: over about 400 kB on HTTP/1.1 and over 16 kB on HTTP/2.
 - A response that declares a `Content-Length` over `HttpLimits::max_body`
   fails with `HttpError::BodyTooLarge` before the body is read. The count of
-  the bytes that arrive still applies.
+  the bytes that arrive still applies. A response that carries no body, such
+  as a `304 Not Modified`, is returned whatever length it declares.
 - **Breaking:** `HttpError::HeaderRefused(HeaderRefused { name, reason })`
   replaces `HttpError::Request`. A request with a refused header fails before
   an exit is opened. `uplink::HeaderRefusal` names the reason:
