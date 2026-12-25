@@ -91,7 +91,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `pseudo-ip`, `real-ip`, `remote-addr`, `remote-ip`, `socketip` or
   `user-ip`, so a vendor's spelling that no list holds is refused. An
   underscore in a name is read as a hyphen. The fragments lower the risk and
-  are not a guarantee: a name that holds none of them is sent.
+  are not a guarantee: a name that holds none of them is sent. A fragment is
+  matched anywhere in a name, with no word boundary, so a name that names no
+  device is refused when it holds one: `x-client-ipfs-gateway` holds
+  `client-ip`. The rule prefers a refused request to a sent address, and the
+  caller has no override.
 - Privacy of request headers. zingolib adds no header, stores no header
   between calls, and follows no redirect, so a header reaches only the host of
   the URL. The exit sees the request's encrypted length, which grows with the

@@ -215,6 +215,20 @@ mod tests {
         );
     }
 
+    const FRAGMENT_INSIDE_A_LONGER_WORD: [&str; 3] = [
+        "x-user-ipfs-cid",
+        "x-client-ipfs-gateway",
+        "x-real-ip-country",
+    ];
+
+    #[test]
+    fn a_fragment_inside_a_longer_word_is_refused() {
+        assert_eq!(
+            reasons(&FRAGMENT_INSIDE_A_LONGER_WORD),
+            vec![Some(HeaderRefusal::NamesTheDevice); FRAGMENT_INSIDE_A_LONGER_WORD.len()]
+        );
+    }
+
     #[test]
     fn a_device_naming_header_is_refused_in_any_letter_case() {
         let name = http::HeaderName::from_bytes(b"X-Forwarded-For")
