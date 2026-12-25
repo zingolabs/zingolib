@@ -257,7 +257,7 @@ async fn check_address(
 
 async fn clear(lightclient: &mut LightClient) -> Result<String, CommandError> {
     lightclient.wallet().write().await.clear_all();
-    Ok("Wallet sync data cleared.".to_string())
+    Ok(object! { "result" => "success" }.pretty(JSON_INDENT))
 }
 
 async fn confirm(lightclient: &mut LightClient) -> Result<String, CommandError> {
@@ -266,7 +266,7 @@ async fn confirm(lightclient: &mut LightClient) -> Result<String, CommandError> 
 
 async fn decline(lightclient: &mut LightClient) -> Result<String, CommandError> {
     lightclient.clear_proposal().await;
-    Ok("The wallet holds no stored proposal.".to_string())
+    Ok(object! { "result" => "success" }.pretty(JSON_INDENT))
 }
 
 async fn current_price(lightclient: &mut LightClient) -> Result<String, CommandError> {
@@ -292,7 +292,8 @@ async fn doctor(lightclient: &mut LightClient) -> Result<String, CommandError> {
 async fn delete(lightclient: &mut LightClient) -> Result<String, CommandError> {
     match lightclient.delete_wallet_file().await {
         Ok(()) => Ok(object! {
-            "wallet_path" => lightclient.wallet_path().to_string_lossy().into_owned(),
+            "result" => "success",
+            "wallet_path" => lightclient.wallet_path().to_str().expect("should be valid UTF-8"),
         }
         .pretty(JSON_INDENT)),
         Err(e) => Err(not_yet_typed(e)),

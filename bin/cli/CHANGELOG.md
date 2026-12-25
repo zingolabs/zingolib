@@ -41,13 +41,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   retires the suffix `Result`. The keys follow the renamed
   `BatchReport::part_reports` and `PartReport::outcome`. The values under each
   key are unchanged.
-- **Breaking:** `clear`, `decline` and `delete` no longer print the key
-  `result` with the value `success`. The key restated that the command
-  succeeded, which a command already shows by not failing. `clear` prints
-  `Wallet sync data cleared.` and `decline` prints
-  `The wallet holds no stored proposal.` `delete` prints a JSON object with
-  `wallet_path` alone. A path that is not valid UTF-8 prints with replacement
-  characters, where it formerly made the command panic.
 
 ### Deprecated
 
