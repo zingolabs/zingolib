@@ -171,8 +171,8 @@ fn fixed_refusal(error: &PriceError) -> bool {
         PriceError::RequestFailed(
             HttpError::NotHttps
             | HttpError::SenderExposed
-            | HttpError::HeadersTooLarge(_)
-            | HttpError::BodyTooLarge(_),
+            | HttpError::HeadersTooLarge { .. }
+            | HttpError::BodyTooLarge { .. },
         ) => true,
         PriceError::RequestFailed(
             HttpError::Unreached(_) | HttpError::Lost(_) | HttpError::Deadline(_),

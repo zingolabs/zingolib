@@ -105,9 +105,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are sent together, at the place of the first entry of that name.
 - **Breaking:** `HttpLimits` has a new field, `max_headers`: the bound on the
   bytes of the response header names and values. A response over it fails with
-  the new `NymRequestError::HeadersTooLarge { limit }` before the body is
-  read. A response that declares a `Content-Length` over `max_body` fails with
-  `BodyTooLarge` before the body is read. A response that has ended when
+  the new `NymRequestError::HeadersTooLarge { limit, status }` before the body
+  is read. A response that declares a `Content-Length` over `max_body` fails
+  with `BodyTooLarge { limit, status }` before the body is read. **Breaking:**
+  `status` is new on both: the status of the response that was refused. Both
+  arrive after the host has answered, and `Lost` and `Deadline` can arrive
+  after the host has acted, so repeat only an idempotent request after any of
+  the four. A response that has ended when
   its headers arrive, such as a `304 Not Modified`, is returned whatever
   length it declares.
 - **Breaking:** `HttpResponse` carries `headers`, every response header the

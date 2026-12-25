@@ -1400,7 +1400,10 @@ mod tests {
         assert!(
             matches!(
                 answered,
-                Err(uplink::HttpError::BodyTooLarge(RECORDED_BODY_LIMIT))
+                Err(uplink::HttpError::BodyTooLarge {
+                    limit: RECORDED_BODY_LIMIT,
+                    status: http::StatusCode::OK,
+                })
             ),
             "a declared length over the limit must fail without the body, got {answered:?}"
         );
@@ -1450,7 +1453,13 @@ mod tests {
             let over = fetch_within(host.uri.clone(), http::HeaderMap::new(), one_byte_over).await;
             assert_eq!(names_and_values(&fits.expect(HOST_ANSWERS).headers), size);
             assert!(
-                matches!(over, Err(uplink::HttpError::HeadersTooLarge(limit)) if limit == size - 1),
+                matches!(
+                    over,
+                    Err(uplink::HttpError::HeadersTooLarge {
+                        limit,
+                        status: http::StatusCode::TOO_MANY_REQUESTS,
+                    }) if limit == size - 1
+                ),
                 "headers one byte over the limit must fail, got {over:?}"
             );
             host.stop().await;

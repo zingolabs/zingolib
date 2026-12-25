@@ -4362,10 +4362,10 @@ pub enum NymRequestError {
     Unreached { detail: String },
     #[error("connection lost mid-request: {detail}")]
     Lost { detail: String },
-    #[error("response headers over {limit} bytes")]
-    HeadersTooLarge { limit: u64 },
-    #[error("response body over {limit} bytes")]
-    BodyTooLarge { limit: u64 },
+    #[error("response headers over {limit} bytes, status {status}")]
+    HeadersTooLarge { limit: u64, status: u16 },
+    #[error("response body over {limit} bytes, status {status}")]
+    BodyTooLarge { limit: u64, status: u16 },
     #[error("no answer within {after_ms} ms")]
     Deadline { after_ms: u64 },
     // no field named `message`: Kotlin's `Throwable.message` collides with it
@@ -4389,11 +4389,13 @@ fn nym_request_error(error: LightClientError) -> NymRequestError {
             HttpError::SenderExposed => NymRequestError::MixnetOff,
             HttpError::Unreached(_) => NymRequestError::Unreached { detail },
             HttpError::Lost(_) => NymRequestError::Lost { detail },
-            HttpError::HeadersTooLarge(limit) => NymRequestError::HeadersTooLarge {
+            HttpError::HeadersTooLarge { limit, status } => NymRequestError::HeadersTooLarge {
                 limit: u64::try_from(limit).unwrap_or(u64::MAX),
+                status: status.as_u16(),
             },
-            HttpError::BodyTooLarge(limit) => NymRequestError::BodyTooLarge {
+            HttpError::BodyTooLarge { limit, status } => NymRequestError::BodyTooLarge {
                 limit: u64::try_from(limit).unwrap_or(u64::MAX),
+                status: status.as_u16(),
             },
             HttpError::Deadline(after) => NymRequestError::Deadline {
                 after_ms: millis(after),
@@ -4690,12 +4692,26 @@ mod nym_request_tests {
             (HttpError::NotHttps.into(), NymRequestError::NotHttps),
             (HttpError::SenderExposed.into(), NymRequestError::MixnetOff),
             (
-                HttpError::HeadersTooLarge(4096).into(),
-                NymRequestError::HeadersTooLarge { limit: 4096 },
+                HttpError::HeadersTooLarge {
+                    limit: 4096,
+                    status: http::StatusCode::CREATED,
+                }
+                .into(),
+                NymRequestError::HeadersTooLarge {
+                    limit: 4096,
+                    status: 201,
+                },
             ),
             (
-                HttpError::BodyTooLarge(1024).into(),
-                NymRequestError::BodyTooLarge { limit: 1024 },
+                HttpError::BodyTooLarge {
+                    limit: 1024,
+                    status: http::StatusCode::TOO_MANY_REQUESTS,
+                }
+                .into(),
+                NymRequestError::BodyTooLarge {
+                    limit: 1024,
+                    status: 429,
+                },
             ),
             (
                 HttpError::Deadline(Duration::from_secs(90)).into(),

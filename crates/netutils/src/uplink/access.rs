@@ -180,10 +180,16 @@ pub enum HttpError {
     Unreached(hyper_util::client::legacy::Error),
     #[error("connection lost mid-request: {0}")]
     Lost(tower::BoxError),
-    #[error("response headers over {0} bytes")]
-    HeadersTooLarge(usize),
-    #[error("response body over {0} bytes")]
-    BodyTooLarge(usize),
+    #[error("response headers over {limit} bytes, status {status}")]
+    HeadersTooLarge {
+        limit: usize,
+        status: http::StatusCode,
+    },
+    #[error("response body over {limit} bytes, status {status}")]
+    BodyTooLarge {
+        limit: usize,
+        status: http::StatusCode,
+    },
     #[error("no answer within {0:?}")]
     Deadline(Duration),
 }
@@ -389,17 +395,24 @@ where
     answered.map_err(|_| HttpError::Deadline(limits.timeout))?
 }
 
-fn check_size_limits(
+pub(super) fn check_size_limits(
+    status: http::StatusCode,
     header_bytes: usize,
     body_ended: bool,
     declared: &http_body::SizeHint,
     limits: HttpLimits,
 ) -> Result<(), HttpError> {
     if header_bytes > limits.max_headers {
-        return Err(HttpError::HeadersTooLarge(limits.max_headers));
+        return Err(HttpError::HeadersTooLarge {
+            limit: limits.max_headers,
+            status,
+        });
     }
     if !body_ended && declares_more_than(declared, limits.max_body) {
-        return Err(HttpError::BodyTooLarge(limits.max_body));
+        return Err(HttpError::BodyTooLarge {
+            limit: limits.max_body,
+            status,
+        });
     }
     Ok(())
 }
@@ -414,6 +427,7 @@ async fn read_size_limited_response(
 
     let (answer, body) = response.into_parts();
     check_size_limits(
+        answer.status,
         headers::size(&answer.headers),
         body.is_end_stream(),
         &body.size_hint(),
@@ -421,7 +435,10 @@ async fn read_size_limited_response(
     )?;
     let body = Limited::new(body, limits.max_body).collect().await;
     let body = body.map_err(|error| match error.is::<LengthLimitError>() {
-        true => HttpError::BodyTooLarge(limits.max_body),
+        true => HttpError::BodyTooLarge {
+            limit: limits.max_body,
+            status: answer.status,
+        },
         false => HttpError::Lost(error),
     })?;
     Ok(HttpResponse {

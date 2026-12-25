@@ -64,8 +64,11 @@ when the wallet sends.
 floor can meet; a fetch at the floor takes 30–90 s. zingolib sets no minimum
 and no maximum on the timeout, so the choice is yours: a slow host holds the
 call and its exit until the timeout ends. Retry on
-`HttpError::Unreached` (nothing was sent). After `Lost` the host may have acted
-on the request, so repeat only an idempotent one.
+`HttpError::Unreached` (nothing was sent). After `Lost` or `Deadline` the host
+may have acted on the request, so repeat only an idempotent one. After
+`HeadersTooLarge` or `BodyTooLarge` the host has answered: each carries the
+`status` of the response it refused, so read that status before you repeat a
+request.
 
 Both calls send the request headers you pass and return every response header.
 zingolib adds no header, keeps none between calls, and follows no redirect. It

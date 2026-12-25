@@ -67,6 +67,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `netutils::HttpLimits` has a new field, `max_headers`, and
   `netutils::HttpError` has a new variant, `HeadersTooLarge`. The price race
   treats that variant as a fixed refusal and does not retry it.
+  `HeadersTooLarge` and `BodyTooLarge` are struct variants, `{ limit, status }`,
+  that carry the status of the response they refused.
 - **Breaking:** `SendError::Unroutable` is a new variant. It carries the
   `GetClientError` of a session that is online and cannot make a
   `Transmitter` for its indexer, for example a mixnet route to an `http`

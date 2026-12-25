@@ -71,14 +71,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   header as the host sent it.
 - **Breaking:** `HttpLimits` has a new field, `max_headers`: the caller's bound
   on the bytes of the response header names and values. A response over it
-  fails with the new `HttpError::HeadersTooLarge(limit)` before the body is
-  read. The HTTP library refuses a larger header block first, as
+  fails with the new `HttpError::HeadersTooLarge { limit, status }` before the
+  body is read. The HTTP library refuses a larger header block first, as
   `HttpError::Lost`: over about 400 kB on HTTP/1.1 and over 16 kB on HTTP/2.
 - A response that declares a `Content-Length` over `HttpLimits::max_body`
   fails with `HttpError::BodyTooLarge` before the body is read. The count of
   the bytes that arrive still applies. A response that has ended when its
   headers arrive, such as a `304 Not Modified`, is returned whatever length
   it declares.
+- **Breaking:** `HttpError::HeadersTooLarge` and `HttpError::BodyTooLarge`
+  are struct variants, `{ limit, status }`. `status` is the status of the
+  response that was refused. Both arrive after the host has answered, and
+  `Lost` and `Deadline` can arrive after the host has acted, so a caller
+  repeats only an idempotent request after any of the four. Only `NotHttps`,
+  `SenderExposed` and `Unreached` mean that nothing was sent.
 - **Breaking:** `HttpError::Request` is gone. A request is built from parts
   that are already valid, so that failure cannot occur.
 - zingolib does not inspect the names of the request headers and refuses

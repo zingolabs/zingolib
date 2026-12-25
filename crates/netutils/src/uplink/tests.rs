@@ -26,6 +26,51 @@ fn a_declared_length_fails_early_only_when_it_is_over_the_limit() {
 }
 
 #[test]
+fn a_size_refusal_carries_the_status_of_the_response_it_refuses() {
+    use super::access::{HttpError, HttpLimits, check_size_limits};
+    use http::StatusCode;
+    use http_body::SizeHint;
+
+    const LIMITS: HttpLimits = HttpLimits {
+        timeout: ms(1000),
+        max_headers: 64,
+        max_body: 1024,
+    };
+    let fits = SizeHint::with_exact(1024);
+    let over = SizeHint::with_exact(1025);
+
+    assert!(matches!(
+        check_size_limits(StatusCode::CREATED, 64, false, &fits, LIMITS),
+        Ok(())
+    ));
+    assert!(matches!(
+        check_size_limits(StatusCode::CREATED, 65, false, &fits, LIMITS),
+        Err(HttpError::HeadersTooLarge {
+            limit: 64,
+            status: StatusCode::CREATED
+        })
+    ));
+    assert!(matches!(
+        check_size_limits(StatusCode::CREATED, 64, false, &over, LIMITS),
+        Err(HttpError::BodyTooLarge {
+            limit: 1024,
+            status: StatusCode::CREATED
+        })
+    ));
+    assert!(matches!(
+        check_size_limits(StatusCode::TOO_MANY_REQUESTS, 65, false, &over, LIMITS),
+        Err(HttpError::HeadersTooLarge {
+            limit: 64,
+            status: StatusCode::TOO_MANY_REQUESTS
+        })
+    ));
+    assert!(matches!(
+        check_size_limits(StatusCode::NOT_MODIFIED, 64, true, &over, LIMITS),
+        Ok(())
+    ));
+}
+
+#[test]
 fn only_a_route_without_a_mixnet_payload_sends_over_nakednet() {
     use super::Route;
 
