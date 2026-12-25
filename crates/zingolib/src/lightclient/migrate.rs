@@ -456,7 +456,7 @@ pub enum BatchPhase {
     Spacing,
 }
 
-/// One part's result from an [`LightClient::execute_due_parts`] batch.
+/// One part's report from an [`LightClient::execute_due_parts`] batch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PartReport {
     /// The part.
@@ -488,13 +488,13 @@ pub enum PartSendOutcome {
     },
 }
 
-/// The outcome of one [`LightClient::execute_due_parts`] batch.
+/// The report of one [`LightClient::execute_due_parts`] batch.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BatchReport {
-    /// Per-part outcomes, in send order.
-    pub outcomes: Vec<PartReport>,
+    /// One report per part, in send order.
+    pub part_reports: Vec<PartReport>,
     /// Set when a submission error halted the batch early. Parts without
-    /// an outcome entry were not attempted and remain due.
+    /// a report were not attempted and remain due.
     pub halted: Option<String>,
 }
 
@@ -1423,7 +1423,7 @@ impl LightClient {
                     ..
                 }) => {
                     let error = error.to_string();
-                    report.outcomes.push(PartReport {
+                    report.part_reports.push(PartReport {
                         part: failed_part,
                         denomination: *denomination,
                         outcome: PartSendOutcome::Failed {
@@ -1435,13 +1435,13 @@ impl LightClient {
                 }
                 Ok(Transmission::Complete(txids)) if !txids.is_empty() => {
                     sent += 1;
-                    report.outcomes.push(PartReport {
+                    report.part_reports.push(PartReport {
                         part: *part,
                         denomination: *denomination,
                         outcome: PartSendOutcome::Sent(txids[0]),
                     });
                     self.batch_progress
-                        .resolve(report.outcomes.len() as u32, sent);
+                        .resolve(report.part_reports.len() as u32, sent);
                     if index + 1 < owed.len() {
                         self.batch_progress.set_phase(BatchPhase::Spacing);
                         tokio::time::sleep(spacing).await;
@@ -1449,17 +1449,17 @@ impl LightClient {
                     }
                 }
                 Ok(_) => {
-                    report.outcomes.push(PartReport {
+                    report.part_reports.push(PartReport {
                         part: *part,
                         denomination: *denomination,
                         outcome: PartSendOutcome::Slid,
                     });
                     self.batch_progress
-                        .resolve(report.outcomes.len() as u32, sent);
+                        .resolve(report.part_reports.len() as u32, sent);
                 }
                 Err(e) => {
                     let error = render_cause_chain(&e);
-                    report.outcomes.push(PartReport {
+                    report.part_reports.push(PartReport {
                         part: *part,
                         denomination: *denomination,
                         outcome: PartSendOutcome::Failed {
@@ -3625,15 +3625,15 @@ mod tests {
                 .unwrap();
 
             assert!(
-                !report
-                    .outcomes
-                    .iter()
-                    .any(|outcome| matches!(outcome.outcome, PartSendOutcome::NotDue { .. })),
+                !report.part_reports.iter().any(|part_report| matches!(
+                    part_report.outcome,
+                    PartSendOutcome::NotDue { .. }
+                )),
                 "the target no longer defers a send; got {:?}",
-                report.outcomes,
+                report.part_reports,
             );
             assert!(matches!(
-                report.outcomes[..],
+                report.part_reports[..],
                 [PartReport {
                     outcome: PartSendOutcome::Slid,
                     ..
@@ -3673,7 +3673,7 @@ mod tests {
             assert_eq!(
                 report,
                 BatchReport {
-                    outcomes: vec![PartReport {
+                    part_reports: vec![PartReport {
                         part: PartId(0),
                         denomination: NOTE_VALUE,
                         outcome: PartSendOutcome::Sent(own_txid),
@@ -3733,7 +3733,7 @@ mod tests {
                 "the halt carries the submission error, got {halted:?}"
             );
             assert_eq!(
-                report.outcomes,
+                report.part_reports,
                 vec![PartReport {
                     part: PartId(0),
                     denomination: NOTE_VALUE,
@@ -3765,7 +3765,7 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(
-                retry.outcomes,
+                retry.part_reports,
                 vec![PartReport {
                     part: PartId(0),
                     denomination: NOTE_VALUE,
@@ -3905,7 +3905,7 @@ mod tests {
                 .as_deref()
                 .expect("the refusal halts the batch");
             assert_eq!(
-                report.outcomes,
+                report.part_reports,
                 vec![
                     PartReport {
                         part: PartId(0),
@@ -4032,7 +4032,7 @@ mod tests {
             // cannot witness the boundary, so it slides rather than sends.
             assert!(
                 matches!(
-                    batch.outcomes[..],
+                    batch.part_reports[..],
                     [PartReport {
                         part: PartId(1),
                         outcome: PartSendOutcome::Slid,
@@ -4040,7 +4040,7 @@ mod tests {
                     }]
                 ),
                 "only the blocked part is in the batch: {:?}",
-                batch.outcomes
+                batch.part_reports
             );
             assert!(batch.halted.is_none());
             assert!(
@@ -4161,11 +4161,11 @@ mod tests {
                     outcome: PartSendOutcome::Failed { error },
                     ..
                 },
-            ] = &report.outcomes[..]
+            ] = &report.part_reports[..]
             else {
                 panic!(
                     "the one part must be reported failed, got {:?}",
-                    report.outcomes
+                    report.part_reports
                 );
             };
             assert_eq!(
@@ -4197,7 +4197,7 @@ mod tests {
                 .unwrap();
 
             assert!(matches!(
-                report.outcomes[..],
+                report.part_reports[..],
                 [PartReport {
                     outcome: PartSendOutcome::Slid,
                     ..
@@ -4230,7 +4230,7 @@ mod tests {
             // attempted; the synthetic wallet cannot witness the current
             // boundary either, so it slides rather than sends.
             assert!(matches!(
-                report.outcomes[..],
+                report.part_reports[..],
                 [PartReport {
                     part: PartId(0),
                     outcome: PartSendOutcome::Slid,
@@ -4933,7 +4933,7 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(
-                report.outcomes,
+                report.part_reports,
                 vec![PartReport {
                     part: PartId(0),
                     denomination: NOTE_VALUE,
@@ -4991,10 +4991,12 @@ mod tests {
                 .await
                 .unwrap();
             let attempted: std::collections::BTreeSet<u32> = report
-                .outcomes
+                .part_reports
                 .iter()
-                .filter(|outcome| !matches!(outcome.outcome, PartSendOutcome::NotDue { .. }))
-                .map(|outcome| outcome.part.0)
+                .filter(|part_report| {
+                    !matches!(part_report.outcome, PartSendOutcome::NotDue { .. })
+                })
+                .map(|part_report| part_report.part.0)
                 .collect();
 
             assert_eq!(

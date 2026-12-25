@@ -851,7 +851,7 @@ async fn sync(sub: SyncSubCommand, lightclient: &mut LightClient) -> Result<Stri
             PollOutcome::NotReady => Ok("Sync task is not complete.".to_string()),
             PollOutcome::Panicked(text) => Err(CommandError::SyncPanicked(text)),
             PollOutcome::Ready(result) => match result {
-                Ok(sync_result) => Ok(sync_progress::SessionReport::from(sync_result).to_string()),
+                Ok(sync_report) => Ok(sync_progress::SessionReport::from(sync_report).to_string()),
                 Err(e) => Err(not_yet_typed(e)),
             },
         },
@@ -1367,13 +1367,13 @@ fn txids_json<T: ToString>(txids: &[T]) -> json::JsonValue {
 /// Runs the `migrate` command. Its errors cross the dispatch seam as
 /// [`CommandError::Migration`].
 async fn run_migrate(lightclient: &mut LightClient) -> Result<String, MigrationCommandError> {
-    let summary = lightclient
+    let report = lightclient
         .migrate_to_ironwood(zip32::AccountId::ZERO)
         .await?;
     Ok(object! {
-        "split_txids" => txids_json(&summary.split_txids),
-        "part_txids" => txids_json(&summary.part_txids),
-        "residual" => summary.residual,
+        "split_txids" => txids_json(&report.split_txids),
+        "part_txids" => txids_json(&report.part_txids),
+        "residual" => report.residual,
     }
     .pretty(JSON_INDENT))
 }
@@ -1448,13 +1448,13 @@ async fn run_migration(
                 .map_err(MigrationCommandError::Sync)?;
             let report = lightclient.execute_due_parts(spacing).await?;
             object! {
-                "outcomes" => report
-                    .outcomes
+                "part_reports" => report
+                    .part_reports
                     .iter()
-                    .map(|outcome| object! {
-                        "part" => outcome.part.0,
-                        "denomination" => outcome.denomination,
-                        "result" => match &outcome.outcome {
+                    .map(|part_report| object! {
+                        "part" => part_report.part.0,
+                        "denomination" => part_report.denomination,
+                        "outcome" => match &part_report.outcome {
                             PartSendOutcome::Sent(txid) => object! { "sent" => txid.to_string() },
                             PartSendOutcome::Slid => object! { "slid" => true },
                             PartSendOutcome::NotDue { window_opens_unix_time } => {
@@ -1624,7 +1624,7 @@ fn split_progress_line(status: &SplitStatus) -> String {
 /// `plan` previews from wallet state and sends nothing. `now` transmits, and
 /// writes progress lines to stderr while it runs.
 ///
-/// Returns the summary as JSON.
+/// Returns the report as JSON.
 async fn run_drain(
     sub: DrainSubCommand,
     lightclient: &mut LightClient,
@@ -1643,14 +1643,14 @@ async fn run_drain(
             .pretty(JSON_INDENT)
         }
         DrainSubCommand::Now => {
-            let summary = lightclient
+            let report = lightclient
                 .quick_immediate_migration(zip32::AccountId::ZERO, true)
                 .await?;
             object! {
-                "txids" => txids_json(&summary.txids),
-                "migrated" => summary.migrated,
-                "fee" => summary.fee,
-                "residual" => summary.residual,
+                "txids" => txids_json(&report.txids),
+                "migrated" => report.migrated,
+                "fee" => report.fee,
+                "residual" => report.residual,
             }
             .pretty(JSON_INDENT)
         }

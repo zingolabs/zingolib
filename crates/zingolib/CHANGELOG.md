@@ -85,15 +85,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `LightClientError::IndexerError` carries `netutils::IndexerError`.
   `update_current_price` returns at once when every source is refused before
   sending (e.g. mixnet off).
-- **Breaking:** five types are renamed, with their fields and variants
-  unchanged. `lightclient::migrate::PartSendResult` is `PartSendOutcome`.
-  `lightclient::migrate::MigrationSummary` is `MigrationReport`.
-  `lightclient::migrate::ImmediateMigrationSummary` is
-  `ImmediateMigrationReport`. `wallet::migration::parts::PrepareResult` is
-  `PrepareOutcome`. `pepper_sync::sync::SyncResult` is `SyncReport`.
-- **Breaking:** `data::PollReport` is renamed `data::PollOutcome`.
-  `lightclient::migrate::PartOutcome` is renamed `PartReport`, and its field
-  `result` is renamed `outcome`.
+- **Breaking:** the type a call returns is named with one of three suffixes,
+  and each suffix has one meaning. An `Outcome` is an enum of the ways a call
+  ended. A `Report` is a struct of facts about what happened. A `Verdict` is a
+  judgement about existing state, where the call did nothing. The suffixes
+  `Result` and `Summary` are retired for these types: `Result` collided with
+  `std::result::Result`, as in `Result<PrepareResult, E>`, and the five
+  suffixes named one idea. A field that holds such a value is named for it.
+  The renames change no behaviour and no variant. The types of
+  `wallet::summary` keep their names for now.
+  - `pepper_sync::sync::SyncResult` is `SyncReport`.
+  - `wallet::migration::parts::PrepareResult` is `PrepareOutcome`.
+  - `lightclient::migrate::PartSendResult` is `PartSendOutcome`.
+  - `lightclient::migrate::MigrationSummary` is `MigrationReport`.
+  - `lightclient::migrate::ImmediateMigrationSummary` is
+    `ImmediateMigrationReport`.
+  - `data::PollReport` is `PollOutcome`, because it is an enum.
+  - `lightclient::migrate::PartOutcome` is `PartReport`, because it is a
+    struct. Its field `result` is `outcome`.
+  - `lightclient::migrate::BatchReport::outcomes` is `part_reports`.
 
 ### Deprecated
 

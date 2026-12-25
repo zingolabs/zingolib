@@ -34,6 +34,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `network status` prints `Indexer: <state>, Nym: <state>`.
 - **Breaking:** `parse_address` prints the Orchard-only address of a unified
   address as `shielded_only_ua`, where it printed `only_orchard_ua`.
+- **Breaking:** the `execute` subcommand of the migration command prints new
+  JSON keys. The list `outcomes` is `part_reports`, and the key `result` of
+  each entry is `outcome`. Zingolib now names an enum of the ways a call ended
+  an `Outcome` and a struct of facts about what happened a `Report`, and
+  retires `Result` and `Summary` for these values. The keys follow the renamed
+  `BatchReport::part_reports` and `PartReport::outcome`. The values under each
+  key are unchanged.
 
 ### Deprecated
 

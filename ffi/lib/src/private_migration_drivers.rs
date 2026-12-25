@@ -151,8 +151,8 @@ fn split_outcome_json(outcome: migrate::SplitOutcome) -> json::JsonValue {
     }
 }
 
-fn part_result_json(result: &migrate::PartSendOutcome) -> json::JsonValue {
-    match result {
+fn part_outcome_json(outcome: &migrate::PartSendOutcome) -> json::JsonValue {
+    match outcome {
         migrate::PartSendOutcome::Sent(txid) => object! {
             "kind" => "sent",
             "txid" => txid.to_string(),
@@ -172,19 +172,19 @@ fn part_result_json(result: &migrate::PartSendOutcome) -> json::JsonValue {
 }
 
 fn batch_report_json(report: &migrate::BatchReport) -> json::JsonValue {
-    let outcomes = report
-        .outcomes
+    let part_reports = report
+        .part_reports
         .iter()
-        .map(|o| {
+        .map(|part_report| {
             object! {
-                "part" => o.part.0,
-                "denomination" => o.denomination,
-                "result" => part_result_json(&o.outcome),
+                "part" => part_report.part.0,
+                "denomination" => part_report.denomination,
+                "outcome" => part_outcome_json(&part_report.outcome),
             }
         })
         .collect::<Vec<_>>();
     object! {
-        "outcomes" => outcomes,
+        "part_reports" => part_reports,
         "halted" => match &report.halted {
             Some(e) => json::JsonValue::from(e.clone()),
             None => json::JsonValue::Null,

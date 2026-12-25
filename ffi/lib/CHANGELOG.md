@@ -259,6 +259,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Indexer connections and the untunneled price fetch resolve host names over
   DNS-over-HTTPS and DNS-over-TLS, where they asked the operating system's
   resolver, so no lookup goes out as plaintext DNS.
+- **Breaking:** `execute_due_parts`, which exists only in a build with the
+  `unstable` feature, answers with new JSON keys. The list `outcomes` is
+  `part_reports`, and the key `result` of each entry is `outcome`. Zingolib
+  now names an enum of the ways a call ended an `Outcome` and a struct of
+  facts about what happened a `Report`, and retires `Result` and `Summary`
+  for these values. The keys follow the renamed `BatchReport::part_reports`
+  and `PartReport::outcome`. The values under each key are unchanged.
 
 ### Removed
 - **Breaking:** `attach_mixnet`, `enable_mixnet`, `disable_mixnet`,

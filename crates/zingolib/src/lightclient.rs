@@ -382,15 +382,15 @@ impl LightClient {
     ///
     /// // The one-call entry pauses any running sync itself, migrates against
     /// // that stable state, and resumes sync afterwards (the `true`).
-    /// // Completion is the returned summary (not a progress value), after
+    /// // Completion is the returned report (not a progress value), after
     /// // which the handle reads `None` again.
-    /// let summary = client.quick_immediate_migration(account, true).await?;
+    /// let report = client.quick_immediate_migration(account, true).await?;
     /// reporter.abort();
     ///
     /// println!(
     ///     "migrated {} zat across {} transactions",
-    ///     summary.migrated,
-    ///     summary.txids.len(),
+    ///     report.migrated,
+    ///     report.txids.len(),
     /// );
     /// # Ok(())
     /// # }

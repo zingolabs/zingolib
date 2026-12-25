@@ -300,11 +300,11 @@ async fn prompt_indicator(
             eprintln!("Please restart sync with `sync run`.");
             " [Sync error]".to_string()
         }
-        PollOutcome::Ready(Ok(sync_result)) => {
+        PollOutcome::Ready(Ok(sync_report)) => {
             {
                 sync_recovery.attempts_left = SYNC_RECOVERY_ATTEMPT_BUDGET;
             }
-            eprintln!("{}", sync_progress::SessionReport::from(sync_result));
+            eprintln!("{}", sync_progress::SessionReport::from(sync_report));
             synced_indicator(scan_progress(lightclient).await)
         }
         PollOutcome::NotReady => syncing_indicator(scan_progress(lightclient).await),
@@ -339,7 +339,7 @@ async fn await_sync_narrated(lightclient: &mut LightClient) -> Result<String, St
             }
             PollOutcome::Ready(result) => {
                 return result
-                    .map(|sync_result| sync_progress::SessionReport::from(sync_result).to_string())
+                    .map(|sync_report| sync_progress::SessionReport::from(sync_report).to_string())
                     .map_err(|e| format!("Error: {}", commands::render_error_chain(&e)));
             }
         }

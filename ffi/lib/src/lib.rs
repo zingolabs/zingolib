@@ -2410,7 +2410,7 @@ pub fn poll_sync() -> Result<String, ZingolibError> {
         PollOutcome::NotReady => Ok("Sync task is not complete.".to_string()),
         PollOutcome::Panicked(text) => Err(FailureKind::Panic.with(text)),
         PollOutcome::Ready(result) => match result {
-            Ok(sync_result) => {
+            Ok(sync_report) => {
                 // A bucket boundary's tree state is witnessable only while its
                 // checkpoint is retained, so the witness has to be taken on the
                 // sync that crosses it. `await_sync` does this for its own
@@ -2419,7 +2419,7 @@ pub fn poll_sync() -> Result<String, ZingolibError> {
                 RT.block_on(lightclient.capture_migration_witnesses())
                     .map_err(ffi_error)?;
                 Ok(json::object! {
-                    "sync_complete" => json::JsonValue::from(sync_progress::SessionReport::from(sync_result))
+                    "sync_complete" => json::JsonValue::from(sync_progress::SessionReport::from(sync_report))
                 }
                 .pretty(2))
             }
@@ -3892,15 +3892,15 @@ pub fn drain_orchard_to_ironwood() -> Result<String, ZingolibError> {
             // quick_immediate_migration holds the pause internally: it plans,
             // builds, and transmits under one stable wallet state, then resumes
             // sync on return. resume_sync: true is the normal case.
-            let summary = lightclient
+            let report = lightclient
                 .quick_immediate_migration(AccountId::ZERO, true)
                 .await
                 .map_err(ffi_error)?;
             Ok(object! {
-                "txids" => summary.txids.iter().map(|txid| txid.to_string()).collect::<Vec<_>>(),
-                "migrated" => summary.migrated,
-                "fee" => summary.fee,
-                "residual" => summary.residual,
+                "txids" => report.txids.iter().map(|txid| txid.to_string()).collect::<Vec<_>>(),
+                "migrated" => report.migrated,
+                "fee" => report.fee,
+                "residual" => report.residual,
             }
             .pretty(2))
         });

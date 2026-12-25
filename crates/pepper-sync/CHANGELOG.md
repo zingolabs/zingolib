@@ -16,7 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server may recover from (`MaybeRecoverableServer`). A cut block or
   subtree-root stream resumes after the last item received.
 - **Breaking:** `sync::SyncResult` is renamed `sync::SyncReport`. Its fields
-  are unchanged.
+  are unchanged. The type is a struct of facts about a finished sync, which
+  the project names a `Report`. The suffix `Result` is retired because it
+  collided with `std::result::Result`.
 
 ### Deprecated
 
