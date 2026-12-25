@@ -4664,6 +4664,22 @@ mod nym_request_tests {
     }
 
     #[test]
+    fn response_headers_cross_the_ffi_grouped_by_name_when_a_repeat_is_not_adjacent() {
+        let mut answered = http::HeaderMap::new();
+        answered.append("set-cookie", http::HeaderValue::from_static("a=1"));
+        answered.append("retry-after", http::HeaderValue::from_static("30"));
+        answered.append("set-cookie", http::HeaderValue::from_static("b=2"));
+        assert_eq!(
+            response_headers(&answered),
+            vec![
+                header("set-cookie", "a=1"),
+                header("set-cookie", "b=2"),
+                header("retry-after", "30"),
+            ]
+        );
+    }
+
+    #[test]
     fn response_headers_cross_the_ffi_in_order_with_repeats() {
         let mut answered = http::HeaderMap::new();
         answered.append("retry-after", http::HeaderValue::from_static("30"));
