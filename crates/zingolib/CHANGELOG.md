@@ -91,10 +91,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 - **Breaking:** `price::PriceSource::Gemini` and `price::PriceSource::GateIo`.
   The hosts `api.gemini.com` and `api.gateio.ws` negotiate TLS 1.2 only, and
-  TLS 1.2 has no post-quantum key exchange. `price::PriceSource::Bitstamp`
-  (ZEC/USD) and `price::PriceSource::Bitget` (ZEC/USDT) replace them, so
-  `price::RACED_SOURCES` still holds nine sources. All nine complete a TLS
-  1.3 handshake that offers only the hybrid group `X25519MLKEM768`.
+  TLS 1.2 has no post-quantum key exchange.
+- **Breaking:** `price::PriceSource::Kucoin`. Its endpoint takes no count of
+  trades and answers with a hundred, so each fetch pulled about nine times
+  the eleven trades that the median reads through the mixnet.
+- **Breaking:** `price::RACED_SOURCES` holds eleven sources, where it held
+  nine. `price::PriceSource` gains `Bitget` (ZEC/USDT), `CoinbaseExchange`
+  (ZEC/USD), `Poloniex` (ZEC/USDT), `Htx` (ZEC/USDT) and `BinanceUs`
+  (ZEC/USD). Each new endpoint is asked for eleven trades. Every host of the
+  eleven completes a TLS 1.3 handshake that offers only the hybrid group
+  `X25519MLKEM768`.
 - **Breaking:** `LightClient::set_nym`. The Nym setting of a client is fixed
   when the client is built, through `ClientConfigBuilder::set_nym`. A session
   keeps the network access it started until it goes offline.

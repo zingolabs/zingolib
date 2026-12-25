@@ -190,16 +190,18 @@ async fn race_once(nym: &NymClient, limits: HttpLimits) -> Result<RacedPrice, Pr
 
 /// Every price source a run races, so a caller that drives the race asks
 /// the same operators in the same order.
-pub const RACED_SOURCES: [PriceSource; 9] = [
+pub const RACED_SOURCES: [PriceSource; 11] = [
     PriceSource::Kraken,
     PriceSource::CoinGecko,
     PriceSource::Coinbase,
     PriceSource::Bitfinex,
     PriceSource::Okx,
     PriceSource::Mexc,
-    PriceSource::Kucoin,
-    PriceSource::Bitstamp,
     PriceSource::Bitget,
+    PriceSource::CoinbaseExchange,
+    PriceSource::Poloniex,
+    PriceSource::Htx,
+    PriceSource::BinanceUs,
 ];
 
 const KRAKEN_ZECUSD_URL: &str = "https://api.kraken.com/0/public/Trades?pair=ZECUSD&count=11";
@@ -225,15 +227,17 @@ const OKX_ZECUSDT_URL: &str = "https://www.okx.com/api/v5/market/trades?instId=Z
 /// requesting [`TRADES_REQUESTED`] trades.
 const MEXC_ZECUSDT_URL: &str = "https://api.mexc.com/api/v3/trades?symbol=ZECUSDT&limit=11";
 
-/// KuCoin's public trade-histories endpoint for the ZEC/USDT pair, which
-/// takes no count parameter, so the parser keeps the newest
-/// [`TRADES_REQUESTED`] rows.
-const KUCOIN_ZECUSDT_URL: &str = "https://api.kucoin.com/api/v1/market/histories?symbol=ZEC-USDT";
-
-const BITSTAMP_ZECUSD_URL: &str = "https://www.bitstamp.net/api/v2/transactions/zecusd/";
-
 const BITGET_ZECUSDT_URL: &str =
     "https://api.bitget.com/api/v2/spot/market/fills?symbol=ZECUSDT&limit=11";
+
+const COINBASE_EXCHANGE_ZECUSD_URL: &str =
+    "https://api.exchange.coinbase.com/products/ZEC-USD/trades?limit=11";
+
+const POLONIEX_ZECUSDT_URL: &str = "https://api.poloniex.com/markets/ZEC_USDT/trades?limit=11";
+
+const HTX_ZECUSDT_URL: &str = "https://api.huobi.pro/market/history/trade?symbol=zecusdt&size=11";
+
+const BINANCE_US_ZECUSD_URL: &str = "https://api.binance.us/api/v3/trades?symbol=ZECUSD&limit=11";
 
 /// The public price sources, each an independent operator and failure
 /// domain.
@@ -253,11 +257,11 @@ pub enum PriceSource {
     /// MEXC's recent-trades endpoint for the USDT pair, median of eleven
     /// trades.
     Mexc,
-    /// KuCoin's trade-histories endpoint for the USDT pair, median of the
-    /// newest eleven trades.
-    Kucoin,
-    Bitstamp,
     Bitget,
+    CoinbaseExchange,
+    Poloniex,
+    Htx,
+    BinanceUs,
 }
 
 impl PriceSource {
@@ -270,9 +274,11 @@ impl PriceSource {
             PriceSource::Bitfinex => "bitfinex",
             PriceSource::Okx => "okx",
             PriceSource::Mexc => "mexc",
-            PriceSource::Kucoin => "kucoin",
-            PriceSource::Bitstamp => "bitstamp",
             PriceSource::Bitget => "bitget",
+            PriceSource::CoinbaseExchange => "coinbase-exchange",
+            PriceSource::Poloniex => "poloniex",
+            PriceSource::Htx => "htx",
+            PriceSource::BinanceUs => "binance-us",
         }
     }
 
@@ -285,9 +291,11 @@ impl PriceSource {
             PriceSource::Bitfinex => BITFINEX_ZECUSD_URL,
             PriceSource::Okx => OKX_ZECUSDT_URL,
             PriceSource::Mexc => MEXC_ZECUSDT_URL,
-            PriceSource::Kucoin => KUCOIN_ZECUSDT_URL,
-            PriceSource::Bitstamp => BITSTAMP_ZECUSD_URL,
             PriceSource::Bitget => BITGET_ZECUSDT_URL,
+            PriceSource::CoinbaseExchange => COINBASE_EXCHANGE_ZECUSD_URL,
+            PriceSource::Poloniex => POLONIEX_ZECUSDT_URL,
+            PriceSource::Htx => HTX_ZECUSDT_URL,
+            PriceSource::BinanceUs => BINANCE_US_ZECUSD_URL,
         }
     }
 
@@ -300,10 +308,12 @@ impl PriceSource {
             PriceSource::Coinbase => parse_coinbase_spot(body),
             PriceSource::Bitfinex => parse_bitfinex_trades(body),
             PriceSource::Okx => parse_coded_envelope_trades(body, &OKX_ENVELOPE),
-            PriceSource::Mexc => parse_mexc_trades(body),
-            PriceSource::Kucoin => parse_kucoin_histories(body),
-            PriceSource::Bitstamp => parse_bitstamp_transactions(body),
+            PriceSource::Mexc => parse_flat_trades(body, &MILLIS_UNDER_TIME),
             PriceSource::Bitget => parse_coded_envelope_trades(body, &BITGET_ENVELOPE),
+            PriceSource::CoinbaseExchange => parse_flat_trades(body, &RFC3339_UNDER_TIME),
+            PriceSource::Poloniex => parse_flat_trades(body, &MILLIS_UNDER_TS),
+            PriceSource::Htx => parse_htx_trades(body),
+            PriceSource::BinanceUs => parse_flat_trades(body, &MILLIS_UNDER_TIME),
         }
     }
 }
@@ -492,9 +502,41 @@ fn parse_coded_envelope_trades(body: &str, shape: &CodedEnvelope) -> Result<Pric
     median_price(trades)
 }
 
-/// MEXC's trades response: an array of objects carrying string prices and
-/// millisecond timestamps, reduced to the median.
-fn parse_mexc_trades(body: &str) -> Result<Price, PriceError> {
+enum TradeTime {
+    Millis(&'static str),
+    Rfc3339(&'static str),
+}
+
+const MILLIS_UNDER_TIME: TradeTime = TradeTime::Millis("time");
+
+const MILLIS_UNDER_TS: TradeTime = TradeTime::Millis("ts");
+
+const RFC3339_UNDER_TIME: TradeTime = TradeTime::Rfc3339("time");
+
+impl TradeTime {
+    fn seconds(&self, entry: &serde_json::Value) -> Result<u32, PriceError> {
+        match self {
+            TradeTime::Millis(key) => {
+                let millis = entry[*key]
+                    .as_u64()
+                    .ok_or(PriceError::UnexpectedShape("a trade's timestamp"))?;
+                Ok((millis / 1000) as u32)
+            }
+            TradeTime::Rfc3339(key) => {
+                let text = entry[*key]
+                    .as_str()
+                    .ok_or(PriceError::UnexpectedShape("a trade's timestamp"))?;
+                let seconds = chrono::DateTime::parse_from_rfc3339(text)
+                    .map_err(|_| PriceError::UnexpectedShape("an RFC 3339 timestamp"))?
+                    .timestamp();
+                u32::try_from(seconds)
+                    .map_err(|_| PriceError::UnexpectedShape("a timestamp in the u32 range"))
+            }
+        }
+    }
+}
+
+fn parse_flat_trades(body: &str, time: &TradeTime) -> Result<Price, PriceError> {
     let entries: Vec<serde_json::Value> = serde_json::from_str(body)?;
     let trades = entries
         .iter()
@@ -506,77 +548,51 @@ fn parse_mexc_trades(body: &str) -> Result<Price, PriceError> {
             if !price_usd.is_finite() {
                 return Err(PriceError::InvalidPrice);
             }
-            let millis = entry["time"]
-                .as_u64()
-                .ok_or(PriceError::UnexpectedShape("a trade's timestamp"))?;
             Ok(Price {
                 price_usd,
-                time: (millis / 1000) as u32,
+                time: time.seconds(entry)?,
             })
         })
         .collect::<Result<Vec<Price>, PriceError>>()?;
     median_price(trades)
 }
 
-/// KuCoin's histories response: a coded envelope whose rows carry string
-/// prices and nanosecond timestamps, with the newest
-/// [`TRADES_REQUESTED`] rows reduced to the median because the endpoint
-/// takes no count parameter.
-fn parse_kucoin_histories(body: &str) -> Result<Price, PriceError> {
+fn parse_htx_trades(body: &str) -> Result<Price, PriceError> {
     let envelope: serde_json::Value = serde_json::from_str(body)?;
-    if envelope["code"].as_str() != Some("200000") {
+    if envelope["status"].as_str() != Some("ok") {
         return Err(PriceError::SourceReportedError(
-            envelope["msg"]
+            envelope["err-msg"]
                 .as_str()
-                .unwrap_or("unnamed KuCoin error")
+                .unwrap_or("unnamed HTX error")
                 .to_string(),
         ));
     }
-    let rows = envelope["data"]
+    let batches = envelope["data"]
         .as_array()
-        .ok_or(PriceError::UnexpectedShape("the trades array"))?;
-    let newest = rows.len().saturating_sub(TRADES_REQUESTED);
-    let trades = rows[newest..]
+        .ok_or(PriceError::UnexpectedShape("the batches array"))?
         .iter()
-        .map(|entry| {
-            let price_usd: f32 = entry["price"]
-                .as_str()
+        .map(|batch| {
+            batch["data"]
+                .as_array()
+                .ok_or(PriceError::UnexpectedShape("a batch's trades array"))
+        })
+        .collect::<Result<Vec<_>, PriceError>>()?;
+    let trades = batches
+        .into_iter()
+        .flatten()
+        .take(TRADES_REQUESTED)
+        .map(|trade| {
+            let price_usd = trade["price"]
+                .as_f64()
                 .ok_or(PriceError::UnexpectedShape("a trade's price"))?
-                .parse()?;
+                as f32;
             if !price_usd.is_finite() {
                 return Err(PriceError::InvalidPrice);
             }
-            let nanos = entry["time"]
-                .as_u64()
-                .ok_or(PriceError::UnexpectedShape("a trade's timestamp"))?;
             Ok(Price {
                 price_usd,
-                time: (nanos / 1_000_000_000) as u32,
+                time: MILLIS_UNDER_TS.seconds(trade)?,
             })
-        })
-        .collect::<Result<Vec<Price>, PriceError>>()?;
-    median_price(trades)
-}
-
-fn parse_bitstamp_transactions(body: &str) -> Result<Price, PriceError> {
-    let entries: Vec<serde_json::Value> = serde_json::from_str(body)?;
-    let trades = entries
-        .iter()
-        .take(TRADES_REQUESTED)
-        .map(|entry| {
-            let price_usd: f32 = entry["price"]
-                .as_str()
-                .ok_or(PriceError::UnexpectedShape("a trade's price"))?
-                .parse()?;
-            if !price_usd.is_finite() {
-                return Err(PriceError::InvalidPrice);
-            }
-            let time: u32 = entry["date"]
-                .as_str()
-                .ok_or(PriceError::UnexpectedShape("a trade's timestamp"))?
-                .parse()
-                .map_err(|_| PriceError::UnexpectedShape("a numeric timestamp"))?;
-            Ok(Price { price_usd, time })
         })
         .collect::<Result<Vec<Price>, PriceError>>()?;
     median_price(trades)
@@ -692,38 +708,131 @@ mod tests {
         );
     }
 
-    const BITSTAMP_TWELVE_TRANSACTIONS: &str = r#"[
-        {"amount": "1.0", "date": "1700000012", "price": "42.80", "tid": "12", "type": "0"},
-        {"amount": "0.5", "date": "1700000011", "price": "43.20", "tid": "11", "type": "1"},
-        {"amount": "2.0", "date": "1700000010", "price": "42.90", "tid": "10", "type": "0"},
-        {"amount": "1.1", "date": "1700000009", "price": "43.10", "tid": "9", "type": "1"},
-        {"amount": "0.7", "date": "1700000008", "price": "43.00", "tid": "8", "type": "0"},
-        {"amount": "0.2", "date": "1700000007", "price": "42.70", "tid": "7", "type": "1"},
-        {"amount": "1.4", "date": "1700000006", "price": "43.30", "tid": "6", "type": "0"},
-        {"amount": "0.9", "date": "1700000005", "price": "42.60", "tid": "5", "type": "1"},
-        {"amount": "0.3", "date": "1700000004", "price": "43.40", "tid": "4", "type": "0"},
-        {"amount": "1.8", "date": "1700000003", "price": "42.95", "tid": "3", "type": "1"},
-        {"amount": "0.6", "date": "1700000002", "price": "43.05", "tid": "2", "type": "0"},
-        {"amount": "0.6", "date": "1700000001", "price": "not a price", "tid": "1", "type": "0"}
-    ]"#;
+    const ELEVEN_PRICES: [&str; 11] = [
+        "42.80", "43.20", "42.90", "43.10", "43.00", "42.70", "43.30", "42.60", "43.40", "42.95",
+        "43.05",
+    ];
 
-    #[test]
-    fn bitstamp_transactions_parse_to_the_median_of_the_newest_eleven() {
-        let median = PriceSource::Bitstamp
-            .parse(BITSTAMP_TWELVE_TRANSACTIONS)
-            .expect("the newest eleven rows are finite trades and the twelfth is never read");
-        assert_eq!(median.price_usd, 43.00);
-        assert_eq!(median.time, 1700000008);
+    const NEWEST_SECOND: u64 = 1_700_000_011;
+
+    const MEDIAN_SECOND: u32 = 1_700_000_007;
+
+    fn eleven_rows(row: impl Fn(&str, u64) -> String) -> Vec<String> {
+        ELEVEN_PRICES
+            .iter()
+            .zip(0u64..)
+            .map(|(price, age)| row(price, NEWEST_SECOND - age))
+            .collect()
+    }
+
+    fn flat_body(row: impl Fn(&str, u64) -> String) -> String {
+        format!("[{}]", eleven_rows(row).join(","))
     }
 
     #[test]
-    fn a_bitstamp_transaction_without_a_date_is_a_typed_shape_refusal() {
-        let body = r#"[{"amount": "1.0", "price": "42.80", "tid": "1", "type": "0"}]"#;
-        let error = PriceSource::Bitstamp
+    fn poloniex_trades_parse_to_the_median_price() {
+        let body = flat_body(|price, second| {
+            format!(r#"{{"id":"1","price":"{price}","takerSide":"SELL","ts":{second}574}}"#)
+        });
+        let median = PriceSource::Poloniex
+            .parse(&body)
+            .expect("eleven finite trades parse");
+        assert_eq!(median.price_usd, 43.00);
+        assert_eq!(median.time, MEDIAN_SECOND);
+    }
+
+    #[test]
+    fn a_poloniex_trade_without_a_timestamp_is_a_typed_shape_refusal() {
+        let body = r#"[{"id":"1","price":"42.80","takerSide":"SELL"}]"#;
+        let error = PriceSource::Poloniex
             .parse(body)
-            .expect_err("a trade with no date carries no time");
+            .expect_err("a trade with no ts carries no time");
         assert!(
             matches!(error, PriceError::UnexpectedShape("a trade's timestamp")),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn binance_us_trades_parse_to_the_median_price() {
+        let body = flat_body(|price, second| {
+            format!(r#"{{"id":1,"price":"{price}","qty":"1.0","time":{second}574}}"#)
+        });
+        let median = PriceSource::BinanceUs
+            .parse(&body)
+            .expect("eleven finite trades parse");
+        assert_eq!(median.price_usd, 43.00);
+        assert_eq!(median.time, MEDIAN_SECOND);
+    }
+
+    #[test]
+    fn coinbase_exchange_trades_parse_to_the_median_price() {
+        let body = flat_body(|price, second| {
+            let time = chrono::DateTime::from_timestamp(second as i64, 835_852_000)
+                .expect("the fixture second is inside the range chrono represents")
+                .to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+            format!(r#"{{"trade_id":1,"side":"sell","price":"{price}","time":"{time}"}}"#)
+        });
+        let median = PriceSource::CoinbaseExchange
+            .parse(&body)
+            .expect("eleven finite trades parse");
+        assert_eq!(median.price_usd, 43.00);
+        assert_eq!(median.time, MEDIAN_SECOND);
+    }
+
+    #[test]
+    fn a_coinbase_exchange_time_that_is_no_date_is_a_typed_shape_refusal() {
+        let body = r#"[{"trade_id":1,"side":"sell","price":"42.80","time":"yesterday"}]"#;
+        let error = PriceSource::CoinbaseExchange
+            .parse(body)
+            .expect_err("a time that is no date carries no time");
+        assert!(
+            matches!(error, PriceError::UnexpectedShape("an RFC 3339 timestamp")),
+            "{error}"
+        );
+    }
+
+    fn htx_body(trades: &[String]) -> String {
+        let batches: Vec<String> = trades
+            .chunks(2)
+            .map(|pair| format!(r#"{{"id":1,"ts":1,"data":[{}]}}"#, pair.join(",")))
+            .collect();
+        format!(r#"{{"status":"ok","data":[{}]}}"#, batches.join(","))
+    }
+
+    #[test]
+    fn htx_batches_parse_to_the_median_of_the_newest_eleven_trades() {
+        let mut trades =
+            eleven_rows(|price, second| format!(r#"{{"price":{price},"ts":{second}574}}"#));
+        trades.push(r#"{"price":1e39,"ts":1700000000574}"#.to_string());
+        let median = PriceSource::Htx
+            .parse(&htx_body(&trades))
+            .expect("the newest eleven trades are finite and the twelfth is never read");
+        assert_eq!(median.price_usd, 43.00);
+        assert_eq!(median.time, MEDIAN_SECOND);
+    }
+
+    #[test]
+    fn an_htx_error_status_is_a_typed_source_report() {
+        let body =
+            r#"{"status":"error","err-code":"invalid-parameter","err-msg":"invalid symbol"}"#;
+        let error = PriceSource::Htx
+            .parse(body)
+            .expect_err("a reported error is never a price");
+        assert!(
+            matches!(&error, PriceError::SourceReportedError(report) if report == "invalid symbol"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn an_htx_batch_without_trades_is_a_typed_shape_refusal() {
+        let body = r#"{"status":"ok","data":[{"id":1,"ts":1}]}"#;
+        let error = PriceSource::Htx
+            .parse(body)
+            .expect_err("a batch with no data array carries no trades");
+        assert!(
+            matches!(error, PriceError::UnexpectedShape("a batch's trades array")),
             "{error}"
         );
     }
@@ -770,12 +879,10 @@ mod tests {
     }
 
     #[test]
-    fn the_race_holds_nine_sources_under_distinct_names() {
+    fn the_race_holds_eleven_sources_under_distinct_names() {
         let names: std::collections::BTreeSet<&str> =
             RACED_SOURCES.iter().map(|source| source.name()).collect();
-        assert_eq!(names.len(), 9);
-        assert!(names.contains("bitstamp"));
-        assert!(names.contains("bitget"));
+        assert_eq!(names.len(), 11);
     }
 
     #[test]
