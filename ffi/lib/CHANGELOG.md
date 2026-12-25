@@ -263,8 +263,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `unstable` feature, answers with new JSON keys. The list `outcomes` is
   `part_reports`, and the key `result` of each entry is `outcome`. Zingolib
   now names an enum of the ways a call ended an `Outcome` and a struct of
-  facts about what happened a `Report`, and retires `Result` and `Summary`
-  for these values. The keys follow the renamed `BatchReport::part_reports`
+  facts about what a call did a `Report`, and retires the suffix `Result`.
+  The keys follow the renamed `BatchReport::part_reports`
   and `PartReport::outcome`. The values under each key are unchanged.
 
 ### Removed
