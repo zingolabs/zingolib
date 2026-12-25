@@ -87,8 +87,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`Connection`, `Content-Length`, `Transfer-Encoding` and the other
   hop-by-hop headers). A name is also refused as `NamesTheDevice` when it
   contains `client-ip`, `clientip`, `connecting-ip`, `connection-ip`,
-  `forwarded-for`, `forwarded-ip`, `pseudo-ip`, `real-ip`, `remote-addr` or
-  `socketip`, so a vendor's spelling that no list holds is refused. An
+  `external-address`, `forwarded-for`, `forwarded-ip`, `originating-ip`,
+  `pseudo-ip`, `real-ip`, `remote-addr`, `remote-ip`, `socketip` or
+  `user-ip`, so a vendor's spelling that no list holds is refused. An
   underscore in a name is read as a hyphen. The fragments lower the risk and
   are not a guarantee: a name that holds none of them is sent.
 - Privacy of request headers. zingolib adds no header, stores no header
