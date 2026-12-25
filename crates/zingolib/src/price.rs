@@ -58,23 +58,10 @@ pub enum PriceError {
     UnexpectedShape(&'static str),
 }
 
-#[derive(Debug, Deserialize)]
-struct CurrentPriceResponse {
-    price: String,
-    timestamp: u32,
-}
-
-/// How many trades the fetch requests from the price source. Eleven, so the
-/// median of the sorted list is a robust current price. [`GEMINI_ZECUSD_URL`]
-/// embeds this value; a test pins the two together.
 const TRADES_REQUESTED: usize = 11;
 
 /// The median position in the sorted trades list.
 const MEDIAN_INDEX: usize = TRADES_REQUESTED / 2;
-
-/// The public price source: Gemini's recent-trades endpoint for the ZEC/USD
-/// pair, requesting [`TRADES_REQUESTED`] trades.
-const GEMINI_ZECUSD_URL: &str = "https://api.gemini.com/v1/trades/zecusd?limit_trades=11";
 
 /// The winning answer of the race: the price and the source
 /// that answered first.
@@ -205,20 +192,16 @@ async fn race_once(nym: &NymClient, limits: HttpLimits) -> Result<RacedPrice, Pr
 
 /// Every price source a run races, so a caller that drives the race asks
 /// the same operators in the same order.
-pub const RACED_SOURCES: [PriceSource; 9] = [
-    PriceSource::Gemini,
+pub const RACED_SOURCES: [PriceSource; 7] = [
     PriceSource::Kraken,
     PriceSource::CoinGecko,
     PriceSource::Coinbase,
     PriceSource::Bitfinex,
     PriceSource::Okx,
     PriceSource::Mexc,
-    PriceSource::GateIo,
     PriceSource::Kucoin,
 ];
 
-/// Kraken's public recent-trades endpoint for the ZEC/USD pair, requesting
-/// [`TRADES_REQUESTED`] trades so the Gemini median contract transfers.
 const KRAKEN_ZECUSD_URL: &str = "https://api.kraken.com/0/public/Trades?pair=ZECUSD&count=11";
 
 /// CoinGecko's simple-price endpoint for ZEC in USD. An aggregator spot
@@ -242,11 +225,6 @@ const OKX_ZECUSDT_URL: &str = "https://www.okx.com/api/v5/market/trades?instId=Z
 /// requesting [`TRADES_REQUESTED`] trades.
 const MEXC_ZECUSDT_URL: &str = "https://api.mexc.com/api/v3/trades?symbol=ZECUSDT&limit=11";
 
-/// Gate.io's public recent-trades endpoint for the ZEC/USDT pair,
-/// requesting [`TRADES_REQUESTED`] trades.
-const GATEIO_ZECUSDT_URL: &str =
-    "https://api.gateio.ws/api/v4/spot/trades?currency_pair=ZEC_USDT&limit=11";
-
 /// KuCoin's public trade-histories endpoint for the ZEC/USDT pair, which
 /// takes no count parameter, so the parser keeps the newest
 /// [`TRADES_REQUESTED`] rows.
@@ -256,8 +234,6 @@ const KUCOIN_ZECUSDT_URL: &str = "https://api.kucoin.com/api/v1/market/histories
 /// domain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PriceSource {
-    /// Gemini's recent-trades endpoint, median of eleven trades.
-    Gemini,
     /// Kraken's recent-trades endpoint, median of eleven trades.
     Kraken,
     /// CoinGecko's simple-price endpoint, an aggregator's spot value.
@@ -272,9 +248,6 @@ pub enum PriceSource {
     /// MEXC's recent-trades endpoint for the USDT pair, median of eleven
     /// trades.
     Mexc,
-    /// Gate.io's recent-trades endpoint for the USDT pair, median of
-    /// eleven trades.
-    GateIo,
     /// KuCoin's trade-histories endpoint for the USDT pair, median of the
     /// newest eleven trades.
     Kucoin,
@@ -284,14 +257,12 @@ impl PriceSource {
     /// The stable lowercase name carried in payloads and reports.
     pub fn name(self) -> &'static str {
         match self {
-            PriceSource::Gemini => "gemini",
             PriceSource::Kraken => "kraken",
             PriceSource::CoinGecko => "coingecko",
             PriceSource::Coinbase => "coinbase",
             PriceSource::Bitfinex => "bitfinex",
             PriceSource::Okx => "okx",
             PriceSource::Mexc => "mexc",
-            PriceSource::GateIo => "gateio",
             PriceSource::Kucoin => "kucoin",
         }
     }
@@ -299,14 +270,12 @@ impl PriceSource {
     /// The https endpoint this source answers at.
     pub fn url(self) -> &'static str {
         match self {
-            PriceSource::Gemini => GEMINI_ZECUSD_URL,
             PriceSource::Kraken => KRAKEN_ZECUSD_URL,
             PriceSource::CoinGecko => COINGECKO_ZECUSD_URL,
             PriceSource::Coinbase => COINBASE_ZECUSD_URL,
             PriceSource::Bitfinex => BITFINEX_ZECUSD_URL,
             PriceSource::Okx => OKX_ZECUSDT_URL,
             PriceSource::Mexc => MEXC_ZECUSDT_URL,
-            PriceSource::GateIo => GATEIO_ZECUSDT_URL,
             PriceSource::Kucoin => KUCOIN_ZECUSDT_URL,
         }
     }
@@ -315,14 +284,12 @@ impl PriceSource {
     /// Coinbase's, whose timeless spot quote is stamped at the fetch.
     fn parse(self, body: &str) -> Result<Price, PriceError> {
         match self {
-            PriceSource::Gemini => parse_gemini_trades(body),
             PriceSource::Kraken => parse_kraken_trades(body),
             PriceSource::CoinGecko => parse_coingecko_simple(body),
             PriceSource::Coinbase => parse_coinbase_spot(body),
             PriceSource::Bitfinex => parse_bitfinex_trades(body),
             PriceSource::Okx => parse_okx_trades(body),
             PriceSource::Mexc => parse_mexc_trades(body),
-            PriceSource::GateIo => parse_gateio_trades(body),
             PriceSource::Kucoin => parse_kucoin_histories(body),
         }
     }
@@ -341,24 +308,6 @@ fn median_price(mut trades: Vec<Price>) -> Result<Price, PriceError> {
         .get(MEDIAN_INDEX)
         .copied()
         .ok_or(PriceError::InsufficientTrades { received })
-}
-
-fn parse_gemini_trades(body: &str) -> Result<Price, PriceError> {
-    let responses: Vec<CurrentPriceResponse> = serde_json::from_str(body)?;
-    let trades = responses
-        .iter()
-        .map(|response| {
-            let price_usd: f32 = response.price.parse()?;
-            if !price_usd.is_finite() {
-                return Err(PriceError::InvalidPrice);
-            }
-            Ok(Price {
-                price_usd,
-                time: response.timestamp,
-            })
-        })
-        .collect::<Result<Vec<Price>, PriceError>>()?;
-    median_price(trades)
 }
 
 fn parse_kraken_trades(body: &str) -> Result<Price, PriceError> {
@@ -540,31 +489,6 @@ fn parse_mexc_trades(body: &str) -> Result<Price, PriceError> {
     median_price(trades)
 }
 
-/// Gate.io's trades response: an array of objects carrying string prices
-/// and string second timestamps, reduced to the median.
-fn parse_gateio_trades(body: &str) -> Result<Price, PriceError> {
-    let entries: Vec<serde_json::Value> = serde_json::from_str(body)?;
-    let trades = entries
-        .iter()
-        .map(|entry| {
-            let price_usd: f32 = entry["price"]
-                .as_str()
-                .ok_or(PriceError::UnexpectedShape("a trade's price"))?
-                .parse()?;
-            if !price_usd.is_finite() {
-                return Err(PriceError::InvalidPrice);
-            }
-            let time: u32 = entry["create_time"]
-                .as_str()
-                .ok_or(PriceError::UnexpectedShape("a trade's timestamp"))?
-                .parse()
-                .map_err(|_| PriceError::UnexpectedShape("a numeric timestamp"))?;
-            Ok(Price { price_usd, time })
-        })
-        .collect::<Result<Vec<Price>, PriceError>>()?;
-    median_price(trades)
-}
-
 /// KuCoin's histories response: a coded envelope whose rows carry string
 /// prices and nanosecond timestamps, with the newest
 /// [`TRADES_REQUESTED`] rows reduced to the median because the endpoint
@@ -636,38 +560,31 @@ mod tests {
         let error = PriceError::ParseError(parse_failure);
         let expected = format!(
             "{}: {}",
-            PriceSource::Gemini.name(),
+            PriceSource::Kraken.name(),
             chain_texts(&error).join(": ")
         );
         let failure = PriceRaceFailure {
-            failures: vec![(PriceSource::Gemini, error)],
+            failures: vec![(PriceSource::Kraken, error)],
         };
 
         assert_eq!(failure.report(), expected);
     }
 
-    /// Eleven out-of-order prices 100..=110: the median (index 5 of the sorted list) = 105;
-    /// two trades cannot yield it
     #[test]
-    fn gemini_trades_parse_to_the_median_or_refuse_a_short_list() {
-        let eleven = r#"[
-            {"price":"110","timestamp":1},
-            {"price":"100","timestamp":2},
-            {"price":"105","timestamp":3},
-            {"price":"101","timestamp":4},
-            {"price":"109","timestamp":5},
-            {"price":"102","timestamp":6},
-            {"price":"108","timestamp":7},
-            {"price":"103","timestamp":8},
-            {"price":"107","timestamp":9},
-            {"price":"104","timestamp":10},
-            {"price":"106","timestamp":11}
-        ]"#;
-        let median = PriceSource::Gemini.parse(eleven).expect("eleven trades");
-        assert_eq!(median.price_usd, 105.0);
-
-        let two = r#"[{"price":"110","timestamp":1},{"price":"100","timestamp":2}]"#;
-        let error = PriceSource::Gemini.parse(two).expect_err("two trades");
+    fn a_short_kraken_trades_list_is_a_typed_refusal() {
+        let two = r#"{
+            "error": [],
+            "result": {
+                "XZECZUSD": [
+                    ["42.80","1.0",1700000001.1,"b","m","",1],
+                    ["43.20","0.5",1700000002.2,"s","l","",2]
+                ],
+                "last": "1700000002200000000"
+            }
+        }"#;
+        let error = PriceSource::Kraken
+            .parse(two)
+            .expect_err("two trades hold no median position");
         assert!(
             matches!(error, PriceError::InsufficientTrades { received: 2 }),
             "{error}"
