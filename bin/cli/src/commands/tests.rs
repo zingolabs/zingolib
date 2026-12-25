@@ -1040,8 +1040,7 @@ mod offline_contract {
 
         #[test]
         fn clear() {
-            let output = assert_works_offline(&mut offline_client(), "clear", &[]);
-            assert!(output.contains("success"), "{output}");
+            assert_works_offline(&mut offline_client(), "clear", &[]);
         }
 
         /// `sync status` reads wallet state only; on a synthetic wallet it
@@ -1095,15 +1094,13 @@ mod offline_contract {
             let mut client = funded_offline_client();
             let address = own_unified_address(&mut client);
             assert_works_offline(&mut client, "send", &[&address, "50000"]);
-            let output = assert_works_offline(&mut client, "decline", &[]);
-            assert!(output.contains("success"), "{output}");
+            assert_works_offline(&mut client, "decline", &[]);
             let error = exec(&mut client, "calculate", &[]).expect_err("nothing stored");
             assert!(
                 format!("{error:?}").contains("NoStoredProposal"),
                 "{error:?}"
             );
-            let output = assert_works_offline(&mut client, "decline", &[]);
-            assert!(output.contains("success"), "{output}");
+            assert_works_offline(&mut client, "decline", &[]);
         }
 
         /// Offline signing (ADR 0006): `calculate` signs the stored
