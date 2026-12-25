@@ -101,6 +101,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `LightClientError::IndexerError` carries `netutils::IndexerError`.
   `update_current_price` returns at once when every source is refused before
   sending (e.g. mixnet off).
+- **Breaking:** `price::PriceError` gains `StalePrice { age_seconds }`.
+  `price::get_source_price` refuses a price whose time is more than thirty
+  minutes before the device clock, so a quiet market cannot win the race
+  with an old trade.
+- A trades answer that holds more than eleven trades yields the median of its
+  first eleven. It yielded the sixth-lowest price of the whole answer.
 
 ### Deprecated
 
@@ -117,8 +123,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   host.
 - **Breaking:** `price::RACED_SOURCES` still holds nine sources, but four of
   them are new. `price::PriceSource` gains `Bitget` (ZEC/USDT), `Poloniex`
-  (ZEC/USDT), `Htx` (ZEC/USDT) and `BinanceUs` (ZEC/USD). Each new endpoint
-  is asked for eleven trades. Every host of the nine completes a TLS 1.3
+  (ZEC/USDT), `Htx` (ZEC/USDT) and `BinanceUs` (ZEC/USD). The Bitget,
+  Poloniex and Binance.US endpoints are asked for eleven trades. The HTX
+  endpoint is asked for eleven batches, and a batch holds one trade or more,
+  so its answer can hold more than eleven trades. Every host of the nine completes a TLS 1.3
   handshake that offers only the hybrid group `X25519MLKEM768`, and answers
   a request that carries no header beyond the host.
 - **Breaking:** `LightClient::set_nym`. The Nym setting of a client is fixed

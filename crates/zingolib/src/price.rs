@@ -53,7 +53,17 @@ pub enum PriceError {
     /// documented shape. Names the missing piece.
     #[error("the price source answered with an unexpected shape: missing {0}")]
     UnexpectedShape(&'static str),
+    #[error(
+        "the price is {age_seconds} seconds old, where at most {MAX_PRICE_AGE_SECONDS} are accepted"
+    )]
+    StalePrice { age_seconds: u32 },
 }
+
+const SECONDS_PER_MINUTE: u32 = 60;
+
+const MAX_PRICE_AGE_MINUTES: u32 = 30;
+
+const MAX_PRICE_AGE_SECONDS: u32 = MAX_PRICE_AGE_MINUTES * SECONDS_PER_MINUTE;
 
 const TRADES_REQUESTED: usize = 11;
 
@@ -170,7 +180,8 @@ fn fixed_refusal(error: &PriceError) -> bool {
         | PriceError::PriceListNotInitialized
         | PriceError::InvalidPrice
         | PriceError::SourceReportedError(_)
-        | PriceError::UnexpectedShape(_) => false,
+        | PriceError::UnexpectedShape(_)
+        | PriceError::StalePrice { .. } => false,
     }
 }
 
@@ -363,13 +374,31 @@ fn source_report(message: &serde_json::Value, unnamed: &'static str) -> PriceErr
 fn median_price(
     trades: impl Iterator<Item = Result<Price, PriceError>>,
 ) -> Result<Price, PriceError> {
-    let mut trades = trades.collect::<Result<Vec<Price>, PriceError>>()?;
+    let mut trades = trades
+        .take(TRADES_REQUESTED)
+        .collect::<Result<Vec<Price>, PriceError>>()?;
     trades.sort_by(|a, b| a.price_usd.total_cmp(&b.price_usd));
     let received = trades.len();
     trades
         .get(MEDIAN_INDEX)
         .copied()
         .ok_or(PriceError::InsufficientTrades { received })
+}
+
+fn unix_seconds_now() -> u32 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_secs() as u32)
+        .unwrap_or_default()
+}
+
+fn fresh(price: Price, now: u32) -> Result<Price, PriceError> {
+    let age_seconds = now.saturating_sub(price.time);
+    if age_seconds > MAX_PRICE_AGE_SECONDS {
+        Err(PriceError::StalePrice { age_seconds })
+    } else {
+        Ok(price)
+    }
 }
 
 fn parse_kraken_trades(body: &str) -> Result<Price, PriceError> {
@@ -411,11 +440,10 @@ fn parse_kraken_trades(body: &str) -> Result<Price, PriceError> {
 fn parse_coinbase_spot(body: &str) -> Result<Price, PriceError> {
     let envelope: serde_json::Value = serde_json::from_str(body)?;
     let price_usd = price_from_text(&envelope["data"]["amount"], "the spot amount")?;
-    let time = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|since| since.as_secs() as u32)
-        .unwrap_or_default();
-    Ok(Price { price_usd, time })
+    Ok(Price {
+        price_usd,
+        time: unix_seconds_now(),
+    })
 }
 
 fn parse_bitfinex_trades(body: &str) -> Result<Price, PriceError> {
@@ -508,7 +536,6 @@ fn parse_htx_trades(body: &str) -> Result<Price, PriceError> {
         batches
             .into_iter()
             .flatten()
-            .take(TRADES_REQUESTED)
             .map(|trade| keyed_trade(trade, price_from_number, MILLIS_UNDER_TS)),
     )
 }
@@ -525,7 +552,7 @@ pub async fn get_source_price(
         return Err(PriceError::Status(response.status));
     }
     let body = std::str::from_utf8(&response.body).map_err(|_| PriceError::NotUtf8)?;
-    source.parse(body)
+    fresh(source.parse(body)?, unix_seconds_now())
 }
 
 #[cfg(test)]
@@ -668,6 +695,59 @@ mod tests {
         assert_eq!(median.time, MEDIAN_SECOND);
     }
 
+    #[test]
+    fn a_list_longer_than_requested_parses_to_the_median_of_its_first_eleven() {
+        let mut rows = eleven_rows(|price, second| {
+            format!(r#"{{"id":1,"price":"{price}","qty":"1.0","time":{second}574}}"#)
+        });
+        rows.extend(
+            std::iter::repeat_n(
+                r#"{"id":1,"price":"1.00","qty":"1.0","time":1700000000574}"#,
+                TRADES_REQUESTED,
+            )
+            .map(str::to_string),
+        );
+        let median = PriceSource::BinanceUs
+            .parse(&format!("[{}]", rows.join(",")))
+            .expect("the first eleven trades are finite");
+        assert_eq!(median.price_usd, 43.00);
+        assert_eq!(median.time, MEDIAN_SECOND);
+    }
+
+    const A_PRICE: Price = Price {
+        price_usd: 43.00,
+        time: MEDIAN_SECOND,
+    };
+
+    #[test]
+    fn a_price_at_the_maximum_age_is_accepted() {
+        let accepted = fresh(A_PRICE, MEDIAN_SECOND + MAX_PRICE_AGE_SECONDS)
+            .expect("the age equals the maximum and does not exceed it");
+        assert_eq!(accepted.time, MEDIAN_SECOND);
+    }
+
+    #[test]
+    fn a_price_one_second_past_the_maximum_age_is_a_typed_refusal() {
+        let error = fresh(A_PRICE, MEDIAN_SECOND + MAX_PRICE_AGE_SECONDS + 1)
+            .expect_err("the age exceeds the maximum by one second");
+        assert!(
+            matches!(error, PriceError::StalePrice { age_seconds } if age_seconds == MAX_PRICE_AGE_SECONDS + 1),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_price_stamped_after_the_clock_is_accepted() {
+        let accepted =
+            fresh(A_PRICE, MEDIAN_SECOND - 1).expect("a time ahead of the clock has no age");
+        assert_eq!(accepted.price_usd, 43.00);
+    }
+
+    #[test]
+    fn the_maximum_price_age_is_thirty_minutes() {
+        assert_eq!(MAX_PRICE_AGE_SECONDS, 1800);
+    }
+
     fn htx_body(trades: &[String]) -> String {
         let batches: Vec<String> = trades
             .chunks(2)
@@ -750,7 +830,7 @@ mod tests {
     }
 
     #[test]
-    fn every_trades_url_asks_for_the_requested_count() {
+    fn every_trades_url_ends_with_the_requested_count() {
         for source in RACED_SOURCES
             .into_iter()
             .filter(|source| *source != PriceSource::Coinbase)
