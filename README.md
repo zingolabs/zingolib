@@ -61,7 +61,9 @@ when the wallet sends.
 
 `LightClient::https_get` and `https_post` (Rust) are the exception: they take your
 `HttpLimits { timeout, max_body }` as given and never retry. Pick a timeout the
-floor can meet; a fetch at the floor takes 30–90 s. Retry on
+floor can meet; a fetch at the floor takes 30–90 s. zingolib sets no minimum
+and no maximum on the timeout, so the choice is yours: a slow host holds the
+call and its exit until the timeout ends. Retry on
 `HttpError::Unreached` (nothing was sent). After `Lost` the host may have acted
 on the request, so repeat only an idempotent one.
 
