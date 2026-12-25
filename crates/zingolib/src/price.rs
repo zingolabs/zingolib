@@ -203,34 +203,6 @@ pub const RACED_SOURCES: [PriceSource; 9] = [
     PriceSource::BinanceUs,
 ];
 
-const KRAKEN_ZECUSD_URL: &str = "https://api.kraken.com/0/public/Trades?pair=ZECUSD&count=11";
-
-/// Coinbase's spot-price endpoint for the ZEC/USD pair, a single quote
-/// carrying no trades and no timestamp.
-const COINBASE_ZECUSD_URL: &str = "https://api.coinbase.com/v2/prices/ZEC-USD/spot";
-
-/// Bitfinex's public recent-trades endpoint for the ZEC/USD pair,
-/// requesting [`TRADES_REQUESTED`] trades so the median contract transfers.
-const BITFINEX_ZECUSD_URL: &str = "https://api-pub.bitfinex.com/v2/trades/tZECUSD/hist?limit=11";
-
-/// OKX's public recent-trades endpoint for the ZEC/USDT pair — the
-/// dollar-pegged stablecoin quote standing in for USD — requesting
-/// [`TRADES_REQUESTED`] trades.
-const OKX_ZECUSDT_URL: &str = "https://www.okx.com/api/v5/market/trades?instId=ZEC-USDT&limit=11";
-
-/// MEXC's public recent-trades endpoint for the ZEC/USDT pair,
-/// requesting [`TRADES_REQUESTED`] trades.
-const MEXC_ZECUSDT_URL: &str = "https://api.mexc.com/api/v3/trades?symbol=ZECUSDT&limit=11";
-
-const BITGET_ZECUSDT_URL: &str =
-    "https://api.bitget.com/api/v2/spot/market/fills?symbol=ZECUSDT&limit=11";
-
-const POLONIEX_ZECUSDT_URL: &str = "https://api.poloniex.com/markets/ZEC_USDT/trades?limit=11";
-
-const HTX_ZECUSDT_URL: &str = "https://api.huobi.pro/market/history/trade?symbol=zecusdt&size=11";
-
-const BINANCE_US_ZECUSD_URL: &str = "https://api.binance.us/api/v3/trades?symbol=ZECUSD&limit=11";
-
 /// The public price sources, each an independent operator and failure
 /// domain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -253,62 +225,146 @@ pub enum PriceSource {
     BinanceUs,
 }
 
+struct SourceSpec {
+    name: &'static str,
+    url: &'static str,
+    parse: fn(&str) -> Result<Price, PriceError>,
+}
+
 impl PriceSource {
-    /// The stable lowercase name carried in payloads and reports.
+    fn spec(self) -> SourceSpec {
+        match self {
+            PriceSource::Kraken => SourceSpec {
+                name: "kraken",
+                url: "https://api.kraken.com/0/public/Trades?pair=ZECUSD&count=11",
+                parse: parse_kraken_trades,
+            },
+            PriceSource::Coinbase => SourceSpec {
+                name: "coinbase",
+                url: "https://api.coinbase.com/v2/prices/ZEC-USD/spot",
+                parse: parse_coinbase_spot,
+            },
+            PriceSource::Bitfinex => SourceSpec {
+                name: "bitfinex",
+                url: "https://api-pub.bitfinex.com/v2/trades/tZECUSD/hist?limit=11",
+                parse: parse_bitfinex_trades,
+            },
+            PriceSource::Okx => SourceSpec {
+                name: "okx",
+                url: "https://www.okx.com/api/v5/market/trades?instId=ZEC-USDT&limit=11",
+                parse: |body| parse_coded_envelope_trades(body, &OKX_ENVELOPE),
+            },
+            PriceSource::Mexc => SourceSpec {
+                name: "mexc",
+                url: "https://api.mexc.com/api/v3/trades?symbol=ZECUSDT&limit=11",
+                parse: |body| parse_flat_trades(body, MILLIS_UNDER_TIME),
+            },
+            PriceSource::Bitget => SourceSpec {
+                name: "bitget",
+                url: "https://api.bitget.com/api/v2/spot/market/fills?symbol=ZECUSDT&limit=11",
+                parse: |body| parse_coded_envelope_trades(body, &BITGET_ENVELOPE),
+            },
+            PriceSource::Poloniex => SourceSpec {
+                name: "poloniex",
+                url: "https://api.poloniex.com/markets/ZEC_USDT/trades?limit=11",
+                parse: |body| parse_flat_trades(body, MILLIS_UNDER_TS),
+            },
+            PriceSource::Htx => SourceSpec {
+                name: "htx",
+                url: "https://api.huobi.pro/market/history/trade?symbol=zecusdt&size=11",
+                parse: parse_htx_trades,
+            },
+            PriceSource::BinanceUs => SourceSpec {
+                name: "binance-us",
+                url: "https://api.binance.us/api/v3/trades?symbol=ZECUSD&limit=11",
+                parse: |body| parse_flat_trades(body, MILLIS_UNDER_TIME),
+            },
+        }
+    }
+
     pub fn name(self) -> &'static str {
-        match self {
-            PriceSource::Kraken => "kraken",
-            PriceSource::Coinbase => "coinbase",
-            PriceSource::Bitfinex => "bitfinex",
-            PriceSource::Okx => "okx",
-            PriceSource::Mexc => "mexc",
-            PriceSource::Bitget => "bitget",
-            PriceSource::Poloniex => "poloniex",
-            PriceSource::Htx => "htx",
-            PriceSource::BinanceUs => "binance-us",
-        }
+        self.spec().name
     }
 
-    /// The https endpoint this source answers at.
     pub fn url(self) -> &'static str {
-        match self {
-            PriceSource::Kraken => KRAKEN_ZECUSD_URL,
-            PriceSource::Coinbase => COINBASE_ZECUSD_URL,
-            PriceSource::Bitfinex => BITFINEX_ZECUSD_URL,
-            PriceSource::Okx => OKX_ZECUSDT_URL,
-            PriceSource::Mexc => MEXC_ZECUSDT_URL,
-            PriceSource::Bitget => BITGET_ZECUSDT_URL,
-            PriceSource::Poloniex => POLONIEX_ZECUSDT_URL,
-            PriceSource::Htx => HTX_ZECUSDT_URL,
-            PriceSource::BinanceUs => BINANCE_US_ZECUSD_URL,
-        }
+        self.spec().url
     }
 
-    /// The source's parser, a pure function over the response text except
-    /// Coinbase's, whose timeless spot quote is stamped at the fetch.
     fn parse(self, body: &str) -> Result<Price, PriceError> {
-        match self {
-            PriceSource::Kraken => parse_kraken_trades(body),
-            PriceSource::Coinbase => parse_coinbase_spot(body),
-            PriceSource::Bitfinex => parse_bitfinex_trades(body),
-            PriceSource::Okx => parse_coded_envelope_trades(body, &OKX_ENVELOPE),
-            PriceSource::Mexc => parse_flat_trades(body, MILLIS_UNDER_TIME),
-            PriceSource::Bitget => parse_coded_envelope_trades(body, &BITGET_ENVELOPE),
-            PriceSource::Poloniex => parse_flat_trades(body, MILLIS_UNDER_TS),
-            PriceSource::Htx => parse_htx_trades(body),
-            PriceSource::BinanceUs => parse_flat_trades(body, MILLIS_UNDER_TIME),
-        }
+        (self.spec().parse)(body)
     }
 }
 
-/// The median of a sorted trades list, guarded so a structurally short
-/// response is a typed refusal, never an index panic.
-fn median_price(mut trades: Vec<Price>) -> Result<Price, PriceError> {
-    trades.sort_by(|a, b| {
-        a.price_usd
-            .partial_cmp(&b.price_usd)
-            .expect("trades are checked to be finite and comparable")
-    });
+const A_TRADES_PRICE: &str = "a trade's price";
+
+const A_TRADES_TIMESTAMP: &str = "a trade's timestamp";
+
+const MILLIS_PER_SECOND: u64 = 1000;
+
+fn finite(price_usd: f32) -> Result<f32, PriceError> {
+    if price_usd.is_finite() {
+        Ok(price_usd)
+    } else {
+        Err(PriceError::InvalidPrice)
+    }
+}
+
+fn price_from_text(value: &serde_json::Value, missing: &'static str) -> Result<f32, PriceError> {
+    finite(
+        value
+            .as_str()
+            .ok_or(PriceError::UnexpectedShape(missing))?
+            .parse()?,
+    )
+}
+
+fn price_from_number(value: &serde_json::Value) -> Result<f32, PriceError> {
+    finite(
+        value
+            .as_f64()
+            .ok_or(PriceError::UnexpectedShape(A_TRADES_PRICE))? as f32,
+    )
+}
+
+fn seconds(millis: u64) -> u32 {
+    (millis / MILLIS_PER_SECOND) as u32
+}
+
+fn seconds_from_millis(value: &serde_json::Value) -> Result<u32, PriceError> {
+    value
+        .as_u64()
+        .map(seconds)
+        .ok_or(PriceError::UnexpectedShape(A_TRADES_TIMESTAMP))
+}
+
+fn seconds_from_millis_text(value: &serde_json::Value) -> Result<u32, PriceError> {
+    value
+        .as_str()
+        .ok_or(PriceError::UnexpectedShape(A_TRADES_TIMESTAMP))?
+        .parse()
+        .map(seconds)
+        .map_err(|_| PriceError::UnexpectedShape("a numeric timestamp"))
+}
+
+fn priced_at(
+    price_usd: Result<f32, PriceError>,
+    time: Result<u32, PriceError>,
+) -> Result<Price, PriceError> {
+    Ok(Price {
+        price_usd: price_usd?,
+        time: time?,
+    })
+}
+
+fn source_report(message: &serde_json::Value, unnamed: &'static str) -> PriceError {
+    PriceError::SourceReportedError(message.as_str().unwrap_or(unnamed).to_string())
+}
+
+fn median_price(
+    trades: impl Iterator<Item = Result<Price, PriceError>>,
+) -> Result<Price, PriceError> {
+    let mut trades = trades.collect::<Result<Vec<Price>, PriceError>>()?;
+    trades.sort_by(|a, b| a.price_usd.total_cmp(&b.price_usd));
     let received = trades.len();
     trades
         .get(MEDIAN_INDEX)
@@ -340,39 +396,21 @@ fn parse_kraken_trades(body: &str) -> Result<Price, PriceError> {
         .ok_or(PriceError::UnexpectedShape("the traded pair"))?;
     let trades = entries
         .as_array()
-        .ok_or(PriceError::UnexpectedShape("the trades array"))?
-        .iter()
-        .map(|entry| {
-            let price_usd: f32 = entry
-                .get(0)
-                .and_then(|price| price.as_str())
-                .ok_or(PriceError::UnexpectedShape("a trade's price"))?
-                .parse()?;
-            if !price_usd.is_finite() {
-                return Err(PriceError::InvalidPrice);
-            }
-            let time = entry
-                .get(2)
-                .and_then(|time| time.as_f64())
-                .ok_or(PriceError::UnexpectedShape("a trade's time"))?
-                as u32;
-            Ok(Price { price_usd, time })
-        })
-        .collect::<Result<Vec<Price>, PriceError>>()?;
-    median_price(trades)
+        .ok_or(PriceError::UnexpectedShape("the trades array"))?;
+    median_price(trades.iter().map(|entry| {
+        let price_usd = price_from_text(&entry[0], A_TRADES_PRICE)?;
+        let time = entry[2]
+            .as_f64()
+            .ok_or(PriceError::UnexpectedShape("a trade's time"))? as u32;
+        Ok(Price { price_usd, time })
+    }))
 }
 
 /// Coinbase's spot response: a single amount with no trades and no
 /// timestamp, so the price is stamped at the fetch.
 fn parse_coinbase_spot(body: &str) -> Result<Price, PriceError> {
     let envelope: serde_json::Value = serde_json::from_str(body)?;
-    let price_usd: f32 = envelope["data"]["amount"]
-        .as_str()
-        .ok_or(PriceError::UnexpectedShape("the spot amount"))?
-        .parse()?;
-    if !price_usd.is_finite() {
-        return Err(PriceError::InvalidPrice);
-    }
+    let price_usd = price_from_text(&envelope["data"]["amount"], "the spot amount")?;
     let time = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|since| since.as_secs() as u32)
@@ -380,32 +418,13 @@ fn parse_coinbase_spot(body: &str) -> Result<Price, PriceError> {
     Ok(Price { price_usd, time })
 }
 
-/// Bitfinex's trades response: an array of `[id, millis, amount, price]`
-/// rows, reduced to the median.
 fn parse_bitfinex_trades(body: &str) -> Result<Price, PriceError> {
     let entries: Vec<serde_json::Value> = serde_json::from_str(body)?;
-    let trades = entries
-        .iter()
-        .map(|entry| {
-            let price_usd = entry
-                .get(3)
-                .and_then(serde_json::Value::as_f64)
-                .ok_or(PriceError::UnexpectedShape("a trade's price"))?
-                as f32;
-            if !price_usd.is_finite() {
-                return Err(PriceError::InvalidPrice);
-            }
-            let millis = entry
-                .get(1)
-                .and_then(serde_json::Value::as_u64)
-                .ok_or(PriceError::UnexpectedShape("a trade's timestamp"))?;
-            Ok(Price {
-                price_usd,
-                time: (millis / 1000) as u32,
-            })
-        })
-        .collect::<Result<Vec<Price>, PriceError>>()?;
-    median_price(trades)
+    median_price(
+        entries
+            .iter()
+            .map(|entry| priced_at(price_from_number(&entry[3]), seconds_from_millis(&entry[1]))),
+    )
 }
 
 struct CodedEnvelope {
@@ -429,80 +448,51 @@ const BITGET_ENVELOPE: CodedEnvelope = CodedEnvelope {
 fn parse_coded_envelope_trades(body: &str, shape: &CodedEnvelope) -> Result<Price, PriceError> {
     let envelope: serde_json::Value = serde_json::from_str(body)?;
     if envelope["code"].as_str() != Some(shape.success_code) {
-        return Err(PriceError::SourceReportedError(
-            envelope["msg"]
-                .as_str()
-                .unwrap_or(shape.unnamed_error)
-                .to_string(),
-        ));
+        return Err(source_report(&envelope["msg"], shape.unnamed_error));
     }
-    let trades = envelope["data"]
+    let entries = envelope["data"]
         .as_array()
-        .ok_or(PriceError::UnexpectedShape("the trades array"))?
-        .iter()
-        .map(|entry| {
-            let price_usd: f32 = entry[shape.price_key]
-                .as_str()
-                .ok_or(PriceError::UnexpectedShape("a trade's price"))?
-                .parse()?;
-            if !price_usd.is_finite() {
-                return Err(PriceError::InvalidPrice);
-            }
-            let millis: u64 = entry["ts"]
-                .as_str()
-                .ok_or(PriceError::UnexpectedShape("a trade's timestamp"))?
-                .parse()
-                .map_err(|_| PriceError::UnexpectedShape("a numeric timestamp"))?;
-            Ok(Price {
-                price_usd,
-                time: (millis / 1000) as u32,
-            })
-        })
-        .collect::<Result<Vec<Price>, PriceError>>()?;
-    median_price(trades)
+        .ok_or(PriceError::UnexpectedShape("the trades array"))?;
+    median_price(entries.iter().map(|entry| {
+        priced_at(
+            price_from_text(&entry[shape.price_key], A_TRADES_PRICE),
+            seconds_from_millis_text(&entry["ts"]),
+        )
+    }))
 }
 
 const MILLIS_UNDER_TIME: &str = "time";
 
 const MILLIS_UNDER_TS: &str = "ts";
 
-fn seconds_from_millis(entry: &serde_json::Value, key: &str) -> Result<u32, PriceError> {
-    let millis = entry[key]
-        .as_u64()
-        .ok_or(PriceError::UnexpectedShape("a trade's timestamp"))?;
-    Ok((millis / 1000) as u32)
-}
-
 fn parse_flat_trades(body: &str, millis_key: &str) -> Result<Price, PriceError> {
     let entries: Vec<serde_json::Value> = serde_json::from_str(body)?;
-    let trades = entries
-        .iter()
-        .map(|entry| {
-            let price_usd: f32 = entry["price"]
-                .as_str()
-                .ok_or(PriceError::UnexpectedShape("a trade's price"))?
-                .parse()?;
-            if !price_usd.is_finite() {
-                return Err(PriceError::InvalidPrice);
-            }
-            Ok(Price {
-                price_usd,
-                time: seconds_from_millis(entry, millis_key)?,
-            })
-        })
-        .collect::<Result<Vec<Price>, PriceError>>()?;
-    median_price(trades)
+    median_price(
+        entries
+            .iter()
+            .map(|entry| keyed_trade(entry, text_price, millis_key)),
+    )
+}
+
+fn text_price(value: &serde_json::Value) -> Result<f32, PriceError> {
+    price_from_text(value, A_TRADES_PRICE)
+}
+
+fn keyed_trade(
+    entry: &serde_json::Value,
+    price: fn(&serde_json::Value) -> Result<f32, PriceError>,
+    millis_key: &str,
+) -> Result<Price, PriceError> {
+    priced_at(
+        price(&entry["price"]),
+        seconds_from_millis(&entry[millis_key]),
+    )
 }
 
 fn parse_htx_trades(body: &str) -> Result<Price, PriceError> {
     let envelope: serde_json::Value = serde_json::from_str(body)?;
     if envelope["status"].as_str() != Some("ok") {
-        return Err(PriceError::SourceReportedError(
-            envelope["err-msg"]
-                .as_str()
-                .unwrap_or("unnamed HTX error")
-                .to_string(),
-        ));
+        return Err(source_report(&envelope["err-msg"], "unnamed HTX error"));
     }
     let batches = envelope["data"]
         .as_array()
@@ -514,25 +504,13 @@ fn parse_htx_trades(body: &str) -> Result<Price, PriceError> {
                 .ok_or(PriceError::UnexpectedShape("a batch's trades array"))
         })
         .collect::<Result<Vec<_>, PriceError>>()?;
-    let trades = batches
-        .into_iter()
-        .flatten()
-        .take(TRADES_REQUESTED)
-        .map(|trade| {
-            let price_usd = trade["price"]
-                .as_f64()
-                .ok_or(PriceError::UnexpectedShape("a trade's price"))?
-                as f32;
-            if !price_usd.is_finite() {
-                return Err(PriceError::InvalidPrice);
-            }
-            Ok(Price {
-                price_usd,
-                time: seconds_from_millis(trade, MILLIS_UNDER_TS)?,
-            })
-        })
-        .collect::<Result<Vec<Price>, PriceError>>()?;
-    median_price(trades)
+    median_price(
+        batches
+            .into_iter()
+            .flatten()
+            .take(TRADES_REQUESTED)
+            .map(|trade| keyed_trade(trade, price_from_number, MILLIS_UNDER_TS)),
+    )
 }
 
 /// One source's price over `access`, within `limits`
@@ -597,31 +575,19 @@ mod tests {
         );
     }
 
-    const KRAKEN_ELEVEN_TRADES: &str = r#"{
-        "error": [],
-        "result": {
-            "XZECZUSD": [
-                ["42.80","1.0",1700000001.1,"b","m","",1],
-                ["43.20","0.5",1700000002.2,"s","l","",2],
-                ["42.90","2.0",1700000003.3,"b","m","",3],
-                ["43.10","1.1",1700000004.4,"s","m","",4],
-                ["43.00","0.7",1700000005.5,"b","l","",5],
-                ["42.70","0.2",1700000006.6,"s","m","",6],
-                ["43.30","1.4",1700000007.7,"b","m","",7],
-                ["42.60","0.9",1700000008.8,"s","l","",8],
-                ["43.40","0.3",1700000009.9,"b","m","",9],
-                ["42.95","1.8",1700000010.1,"s","m","",10],
-                ["43.05","0.6",1700000011.2,"b","l","",11]
-            ],
-            "last": "1700000011200000000"
-        }
-    }"#;
-
     #[test]
     fn kraken_trades_parse_to_the_median_price() {
-        let median = parse_kraken_trades(KRAKEN_ELEVEN_TRADES).expect("eleven finite trades parse");
+        let trades =
+            eleven_rows(|price, second| format!(r#"["{price}","1.0",{second}.1,"b","m","",1]"#));
+        let body = format!(
+            r#"{{"error":[],"result":{{"XZECZUSD":[{}],"last":"1700000011200000000"}}}}"#,
+            trades.join(",")
+        );
+        let median = PriceSource::Kraken
+            .parse(&body)
+            .expect("eleven finite trades parse");
         assert_eq!(median.price_usd, 43.00);
-        assert_eq!(median.time, 1700000005);
+        assert_eq!(median.time, MEDIAN_SECOND);
     }
 
     #[test]
@@ -747,32 +713,20 @@ mod tests {
         );
     }
 
-    const BITGET_ELEVEN_FILLS: &str = r#"{
-        "code": "00000",
-        "msg": "success",
-        "requestTime": 1700000012000,
-        "data": [
-            {"symbol":"ZECUSDT","tradeId":"11","side":"sell","price":"42.80","size":"1.0","ts":"1700000011574"},
-            {"symbol":"ZECUSDT","tradeId":"10","side":"buy","price":"43.20","size":"0.5","ts":"1700000010574"},
-            {"symbol":"ZECUSDT","tradeId":"9","side":"sell","price":"42.90","size":"2.0","ts":"1700000009574"},
-            {"symbol":"ZECUSDT","tradeId":"8","side":"buy","price":"43.10","size":"1.1","ts":"1700000008574"},
-            {"symbol":"ZECUSDT","tradeId":"7","side":"sell","price":"43.00","size":"0.7","ts":"1700000007574"},
-            {"symbol":"ZECUSDT","tradeId":"6","side":"buy","price":"42.70","size":"0.2","ts":"1700000006574"},
-            {"symbol":"ZECUSDT","tradeId":"5","side":"sell","price":"43.30","size":"1.4","ts":"1700000005574"},
-            {"symbol":"ZECUSDT","tradeId":"4","side":"buy","price":"42.60","size":"0.9","ts":"1700000004574"},
-            {"symbol":"ZECUSDT","tradeId":"3","side":"sell","price":"43.40","size":"0.3","ts":"1700000003574"},
-            {"symbol":"ZECUSDT","tradeId":"2","side":"buy","price":"42.95","size":"1.8","ts":"1700000002574"},
-            {"symbol":"ZECUSDT","tradeId":"1","side":"sell","price":"43.05","size":"0.6","ts":"1700000001574"}
-        ]
-    }"#;
-
     #[test]
     fn bitget_fills_parse_to_the_median_price() {
+        let fills = eleven_rows(|price, second| {
+            format!(r#"{{"symbol":"ZECUSDT","side":"sell","price":"{price}","ts":"{second}574"}}"#)
+        });
+        let body = format!(
+            r#"{{"code":"00000","msg":"success","requestTime":1700000012000,"data":[{}]}}"#,
+            fills.join(",")
+        );
         let median = PriceSource::Bitget
-            .parse(BITGET_ELEVEN_FILLS)
+            .parse(&body)
             .expect("eleven finite trades parse");
         assert_eq!(median.price_usd, 43.00);
-        assert_eq!(median.time, 1700000007);
+        assert_eq!(median.time, MEDIAN_SECOND);
     }
 
     #[test]
@@ -789,9 +743,23 @@ mod tests {
     }
 
     #[test]
-    fn the_race_holds_nine_sources_under_distinct_names() {
+    fn the_raced_sources_carry_distinct_names() {
         let names: std::collections::BTreeSet<&str> =
             RACED_SOURCES.iter().map(|source| source.name()).collect();
-        assert_eq!(names.len(), 9);
+        assert_eq!(names.len(), RACED_SOURCES.len());
+    }
+
+    #[test]
+    fn every_trades_url_asks_for_the_requested_count() {
+        for source in RACED_SOURCES
+            .into_iter()
+            .filter(|source| *source != PriceSource::Coinbase)
+        {
+            let count = source
+                .url()
+                .rsplit_once('=')
+                .map(|(_, count)| count.parse::<usize>());
+            assert_eq!(count, Some(Ok(TRADES_REQUESTED)), "{}", source.name());
+        }
     }
 }
