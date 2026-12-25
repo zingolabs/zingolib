@@ -25,8 +25,8 @@ use zcash_protocol::value::Zatoshis;
 use zingolib::data::parsed_address::parse_address_json;
 use zingolib::data::{PollOutcome, proposal};
 use zingolib::lightclient::migrate::{
-    ImmediateMigrationPhase, ImmediateMigrationStatus, PartSendOutcome, SplitOutcome, SplitPhase,
-    SplitStatus, SplitStep,
+    BatchReport, ImmediateMigrationPhase, ImmediateMigrationStatus, PartReport, PartSendOutcome,
+    SplitOutcome, SplitPhase, SplitStatus, SplitStep,
 };
 use zingolib::lightclient::{LightClient, SaveShutdown, TransmitProgressHandle};
 use zingolib::perspective::sync_progress;
@@ -1378,6 +1378,31 @@ async fn run_migrate(lightclient: &mut LightClient) -> Result<String, MigrationC
     .pretty(JSON_INDENT))
 }
 
+fn batch_report_json(report: &BatchReport) -> json::JsonValue {
+    let part_reports: Vec<json::JsonValue> =
+        report.part_reports.iter().map(part_report_json).collect();
+    object! {
+        "part_reports" => part_reports,
+        "halted" => report.halted.clone(),
+    }
+}
+
+fn part_report_json(part_report: &PartReport) -> json::JsonValue {
+    let outcome = match &part_report.outcome {
+        PartSendOutcome::Sent(txid) => object! { "sent" => txid.to_string() },
+        PartSendOutcome::Slid => object! { "slid" => true },
+        PartSendOutcome::NotDue {
+            window_opens_unix_time,
+        } => object! { "not_due_until" => *window_opens_unix_time },
+        PartSendOutcome::Failed { error } => object! { "failed" => error.clone() },
+    };
+    object! {
+        "part" => part_report.part.0,
+        "denomination" => part_report.denomination,
+        "outcome" => outcome,
+    }
+}
+
 /// Runs one `migration` sub-command.
 async fn run_migration(
     sub: MigrationSubCommand,
@@ -1447,28 +1472,7 @@ async fn run_migration(
                 .await
                 .map_err(MigrationCommandError::Sync)?;
             let report = lightclient.execute_due_parts(spacing).await?;
-            object! {
-                "part_reports" => report
-                    .part_reports
-                    .iter()
-                    .map(|part_report| object! {
-                        "part" => part_report.part.0,
-                        "denomination" => part_report.denomination,
-                        "outcome" => match &part_report.outcome {
-                            PartSendOutcome::Sent(txid) => object! { "sent" => txid.to_string() },
-                            PartSendOutcome::Slid => object! { "slid" => true },
-                            PartSendOutcome::NotDue { window_opens_unix_time } => {
-                                object! { "not_due_until" => *window_opens_unix_time }
-                            }
-                            PartSendOutcome::Failed { error } => {
-                                object! { "failed" => error.clone() }
-                            }
-                        },
-                    })
-                    .collect::<Vec<_>>(),
-                "halted" => report.halted,
-            }
-            .pretty(JSON_INDENT)
+            batch_report_json(&report).pretty(JSON_INDENT)
         }
         MigrationSubCommand::Auto => {
             lightclient

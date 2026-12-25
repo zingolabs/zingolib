@@ -1610,3 +1610,36 @@ mod posture_surface {
         assert!(!client.is_online());
     }
 }
+
+#[cfg(test)]
+mod migration_execute_json {
+    use zingolib::lightclient::migrate::{BatchReport, PartReport, PartSendOutcome};
+    use zingolib::wallet::migration::parts::PartId;
+
+    use super::super::batch_report_json;
+
+    fn keys(value: &json::JsonValue) -> Vec<&str> {
+        value.entries().map(|(key, _)| key).collect()
+    }
+
+    #[test]
+    fn a_batch_report_renders_under_part_reports_and_outcome() {
+        let report = BatchReport {
+            part_reports: vec![PartReport {
+                part: PartId(3),
+                denomination: 50_000,
+                outcome: PartSendOutcome::Slid,
+            }],
+            halted: None,
+        };
+        let rendered = batch_report_json(&report);
+        assert_eq!(keys(&rendered), ["part_reports", "halted"]);
+        assert!(rendered["halted"].is_null(), "{rendered}");
+        assert_eq!(rendered["part_reports"].len(), 1);
+        let part = &rendered["part_reports"][0];
+        assert_eq!(keys(part), ["part", "denomination", "outcome"]);
+        assert_eq!(part["part"].as_u32(), Some(3));
+        assert_eq!(part["denomination"].as_u64(), Some(50_000));
+        assert_eq!(part["outcome"]["slid"].as_bool(), Some(true));
+    }
+}

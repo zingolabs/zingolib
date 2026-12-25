@@ -401,4 +401,39 @@ mod tests {
             "{error}"
         );
     }
+
+    fn keys(value: &json::JsonValue) -> Vec<&str> {
+        value.entries().map(|(key, _)| key).collect()
+    }
+
+    #[test]
+    fn a_batch_report_renders_under_part_reports_and_outcome() {
+        let report = migrate::BatchReport {
+            part_reports: vec![migrate::PartReport {
+                part: parts::PartId(3),
+                denomination: 50_000,
+                outcome: migrate::PartSendOutcome::NotDue {
+                    window_opens_unix_time: 1_700_000_000,
+                },
+            }],
+            halted: Some("the indexer refused the part".to_string()),
+        };
+        let rendered = batch_report_json(&report);
+        assert_eq!(keys(&rendered), ["part_reports", "halted"]);
+        assert_eq!(
+            rendered["halted"].as_str(),
+            Some("the indexer refused the part")
+        );
+        assert_eq!(rendered["part_reports"].len(), 1);
+        let part = &rendered["part_reports"][0];
+        assert_eq!(keys(part), ["part", "denomination", "outcome"]);
+        assert_eq!(part["part"].as_u32(), Some(3));
+        assert_eq!(part["denomination"].as_u64(), Some(50_000));
+        assert_eq!(keys(&part["outcome"]), ["kind", "window_opens_unix_time"]);
+        assert_eq!(part["outcome"]["kind"].as_str(), Some("not_due"));
+        assert_eq!(
+            part["outcome"]["window_opens_unix_time"].as_u64(),
+            Some(1_700_000_000)
+        );
+    }
 }
