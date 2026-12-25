@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   replacement.
 
 ### Added
+- `NymClient::unary_json(server, method, request, timeout)`: any unary
+  lightwallet-protocol method over a fresh Nym exit, proto3 JSON in and out,
+  failing with `JsonCallError`. `timeout` bounds the whole call as given.
 - **Breaking:** the `experimental` feature, which replaces
   `testutils`. It is never part of a shipped build. It exposes what
   `testutils` exposed. A consumer that enabled `testutils` must enable
@@ -50,7 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `NetworkAccess`: `start(route)`, `grpc(uri)`, `transmitter(uri)`, `nym()`,
   `status()`, `os_reported_change()`, `shutdown()`. One per session, any
   number of servers, one Nym client.
-- `uplink::HttpLimits { timeout, max_body }`: the caller's bounds on a
+- `uplink::HttpLimits { timeout, max_headers, max_body }`: the caller's bounds on a
   `get`/`post`, taken as given. `uplink::HttpError` names each failure
   (`BodyTooLarge`, `Deadline`, `SenderExposed`, ...).
 - Attributed status: `PathStatus` on `NetworkAccess::status`, `ServerStatus`
@@ -60,6 +63,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   crossed the mixnet and returned. No key is written to disk.
 
 ### Changed
+- **Breaking:** `NymClient::get(url, headers, limits)` and
+  `NymClient::post(url, headers, body, limits)` take the caller's request
+  headers as an `http::HeaderMap`. The `content_type` argument of `post` is
+  gone: a caller that sends a body passes `content-type` in `headers`.
+- **Breaking:** `uplink::HttpResponse` carries `headers`, every response
+  header as the host sent it.
+- **Breaking:** `HttpLimits` has a new field, `max_headers`: the caller's bound
+  on the bytes of the response header names and values. A response over it
+  fails with the new `HttpError::HeadersTooLarge { limit, status }` before the
+  body is read. The HTTP library refuses a larger header block first, as
+  `HttpError::Lost`: over about 400 kB on HTTP/1.1 and over 16 kB on HTTP/2.
+- A response that declares a `Content-Length` over `HttpLimits::max_body`
+  fails with `HttpError::BodyTooLarge` before the body is read. The count of
+  the bytes that arrive still applies. A response that has ended when its
+  headers arrive, such as a `304 Not Modified`, is returned whatever length
+  it declares.
+- **Breaking:** `HttpError::HeadersTooLarge` and `HttpError::BodyTooLarge`
+  are struct variants, `{ limit, status }`. `status` is the status of the
+  response that was refused. Both arrive after the host has answered, and
+  `Lost` and `Deadline` can arrive after the host has acted, so a caller
+  repeats only an idempotent request after any of the four. Only `NotHttps`,
+  `SenderExposed` and `Unreached` mean that nothing was sent.
+- **Breaking:** `HttpError::Request` is gone. A request is built from parts
+  that are already valid, so that failure cannot occur.
+- **Breaking:** `HttpError::ContentLengthMismatch { declared, actual }` is a
+  new variant. A request whose `Content-Length` header is not the byte count
+  of its body is refused before anything is sent. `declared` is `None` when
+  the header is not a plain number. A request with no `Content-Length`, or
+  with the true count, is sent as the caller wrote it.
+- zingolib inspects no other request header and refuses none by name. The
+  caller owns three duties. A header that names the device, such as
+  `Forwarded`, `Via`, `X-Forwarded-For` or `X-Real-IP`, reaches the host and
+  tells it the address the mixnet hides: never pass one. A `Host` header can
+  contradict the URL: never pass one. A `Connection`, `Transfer-Encoding` or
+  other hop-by-hop header can contradict the framing of the request: never
+  pass one.
+- Privacy of request headers. zingolib adds no header, stores no header
+  between calls, and follows no redirect, so a header reaches only the host of
+  the URL. The exit sees the request's encrypted length, which grows with the
+  headers. A header whose value is the same on every call lets the host link
+  those calls across fresh exits: a key shared by every user of an app narrows
+  the caller to that app, and a value unique to an install or a user is a
+  lasting pseudonym. A `Cookie` or an `If-None-Match` that the caller sends
+  back links calls the same way. zingolib reads no header name, so a caller
+  must not put the device's address in any header.
+- Request and response header values are marked sensitive, so the `Debug`
+  output of a header map shows no value.
 - The `nym` feature builds on Nym 4.0.0 with aws-lc-rs and no longer links
   `ring`.
 - Indexer sockets set TCP keepalive and `TCP_USER_TIMEOUT`, so the kernel
@@ -69,13 +119,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - BREAKING: speed is each server's median answer time,
   `ServerStatus::Answering { answer }`; `Overloaded` only when the server
   says so. `ServerRecorder::new` is now `default()`.
-- Nym is `Ready` only while self-pings come back within 10 s; a later one shows
-  `Stalled` and is retried at once. Only two not back within 30 s replace the
-  client, so a slow link no longer restarts it.
+- Nym is `Ready` after two self-pings in a row back within 10 s; a later one
+  shows `Stalled`. Only two not back within 30 s replace the client, so a slow
+  link no longer restarts it.
 - Each Nym start that times out gives the next one 60 s more, up to 180 s.
-- The Nym gateway socket's send buffer is capped at 125 kB (`SO_SNDBUF`, every
-  Unix), so Nym slows its own sending on a slow uplink; loop cover 1/s (Nym
-  default 5/s).
+- Nym client tuning: loop cover 1/s (default 5/s), ack wait 6 s (default
+  1.5 s), at most 10 resends per packet (default: forever).
 - BREAKING: `Indexer` and `TransparentIndexer` return `IndexerError`
   (`Unreached`, `Lost`, `Deadline`, `Answered`), and streams come back as
   `IndexerStream`. A stream cut before the server's `grpc-status` is `Lost`
@@ -84,16 +133,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - BREAKING: `SendTransactionError::Rpc` is `Failed(IndexerError)`;
   `GetClientError::Unreachable` is `ProbeFailed(IndexerError)`;
   `HttpError::Fetch`/`Body` are `Unreached` (nothing sent) / `Lost`.
-- BREAKING: `NymConfig.request_timing`: `RequestTiming::BestEffort` (default),
-  `Hidden` (constant-rate sending hides when the wallet talks) or `Immediate`.
-  `BestEffort` stays rate-hidden on a slow link (Nym slows its own stream). A
-  link too slow even for that (median of 8 self-pings late) gets `Immediate`
-  for 10 min, doubled per fallback, then rate hiding is tried again.
+- BREAKING: `NymConfig.request_timing`: `RequestTiming::Hidden` (default,
+  constant-rate sending hides when the wallet talks) or `Immediate`. A link
+  whose gateway acknowledges under 60% of the stream for a minute (not on
+  Windows) restarts `Hidden` at the rate it carries (20, 80 or 160 ms per
+  packet), shown as `Starting`; faster is tried again after 10 min, doubled
+  per slowdown. It never falls back to `Immediate`.
 - Routed waits follow the client's round trip (4 × median self-ping, 10–30 s):
-  an exit's first reply, dial attempts (a handshake the exit closes → fresh
-  exit), the whole connect, and each RPC (a caller's shorter deadline raised to
-  3 round trips). Streams walk exits with no 5-exit cap. BREAKING:
+  an exit's first reply, dial attempts, the whole connect, and each RPC (a
+  caller's shorter deadline raised to 3 round trips). BREAKING:
   `time::EXIT_FIRST_REPLY_DEADLINE` removed.
+- A mixnet stream keeps its one exit: an exit that refuses, stays silent, or
+  leaves a reply gap fails the stream (`ExitError::Exit(ExitFailure)`), and the
+  indexer dial or the caller tries again on a fresh exit.
 - Every Nym start uses the cached directory while its rotation is valid, even
   after a failed start (the client refreshes its topology from nym-api).
 - The Nym client routes only through gateways at 95% performance or more (nym

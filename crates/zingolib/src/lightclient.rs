@@ -491,41 +491,74 @@ impl LightClient {
         self.network.sends_over_nakednet()
     }
 
+    /// - Holds the session's network access until the call returns.
+    fn over_nym<Refusal, Call, Calling, Answer, Failure>(
+        &self,
+        sender_exposed: Refusal,
+        call: Call,
+    ) -> impl Future<Output = Result<Answer, LightClientError>>
+    + Send
+    + use<Refusal, Call, Calling, Answer, Failure>
+    where
+        Refusal: Send,
+        Call: FnOnce(zl_netutils::uplink::NymClient) -> Calling + Send,
+        Calling: Future<Output = Result<Answer, Failure>> + Send,
+        LightClientError: From<Refusal> + From<Failure>,
+    {
+        let access = self.network.access().cloned();
+        async move {
+            let access = access.ok_or(LightClientError::Offline)?;
+            let nym = access.nym().cloned().ok_or(sender_exposed)?;
+            let answer = call(nym).await?;
+            drop(access);
+            Ok(answer)
+        }
+    }
+
     /// `GET url` through a fresh Nym exit ([`zl_netutils::uplink::NymClient::get`]), refused off
     /// the mixnet; returned future borrows nothing (drop the client's lock before awaiting it)
     pub fn https_get(
         &self,
         url: http::Uri,
+        headers: http::HeaderMap,
         limits: zl_netutils::uplink::HttpLimits,
     ) -> impl Future<Output = Result<zl_netutils::uplink::HttpResponse, LightClientError>> + Send + use<>
     {
-        let access = self.network.access().cloned();
-        async move {
-            let access = access.ok_or(LightClientError::Offline)?;
-            let nym = access
-                .nym()
-                .ok_or(zl_netutils::uplink::HttpError::SenderExposed)?;
-            Ok(nym.get(url, limits).await?)
-        }
+        self.over_nym(
+            zl_netutils::uplink::HttpError::SenderExposed,
+            move |nym| async move { nym.get(url, headers, limits).await },
+        )
     }
 
     /// `POST url` like [`Self::https_get`] ([`zl_netutils::uplink::NymClient::post`])
     pub fn https_post(
         &self,
         url: http::Uri,
+        headers: http::HeaderMap,
         body: zl_netutils::uplink::Bytes,
-        content_type: http::HeaderValue,
         limits: zl_netutils::uplink::HttpLimits,
     ) -> impl Future<Output = Result<zl_netutils::uplink::HttpResponse, LightClientError>> + Send + use<>
     {
-        let access = self.network.access().cloned();
-        async move {
-            let access = access.ok_or(LightClientError::Offline)?;
-            let nym = access
-                .nym()
-                .ok_or(zl_netutils::uplink::HttpError::SenderExposed)?;
-            Ok(nym.post(url, body, content_type, limits).await?)
-        }
+        self.over_nym(
+            zl_netutils::uplink::HttpError::SenderExposed,
+            move |nym| async move { nym.post(url, headers, body, limits).await },
+        )
+    }
+
+    /// One unary lightwallet-protocol call to `server` through a fresh Nym exit, request and answer
+    /// as proto3 JSON ([`zl_netutils::uplink::NymClient::unary_json`]), refused off the mixnet;
+    /// returned future borrows nothing (drop the client's lock before awaiting it)
+    pub fn grpc_json(
+        &self,
+        server: http::Uri,
+        method: String,
+        request: String,
+        timeout: std::time::Duration,
+    ) -> impl Future<Output = Result<String, LightClientError>> + Send + use<> {
+        self.over_nym(
+            zl_netutils::JsonCallError::SenderExposed,
+            move |nym| async move { nym.unary_json(server, &method, &request, timeout).await },
+        )
     }
 
     pub fn connected_indexer_uri(&self) -> Option<http::Uri> {

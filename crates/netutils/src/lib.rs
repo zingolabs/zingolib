@@ -45,7 +45,9 @@ pub mod default_indexer;
 pub mod diag;
 pub mod dns;
 pub mod error;
+mod json_call;
 pub mod uplink;
+pub use json_call::JsonCallError;
 
 pub use crypto::ensure_default_crypto_provider;
 
@@ -120,11 +122,16 @@ fn mozilla_roots() -> rustls::RootCertStore {
     rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned())
 }
 
-fn client_tls_config(roots: rustls::RootCertStore) -> rustls::ClientConfig {
-    ensure_default_crypto_provider();
-    let mut config = rustls::ClientConfig::builder()
+fn client_config_trusting(roots: rustls::RootCertStore) -> rustls::ClientConfig {
+    rustls::ClientConfig::builder_with_provider(crypto::process_crypto_provider())
+        .with_safe_default_protocol_versions()
+        .expect("the process crypto provider holds a cipher suite for a default TLS version")
         .with_root_certificates(roots)
-        .with_no_client_auth();
+        .with_no_client_auth()
+}
+
+fn client_tls_config(roots: rustls::RootCertStore) -> rustls::ClientConfig {
+    let mut config = client_config_trusting(roots);
 
     // Resumption MUST be set to disabled to stop us from resending
     // tracking tokens to server when switching from wifi->cellular backhaul
@@ -155,10 +162,15 @@ fn require_h2<T>(stream: MaybeHttpsStream<T>) -> Result<MaybeHttpsStream<T>, H2N
     }
 }
 
-/// Peer closed the stream before the handshake finished (EOF, reset, abort anywhere in `error`'s
-/// chain): no verdict on the server
-fn closed_mid_handshake(error: &(dyn std::error::Error + 'static)) -> bool {
-    use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, UnexpectedEof};
+/// Attempt ended before the handshake finished with no verdict on the server, anywhere in
+/// `error`'s chain
+///
+/// - peer closed the stream: EOF, reset, abort
+/// - routed: the stream's exit refused (`ConnectionRefused`) or stayed silent (`TimedOut`)
+fn no_verdict_on_server(error: &(dyn std::error::Error + 'static)) -> bool {
+    use std::io::ErrorKind::{
+        BrokenPipe, ConnectionAborted, ConnectionRefused, ConnectionReset, TimedOut, UnexpectedEof,
+    };
     let mut source = Some(error);
     while let Some(error) = source {
         let Some(io) = error.downcast_ref::<std::io::Error>() else {
@@ -167,7 +179,12 @@ fn closed_mid_handshake(error: &(dyn std::error::Error + 'static)) -> bool {
         };
         if matches!(
             io.kind(),
-            UnexpectedEof | ConnectionReset | ConnectionAborted | BrokenPipe
+            UnexpectedEof
+                | ConnectionReset
+                | ConnectionAborted
+                | BrokenPipe
+                | ConnectionRefused
+                | TimedOut
         ) {
             return true;
         }
@@ -193,7 +210,7 @@ fn indexer_endpoint(uri: &http::Uri) -> Result<Endpoint, GetClientError> {
 /// `transport` yields
 /// - `deadlines()`, read at each dial = (whole dial, one attempt): an attempt stalled past its bound
 ///   is dropped for a fresh one (a routed transport's follow its link)
-/// - attempt < whole dial: one whose peer closed mid-handshake → next one too (routed: fresh exit)
+/// - attempt < whole dial: one ended by [`no_verdict_on_server`] → next one too (routed: fresh exit)
 fn indexer_dial_over<C, T>(
     uri: http::Uri,
     roots: rustls::RootCertStore,
@@ -229,10 +246,10 @@ where
                 let dialing = https.clone().oneshot(uri.clone());
                 match tokio::time::timeout(attempt, dialing).await {
                     Ok(Ok(dialed)) => return Ok(require_h2(dialed)?),
-                    Ok(Err(error)) if attempt >= connect || !closed_mid_handshake(&*error) => {
+                    Ok(Err(error)) if attempt >= connect || !no_verdict_on_server(&*error) => {
                         return Err(error);
                     }
-                    Ok(Err(_closed)) => {}
+                    Ok(Err(_no_verdict)) => {}
                     Err(_stalled) => {}
                 }
             }
@@ -980,9 +997,6 @@ mod tests {
     /// This is used to verify that the client-side root-store injection
     /// (`with_localhost_cert`) actually enables successful TLS handshakes.
     fn load_test_server_config() -> std::sync::Arc<rustls::ServerConfig> {
-        // Tests build rustls configs directly, outside client_tls_config's
-        // install path.
-        crate::ensure_default_crypto_provider();
         let cert_pem =
             std::fs::read("test-data/localhost.pem").expect("missing test-data/localhost.pem");
         let key_pem =
@@ -999,10 +1013,12 @@ mod tests {
             .expect("failed to read private key")
             .expect("no private key found");
 
-        let config = rustls::ServerConfig::builder()
+        let config = rustls::ServerConfig::builder_with_provider(crypto::process_crypto_provider())
+            .with_safe_default_protocol_versions()
+            .expect("the process crypto provider holds a cipher suite for a default TLS version")
             .with_no_client_auth()
             .with_single_cert(certs, key)
-            .expect("bad cert or key");
+            .expect("test-data holds a certificate and the private key that matches it");
 
         std::sync::Arc::new(config)
     }
@@ -1086,9 +1102,7 @@ mod tests {
         // Build client root store and add the test cert.
         let roots = with_localhost_cert(rustls::RootCertStore::empty());
 
-        let client_config = rustls::ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
+        let client_config = client_config_trusting(roots);
 
         // This MUST allow http1 since the server uses hyper http1 builder.
         let https = hyper_rustls::HttpsConnectorBuilder::new()
@@ -1218,6 +1232,450 @@ mod tests {
         let acceptor = TlsAcceptor::from(std::sync::Arc::new(server_config));
 
         (listener, acceptor, uri)
+    }
+
+    const RECORDED_BODY_LIMIT: usize = 1024;
+    const RECORDED_HEADER_LIMIT: usize = 4096;
+    const RECORDED_LIMITS: uplink::HttpLimits = uplink::HttpLimits {
+        timeout: LOCAL_TLS_TEST_BOUND,
+        max_headers: RECORDED_HEADER_LIMIT,
+        max_body: RECORDED_BODY_LIMIT,
+    };
+    const RETRY_AFTER_SECONDS: &str = "30";
+    const REDIRECT_TARGET: &str = "/elsewhere";
+    const HOST_ANSWERS: &str =
+        "the recording host answers every request on loopback with a certificate the client trusts";
+
+    struct RecordingHost {
+        uri: http::Uri,
+        received: tokio::sync::mpsc::UnboundedReceiver<http::HeaderMap>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    #[derive(Clone, Copy)]
+    enum Served {
+        Http1,
+        Http2,
+    }
+
+    impl RecordingHost {
+        /// - Spawns a task that accepts TLS connections on a loopback port until aborted.
+        async fn start(answer: fn() -> Response<http_body_util::Full<Bytes>>) -> Self {
+            Self::start_serving(Served::Http2, answer).await
+        }
+
+        /// - Spawns a task that accepts TLS connections on a loopback port until aborted.
+        async fn start_serving(
+            served: Served,
+            answer: fn() -> Response<http_body_util::Full<Bytes>>,
+        ) -> Self {
+            use hyper_util::rt::TokioExecutor;
+
+            let (listener, h2_acceptor, uri) = localhost_h2_listener().await;
+            let acceptor = match served {
+                Served::Http1 => TlsAcceptor::from(load_test_server_config()),
+                Served::Http2 => h2_acceptor,
+            };
+            let (seen, received) = tokio::sync::mpsc::unbounded_channel();
+            let task = tokio::spawn(async move {
+                while let Ok((socket, _)) = listener.accept().await {
+                    let Ok(stream) = acceptor.accept(socket).await else {
+                        continue;
+                    };
+                    let seen = seen.clone();
+                    let record = service_fn(move |request: Request<Incoming>| {
+                        let recorded = seen.send(request.headers().clone());
+                        async move { recorded.map(|()| answer()) }
+                    });
+                    let stream = TokioIo::new(stream);
+                    match served {
+                        Served::Http1 => drop(tokio::spawn(
+                            hyper::server::conn::http1::Builder::new()
+                                .serve_connection(stream, record),
+                        )),
+                        Served::Http2 => drop(tokio::spawn(
+                            hyper::server::conn::http2::Builder::new(TokioExecutor::new())
+                                .serve_connection(stream, record),
+                        )),
+                    }
+                }
+            });
+            Self {
+                uri,
+                received,
+                task,
+            }
+        }
+
+        async fn fetch(
+            &self,
+            headers: http::HeaderMap,
+        ) -> Result<uplink::HttpResponse, uplink::HttpError> {
+            fetch_within(self.uri.clone(), headers, RECORDED_LIMITS).await
+        }
+
+        /// - Aborts the accepting task.
+        async fn stop(mut self) -> Vec<http::HeaderMap> {
+            self.task.abort();
+            std::iter::from_fn(|| self.received.try_recv().ok()).collect()
+        }
+    }
+
+    async fn fetch_within(
+        uri: http::Uri,
+        headers: http::HeaderMap,
+        limits: uplink::HttpLimits,
+    ) -> Result<uplink::HttpResponse, uplink::HttpError> {
+        let request = uplink::request(http::Method::GET, uri, headers, Bytes::new())?;
+        let transport = indexer_connector(dns::hyper_resolver(dns::Resolver::Encrypted));
+        let roots = uplink::TrustedRoots::for_tests(with_localhost_cert(RootCertStore::empty()));
+        uplink::fetch(transport, roots, request, limits).await
+    }
+
+    #[tokio::test]
+    async fn the_shipped_trust_refuses_a_certificate_outside_the_mozilla_set() {
+        let host = RecordingHost::start(answer_ok).await;
+        let request = uplink::request(
+            http::Method::GET,
+            host.uri.clone(),
+            http::HeaderMap::new(),
+            Bytes::new(),
+        )
+        .expect("the recording host's URI has the https scheme");
+        let transport = indexer_connector(dns::hyper_resolver(dns::Resolver::Encrypted));
+        let roots = uplink::TrustedRoots::mozilla();
+        let answered = uplink::fetch(transport, roots, request, RECORDED_LIMITS).await;
+        assert!(
+            matches!(answered, Err(uplink::HttpError::Unreached(_))),
+            "the shipped trust must refuse the test certificate, got {answered:?}"
+        );
+        assert_eq!(host.stop().await, Vec::<http::HeaderMap>::new());
+    }
+
+    fn names_and_values(headers: &http::HeaderMap) -> usize {
+        headers
+            .iter()
+            .map(|(name, value)| name.as_str().len() + value.len())
+            .sum()
+    }
+
+    const DECLARED_BODY_BYTES: usize = RECORDED_BODY_LIMIT + 1;
+    const END_OF_REQUEST_HEAD: &[u8] = b"\r\n\r\n";
+
+    /// - Spawns a task that answers one request on a loopback port with a response head that
+    ///   declares `DECLARED_BODY_BYTES` of body, sends no body, and holds the connection open.
+    async fn start_host_that_declares_a_body_and_sends_none()
+    -> (http::Uri, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let (listener, _h2_acceptor, uri) = localhost_h2_listener().await;
+        let acceptor = TlsAcceptor::from(load_test_server_config());
+        let task = tokio::spawn(async move {
+            let Ok((socket, _)) = listener.accept().await else {
+                return;
+            };
+            let Ok(mut stream) = acceptor.accept(socket).await else {
+                return;
+            };
+            let mut request = Vec::new();
+            while !request.ends_with(END_OF_REQUEST_HEAD) {
+                match stream.read_buf(&mut request).await {
+                    Ok(read) if read > 0 => {}
+                    _ => return,
+                }
+            }
+            let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {DECLARED_BODY_BYTES}\r\n\r\n");
+            if stream.write_all(head.as_bytes()).await.is_err() || stream.flush().await.is_err() {
+                return;
+            }
+            std::future::pending::<()>().await;
+        });
+        (uri, task)
+    }
+
+    #[tokio::test]
+    async fn a_declared_body_over_the_limit_fails_before_the_body_arrives() {
+        let (uri, host) = start_host_that_declares_a_body_and_sends_none().await;
+        let answered = fetch_within(uri, http::HeaderMap::new(), RECORDED_LIMITS).await;
+        assert!(
+            matches!(
+                answered,
+                Err(uplink::HttpError::BodyTooLarge {
+                    limit: RECORDED_BODY_LIMIT,
+                    status: http::StatusCode::OK,
+                })
+            ),
+            "a declared length over the limit must fail without the body, got {answered:?}"
+        );
+        host.abort();
+    }
+
+    fn answer_not_modified() -> Response<http_body_util::Full<Bytes>> {
+        let mut answer = Response::new(http_body_util::Full::new(Bytes::new()));
+        *answer.status_mut() = http::StatusCode::NOT_MODIFIED;
+        answer.headers_mut().insert(
+            http::header::CONTENT_LENGTH,
+            http::HeaderValue::from(DECLARED_BODY_BYTES),
+        );
+        answer
+    }
+
+    #[tokio::test]
+    async fn a_response_without_a_body_is_returned_whatever_length_it_declares() {
+        for served in [Served::Http1, Served::Http2] {
+            let host = RecordingHost::start_serving(served, answer_not_modified).await;
+            let answered = host.fetch(http::HeaderMap::new()).await;
+            let answer = answered.expect(HOST_ANSWERS);
+            assert_eq!(answer.status, http::StatusCode::NOT_MODIFIED);
+            assert!(answer.body.is_empty());
+            host.stop().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn response_headers_at_the_limit_are_returned_and_one_byte_over_fails() {
+        for served in [Served::Http1, Served::Http2] {
+            let host = RecordingHost::start_serving(served, answer_throttled).await;
+            let sent = host
+                .fetch(http::HeaderMap::new())
+                .await
+                .expect(HOST_ANSWERS);
+            let size = names_and_values(&sent.headers);
+            let at_the_limit = uplink::HttpLimits {
+                max_headers: size,
+                ..RECORDED_LIMITS
+            };
+            let one_byte_over = uplink::HttpLimits {
+                max_headers: size - 1,
+                ..RECORDED_LIMITS
+            };
+            let fits = fetch_within(host.uri.clone(), http::HeaderMap::new(), at_the_limit).await;
+            let over = fetch_within(host.uri.clone(), http::HeaderMap::new(), one_byte_over).await;
+            assert_eq!(names_and_values(&fits.expect(HOST_ANSWERS).headers), size);
+            assert!(
+                matches!(
+                    over,
+                    Err(uplink::HttpError::HeadersTooLarge {
+                        limit,
+                        status: http::StatusCode::TOO_MANY_REQUESTS,
+                    }) if limit == size - 1
+                ),
+                "headers one byte over the limit must fail, got {over:?}"
+            );
+            host.stop().await;
+        }
+    }
+
+    fn callers_headers() -> http::HeaderMap {
+        let mut headers = http::HeaderMap::new();
+        headers.append("x-api-key", http::HeaderValue::from_static("key"));
+        headers.append(
+            http::header::ACCEPT,
+            http::HeaderValue::from_static("application/json"),
+        );
+        headers
+    }
+
+    fn answer_ok() -> Response<http_body_util::Full<Bytes>> {
+        Response::new(http_body_util::Full::new(Bytes::from_static(b"ok")))
+    }
+
+    fn answer_throttled() -> Response<http_body_util::Full<Bytes>> {
+        let mut answer = answer_ok();
+        *answer.status_mut() = http::StatusCode::TOO_MANY_REQUESTS;
+        answer.headers_mut().insert(
+            http::header::RETRY_AFTER,
+            http::HeaderValue::from_static(RETRY_AFTER_SECONDS),
+        );
+        answer
+    }
+
+    const BODY_ENCODING: &str = "gzip";
+    const ENCODED_BODY: &[u8] = b"\x1f\x8bbytes the client must not decode";
+    const OVERSIZED_HEADER_BYTES: usize = 1 << 20;
+
+    fn answer_encoded() -> Response<http_body_util::Full<Bytes>> {
+        let mut answer = Response::new(http_body_util::Full::new(Bytes::from_static(ENCODED_BODY)));
+        answer.headers_mut().insert(
+            http::header::CONTENT_ENCODING,
+            http::HeaderValue::from_static(BODY_ENCODING),
+        );
+        answer
+    }
+
+    fn answer_with_oversized_header() -> Response<http_body_util::Full<Bytes>> {
+        let mut answer = answer_ok();
+        answer.headers_mut().insert(
+            http::header::SERVER,
+            http::HeaderValue::from_bytes(&[b'a'; OVERSIZED_HEADER_BYTES])
+                .expect("a run of the letter a is a legal header value"),
+        );
+        answer
+    }
+
+    fn answer_redirect() -> Response<http_body_util::Full<Bytes>> {
+        let mut answer = answer_ok();
+        *answer.status_mut() = http::StatusCode::FOUND;
+        answer.headers_mut().insert(
+            http::header::LOCATION,
+            http::HeaderValue::from_static(REDIRECT_TARGET),
+        );
+        answer
+    }
+
+    #[tokio::test]
+    async fn the_host_receives_the_callers_headers_and_no_other() {
+        let host = RecordingHost::start(answer_ok).await;
+        let answered = host.fetch(callers_headers()).await;
+        assert_eq!(answered.expect(HOST_ANSWERS).status, http::StatusCode::OK);
+        assert_eq!(host.stop().await, vec![callers_headers()]);
+    }
+
+    #[tokio::test]
+    async fn over_http1_the_host_receives_the_callers_headers_and_the_host_of_the_url() {
+        let host = RecordingHost::start_serving(Served::Http1, answer_ok).await;
+        let authority = host
+            .uri
+            .authority()
+            .expect("the recording host's URI names a loopback address and a port")
+            .as_str();
+        let mut expected = callers_headers();
+        expected.insert(
+            http::header::HOST,
+            http::HeaderValue::from_str(authority)
+                .expect("an address and a port are visible ASCII"),
+        );
+        let answered = host.fetch(callers_headers()).await;
+        assert_eq!(answered.expect(HOST_ANSWERS).status, http::StatusCode::OK);
+        assert_eq!(host.stop().await, vec![expected]);
+    }
+
+    #[tokio::test]
+    async fn an_encoded_body_is_returned_as_the_host_sent_it() {
+        let host = RecordingHost::start(answer_encoded).await;
+        let answer = host
+            .fetch(http::HeaderMap::new())
+            .await
+            .expect(HOST_ANSWERS);
+        assert_eq!(answer.body, Bytes::from_static(ENCODED_BODY));
+        assert_eq!(
+            answer.headers.get(http::header::CONTENT_ENCODING),
+            Some(&http::HeaderValue::from_static(BODY_ENCODING))
+        );
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn an_oversized_response_header_block_fails_the_request() {
+        for served in [Served::Http1, Served::Http2] {
+            let host = RecordingHost::start_serving(served, answer_with_oversized_header).await;
+            let answered = host.fetch(http::HeaderMap::new()).await;
+            assert!(
+                matches!(answered, Err(uplink::HttpError::Lost(_))),
+                "an oversized header block must fail the request, got {answered:?}"
+            );
+            host.stop().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_later_request_carries_no_header_of_an_earlier_one() {
+        let host = RecordingHost::start(answer_ok).await;
+        let first = host.fetch(callers_headers()).await;
+        let second = host.fetch(http::HeaderMap::new()).await;
+        assert_eq!(
+            [first, second].map(|answered| answered.expect(HOST_ANSWERS).status),
+            [http::StatusCode::OK, http::StatusCode::OK]
+        );
+        assert_eq!(
+            host.stop().await,
+            vec![callers_headers(), http::HeaderMap::new()]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_redirect_is_returned_and_the_headers_reach_one_request_only() {
+        let host = RecordingHost::start(answer_redirect).await;
+        let answered = host.fetch(callers_headers()).await;
+        let answer = answered.expect(HOST_ANSWERS);
+        assert_eq!(answer.status, http::StatusCode::FOUND);
+        assert_eq!(
+            answer.headers.get(http::header::LOCATION),
+            Some(&http::HeaderValue::from_static(REDIRECT_TARGET))
+        );
+        assert_eq!(host.stop().await, vec![callers_headers()]);
+    }
+
+    #[tokio::test]
+    async fn a_header_that_names_the_device_reaches_the_host_as_the_caller_sent_it() {
+        let host = RecordingHost::start(answer_ok).await;
+        let mut headers = callers_headers();
+        headers.append(
+            "x-forwarded-for",
+            http::HeaderValue::from_static("203.0.113.7"),
+        );
+        let answered = host.fetch(headers.clone()).await;
+        assert_eq!(answered.expect(HOST_ANSWERS).status, http::StatusCode::OK);
+        assert_eq!(host.stop().await, vec![headers]);
+    }
+
+    #[tokio::test]
+    async fn the_caller_reads_the_response_headers() {
+        let host = RecordingHost::start(answer_throttled).await;
+        let answered = host.fetch(http::HeaderMap::new()).await;
+        let answer = answered.expect(HOST_ANSWERS);
+        assert_eq!(answer.status, http::StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            answer.headers.get(http::header::RETRY_AFTER),
+            Some(&http::HeaderValue::from_static(RETRY_AFTER_SECONDS))
+        );
+        host.stop().await;
+    }
+
+    #[test]
+    fn a_request_that_is_not_https_is_refused() {
+        let built = uplink::request(
+            http::Method::GET,
+            http::Uri::from_static("http://example.com/"),
+            callers_headers(),
+            Bytes::new(),
+        );
+        assert!(matches!(built, Err(uplink::HttpError::NotHttps)));
+    }
+
+    #[test]
+    fn a_content_length_that_contradicts_the_body_is_refused() {
+        let mut headers = callers_headers();
+        headers.append(
+            http::header::CONTENT_LENGTH,
+            http::HeaderValue::from_static("5"),
+        );
+        let built = uplink::request(
+            http::Method::POST,
+            http::Uri::from_static("https://example.com/"),
+            headers,
+            Bytes::from_static(b"abc"),
+        );
+        assert!(matches!(
+            built,
+            Err(uplink::HttpError::ContentLengthMismatch {
+                declared: Some(5),
+                actual: 3,
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_content_length_that_matches_the_body_reaches_the_host() {
+        let host = RecordingHost::start(answer_ok).await;
+        let mut headers = callers_headers();
+        headers.append(
+            http::header::CONTENT_LENGTH,
+            http::HeaderValue::from_static("0"),
+        );
+        let answered = host.fetch(headers.clone()).await;
+        assert_eq!(answered.expect(HOST_ANSWERS).status, http::StatusCode::OK);
+        assert_eq!(host.stop().await, vec![headers]);
     }
 
     async fn handshake_kinds_over_redials<D>(
@@ -1396,13 +1854,13 @@ mod tests {
         );
     }
 
-    /// Mixnet exits gone quiet or closing mid-handshake: transport's 1st stream answers nothing
-    /// (stalled), its 2nd is closed at once, its 3rd answers
+    /// Mixnet exits gone quiet, closing mid-handshake or refusing: transport's 1st stream answers
+    /// nothing (stalled), its 2nd is closed at once, its 3rd is refused, its 4th answers
     ///
-    /// - attempts < whole dial: each dropped for a fresh one, the 3rd completes the handshake
+    /// - attempts < whole dial: each dropped for a fresh one, the 4th completes the handshake
     /// - one attempt (= whole dial, a direct dial): the close = the dial's error, no 2nd attempt
     #[tokio::test]
-    async fn dial_attempts_stalled_or_closed_mid_handshake_give_way_to_fresh_ones() {
+    async fn dial_attempts_that_give_no_verdict_on_the_server_give_way_to_fresh_ones() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         let (answering, acceptor, uri) = localhost_h2_listener().await;
@@ -1411,11 +1869,14 @@ mod tests {
         let silent_address = silent.local_addr().expect("bound");
         let closing = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let closing_address = closing.local_addr().expect("bound");
+        let unbound = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let refusing_address = unbound.local_addr().expect("bound");
+        drop(unbound);
         let servers = tokio::spawn(async move {
             let (held_silent, _) = silent.accept().await.expect("first attempt");
             let (closed, _) = closing.accept().await.expect("second attempt");
             drop(closed);
-            let (socket, _) = answering.accept().await.expect("third attempt");
+            let (socket, _) = answering.accept().await.expect("fourth attempt");
             let handshaken = acceptor.accept(socket).await.expect("h2 offered");
             let (closed, _) = closing.accept().await.expect("one-attempt dial");
             drop(closed);
@@ -1427,7 +1888,8 @@ mod tests {
         let transport = tower::service_fn(move |_: http::Uri| {
             let address = match calls.fetch_add(1, Ordering::SeqCst) {
                 0 => silent_address,
-                2 => answering_address,
+                2 => refusing_address,
+                3 => answering_address,
                 _ => closing_address,
             };
             async move {
@@ -1449,10 +1911,10 @@ mod tests {
         let dialed = dialed.await;
         assert!(
             matches!(dialed, Ok(Ok(_))),
-            "third attempt completes the handshake: {:?}",
+            "fourth attempt completes the handshake: {:?}",
             dialed.as_ref().map(|dialed| dialed.as_ref().map(|_| ()))
         );
-        assert_eq!(transport_calls.load(Ordering::SeqCst), 3);
+        assert_eq!(transport_calls.load(Ordering::SeqCst), 4);
 
         let mut direct = indexer_dial_over(
             uri.clone(),
@@ -1467,7 +1929,7 @@ mod tests {
         );
         assert_eq!(
             transport_calls.load(Ordering::SeqCst),
-            4,
+            5,
             "no second attempt"
         );
         servers.abort();

@@ -21,7 +21,7 @@ use nym_sdk::mixnet::{
     InputMessage, MixnetClient, MixnetMessageSender as _, Recipient, ReconstructedMessage,
     TransmissionLane,
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_stream::StreamExt as _;
 
@@ -40,7 +40,7 @@ const OUTBOUND_QUEUE: usize = 64;
 #[derive(Clone)]
 pub(super) struct ExitClient(Arc<Inner>);
 
-/// `Exit`: only once a stream's pre-reply writes outgrow its replay buffer (else it walks on)
+/// `Exit`: a stream's one exit failed (the next stream = the next exit)
 #[derive(Debug, thiserror::Error)]
 pub enum ExitError {
     #[error("nym client holds no network topology")]
@@ -55,17 +55,18 @@ pub enum ExitError {
     InvalidUri(http::Uri),
     #[error("exit client disconnected")]
     Disconnected,
-    #[error("{attempts} exits tried, the last {last}")]
-    Exit { attempts: u32, last: ExitFailure },
+    #[error("exit {0}")]
+    Exit(ExitFailure),
 }
 
-/// Why one exit was given up before its first reply
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ExitFailure {
     #[error("refused the connection: {0}")]
     Refused(String),
     #[error("sent no reply within {0:?}")]
     Silent(Duration),
+    #[error("left a gap in its replies for {0:?}")]
+    Gap(Duration),
 }
 
 impl From<ExitError> for std::io::Error {
@@ -73,14 +74,8 @@ impl From<ExitError> for std::io::Error {
         use std::io::ErrorKind;
         let kind = match &error {
             ExitError::Disconnected => ErrorKind::ConnectionAborted,
-            ExitError::Exit {
-                last: ExitFailure::Refused(_),
-                ..
-            } => ErrorKind::ConnectionRefused,
-            ExitError::Exit {
-                last: ExitFailure::Silent(_),
-                ..
-            } => ErrorKind::TimedOut,
+            ExitError::Exit(ExitFailure::Refused(_)) => ErrorKind::ConnectionRefused,
+            ExitError::Exit(ExitFailure::Silent(_) | ExitFailure::Gap(_)) => ErrorKind::TimedOut,
             _ => ErrorKind::Other,
         };
         Self::new(kind, error)
@@ -99,6 +94,7 @@ struct Inner {
     pings: Pings,
     exits: Mutex<Exits>,
     round_trip: Mutex<Duration>,
+    acked: watch::Receiver<Option<u64>>,
     client: Mutex<Option<ClientTask>>,
 }
 
@@ -122,7 +118,14 @@ struct ClientTask {
 
 impl ExitClient {
     /// Reply router on `client` (connected), streams through `exits`
-    pub(super) fn start(client: MixnetClient, exits: Exits) -> Self {
+    ///
+    /// - `acked`: bytes the gateway has acknowledged on `client`'s socket (`None` = no reading on
+    ///   this OS)
+    pub(super) fn start(
+        client: MixnetClient,
+        exits: Exits,
+        acked: watch::Receiver<Option<u64>>,
+    ) -> Self {
         let address = *client.nym_address();
         let (outbound, outbound_rx) = mpsc::channel(OUTBOUND_QUEUE);
         let (conns, pings) = (Conns::default(), Pings::default());
@@ -130,7 +133,11 @@ impl ExitClient {
         let driving = drive(client, outbound_rx, conns.clone(), pings.clone(), stopped);
         let task = tokio::spawn(driving);
         let client = Some(ClientTask { stop, task });
-        Self::from_parts(address, outbound, conns, pings, exits, client)
+        Self::from_parts(address, outbound, conns, pings, exits, acked, client)
+    }
+
+    pub(super) fn acked(&self) -> watch::Receiver<Option<u64>> {
+        self.0.acked.clone()
     }
 
     /// One message to our own address: out through the gateway, three mix hops, back in through
@@ -190,6 +197,7 @@ impl ExitClient {
         conns: Conns,
         pings: Pings,
         exits: Exits,
+        acked: watch::Receiver<Option<u64>>,
         client: Option<ClientTask>,
     ) -> Self {
         Self(Arc::new(Inner {
@@ -199,6 +207,7 @@ impl ExitClient {
             pings,
             exits: Mutex::new(exits),
             round_trip: Mutex::new(MIXNET_PING_DEADLINE),
+            acked,
             client: Mutex::new(client),
         }))
     }
@@ -214,11 +223,12 @@ impl Inner {
         let remote = remote_address(&uri).ok_or(ExitError::InvalidUri(uri))?;
         let exit = self.next_exit();
         let (conn_id, replies) = self.register();
-        if let Err(error) = self.connect(exit, conn_id, &remote).await {
+        let connect = Self::connect_message(exit, conn_id, &remote);
+        if self.outbound.send(connect).await.is_err() {
             self.deregister(conn_id);
-            return Err(error);
+            return Err(ExitError::Disconnected);
         }
-        Ok(stream::open(self, remote, exit, conn_id, replies))
+        Ok(stream::open(self, exit, conn_id, replies))
     }
 
     fn round_trip(&self) -> Duration {
@@ -245,29 +255,20 @@ impl Inner {
         lock(&self.conns).remove(&conn_id);
     }
 
-    async fn connect(
-        &self,
-        exit: Recipient,
-        conn_id: ConnectionId,
-        remote: &str,
-    ) -> Result<(), ExitError> {
+    fn connect_message(exit: Recipient, conn_id: ConnectionId, remote: &str) -> InputMessage {
         let payload = frame::connect(conn_id, remote).expect("remote_address bounds its length");
-        self.send(exit, conn_id, payload, CONNECT_SURBS).await
+        Self::message(exit, conn_id, payload, CONNECT_SURBS)
     }
 
-    async fn send(
-        &self,
+    /// Anonymous (exit never learns our address), on the stream's own lane
+    fn message(
         exit: Recipient,
         conn_id: ConnectionId,
         payload: Vec<u8>,
         reply_surbs: u32,
-    ) -> Result<(), ExitError> {
+    ) -> InputMessage {
         let lane = TransmissionLane::ConnectionId(conn_id);
-        let message = InputMessage::new_anonymous(exit, payload, reply_surbs, lane, None);
-        self.outbound
-            .send(message)
-            .await
-            .map_err(|_| ExitError::Disconnected)
+        InputMessage::new_anonymous(exit, payload, reply_surbs, lane, None)
     }
 }
 

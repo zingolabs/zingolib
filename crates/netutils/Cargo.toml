@@ -19,6 +19,7 @@ tokio-rustls.workspace = true
 tonic.workspace = true
 webpki-roots.workspace = true
 prost.workspace = true
+prost-reflect.workspace = true
 tonic-prost.workspace = true
 tokio-stream.workspace = true
 
@@ -66,9 +67,9 @@ async-trait = { version = "0.1" }
 serde_json.workspace = true
 tracing.workspace = true
 
-# Nym gateway socket options (`SO_SNDBUF`, `TCP_USER_TIMEOUT`; nym-sdk's fd callback = Unix only)
-[target.'cfg(unix)'.dependencies]
-socket2 = { version = "0.6", features = ["all"] }
+# Nym gateway socket's delivered bytes (`TCP_INFO`, `TCP_CONNECTION_INFO`)
+[target.'cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))'.dependencies]
+libc = { version = "0.2" }
 
 [features]
 globally-public-transparent = []
