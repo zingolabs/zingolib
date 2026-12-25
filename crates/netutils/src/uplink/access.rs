@@ -366,8 +366,6 @@ where
     hyper_rustls::HttpsConnector<C>:
         hyper_util::client::legacy::connect::Connect + Clone + Send + Sync + 'static,
 {
-    use http_body::Body as _;
-    use http_body_util::{BodyExt, LengthLimitError, Limited};
     use hyper_rustls::HttpsConnectorBuilder;
     use hyper_util::client::legacy::Client;
     use hyper_util::rt::TokioExecutor;
@@ -387,24 +385,50 @@ where
                 true => HttpError::Unreached(error),
                 false => HttpError::Lost(error.into()),
             })?;
-        let (answer, body) = response.into_parts();
-        if headers::size(&answer.headers) > limits.max_headers {
-            return Err(HttpError::HeadersTooLarge(limits.max_headers));
-        }
-        if !body.is_end_stream() && declares_more_than(&body.size_hint(), limits.max_body) {
-            return Err(HttpError::BodyTooLarge(limits.max_body));
-        }
-        let body = Limited::new(body, limits.max_body).collect().await;
-        let body = body.map_err(|error| match error.is::<LengthLimitError>() {
-            true => HttpError::BodyTooLarge(limits.max_body),
-            false => HttpError::Lost(error),
-        })?;
-        Ok(HttpResponse {
-            status: answer.status,
-            headers: headers::hidden_from_debug(answer.headers),
-            body: body.to_bytes(),
-        })
+        read_size_limited_response(response, limits).await
     };
     let answered = tokio::time::timeout(limits.timeout, answer).await;
     answered.map_err(|_| HttpError::Deadline(limits.timeout))?
+}
+
+fn check_size_limits(
+    header_bytes: usize,
+    body_ended: bool,
+    declared: &http_body::SizeHint,
+    limits: HttpLimits,
+) -> Result<(), HttpError> {
+    if header_bytes > limits.max_headers {
+        return Err(HttpError::HeadersTooLarge(limits.max_headers));
+    }
+    if !body_ended && declares_more_than(declared, limits.max_body) {
+        return Err(HttpError::BodyTooLarge(limits.max_body));
+    }
+    Ok(())
+}
+
+/// - Reads the response body from the connection.
+async fn read_size_limited_response(
+    response: http::Response<hyper::body::Incoming>,
+    limits: HttpLimits,
+) -> Result<HttpResponse, HttpError> {
+    use http_body::Body as _;
+    use http_body_util::{BodyExt, LengthLimitError, Limited};
+
+    let (answer, body) = response.into_parts();
+    check_size_limits(
+        headers::size(&answer.headers),
+        body.is_end_stream(),
+        &body.size_hint(),
+        limits,
+    )?;
+    let body = Limited::new(body, limits.max_body).collect().await;
+    let body = body.map_err(|error| match error.is::<LengthLimitError>() {
+        true => HttpError::BodyTooLarge(limits.max_body),
+        false => HttpError::Lost(error),
+    })?;
+    Ok(HttpResponse {
+        status: answer.status,
+        headers: headers::hidden_from_debug(answer.headers),
+        body: body.to_bytes(),
+    })
 }
