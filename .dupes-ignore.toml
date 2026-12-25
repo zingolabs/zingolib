@@ -187,10 +187,6 @@ fingerprint = "b8db8e63c0c999cf"
 reason = "baseline at 639986655: exact group of 2, first member pepper-sync/src/keys.rs:129"
 
 [[ignore]]
-fingerprint = "bc1c399af51c0eda"
-reason = "baseline at 639986655: exact group of 2, first member zingo-price/src/lib.rs:682"
-
-[[ignore]]
 fingerprint = "632e98e36ee8ebc4"
 reason = "baseline at 639986655, fingerprinted again when the signatures named protocol::CompactTx: exact group of 2, first member pepper-sync/src/utils/transaction.rs:12"
 
@@ -269,7 +265,3 @@ reason = "FFI export pair send_all_shielded_funds/preview_send_all_shielded_fund
 [[ignore]]
 fingerprint = "951708b4f685840f"
 reason = "FFI export pair shield/preview_shield: the same call under the write lock storing and under the read lock previewing (zingolib#3104)"
-
-[[ignore]]
-fingerprint = "f316ddfd066401ac"
-reason = "LightClient::https_post and LightClient::grpc_json: one Nym request each behind the same session check, kept apart by the owner's ruling on zingolib#3470"

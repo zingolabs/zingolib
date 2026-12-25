@@ -79,6 +79,7 @@ const INDEXER_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// `zec_price()`: sources raced until 90 s (a Nym fetch at the README's design floor takes 30–90 s)
 const PRICE_LIMITS: zingolib::netutils::HttpLimits = zingolib::netutils::HttpLimits {
     timeout: Duration::from_secs(90),
+    max_headers: 1 << 14,
     max_body: 1 << 20,
 };
 
@@ -4305,6 +4306,7 @@ pub fn os_reported_change() -> Result<(), ZingolibError> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct HttpLimits {
     pub timeout_ms: u64,
+    pub max_headers: u64,
     pub max_body: u64,
 }
 
@@ -4312,7 +4314,30 @@ pub struct HttpLimits {
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct HttpResponse {
     pub status: u16,
+    pub headers: Vec<HttpHeader>,
     pub body: Vec<u8>,
+}
+
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct HttpHeader {
+    pub name: String,
+    pub value: String,
+}
+
+impl std::fmt::Debug for HttpHeader {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("HttpHeader")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum HeaderFault {
+    Name,
+    Value,
+    Count,
 }
 
 /// Why a request over Nym did not produce an answer. `Unreached` means nothing
@@ -4329,14 +4354,20 @@ pub enum NymRequestError {
     NotHttps,
     #[error("invalid request: {detail}")]
     InvalidRequest { detail: String },
+    #[error("request header {index} is invalid: {fault:?}")]
+    InvalidHeader { index: u64, fault: HeaderFault },
+    #[error("content-length header says {declared:?} bytes, the body has {actual}")]
+    ContentLengthMismatch { declared: Option<u64>, actual: u64 },
     #[error("unknown method: {method}")]
     UnknownMethod { method: String },
     #[error("host not reached: {detail}")]
     Unreached { detail: String },
     #[error("connection lost mid-request: {detail}")]
     Lost { detail: String },
-    #[error("response body over {limit} bytes")]
-    BodyTooLarge { limit: u64 },
+    #[error("response headers over {limit} bytes, status {status}")]
+    HeadersTooLarge { limit: u64, status: u16 },
+    #[error("response body over {limit} bytes, status {status}")]
+    BodyTooLarge { limit: u64, status: u16 },
     #[error("no answer within {after_ms} ms")]
     Deadline { after_ms: u64 },
     // no field named `message`: Kotlin's `Throwable.message` collides with it
@@ -4358,11 +4389,21 @@ fn nym_request_error(error: LightClientError) -> NymRequestError {
         LightClientError::HttpError(http) => match http {
             HttpError::NotHttps => NymRequestError::NotHttps,
             HttpError::SenderExposed => NymRequestError::MixnetOff,
-            HttpError::Request(_) => NymRequestError::InvalidRequest { detail },
+            HttpError::ContentLengthMismatch { declared, actual } => {
+                NymRequestError::ContentLengthMismatch {
+                    declared,
+                    actual: u64::try_from(actual).unwrap_or(u64::MAX),
+                }
+            }
             HttpError::Unreached(_) => NymRequestError::Unreached { detail },
             HttpError::Lost(_) => NymRequestError::Lost { detail },
-            HttpError::BodyTooLarge(limit) => NymRequestError::BodyTooLarge {
+            HttpError::HeadersTooLarge { limit, status } => NymRequestError::HeadersTooLarge {
                 limit: u64::try_from(limit).unwrap_or(u64::MAX),
+                status: status.as_u16(),
+            },
+            HttpError::BodyTooLarge { limit, status } => NymRequestError::BodyTooLarge {
+                limit: u64::try_from(limit).unwrap_or(u64::MAX),
+                status: status.as_u16(),
             },
             HttpError::Deadline(after) => NymRequestError::Deadline {
                 after_ms: millis(after),
@@ -4410,12 +4451,20 @@ where
 }
 
 fn http_limits(limits: HttpLimits) -> Result<zingolib::netutils::HttpLimits, NymRequestError> {
+    let max_headers =
+        usize::try_from(limits.max_headers).map_err(|_| NymRequestError::InvalidRequest {
+            detail: format!(
+                "max_headers {} does not fit this device",
+                limits.max_headers
+            ),
+        })?;
     let max_body =
         usize::try_from(limits.max_body).map_err(|_| NymRequestError::InvalidRequest {
             detail: format!("max_body {} does not fit this device", limits.max_body),
         })?;
     Ok(zingolib::netutils::HttpLimits {
         timeout: Duration::from_millis(limits.timeout_ms),
+        max_headers,
         max_body,
     })
 }
@@ -4428,9 +4477,58 @@ fn request_uri(uri: &str) -> Result<http::Uri, NymRequestError> {
     )
 }
 
+fn request_headers(headers: Vec<HttpHeader>) -> Result<http::HeaderMap, NymRequestError> {
+    headers.into_iter().enumerate().try_fold(
+        http::HeaderMap::new(),
+        |mut parsed, (index, header)| {
+            let invalid = |fault| NymRequestError::InvalidHeader {
+                index: u64::try_from(index).unwrap_or(u64::MAX),
+                fault,
+            };
+            let name = http::HeaderName::from_bytes(header.name.as_bytes())
+                .map_err(|_| invalid(HeaderFault::Name))?;
+            let value = http::HeaderValue::from_str(&header.value)
+                .map_err(|_| invalid(HeaderFault::Value))?;
+            parsed
+                .try_append(name, value)
+                .map_err(|_| invalid(HeaderFault::Count))?;
+            Ok(parsed)
+        },
+    )
+}
+
+fn response_headers(headers: &http::HeaderMap) -> Vec<HttpHeader> {
+    headers
+        .iter()
+        .map(|(name, value)| HttpHeader {
+            name: name.as_str().to_owned(),
+            value: String::from_utf8_lossy(value.as_bytes()).into_owned(),
+        })
+        .collect()
+}
+
+struct HttpCall {
+    url: http::Uri,
+    headers: http::HeaderMap,
+    limits: zingolib::netutils::HttpLimits,
+}
+
+fn http_call(
+    url: &str,
+    headers: Vec<HttpHeader>,
+    limits: HttpLimits,
+) -> Result<HttpCall, NymRequestError> {
+    Ok(HttpCall {
+        url: request_uri(url)?,
+        headers: request_headers(headers)?,
+        limits: http_limits(limits)?,
+    })
+}
+
 fn http_response(response: zingolib::netutils::HttpResponse) -> HttpResponse {
     HttpResponse {
         status: response.status.as_u16(),
+        headers: response_headers(&response.headers),
         body: response.body.to_vec(),
     }
 }
@@ -4440,10 +4538,14 @@ fn http_response(response: zingolib::netutils::HttpResponse) -> HttpResponse {
 /// `limits.timeout_ms`; no need to check `network_status()` first. Blocks: call
 /// it off the UI thread. The caller owns retry.
 #[uniffi::export]
-pub fn nym_http_get(url: String, limits: HttpLimits) -> Result<HttpResponse, NymRequestError> {
-    let url = request_uri(&url)?;
-    let limits = http_limits(limits)?;
-    nym_request(move |lightclient| lightclient.https_get(url, limits)).map(http_response)
+pub fn nym_http_get(
+    url: String,
+    headers: Vec<HttpHeader>,
+    limits: HttpLimits,
+) -> Result<HttpResponse, NymRequestError> {
+    let call = http_call(&url, headers, limits)?;
+    nym_request(move |lightclient| lightclient.https_get(call.url, call.headers, call.limits))
+        .map(http_response)
 }
 
 /// `POST url` with `body` over Nym, like `nym_http_get`. A `Lost` or `Deadline`
@@ -4451,20 +4553,16 @@ pub fn nym_http_get(url: String, limits: HttpLimits) -> Result<HttpResponse, Nym
 #[uniffi::export]
 pub fn nym_http_post(
     url: String,
+    headers: Vec<HttpHeader>,
     body: Vec<u8>,
-    content_type: String,
     limits: HttpLimits,
 ) -> Result<HttpResponse, NymRequestError> {
-    let url = request_uri(&url)?;
-    let limits = http_limits(limits)?;
-    let content_type = http::HeaderValue::from_str(&content_type).map_err(|invalid| {
-        NymRequestError::InvalidRequest {
-            detail: format!("content type {content_type}: {invalid}"),
-        }
-    })?;
+    let call = http_call(&url, headers, limits)?;
     let body = zingolib::netutils::Bytes::from(body);
-    nym_request(move |lightclient| lightclient.https_post(url, body, content_type, limits))
-        .map(http_response)
+    nym_request(move |lightclient| {
+        lightclient.https_post(call.url, call.headers, body, call.limits)
+    })
+    .map(http_response)
 }
 
 /// One unary lightwallet-protocol call to `server_uri` over Nym through a fresh
@@ -4491,15 +4589,148 @@ mod nym_request_tests {
     use super::*;
     use zingolib::netutils::{HttpError, JsonCallError, Status};
 
+    fn header(name: &str, value: &str) -> HttpHeader {
+        HttpHeader {
+            name: name.to_string(),
+            value: value.to_string(),
+        }
+    }
+
+    #[test]
+    fn request_headers_keep_every_name_value_and_repeat() {
+        let parsed = request_headers(vec![
+            header("X-Api-Key", "key"),
+            header("accept", "application/json"),
+            header("accept", "image/png"),
+        ]);
+        let mut expected = http::HeaderMap::new();
+        expected.append("x-api-key", http::HeaderValue::from_static("key"));
+        expected.append("accept", http::HeaderValue::from_static("application/json"));
+        expected.append("accept", http::HeaderValue::from_static("image/png"));
+        assert_eq!(parsed, Ok(expected));
+    }
+
+    #[test]
+    fn an_invalid_header_is_reported_by_position_and_part() {
+        assert_eq!(
+            request_headers(vec![
+                header("accept", "text/plain"),
+                header("bad name", "v")
+            ]),
+            Err(NymRequestError::InvalidHeader {
+                index: 1,
+                fault: HeaderFault::Name,
+            })
+        );
+        assert_eq!(
+            request_headers(vec![header("x-api-key", "bad\nvalue")]),
+            Err(NymRequestError::InvalidHeader {
+                index: 0,
+                fault: HeaderFault::Value,
+            })
+        );
+    }
+
+    #[test]
+    fn an_invalid_header_error_does_not_depend_on_the_text_that_failed() {
+        let failure_of = |name: &str, value: &str| request_headers(vec![header(name, value)]);
+        assert_eq!(
+            failure_of("x-api-key", "first\nsecret"),
+            failure_of("x-api-key", "second\nsecret")
+        );
+        assert_eq!(
+            failure_of("first secret", "v"),
+            failure_of("second secret", "v")
+        );
+    }
+
+    #[test]
+    fn a_header_value_does_not_change_the_debug_output() {
+        let debug_of = |value: &str| format!("{:?}", header("x-api-key", value));
+        assert_eq!(debug_of("first-secret"), debug_of("second-secret"));
+    }
+
+    #[test]
+    fn response_headers_cross_the_ffi_grouped_by_name_when_a_repeat_is_not_adjacent() {
+        let mut answered = http::HeaderMap::new();
+        answered.append("set-cookie", http::HeaderValue::from_static("a=1"));
+        answered.append("retry-after", http::HeaderValue::from_static("30"));
+        answered.append("set-cookie", http::HeaderValue::from_static("b=2"));
+        assert_eq!(
+            response_headers(&answered),
+            vec![
+                header("set-cookie", "a=1"),
+                header("set-cookie", "b=2"),
+                header("retry-after", "30"),
+            ]
+        );
+    }
+
+    #[test]
+    fn response_headers_cross_the_ffi_in_order_with_repeats() {
+        let mut answered = http::HeaderMap::new();
+        answered.append("retry-after", http::HeaderValue::from_static("30"));
+        answered.append("set-cookie", http::HeaderValue::from_static("a=1"));
+        answered.append("set-cookie", http::HeaderValue::from_static("b=2"));
+        assert_eq!(
+            response_headers(&answered),
+            vec![
+                header("retry-after", "30"),
+                header("set-cookie", "a=1"),
+                header("set-cookie", "b=2"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_response_header_value_that_is_not_utf8_crosses_the_ffi_lossily() {
+        let latin1 = http::HeaderValue::from_bytes(b"caf\xe9")
+            .expect("bytes above 0x7f are legal in a header value");
+        let answered = http::HeaderMap::from_iter([(http::header::SERVER, latin1)]);
+        assert_eq!(
+            response_headers(&answered),
+            vec![header("server", "caf\u{fffd}")]
+        );
+    }
+
     #[test]
     fn a_nym_request_failure_keeps_its_kind_and_its_numbers_across_the_ffi() {
-        let cases: [(LightClientError, NymRequestError); 9] = [
+        let cases: [(LightClientError, NymRequestError); 11] = [
             (LightClientError::Offline, NymRequestError::Offline),
             (HttpError::NotHttps.into(), NymRequestError::NotHttps),
             (HttpError::SenderExposed.into(), NymRequestError::MixnetOff),
             (
-                HttpError::BodyTooLarge(1024).into(),
-                NymRequestError::BodyTooLarge { limit: 1024 },
+                HttpError::ContentLengthMismatch {
+                    declared: Some(5),
+                    actual: 3,
+                }
+                .into(),
+                NymRequestError::ContentLengthMismatch {
+                    declared: Some(5),
+                    actual: 3,
+                },
+            ),
+            (
+                HttpError::HeadersTooLarge {
+                    limit: 4096,
+                    status: http::StatusCode::CREATED,
+                }
+                .into(),
+                NymRequestError::HeadersTooLarge {
+                    limit: 4096,
+                    status: 201,
+                },
+            ),
+            (
+                HttpError::BodyTooLarge {
+                    limit: 1024,
+                    status: http::StatusCode::TOO_MANY_REQUESTS,
+                }
+                .into(),
+                NymRequestError::BodyTooLarge {
+                    limit: 1024,
+                    status: 429,
+                },
             ),
             (
                 HttpError::Deadline(Duration::from_secs(90)).into(),
@@ -4540,21 +4771,25 @@ mod nym_request_tests {
         // refused before the session is touched
         let limits = HttpLimits {
             timeout_ms: 1000,
+            max_headers: 4096,
             max_body: 1024,
         };
         assert!(matches!(
-            nym_http_get("not a url".to_string(), limits),
+            nym_http_get("not a url".to_string(), vec![], limits),
             Err(NymRequestError::InvalidRequest { .. })
         ));
-        assert!(matches!(
+        assert_eq!(
             nym_http_post(
                 "https://example.com/".to_string(),
+                vec![header("content-type", "bad\ntype")],
                 vec![],
-                "bad\ntype".to_string(),
                 limits
             ),
-            Err(NymRequestError::InvalidRequest { .. })
-        ));
+            Err(NymRequestError::InvalidHeader {
+                index: 0,
+                fault: HeaderFault::Value,
+            })
+        );
         assert!(matches!(
             nym_grpc_call(
                 "not a url".to_string(),

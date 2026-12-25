@@ -179,6 +179,7 @@ const JSON_INDENT: u16 = 2;
 /// `currentprice`: sources raced until 90 s (a Nym fetch at the README's design floor takes 30–90 s)
 const PRICE_LIMITS: zingolib::netutils::HttpLimits = zingolib::netutils::HttpLimits {
     timeout: std::time::Duration::from_secs(90),
+    max_headers: 1 << 14,
     max_body: 1 << 20,
 };
 
@@ -1794,8 +1795,9 @@ pub(crate) enum CliCommand {
         long_about = indoc! {r"
             Fetch the current ZEC price over the Nym mixnet. USD only.
 
-            The fetch races all three price sources (gemini, kraken,
-            coingecko) through the tunnel and reports the first answer,
+            The fetch races every price source (kraken, coinbase, bitfinex,
+            okx, mexc, bitget, poloniex, htx, binance-us) through the
+            tunnel and reports the first answer,
             naming the winning source and the round-trip time.
 
             Price travels only over the mixnet (ADR 0011): the fetch refuses
