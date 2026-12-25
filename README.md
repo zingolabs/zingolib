@@ -67,8 +67,9 @@ on the request, so repeat only an idempotent one.
 
 Both calls send the request headers you pass and return every response header.
 zingolib adds no header, keeps none between calls, and follows no redirect. It
-refuses a header that names the device (`Forwarded`, `X-Forwarded-For`,
-`X-Real-IP` and their kind), `Host`, and the hop-by-hop headers. A header with
+does not inspect the names you pass: never pass a header that names the device
+(`Forwarded`, `X-Forwarded-For`, `X-Real-IP` and their kind), `Host`, or a
+hop-by-hop header. A header with
 the same value on every call lets the host link those calls across exits: an
 API key shared by every user of an app narrows the caller to that app, and a
 value unique to one user is a pseudonym.

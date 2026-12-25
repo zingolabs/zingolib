@@ -61,10 +61,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `https_post(url, headers, body, limits)` take the caller's request headers
   as an `http::HeaderMap`, and the `content_type` argument of `https_post` is
   gone. The `HttpResponse` they return carries every response header.
-  `netutils::HeaderRefused` and `netutils::HeaderRefusal` describe a header
-  that zingolib refuses to send: one that names the device, `Host`, or a
-  hop-by-hop header. The `zl-netutils` changelog states what a request header
-  reveals to the host.
+  zingolib does not inspect the names of the request headers: the caller must
+  not pass one that names the device, `Host`, or a hop-by-hop header. The
+  `zl-netutils` changelog states what a request header reveals to the host.
 - **Breaking:** `netutils::HttpLimits` has a new field, `max_headers`, and
   `netutils::HttpError` has a new variant, `HeadersTooLarge`. The price race
   treats that variant as a fixed refusal and does not retry it.

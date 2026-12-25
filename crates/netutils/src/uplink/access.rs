@@ -136,7 +136,7 @@ pub(crate) fn request(
     let mut request = http::Request::new(http_body_util::Full::new(body));
     *request.method_mut() = method;
     *request.uri_mut() = url;
-    *request.headers_mut() = headers::sealed(headers)?;
+    *request.headers_mut() = headers::hidden_from_debug(headers);
     Ok(request)
 }
 
@@ -175,8 +175,6 @@ pub enum HttpError {
     NotHttps,
     #[error("refused: mixnet off, the host would see the wallet's IP")]
     SenderExposed,
-    #[error(transparent)]
-    HeaderRefused(#[from] headers::HeaderRefused),
     #[error("host not reached: {0}")]
     Unreached(hyper_util::client::legacy::Error),
     #[error("connection lost mid-request: {0}")]

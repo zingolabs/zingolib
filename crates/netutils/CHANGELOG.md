@@ -79,23 +79,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the bytes that arrive still applies. A response that has ended when its
   headers arrive, such as a `304 Not Modified`, is returned whatever length
   it declares.
-- **Breaking:** `HttpError::HeaderRefused(HeaderRefused { name, reason })`
-  replaces `HttpError::Request`. A request with a refused header fails before
-  an exit is opened. `uplink::HeaderRefusal` names the reason:
-  `NamesTheDevice` (`Forwarded`, `Via`, `X-Forwarded-For`, `X-Real-IP` and
-  their kind), `OwnedByTheUrl` (`Host`), or `OwnedByTheConnection`
-  (`Connection`, `Content-Length`, `Transfer-Encoding` and the other
-  hop-by-hop headers). A name is also refused as `NamesTheDevice` when it
-  contains `client-ip`, `clientip`, `connecting-ip`, `connection-ip`,
-  `external-address`, `forwarded-for`, `forwarded-ip`, `originating-ip`,
-  `pseudo-ip`, `real-ip`, `remote-addr`, `remote-ip`, `socketip` or
-  `user-ip`, so a vendor's spelling that no list holds is refused. An
-  underscore in a name is read as a hyphen. The fragments lower the risk and
-  are not a guarantee: a name that holds none of them is sent. A fragment is
-  matched anywhere in a name, with no word boundary, so a name that names no
-  device is refused when it holds one: `x-client-ipfs-gateway` holds
-  `client-ip`. The rule prefers a refused request to a sent address, and the
-  caller has no override.
+- **Breaking:** `HttpError::Request` is gone. A request is built from parts
+  that are already valid, so that failure cannot occur.
+- zingolib does not inspect the names of the request headers and refuses
+  none. The caller owns three duties. A header that names the device, such as
+  `Forwarded`, `Via`, `X-Forwarded-For` or `X-Real-IP`, reaches the host and
+  tells it the address the mixnet hides: never pass one. A `Host` header can
+  contradict the URL: never pass one. A `Connection`, `Content-Length`,
+  `Transfer-Encoding` or other hop-by-hop header can contradict the framing
+  of the request: never pass one.
 - Privacy of request headers. zingolib adds no header, stores no header
   between calls, and follows no redirect, so a header reaches only the host of
   the URL. The exit sees the request's encrypted length, which grows with the
@@ -103,8 +95,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   those calls across fresh exits: a key shared by every user of an app narrows
   the caller to that app, and a value unique to an install or a user is a
   lasting pseudonym. A `Cookie` or an `If-None-Match` that the caller sends
-  back links calls the same way. The list of device-naming headers cannot be
-  complete, so a caller must not put the device's address in any header.
+  back links calls the same way. zingolib reads no header name, so a caller
+  must not put the device's address in any header.
 - Request and response header values are marked sensitive, so the `Debug`
   output of a header map shows no value.
 - The `nym` feature builds on Nym 4.0.0 with aws-lc-rs and no longer links

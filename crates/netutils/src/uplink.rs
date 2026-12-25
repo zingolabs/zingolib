@@ -22,7 +22,6 @@ pub use access::{
 pub(crate) use access::{fetch, request};
 pub use channel::{IndexerChannel, ObservedCall};
 pub(crate) use channel::{LeastDeadline, Observed};
-pub use headers::{HeaderRefusal, HeaderRefused};
 pub use hyper::body::Bytes;
 pub use record::ServerRecorder;
 

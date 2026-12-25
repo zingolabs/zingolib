@@ -1578,25 +1578,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_refused_header_stops_the_request_before_any_connection() {
+    async fn a_header_that_names_the_device_reaches_the_host_as_the_caller_sent_it() {
         let host = RecordingHost::start(answer_ok).await;
         let mut headers = callers_headers();
         headers.append(
             "x-forwarded-for",
             http::HeaderValue::from_static("203.0.113.7"),
         );
-        let answered = host.fetch(headers).await;
-        let Err(uplink::HttpError::HeaderRefused(refused)) = answered else {
-            panic!("a device-naming header must be refused, got {answered:?}");
-        };
-        assert_eq!(
-            refused,
-            uplink::HeaderRefused {
-                name: http::HeaderName::from_static("x-forwarded-for"),
-                reason: uplink::HeaderRefusal::NamesTheDevice,
-            }
-        );
-        assert_eq!(host.stop().await, Vec::<http::HeaderMap>::new());
+        let answered = host.fetch(headers.clone()).await;
+        assert_eq!(answered.expect(HOST_ANSWERS).status, http::StatusCode::OK);
+        assert_eq!(host.stop().await, vec![headers]);
     }
 
     #[tokio::test]

@@ -4340,23 +4340,6 @@ pub enum HeaderFault {
     Count,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
-pub enum HeaderRefusal {
-    NamesTheDevice,
-    OwnedByTheUrl,
-    OwnedByTheConnection,
-}
-
-impl From<zingolib::netutils::HeaderRefusal> for HeaderRefusal {
-    fn from(reason: zingolib::netutils::HeaderRefusal) -> Self {
-        match reason {
-            zingolib::netutils::HeaderRefusal::NamesTheDevice => Self::NamesTheDevice,
-            zingolib::netutils::HeaderRefusal::OwnedByTheUrl => Self::OwnedByTheUrl,
-            zingolib::netutils::HeaderRefusal::OwnedByTheConnection => Self::OwnedByTheConnection,
-        }
-    }
-}
-
 /// Why a request over Nym did not produce an answer. `Unreached` means nothing
 /// was sent; `Lost` means the request left and the host may have acted on it;
 /// `Deadline` means the caller's own bound ran out. Those three are worth a
@@ -4373,8 +4356,6 @@ pub enum NymRequestError {
     InvalidRequest { detail: String },
     #[error("request header {index} is invalid: {fault:?}")]
     InvalidHeader { index: u64, fault: HeaderFault },
-    #[error("request header {name} refused: {reason:?}")]
-    HeaderRefused { name: String, reason: HeaderRefusal },
     #[error("unknown method: {method}")]
     UnknownMethod { method: String },
     #[error("host not reached: {detail}")]
@@ -4406,10 +4387,6 @@ fn nym_request_error(error: LightClientError) -> NymRequestError {
         LightClientError::HttpError(http) => match http {
             HttpError::NotHttps => NymRequestError::NotHttps,
             HttpError::SenderExposed => NymRequestError::MixnetOff,
-            HttpError::HeaderRefused(refused) => NymRequestError::HeaderRefused {
-                name: refused.name.as_str().to_owned(),
-                reason: refused.reason.into(),
-            },
             HttpError::Unreached(_) => NymRequestError::Unreached { detail },
             HttpError::Lost(_) => NymRequestError::Lost { detail },
             HttpError::HeadersTooLarge(limit) => NymRequestError::HeadersTooLarge {
@@ -4708,19 +4685,8 @@ mod nym_request_tests {
 
     #[test]
     fn a_nym_request_failure_keeps_its_kind_and_its_numbers_across_the_ffi() {
-        let refused = zingolib::netutils::HeaderRefused {
-            name: http::HeaderName::from_static("x-real-ip"),
-            reason: zingolib::netutils::HeaderRefusal::NamesTheDevice,
-        };
-        let cases: [(LightClientError, NymRequestError); 11] = [
+        let cases: [(LightClientError, NymRequestError); 10] = [
             (LightClientError::Offline, NymRequestError::Offline),
-            (
-                HttpError::HeaderRefused(refused).into(),
-                NymRequestError::HeaderRefused {
-                    name: "x-real-ip".to_string(),
-                    reason: HeaderRefusal::NamesTheDevice,
-                },
-            ),
             (HttpError::NotHttps.into(), NymRequestError::NotHttps),
             (HttpError::SenderExposed.into(), NymRequestError::MixnetOff),
             (

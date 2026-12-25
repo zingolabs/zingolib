@@ -118,10 +118,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   has each invalid byte replaced by U+FFFD.
 - `NymRequestError::InvalidHeader { index, fault }` reports a header that is
   not legal HTTP by its position in the list, and never shows its text.
-  `NymRequestError::HeaderRefused { name, reason }` reports a header that the
-  library refuses to send: one that names the device (`Forwarded`, `Via`,
-  `X-Forwarded-For`, `X-Real-IP` and their kind), `Host`, or a hop-by-hop
-  header. Both fail before anything is sent.
+  It fails before anything is sent.
+- The library does not inspect the names of the request headers and refuses
+  none that is legal HTTP. The app owns that duty: never pass a header that
+  names the device (`Forwarded`, `Via`, `X-Forwarded-For`, `X-Real-IP` and
+  their kind), `Host`, or a hop-by-hop header. A header that names the device
+  tells the host the address the mixnet hides.
 - Privacy of request headers. The library adds no header, stores no header
   between calls, and follows no redirect. A header whose value is the same on
   every call lets the host link those calls across fresh exits: a key shared
