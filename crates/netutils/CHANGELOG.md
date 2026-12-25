@@ -69,6 +69,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gone: a caller that sends a body passes `content-type` in `headers`.
 - **Breaking:** `uplink::HttpResponse` carries `headers`, every response
   header as the host sent it.
+- **Breaking:** `HttpLimits` has a new field, `max_headers`: the caller's bound
+  on the bytes of the response header names and values. A response over it
+  fails with the new `HttpError::HeadersTooLarge(limit)` before the body is
+  read. The HTTP library refuses a larger header block first, as
+  `HttpError::Lost`: over about 400 kB on HTTP/1.1 and over 16 kB on HTTP/2.
+- A response that declares a `Content-Length` over `HttpLimits::max_body`
+  fails with `HttpError::BodyTooLarge` before the body is read. The count of
+  the bytes that arrive still applies.
 - **Breaking:** `HttpError::HeaderRefused(HeaderRefused { name, reason })`
   replaces `HttpError::Request`. A request with a refused header fails before
   an exit is opened. `uplink::HeaderRefusal` names the reason:

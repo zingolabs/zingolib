@@ -1233,6 +1233,12 @@ mod tests {
     }
 
     const RECORDED_BODY_LIMIT: usize = 1024;
+    const RECORDED_HEADER_LIMIT: usize = 4096;
+    const RECORDED_LIMITS: uplink::HttpLimits = uplink::HttpLimits {
+        timeout: LOCAL_TLS_TEST_BOUND,
+        max_headers: RECORDED_HEADER_LIMIT,
+        max_body: RECORDED_BODY_LIMIT,
+    };
     const RETRY_AFTER_SECONDS: &str = "30";
     const REDIRECT_TARGET: &str = "/elsewhere";
     const HOST_ANSWERS: &str =
@@ -1303,21 +1309,107 @@ mod tests {
             &self,
             headers: http::HeaderMap,
         ) -> Result<uplink::HttpResponse, uplink::HttpError> {
-            let request =
-                uplink::request(http::Method::GET, self.uri.clone(), headers, Bytes::new())?;
-            let transport = indexer_connector(dns::hyper_resolver(dns::Resolver::Encrypted));
-            let roots = with_localhost_cert(RootCertStore::empty());
-            let limits = uplink::HttpLimits {
-                timeout: LOCAL_TLS_TEST_BOUND,
-                max_body: RECORDED_BODY_LIMIT,
-            };
-            uplink::fetch(transport, roots, request, limits).await
+            fetch_within(self.uri.clone(), headers, RECORDED_LIMITS).await
         }
 
         /// - Aborts the accepting task.
         async fn stop(mut self) -> Vec<http::HeaderMap> {
             self.task.abort();
             std::iter::from_fn(|| self.received.try_recv().ok()).collect()
+        }
+    }
+
+    async fn fetch_within(
+        uri: http::Uri,
+        headers: http::HeaderMap,
+        limits: uplink::HttpLimits,
+    ) -> Result<uplink::HttpResponse, uplink::HttpError> {
+        let request = uplink::request(http::Method::GET, uri, headers, Bytes::new())?;
+        let transport = indexer_connector(dns::hyper_resolver(dns::Resolver::Encrypted));
+        let roots = with_localhost_cert(RootCertStore::empty());
+        uplink::fetch(transport, roots, request, limits).await
+    }
+
+    fn names_and_values(headers: &http::HeaderMap) -> usize {
+        headers
+            .iter()
+            .map(|(name, value)| name.as_str().len() + value.len())
+            .sum()
+    }
+
+    const DECLARED_BODY_BYTES: usize = RECORDED_BODY_LIMIT + 1;
+    const END_OF_REQUEST_HEAD: &[u8] = b"\r\n\r\n";
+
+    /// - Spawns a task that answers one request on a loopback port with a response head that
+    ///   declares `DECLARED_BODY_BYTES` of body, sends no body, and holds the connection open.
+    async fn start_host_that_declares_a_body_and_sends_none()
+    -> (http::Uri, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let (listener, _h2_acceptor, uri) = localhost_h2_listener().await;
+        let acceptor = TlsAcceptor::from(load_test_server_config());
+        let task = tokio::spawn(async move {
+            let Ok((socket, _)) = listener.accept().await else {
+                return;
+            };
+            let Ok(mut stream) = acceptor.accept(socket).await else {
+                return;
+            };
+            let mut request = Vec::new();
+            while !request.ends_with(END_OF_REQUEST_HEAD) {
+                match stream.read_buf(&mut request).await {
+                    Ok(read) if read > 0 => {}
+                    _ => return,
+                }
+            }
+            let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {DECLARED_BODY_BYTES}\r\n\r\n");
+            if stream.write_all(head.as_bytes()).await.is_err() || stream.flush().await.is_err() {
+                return;
+            }
+            std::future::pending::<()>().await;
+        });
+        (uri, task)
+    }
+
+    #[tokio::test]
+    async fn a_declared_body_over_the_limit_fails_before_the_body_arrives() {
+        let (uri, host) = start_host_that_declares_a_body_and_sends_none().await;
+        let answered = fetch_within(uri, http::HeaderMap::new(), RECORDED_LIMITS).await;
+        assert!(
+            matches!(
+                answered,
+                Err(uplink::HttpError::BodyTooLarge(RECORDED_BODY_LIMIT))
+            ),
+            "a declared length over the limit must fail without the body, got {answered:?}"
+        );
+        host.abort();
+    }
+
+    #[tokio::test]
+    async fn response_headers_at_the_limit_are_returned_and_one_byte_over_fails() {
+        for served in [Served::Http1, Served::Http2] {
+            let host = RecordingHost::start_serving(served, answer_throttled).await;
+            let sent = host
+                .fetch(http::HeaderMap::new())
+                .await
+                .expect(HOST_ANSWERS);
+            let size = names_and_values(&sent.headers);
+            let at_the_limit = uplink::HttpLimits {
+                max_headers: size,
+                ..RECORDED_LIMITS
+            };
+            let one_byte_over = uplink::HttpLimits {
+                max_headers: size - 1,
+                ..RECORDED_LIMITS
+            };
+            let fits = fetch_within(host.uri.clone(), http::HeaderMap::new(), at_the_limit).await;
+            let over = fetch_within(host.uri.clone(), http::HeaderMap::new(), one_byte_over).await;
+            assert_eq!(names_and_values(&fits.expect(HOST_ANSWERS).headers), size);
+            assert!(
+                matches!(over, Err(uplink::HttpError::HeadersTooLarge(limit)) if limit == size - 1),
+                "headers one byte over the limit must fail, got {over:?}"
+            );
+            host.stop().await;
         }
     }
 

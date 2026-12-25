@@ -10,6 +10,22 @@ const fn ms(millis: u64) -> Duration {
 }
 
 #[test]
+fn a_declared_length_fails_early_only_when_it_is_over_the_limit() {
+    use super::access::declares_more_than;
+    use http_body::SizeHint;
+
+    const LIMIT: usize = 1024;
+    let over = SizeHint::with_exact(1025);
+    let at = SizeHint::with_exact(1024);
+    let undeclared = SizeHint::default();
+    assert!(declares_more_than(&over, LIMIT));
+    assert!(!declares_more_than(&at, LIMIT));
+    assert!(!declares_more_than(&undeclared, LIMIT));
+    assert!(!declares_more_than(&undeclared, 0));
+    assert!(declares_more_than(&SizeHint::with_exact(1), 0));
+}
+
+#[test]
 fn only_a_route_without_a_mixnet_payload_sends_over_nakednet() {
     use super::Route;
 
@@ -612,6 +628,7 @@ async fn live_nym_access_reaches_the_indexer_and_fetches_through_exits() {
 
     let limits = HttpLimits {
         timeout: ROUTED_RPC_TIMEOUT,
+        max_headers: 1 << 14,
         max_body: 1 << 20,
     };
     let page = nym.get(uri.clone(), http::HeaderMap::new(), limits).await;
