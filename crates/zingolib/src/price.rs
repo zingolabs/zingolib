@@ -5,7 +5,6 @@
 
 use futures::StreamExt as _;
 use futures::stream::FuturesUnordered;
-use serde::Deserialize;
 use zl_common::price::Price;
 use zl_netutils::diag::chain_texts;
 use zl_netutils::time::PRICE_RACE_RETRY_INTERVAL;
@@ -192,25 +191,19 @@ async fn race_once(nym: &NymClient, limits: HttpLimits) -> Result<RacedPrice, Pr
 
 /// Every price source a run races, so a caller that drives the race asks
 /// the same operators in the same order.
-pub const RACED_SOURCES: [PriceSource; 11] = [
+pub const RACED_SOURCES: [PriceSource; 9] = [
     PriceSource::Kraken,
-    PriceSource::CoinGecko,
     PriceSource::Coinbase,
     PriceSource::Bitfinex,
     PriceSource::Okx,
     PriceSource::Mexc,
     PriceSource::Bitget,
-    PriceSource::CoinbaseExchange,
     PriceSource::Poloniex,
     PriceSource::Htx,
     PriceSource::BinanceUs,
 ];
 
 const KRAKEN_ZECUSD_URL: &str = "https://api.kraken.com/0/public/Trades?pair=ZECUSD&count=11";
-
-/// CoinGecko's simple-price endpoint for ZEC in USD. An aggregator spot
-/// value with its update time; there are no trades to take a median of.
-const COINGECKO_ZECUSD_URL: &str = "https://api.coingecko.com/api/v3/simple/price?ids=zcash&vs_currencies=usd&include_last_updated_at=true";
 
 /// Coinbase's spot-price endpoint for the ZEC/USD pair, a single quote
 /// carrying no trades and no timestamp.
@@ -232,9 +225,6 @@ const MEXC_ZECUSDT_URL: &str = "https://api.mexc.com/api/v3/trades?symbol=ZECUSD
 const BITGET_ZECUSDT_URL: &str =
     "https://api.bitget.com/api/v2/spot/market/fills?symbol=ZECUSDT&limit=11";
 
-const COINBASE_EXCHANGE_ZECUSD_URL: &str =
-    "https://api.exchange.coinbase.com/products/ZEC-USD/trades?limit=11";
-
 const POLONIEX_ZECUSDT_URL: &str = "https://api.poloniex.com/markets/ZEC_USDT/trades?limit=11";
 
 const HTX_ZECUSDT_URL: &str = "https://api.huobi.pro/market/history/trade?symbol=zecusdt&size=11";
@@ -247,8 +237,6 @@ const BINANCE_US_ZECUSD_URL: &str = "https://api.binance.us/api/v3/trades?symbol
 pub enum PriceSource {
     /// Kraken's recent-trades endpoint, median of eleven trades.
     Kraken,
-    /// CoinGecko's simple-price endpoint, an aggregator's spot value.
-    CoinGecko,
     /// Coinbase's spot-price endpoint, a single quote stamped at the fetch.
     Coinbase,
     /// Bitfinex's recent-trades endpoint, median of eleven trades.
@@ -260,7 +248,6 @@ pub enum PriceSource {
     /// trades.
     Mexc,
     Bitget,
-    CoinbaseExchange,
     Poloniex,
     Htx,
     BinanceUs,
@@ -271,13 +258,11 @@ impl PriceSource {
     pub fn name(self) -> &'static str {
         match self {
             PriceSource::Kraken => "kraken",
-            PriceSource::CoinGecko => "coingecko",
             PriceSource::Coinbase => "coinbase",
             PriceSource::Bitfinex => "bitfinex",
             PriceSource::Okx => "okx",
             PriceSource::Mexc => "mexc",
             PriceSource::Bitget => "bitget",
-            PriceSource::CoinbaseExchange => "coinbase-exchange",
             PriceSource::Poloniex => "poloniex",
             PriceSource::Htx => "htx",
             PriceSource::BinanceUs => "binance-us",
@@ -288,13 +273,11 @@ impl PriceSource {
     pub fn url(self) -> &'static str {
         match self {
             PriceSource::Kraken => KRAKEN_ZECUSD_URL,
-            PriceSource::CoinGecko => COINGECKO_ZECUSD_URL,
             PriceSource::Coinbase => COINBASE_ZECUSD_URL,
             PriceSource::Bitfinex => BITFINEX_ZECUSD_URL,
             PriceSource::Okx => OKX_ZECUSDT_URL,
             PriceSource::Mexc => MEXC_ZECUSDT_URL,
             PriceSource::Bitget => BITGET_ZECUSDT_URL,
-            PriceSource::CoinbaseExchange => COINBASE_EXCHANGE_ZECUSD_URL,
             PriceSource::Poloniex => POLONIEX_ZECUSDT_URL,
             PriceSource::Htx => HTX_ZECUSDT_URL,
             PriceSource::BinanceUs => BINANCE_US_ZECUSD_URL,
@@ -306,16 +289,14 @@ impl PriceSource {
     fn parse(self, body: &str) -> Result<Price, PriceError> {
         match self {
             PriceSource::Kraken => parse_kraken_trades(body),
-            PriceSource::CoinGecko => parse_coingecko_simple(body),
             PriceSource::Coinbase => parse_coinbase_spot(body),
             PriceSource::Bitfinex => parse_bitfinex_trades(body),
             PriceSource::Okx => parse_coded_envelope_trades(body, &OKX_ENVELOPE),
-            PriceSource::Mexc => parse_flat_trades(body, &MILLIS_UNDER_TIME),
+            PriceSource::Mexc => parse_flat_trades(body, MILLIS_UNDER_TIME),
             PriceSource::Bitget => parse_coded_envelope_trades(body, &BITGET_ENVELOPE),
-            PriceSource::CoinbaseExchange => parse_flat_trades(body, &RFC3339_UNDER_TIME),
-            PriceSource::Poloniex => parse_flat_trades(body, &MILLIS_UNDER_TS),
+            PriceSource::Poloniex => parse_flat_trades(body, MILLIS_UNDER_TS),
             PriceSource::Htx => parse_htx_trades(body),
-            PriceSource::BinanceUs => parse_flat_trades(body, &MILLIS_UNDER_TIME),
+            PriceSource::BinanceUs => parse_flat_trades(body, MILLIS_UNDER_TIME),
         }
     }
 }
@@ -379,29 +360,6 @@ fn parse_kraken_trades(body: &str) -> Result<Price, PriceError> {
         })
         .collect::<Result<Vec<Price>, PriceError>>()?;
     median_price(trades)
-}
-
-#[derive(Debug, Deserialize)]
-struct CoinGeckoZecQuote {
-    usd: f64,
-    last_updated_at: u32,
-}
-
-#[derive(Debug, Deserialize)]
-struct CoinGeckoSimplePrice {
-    zcash: CoinGeckoZecQuote,
-}
-
-fn parse_coingecko_simple(body: &str) -> Result<Price, PriceError> {
-    let quote: CoinGeckoSimplePrice = serde_json::from_str(body)?;
-    let price_usd = quote.zcash.usd as f32;
-    if !price_usd.is_finite() {
-        return Err(PriceError::InvalidPrice);
-    }
-    Ok(Price {
-        price_usd,
-        time: quote.zcash.last_updated_at,
-    })
 }
 
 /// Coinbase's spot response: a single amount with no trades and no
@@ -504,41 +462,18 @@ fn parse_coded_envelope_trades(body: &str, shape: &CodedEnvelope) -> Result<Pric
     median_price(trades)
 }
 
-enum TradeTime {
-    Millis(&'static str),
-    Rfc3339(&'static str),
+const MILLIS_UNDER_TIME: &str = "time";
+
+const MILLIS_UNDER_TS: &str = "ts";
+
+fn seconds_from_millis(entry: &serde_json::Value, key: &str) -> Result<u32, PriceError> {
+    let millis = entry[key]
+        .as_u64()
+        .ok_or(PriceError::UnexpectedShape("a trade's timestamp"))?;
+    Ok((millis / 1000) as u32)
 }
 
-const MILLIS_UNDER_TIME: TradeTime = TradeTime::Millis("time");
-
-const MILLIS_UNDER_TS: TradeTime = TradeTime::Millis("ts");
-
-const RFC3339_UNDER_TIME: TradeTime = TradeTime::Rfc3339("time");
-
-impl TradeTime {
-    fn seconds(&self, entry: &serde_json::Value) -> Result<u32, PriceError> {
-        match self {
-            TradeTime::Millis(key) => {
-                let millis = entry[*key]
-                    .as_u64()
-                    .ok_or(PriceError::UnexpectedShape("a trade's timestamp"))?;
-                Ok((millis / 1000) as u32)
-            }
-            TradeTime::Rfc3339(key) => {
-                let text = entry[*key]
-                    .as_str()
-                    .ok_or(PriceError::UnexpectedShape("a trade's timestamp"))?;
-                let seconds = chrono::DateTime::parse_from_rfc3339(text)
-                    .map_err(|_| PriceError::UnexpectedShape("an RFC 3339 timestamp"))?
-                    .timestamp();
-                u32::try_from(seconds)
-                    .map_err(|_| PriceError::UnexpectedShape("a timestamp in the u32 range"))
-            }
-        }
-    }
-}
-
-fn parse_flat_trades(body: &str, time: &TradeTime) -> Result<Price, PriceError> {
+fn parse_flat_trades(body: &str, millis_key: &str) -> Result<Price, PriceError> {
     let entries: Vec<serde_json::Value> = serde_json::from_str(body)?;
     let trades = entries
         .iter()
@@ -552,7 +487,7 @@ fn parse_flat_trades(body: &str, time: &TradeTime) -> Result<Price, PriceError> 
             }
             Ok(Price {
                 price_usd,
-                time: time.seconds(entry)?,
+                time: seconds_from_millis(entry, millis_key)?,
             })
         })
         .collect::<Result<Vec<Price>, PriceError>>()?;
@@ -593,7 +528,7 @@ fn parse_htx_trades(body: &str) -> Result<Price, PriceError> {
             }
             Ok(Price {
                 price_usd,
-                time: MILLIS_UNDER_TS.seconds(trade)?,
+                time: seconds_from_millis(trade, MILLIS_UNDER_TS)?,
             })
         })
         .collect::<Result<Vec<Price>, PriceError>>()?;
@@ -767,33 +702,6 @@ mod tests {
         assert_eq!(median.time, MEDIAN_SECOND);
     }
 
-    #[test]
-    fn coinbase_exchange_trades_parse_to_the_median_price() {
-        let body = flat_body(|price, second| {
-            let time = chrono::DateTime::from_timestamp(second as i64, 835_852_000)
-                .expect("the fixture second is inside the range chrono represents")
-                .to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
-            format!(r#"{{"trade_id":1,"side":"sell","price":"{price}","time":"{time}"}}"#)
-        });
-        let median = PriceSource::CoinbaseExchange
-            .parse(&body)
-            .expect("eleven finite trades parse");
-        assert_eq!(median.price_usd, 43.00);
-        assert_eq!(median.time, MEDIAN_SECOND);
-    }
-
-    #[test]
-    fn a_coinbase_exchange_time_that_is_no_date_is_a_typed_shape_refusal() {
-        let body = r#"[{"trade_id":1,"side":"sell","price":"42.80","time":"yesterday"}]"#;
-        let error = PriceSource::CoinbaseExchange
-            .parse(body)
-            .expect_err("a time that is no date carries no time");
-        assert!(
-            matches!(error, PriceError::UnexpectedShape("an RFC 3339 timestamp")),
-            "{error}"
-        );
-    }
-
     fn htx_body(trades: &[String]) -> String {
         let batches: Vec<String> = trades
             .chunks(2)
@@ -881,27 +789,9 @@ mod tests {
     }
 
     #[test]
-    fn the_race_holds_eleven_sources_under_distinct_names() {
+    fn the_race_holds_nine_sources_under_distinct_names() {
         let names: std::collections::BTreeSet<&str> =
             RACED_SOURCES.iter().map(|source| source.name()).collect();
-        assert_eq!(names.len(), 11);
-    }
-
-    #[test]
-    fn coingecko_simple_price_parses_with_its_update_time() {
-        let body = r#"{"zcash":{"usd":41.37,"last_updated_at":1700000123}}"#;
-        let spot = parse_coingecko_simple(body).expect("a spot quote parses");
-        assert_eq!(spot.price_usd, 41.37);
-        assert_eq!(spot.time, 1700000123);
-    }
-
-    #[test]
-    fn a_non_finite_coingecko_price_is_a_typed_refusal() {
-        let body = r#"{"zcash":{"usd":1e39,"last_updated_at":1700000123}}"#;
-        let error = parse_coingecko_simple(body).expect_err("an overflowed float is no price");
-        assert!(
-            matches!(error, PriceError::InvalidPrice),
-            "the refusal must be the typed invalid-price arm: {error}"
-        );
+        assert_eq!(names.len(), 9);
     }
 }

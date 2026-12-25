@@ -1796,9 +1796,9 @@ pub(crate) enum CliCommand {
         long_about = indoc! {r"
             Fetch the current ZEC price over the Nym mixnet. USD only.
 
-            The fetch races every price source (kraken, coingecko, coinbase,
-            bitfinex, okx, mexc, bitget, coinbase-exchange, poloniex, htx,
-            binance-us) through the tunnel and reports the first answer,
+            The fetch races every price source (kraken, coinbase, bitfinex,
+            okx, mexc, bitget, poloniex, htx, binance-us) through the
+            tunnel and reports the first answer,
             naming the winning source and the round-trip time.
 
             Price travels only over the mixnet (ADR 0011): the fetch refuses

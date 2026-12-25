@@ -111,12 +111,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `price::PriceSource::Kucoin`. Its endpoint takes no count of
   trades and answers with a hundred, so each fetch pulled about nine times
   the eleven trades that the median reads through the mixnet.
-- **Breaking:** `price::RACED_SOURCES` holds eleven sources, where it held
-  nine. `price::PriceSource` gains `Bitget` (ZEC/USDT), `CoinbaseExchange`
-  (ZEC/USD), `Poloniex` (ZEC/USDT), `Htx` (ZEC/USDT) and `BinanceUs`
-  (ZEC/USD). Each new endpoint is asked for eleven trades. Every host of the
-  eleven completes a TLS 1.3 handshake that offers only the hybrid group
-  `X25519MLKEM768`.
+- **Breaking:** `price::PriceSource::CoinGecko`. The host `api.coingecko.com`
+  refuses a request that carries no `User-Agent` header, and a `User-Agent`
+  names the software that asks. The price fetch sends no header beyond the
+  host.
+- **Breaking:** `price::RACED_SOURCES` still holds nine sources, but four of
+  them are new. `price::PriceSource` gains `Bitget` (ZEC/USDT), `Poloniex`
+  (ZEC/USDT), `Htx` (ZEC/USDT) and `BinanceUs` (ZEC/USD). Each new endpoint
+  is asked for eleven trades. Every host of the nine completes a TLS 1.3
+  handshake that offers only the hybrid group `X25519MLKEM768`, and answers
+  a request that carries no header beyond the host.
 - **Breaking:** `LightClient::set_nym`. The Nym setting of a client is fixed
   when the client is built, through `ClientConfigBuilder::set_nym`. A session
   keeps the network access it started until it goes offline.

@@ -122,7 +122,7 @@ only provisional, we will update the README as releases come out.
 * While all the keys and transaction detection happens on the client, the server can learn what blocks contain your shielded transactions.
 * The server also learns other metadata about you like your ip address etc...
 * Also remember that t-addresses are publicly visible on the blockchain.
-* Price information is retrieved over the Nym mixnet from Kraken, CoinGecko, Coinbase, Bitfinex, OKX, MEXC, Bitget, Coinbase Exchange, Poloniex, HTX and Binance.US.
+* Price information is retrieved over the Nym mixnet from Kraken, Coinbase, Bitfinex, OKX, MEXC, Bitget, Poloniex, HTX and Binance.US.
 
 ### Note Management
 Zingo-CLI does automatic note and utxo management, which means it doesn't allow you to manually select which address to send outgoing transactions from. It follows these principles:
