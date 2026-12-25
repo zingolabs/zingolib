@@ -60,10 +60,26 @@ rate: servers still never see the device's IP, but an observer of its link sees
 when the wallet sends.
 
 `LightClient::https_get` and `https_post` (Rust) are the exception: they take your
-`HttpLimits { timeout, max_body }` as given and never retry. Pick a timeout the
-floor can meet; a fetch at the floor takes 30–90 s. Retry on
-`HttpError::Unreached` (nothing was sent). After `Lost` the host may have acted
-on the request, so repeat only an idempotent one.
+`HttpLimits { timeout, max_headers, max_body }` as given and never retry. Pick a timeout the
+floor can meet; a fetch at the floor takes 30–90 s. zingolib sets no minimum
+and no maximum on the timeout, so the choice is yours: a slow host holds the
+call and its exit until the timeout ends. Retry on
+`HttpError::Unreached` (nothing was sent). After `Lost` or `Deadline` the host
+may have acted on the request, so repeat only an idempotent one. After
+`HeadersTooLarge` or `BodyTooLarge` the host has answered: each carries the
+`status` of the response it refused, so read that status before you repeat a
+request.
+
+Both calls send the request headers you pass and return every response header.
+zingolib adds no header, keeps none between calls, and follows no redirect. It
+refuses a `Content-Length` that is not the byte count of the body
+(`HttpError::ContentLengthMismatch`, nothing was sent). It inspects no other
+name you pass: never pass a header that names the device
+(`Forwarded`, `X-Forwarded-For`, `X-Real-IP` and their kind), `Host`, or a
+hop-by-hop header. A header with
+the same value on every call lets the host link those calls across exits: an
+API key shared by every user of an app narrows the caller to that app, and a
+value unique to one user is a pseudonym.
 
 Rust consumers use the same calls on `LightClient`: `network_status()` (a
 `watch` that spans reconnects), `os_reported_change()` and `set_indexer_uri()`.

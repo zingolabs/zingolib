@@ -57,6 +57,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `RequestFailed(HttpError::Deadline)`).
 
 ### Changed
+- **Breaking:** `LightClient::https_get(url, headers, limits)` and
+  `https_post(url, headers, body, limits)` take the caller's request headers
+  as an `http::HeaderMap`, and the `content_type` argument of `https_post` is
+  gone. The `HttpResponse` they return carries every response header.
+  zingolib does not inspect the names of the request headers: the caller must
+  not pass one that names the device, `Host`, or a hop-by-hop header. The
+  `zl-netutils` changelog states what a request header reveals to the host.
+- **Breaking:** `netutils::HttpLimits` has a new field, `max_headers`, and
+  `netutils::HttpError` has a new variant, `HeadersTooLarge`. The price race
+  treats that variant as a fixed refusal and does not retry it.
+  `HeadersTooLarge` and `BodyTooLarge` are struct variants, `{ limit, status }`,
+  that carry the status of the response they refused.
+  `netutils::HttpError::ContentLengthMismatch` is a new variant: `https_get`
+  and `https_post` refuse a `Content-Length` header that is not the byte
+  count of the body, before anything is sent. The price race treats it as a
+  fixed refusal.
 - **Breaking:** `SendError::Unroutable` is a new variant. It carries the
   `GetClientError` of a session that is online and cannot make a
   `Transmitter` for its indexer, for example a mixnet route to an `http`

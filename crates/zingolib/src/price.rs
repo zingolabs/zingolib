@@ -128,6 +128,7 @@ pub async fn race(nym: &NymClient, limits: HttpLimits) -> Result<RacedPrice, Pri
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         let attempt = HttpLimits {
             timeout: remaining,
+            max_headers: limits.max_headers,
             max_body: limits.max_body,
         };
         let failure = match race_once(nym, attempt).await {
@@ -155,8 +156,9 @@ fn fixed_refusal(error: &PriceError) -> bool {
         PriceError::RequestFailed(
             HttpError::NotHttps
             | HttpError::SenderExposed
-            | HttpError::Request(_)
-            | HttpError::BodyTooLarge(_),
+            | HttpError::ContentLengthMismatch { .. }
+            | HttpError::HeadersTooLarge { .. }
+            | HttpError::BodyTooLarge { .. },
         ) => true,
         PriceError::RequestFailed(
             HttpError::Unreached(_) | HttpError::Lost(_) | HttpError::Deadline(_),
@@ -605,7 +607,7 @@ pub async fn get_source_price(
     limits: HttpLimits,
 ) -> Result<Price, PriceError> {
     let url = http::Uri::from_static(source.url());
-    let response = nym.get(url, limits).await?;
+    let response = nym.get(url, http::HeaderMap::new(), limits).await?;
     if !response.status.is_success() {
         return Err(PriceError::Status(response.status));
     }

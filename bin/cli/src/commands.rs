@@ -179,6 +179,7 @@ const JSON_INDENT: u16 = 2;
 /// `currentprice`: sources raced until 90 s (a Nym fetch at the README's design floor takes 30–90 s)
 const PRICE_LIMITS: zingolib::netutils::HttpLimits = zingolib::netutils::HttpLimits {
     timeout: std::time::Duration::from_secs(90),
+    max_headers: 1 << 14,
     max_body: 1 << 20,
 };
 
