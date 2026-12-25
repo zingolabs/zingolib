@@ -390,7 +390,7 @@ where
         if headers::size(&answer.headers) > limits.max_headers {
             return Err(HttpError::HeadersTooLarge(limits.max_headers));
         }
-        if declares_more_than(&body.size_hint(), limits.max_body) {
+        if !body.is_end_stream() && declares_more_than(&body.size_hint(), limits.max_body) {
             return Err(HttpError::BodyTooLarge(limits.max_body));
         }
         let body = Limited::new(body, limits.max_body).collect().await;

@@ -1387,6 +1387,28 @@ mod tests {
         host.abort();
     }
 
+    fn answer_not_modified() -> Response<http_body_util::Full<Bytes>> {
+        let mut answer = Response::new(http_body_util::Full::new(Bytes::new()));
+        *answer.status_mut() = http::StatusCode::NOT_MODIFIED;
+        answer.headers_mut().insert(
+            http::header::CONTENT_LENGTH,
+            http::HeaderValue::from(DECLARED_BODY_BYTES),
+        );
+        answer
+    }
+
+    #[tokio::test]
+    async fn a_response_without_a_body_is_returned_whatever_length_it_declares() {
+        for served in [Served::Http1, Served::Http2] {
+            let host = RecordingHost::start_serving(served, answer_not_modified).await;
+            let answered = host.fetch(http::HeaderMap::new()).await;
+            let answer = answered.expect(HOST_ANSWERS);
+            assert_eq!(answer.status, http::StatusCode::NOT_MODIFIED);
+            assert!(answer.body.is_empty());
+            host.stop().await;
+        }
+    }
+
     #[tokio::test]
     async fn response_headers_at_the_limit_are_returned_and_one_byte_over_fails() {
         for served in [Served::Http1, Served::Http2] {

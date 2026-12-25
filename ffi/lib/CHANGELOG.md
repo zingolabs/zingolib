@@ -106,7 +106,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bytes of the response header names and values. A response over it fails with
   the new `NymRequestError::HeadersTooLarge { limit }` before the body is
   read. A response that declares a `Content-Length` over `max_body` fails with
-  `BodyTooLarge` before the body is read.
+  `BodyTooLarge` before the body is read. A response that carries no body,
+  such as a `304 Not Modified`, is returned whatever length it declares.
 - **Breaking:** `HttpResponse` carries `headers`, every response header in
   the order the host sent it. Names are lowercase. A value that is not UTF-8
   has each invalid byte replaced by U+FFFD.
