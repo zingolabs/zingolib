@@ -6,7 +6,7 @@ use log::error;
 use std::{borrow::BorrowMut as _, fs::remove_file, sync::atomic};
 
 use super::LightClient;
-use crate::data::PollReport;
+use crate::data::PollOutcome;
 
 /// The outcome of a save-task shutdown request, distinguishing a stopped task from an absent one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,17 +97,17 @@ impl LightClient {
         }
     }
 
-    /// Polls the save task, returning [`self::PollReport`].
-    fn poll_save_task(&mut self) -> PollReport<(), std::io::Error> {
+    /// Polls the save task, returning [`self::PollOutcome`].
+    fn poll_save_task(&mut self) -> PollOutcome<(), std::io::Error> {
         if let Some(mut save_handle) = self.save_handle.take() {
             if let Some(save_result) = save_handle.borrow_mut().now_or_never() {
-                PollReport::from_join(save_result)
+                PollOutcome::from_join(save_result)
             } else {
                 self.save_handle = Some(save_handle);
-                PollReport::NotReady
+                PollOutcome::NotReady
             }
         } else {
-            PollReport::NoHandle
+            PollOutcome::NoHandle
         }
     }
 
@@ -115,13 +115,13 @@ impl LightClient {
     /// On save task failure, restarts the save task and returns the error.
     pub async fn check_save_error(&mut self) -> std::io::Result<()> {
         match self.poll_save_task() {
-            PollReport::Ready(save_result) => {
+            PollOutcome::Ready(save_result) => {
                 if save_result.is_err() {
                     self.save_task().await;
                 }
                 save_result
             }
-            PollReport::Panicked(text) => {
+            PollOutcome::Panicked(text) => {
                 self.save_task().await;
                 Err(std::io::Error::other(text))
             }

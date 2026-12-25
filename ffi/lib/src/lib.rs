@@ -39,7 +39,7 @@ use zingolib::config::{
     ChainType, ClientConfig, WalletConfig, construct_indexer_uri, lib_birthday,
 };
 use zingolib::data;
-use zingolib::data::PollReport;
+use zingolib::data::PollOutcome;
 use zingolib::data::parsed_address::parse_address_json;
 use zingolib::data::proposal::{ProportionalFeeProposal, ProportionalFeeShieldProposal, total_fee};
 use zingolib::data::receivers::Receivers;
@@ -2406,10 +2406,10 @@ pub fn get_value_transfers() -> Result<String, ZingolibError> {
 #[uniffi::export]
 pub fn poll_sync() -> Result<String, ZingolibError> {
     with_initialized_lightclient(|lightclient| match lightclient.poll_sync() {
-        PollReport::NoHandle => Ok("Sync task has not been launched.".to_string()),
-        PollReport::NotReady => Ok("Sync task is not complete.".to_string()),
-        PollReport::Panicked(text) => Err(FailureKind::Panic.with(text)),
-        PollReport::Ready(result) => match result {
+        PollOutcome::NoHandle => Ok("Sync task has not been launched.".to_string()),
+        PollOutcome::NotReady => Ok("Sync task is not complete.".to_string()),
+        PollOutcome::Panicked(text) => Err(FailureKind::Panic.with(text)),
+        PollOutcome::Ready(result) => match result {
             Ok(sync_result) => {
                 // A bucket boundary's tree state is witnessable only while its
                 // checkpoint is retained, so the witness has to be taken on the

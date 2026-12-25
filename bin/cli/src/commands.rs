@@ -23,7 +23,7 @@ use zcash_protocol::consensus::NetworkType;
 use zcash_protocol::value::Zatoshis;
 
 use zingolib::data::parsed_address::parse_address_json;
-use zingolib::data::{PollReport, proposal};
+use zingolib::data::{PollOutcome, proposal};
 use zingolib::lightclient::migrate::{
     ImmediateMigrationPhase, ImmediateMigrationStatus, PartSendOutcome, SplitOutcome, SplitPhase,
     SplitStatus, SplitStep,
@@ -847,10 +847,10 @@ async fn sync(sub: SyncSubCommand, lightclient: &mut LightClient) -> Result<Stri
             )
         }
         SyncSubCommand::Poll => match lightclient.poll_sync() {
-            PollReport::NoHandle => Ok("Sync task has not been launched.".to_string()),
-            PollReport::NotReady => Ok("Sync task is not complete.".to_string()),
-            PollReport::Panicked(text) => Err(CommandError::SyncPanicked(text)),
-            PollReport::Ready(result) => match result {
+            PollOutcome::NoHandle => Ok("Sync task has not been launched.".to_string()),
+            PollOutcome::NotReady => Ok("Sync task is not complete.".to_string()),
+            PollOutcome::Panicked(text) => Err(CommandError::SyncPanicked(text)),
+            PollOutcome::Ready(result) => match result {
                 Ok(sync_result) => Ok(sync_progress::SessionReport::from(sync_result).to_string()),
                 Err(e) => Err(not_yet_typed(e)),
             },
@@ -1454,7 +1454,7 @@ async fn run_migration(
                     .map(|outcome| object! {
                         "part" => outcome.part.0,
                         "denomination" => outcome.denomination,
-                        "result" => match &outcome.result {
+                        "result" => match &outcome.outcome {
                             PartSendOutcome::Sent(txid) => object! { "sent" => txid.to_string() },
                             PartSendOutcome::Slid => object! { "slid" => true },
                             PartSendOutcome::NotDue { window_opens_unix_time } => {

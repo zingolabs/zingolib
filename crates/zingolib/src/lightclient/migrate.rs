@@ -458,13 +458,13 @@ pub enum BatchPhase {
 
 /// One part's result from an [`LightClient::execute_due_parts`] batch.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PartOutcome {
+pub struct PartReport {
     /// The part.
     pub part: PartId,
     /// Its denomination, in zatoshis.
     pub denomination: u64,
     /// What happened to it.
-    pub result: PartSendOutcome,
+    pub outcome: PartSendOutcome,
 }
 
 /// What one execute batch did with one part.
@@ -492,7 +492,7 @@ pub enum PartSendOutcome {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BatchReport {
     /// Per-part outcomes, in send order.
-    pub outcomes: Vec<PartOutcome>,
+    pub outcomes: Vec<PartReport>,
     /// Set when a submission error halted the batch early. Parts without
     /// an outcome entry were not attempted and remain due.
     pub halted: Option<String>,
@@ -1423,10 +1423,10 @@ impl LightClient {
                     ..
                 }) => {
                     let error = error.to_string();
-                    report.outcomes.push(PartOutcome {
+                    report.outcomes.push(PartReport {
                         part: failed_part,
                         denomination: *denomination,
-                        result: PartSendOutcome::Failed {
+                        outcome: PartSendOutcome::Failed {
                             error: error.clone(),
                         },
                     });
@@ -1435,10 +1435,10 @@ impl LightClient {
                 }
                 Ok(Transmission::Complete(txids)) if !txids.is_empty() => {
                     sent += 1;
-                    report.outcomes.push(PartOutcome {
+                    report.outcomes.push(PartReport {
                         part: *part,
                         denomination: *denomination,
-                        result: PartSendOutcome::Sent(txids[0]),
+                        outcome: PartSendOutcome::Sent(txids[0]),
                     });
                     self.batch_progress
                         .resolve(report.outcomes.len() as u32, sent);
@@ -1449,20 +1449,20 @@ impl LightClient {
                     }
                 }
                 Ok(_) => {
-                    report.outcomes.push(PartOutcome {
+                    report.outcomes.push(PartReport {
                         part: *part,
                         denomination: *denomination,
-                        result: PartSendOutcome::Slid,
+                        outcome: PartSendOutcome::Slid,
                     });
                     self.batch_progress
                         .resolve(report.outcomes.len() as u32, sent);
                 }
                 Err(e) => {
                     let error = render_cause_chain(&e);
-                    report.outcomes.push(PartOutcome {
+                    report.outcomes.push(PartReport {
                         part: *part,
                         denomination: *denomination,
-                        result: PartSendOutcome::Failed {
+                        outcome: PartSendOutcome::Failed {
                             error: error.clone(),
                         },
                     });
@@ -3575,7 +3575,7 @@ mod tests {
         use zcash_primitives::transaction::TxId;
         use zcash_protocol::consensus::BlockHeight;
 
-        use super::super::{BatchReport, PartOutcome, PartSendOutcome};
+        use super::super::{BatchReport, PartReport, PartSendOutcome};
         use super::*;
         use crate::lightclient::error::{LightClientError, MigrationError};
 
@@ -3628,14 +3628,14 @@ mod tests {
                 !report
                     .outcomes
                     .iter()
-                    .any(|outcome| matches!(outcome.result, PartSendOutcome::NotDue { .. })),
+                    .any(|outcome| matches!(outcome.outcome, PartSendOutcome::NotDue { .. })),
                 "the target no longer defers a send; got {:?}",
                 report.outcomes,
             );
             assert!(matches!(
                 report.outcomes[..],
-                [PartOutcome {
-                    result: PartSendOutcome::Slid,
+                [PartReport {
+                    outcome: PartSendOutcome::Slid,
                     ..
                 }]
             ));
@@ -3673,10 +3673,10 @@ mod tests {
             assert_eq!(
                 report,
                 BatchReport {
-                    outcomes: vec![PartOutcome {
+                    outcomes: vec![PartReport {
                         part: PartId(0),
                         denomination: NOTE_VALUE,
-                        result: PartSendOutcome::Sent(own_txid),
+                        outcome: PartSendOutcome::Sent(own_txid),
                     }],
                     halted: None,
                 }
@@ -3734,10 +3734,10 @@ mod tests {
             );
             assert_eq!(
                 report.outcomes,
-                vec![PartOutcome {
+                vec![PartReport {
                     part: PartId(0),
                     denomination: NOTE_VALUE,
-                    result: PartSendOutcome::Failed {
+                    outcome: PartSendOutcome::Failed {
                         error: halted.to_string(),
                     },
                 }]
@@ -3766,10 +3766,10 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 retry.outcomes,
-                vec![PartOutcome {
+                vec![PartReport {
                     part: PartId(0),
                     denomination: NOTE_VALUE,
-                    result: PartSendOutcome::Sent(own_txid),
+                    outcome: PartSendOutcome::Sent(own_txid),
                 }]
             );
             assert!(retry.halted.is_none());
@@ -3907,15 +3907,15 @@ mod tests {
             assert_eq!(
                 report.outcomes,
                 vec![
-                    PartOutcome {
+                    PartReport {
                         part: PartId(0),
                         denomination: NOTE_VALUE,
-                        result: PartSendOutcome::Sent(txids[0]),
+                        outcome: PartSendOutcome::Sent(txids[0]),
                     },
-                    PartOutcome {
+                    PartReport {
                         part: PartId(1),
                         denomination: NOTE_VALUE,
-                        result: PartSendOutcome::Failed {
+                        outcome: PartSendOutcome::Failed {
                             error: halted.to_string(),
                         },
                     },
@@ -4033,9 +4033,9 @@ mod tests {
             assert!(
                 matches!(
                     batch.outcomes[..],
-                    [PartOutcome {
+                    [PartReport {
                         part: PartId(1),
-                        result: PartSendOutcome::Slid,
+                        outcome: PartSendOutcome::Slid,
                         ..
                     }]
                 ),
@@ -4157,8 +4157,8 @@ mod tests {
                 "the report must carry the whole cause chain, got {halted:?}"
             );
             let [
-                PartOutcome {
-                    result: PartSendOutcome::Failed { error },
+                PartReport {
+                    outcome: PartSendOutcome::Failed { error },
                     ..
                 },
             ] = &report.outcomes[..]
@@ -4198,8 +4198,8 @@ mod tests {
 
             assert!(matches!(
                 report.outcomes[..],
-                [PartOutcome {
-                    result: PartSendOutcome::Slid,
+                [PartReport {
+                    outcome: PartSendOutcome::Slid,
                     ..
                 }]
             ));
@@ -4231,9 +4231,9 @@ mod tests {
             // boundary either, so it slides rather than sends.
             assert!(matches!(
                 report.outcomes[..],
-                [PartOutcome {
+                [PartReport {
                     part: PartId(0),
-                    result: PartSendOutcome::Slid,
+                    outcome: PartSendOutcome::Slid,
                     ..
                 }]
             ));
@@ -4810,7 +4810,7 @@ mod tests {
         use zcash_primitives::transaction::TxId;
         use zcash_protocol::consensus::BlockHeight;
 
-        use super::super::{PartOutcome, PartSendOutcome};
+        use super::super::{PartReport, PartSendOutcome};
         use super::*;
 
         /// The relaxed gate (Phase 2 privacy change): a current-window part
@@ -4934,10 +4934,10 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 report.outcomes,
-                vec![PartOutcome {
+                vec![PartReport {
                     part: PartId(0),
                     denomination: NOTE_VALUE,
-                    result: PartSendOutcome::Sent(own_txid),
+                    outcome: PartSendOutcome::Sent(own_txid),
                 }],
             );
         }
@@ -4993,7 +4993,7 @@ mod tests {
             let attempted: std::collections::BTreeSet<u32> = report
                 .outcomes
                 .iter()
-                .filter(|outcome| !matches!(outcome.result, PartSendOutcome::NotDue { .. }))
+                .filter(|outcome| !matches!(outcome.outcome, PartSendOutcome::NotDue { .. }))
                 .map(|outcome| outcome.part.0)
                 .collect();
 

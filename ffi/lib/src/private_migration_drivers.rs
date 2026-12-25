@@ -179,7 +179,7 @@ fn batch_report_json(report: &migrate::BatchReport) -> json::JsonValue {
             object! {
                 "part" => o.part.0,
                 "denomination" => o.denomination,
-                "result" => part_result_json(&o.result),
+                "result" => part_result_json(&o.outcome),
             }
         })
         .collect::<Vec<_>>();

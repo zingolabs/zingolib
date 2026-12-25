@@ -25,7 +25,7 @@ use clap::{self, Arg};
 use log::{error, info};
 
 use zingolib::config::{ChainType, ClientConfig, DEFAULT_WALLET_NAME, WalletConfig};
-use zingolib::data::PollReport;
+use zingolib::data::PollOutcome;
 use zingolib::lightclient::{DEFAULT_REQUEST_TIMEOUT, LightClient};
 use zingolib::netutils::Indexer as _;
 use zingolib::perspective::sync_progress;
@@ -271,7 +271,7 @@ fn parse_ufvk(s: &str) -> Result<String, String> {
 /// `" [Sync error]"` on failure, or `" [Sync stopped at X / Y outputs]"`
 /// when no sync task is running and the wallet is not fully synced.
 ///
-/// Every outcome is classified from typed values ([`PollReport`],
+/// Every outcome is classified from typed values ([`PollOutcome`],
 /// [`LightClient::sync_status`], `check_save_error`), never by inspecting
 /// a command's output string. Every line this function prints is
 /// narration, so all of it goes to stderr (ADR 0031).
@@ -281,7 +281,7 @@ async fn prompt_indicator(
 ) -> String {
     let height = prompt_height(lightclient).await;
     let indicator = match lightclient.poll_sync() {
-        PollReport::Ready(Err(e)) => {
+        PollOutcome::Ready(Err(e)) => {
             // The doubled "Sync error: Error:" is deliberate: it reproduces
             // the historical output byte for byte, where the polled command
             // string (itself prefixed "Error:") was interpolated after
@@ -295,20 +295,20 @@ async fn prompt_indicator(
                 " [Sync error]".to_string()
             }
         }
-        PollReport::Panicked(text) => {
+        PollOutcome::Panicked(text) => {
             eprintln!("Sync error: the sync task panicked: {text}");
             eprintln!("Please restart sync with `sync run`.");
             " [Sync error]".to_string()
         }
-        PollReport::Ready(Ok(sync_result)) => {
+        PollOutcome::Ready(Ok(sync_result)) => {
             {
                 sync_recovery.attempts_left = SYNC_RECOVERY_ATTEMPT_BUDGET;
             }
             eprintln!("{}", sync_progress::SessionReport::from(sync_result));
             synced_indicator(scan_progress(lightclient).await)
         }
-        PollReport::NotReady => syncing_indicator(scan_progress(lightclient).await),
-        PollReport::NoHandle => idle_indicator(scan_progress(lightclient).await),
+        PollOutcome::NotReady => syncing_indicator(scan_progress(lightclient).await),
+        PollOutcome::NoHandle => idle_indicator(scan_progress(lightclient).await),
     };
     if let Err(e) = lightclient.check_save_error().await {
         eprintln!("Error: save failed. {e}\nRestarting save task...");
@@ -325,19 +325,19 @@ async fn await_sync_narrated(lightclient: &mut LightClient) -> Result<String, St
     loop {
         interval.tick().await;
         match lightclient.poll_sync() {
-            PollReport::NoHandle => {
+            PollOutcome::NoHandle => {
                 return Err("Error: no sync task is running to wait for".to_string());
             }
-            PollReport::NotReady => {
+            PollOutcome::NotReady => {
                 eprintln!(
                     "sync:{}",
                     syncing_indicator(scan_progress(lightclient).await)
                 );
             }
-            PollReport::Panicked(text) => {
+            PollOutcome::Panicked(text) => {
                 return Err(format!("Error: the sync task panicked: {text}"));
             }
-            PollReport::Ready(result) => {
+            PollOutcome::Ready(result) => {
                 return result
                     .map(|sync_result| sync_progress::SessionReport::from(sync_result).to_string())
                     .map_err(|e| format!("Error: {}", commands::render_error_chain(&e)));

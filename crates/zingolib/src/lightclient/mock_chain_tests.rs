@@ -1399,7 +1399,7 @@ async fn transparent_funds_mined_during_sync_session_are_detected() {
 
     tokio::time::timeout(std::time::Duration::from_secs(60), async {
         loop {
-            if let crate::data::PollReport::Ready(result) = client.poll_sync() {
+            if let crate::data::PollOutcome::Ready(result) = client.poll_sync() {
                 panic!("sync returned before the transparent funds were detected: {result:?}");
             }
             let transparent_balance = client
@@ -1767,7 +1767,7 @@ async fn scan_results_in_flight_when_chain_height_drops_are_discarded_and_rescan
 
     tokio::time::timeout(std::time::Duration::from_secs(60), async {
         loop {
-            if let crate::data::PollReport::Ready(result) = client.poll_sync() {
+            if let crate::data::PollOutcome::Ready(result) = client.poll_sync() {
                 panic!("sync returned before the lower chain was scanned: {result:?}");
             }
             {
@@ -2377,7 +2377,7 @@ async fn stored_shield_proposal_pauses_continuous_sync_until_declined() {
     tokio::time::sleep(std::time::Duration::from_secs(12)).await;
 
     assert!(
-        matches!(client.poll_sync(), crate::data::PollReport::NotReady),
+        matches!(client.poll_sync(), crate::data::PollOutcome::NotReady),
         "the session is still running"
     );
     assert_eq!(client.sync_mode(), pepper_sync::wallet::SyncMode::Paused);

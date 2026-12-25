@@ -91,6 +91,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `lightclient::migrate::ImmediateMigrationSummary` is
   `ImmediateMigrationReport`. `wallet::migration::parts::PrepareResult` is
   `PrepareOutcome`. `pepper_sync::sync::SyncResult` is `SyncReport`.
+- **Breaking:** `data::PollReport` is renamed `data::PollOutcome`.
+  `lightclient::migrate::PartOutcome` is renamed `PartReport`, and its field
+  `result` is renamed `outcome`.
 
 ### Deprecated
 
