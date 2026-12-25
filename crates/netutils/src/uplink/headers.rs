@@ -12,31 +12,35 @@ pub struct HeaderRefused {
     pub reason: HeaderRefusal,
 }
 
+const DEVICE_NAMING_FRAGMENTS: [&str; 6] = [
+    "client-ip",
+    "connecting-ip",
+    "connection-ip",
+    "forwarded-for",
+    "remote-addr",
+    "socketip",
+];
+
+fn holds_a_device_naming_fragment(name: &str) -> bool {
+    DEVICE_NAMING_FRAGMENTS
+        .iter()
+        .any(|fragment| name.contains(fragment))
+}
+
 pub fn refusal(name: &http::HeaderName) -> Option<HeaderRefusal> {
     match name.as_str().replace('_', "-").as_str() {
         "forwarded"
-        | "forwarded-for"
         | "via"
         | "x-forwarded"
-        | "x-forwarded-for"
         | "x-forwarded-server"
-        | "x-original-forwarded-for"
         | "x-real-ip"
-        | "x-client-ip"
-        | "client-ip"
-        | "x-cluster-client-ip"
         | "x-originating-ip"
         | "x-remote-ip"
-        | "x-remote-addr"
-        | "true-client-ip"
-        | "cf-connecting-ip"
-        | "cf-connecting-ipv6"
-        | "fastly-client-ip"
         | "x-envoy-external-address"
         | "x-appengine-user-ip"
         | "x-azure-clientip"
-        | "x-proxyuser-ip"
-        | "wl-proxy-client-ip" => Some(HeaderRefusal::NamesTheDevice),
+        | "x-proxyuser-ip" => Some(HeaderRefusal::NamesTheDevice),
+        name if holds_a_device_naming_fragment(name) => Some(HeaderRefusal::NamesTheDevice),
         "host" => Some(HeaderRefusal::OwnedByTheUrl),
         "connection"
         | "proxy-connection"
@@ -83,6 +87,16 @@ mod tests {
         "true_client_ip",
     ];
 
+    const UNLISTED_SPELLINGS: [&str; 7] = [
+        "fly-client-ip",
+        "x-azure-socketip",
+        "x-vercel-forwarded-for",
+        "x-nf-client-connection-ip",
+        "do-connecting-ip",
+        "incap-client-ip",
+        "x-true-client-ip",
+    ];
+
     const DEVICE_NAMING: [&str; 23] = [
         "x-azure-clientip",
         "x-proxyuser-ip",
@@ -122,7 +136,10 @@ mod tests {
         "content-length",
     ];
 
-    const CALLER_OWNED: [&str; 8] = [
+    const CALLER_OWNED: [&str; 11] = [
+        "x-client-id",
+        "x-forwarded-host",
+        "x-connection-id",
         "x-api-key",
         "authorization",
         "content-type",
@@ -160,6 +177,14 @@ mod tests {
         assert_eq!(
             reasons(&UNDERSCORE_SPELLINGS),
             vec![Some(HeaderRefusal::NamesTheDevice); UNDERSCORE_SPELLINGS.len()]
+        );
+    }
+
+    #[test]
+    fn a_header_that_holds_a_device_naming_fragment_is_refused() {
+        assert_eq!(
+            reasons(&UNLISTED_SPELLINGS),
+            vec![Some(HeaderRefusal::NamesTheDevice); UNLISTED_SPELLINGS.len()]
         );
     }
 

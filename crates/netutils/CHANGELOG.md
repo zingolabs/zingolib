@@ -75,7 +75,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `NamesTheDevice` (`Forwarded`, `Via`, `X-Forwarded-For`, `X-Real-IP` and
   their kind), `OwnedByTheUrl` (`Host`), or `OwnedByTheConnection`
   (`Connection`, `Content-Length`, `Transfer-Encoding` and the other
-  hop-by-hop headers).
+  hop-by-hop headers). A name is also refused as `NamesTheDevice` when it
+  contains `client-ip`, `connecting-ip`, `connection-ip`, `forwarded-for`,
+  `remote-addr` or `socketip`, so a vendor's spelling that no list holds is
+  refused. An underscore in a name is read as a hyphen.
+- `HttpLimits::max_body` bounds the response body only. The defaults of
+  hyper bound the response headers.
 - Privacy of request headers. zingolib adds no header, stores no header
   between calls, and follows no redirect, so a header reaches only the host of
   the URL. The exit sees the request's encrypted length, which grows with the
