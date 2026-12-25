@@ -10,6 +10,7 @@ use tokio::task::JoinSet;
 
 use super::LeastDeadline;
 use super::headers;
+use super::trust::TrustedRoots;
 use super::watch::PathWatch;
 use super::{IndexerChannel, PathReport, PathStatus};
 use crate::{GetClientError, Transmitter};
@@ -119,7 +120,7 @@ impl NymClient {
         limits: HttpLimits,
     ) -> Result<HttpResponse, HttpError> {
         let request = request(method, url, headers, body)?;
-        let roots = crate::mozilla_roots();
+        let roots = TrustedRoots::mozilla();
         fetch(crate::nym_transport(self), roots, request, limits).await
     }
 }
@@ -357,7 +358,7 @@ pub(super) fn declares_more_than(declared: &http_body::SizeHint, max_body: usize
 
 pub(crate) async fn fetch<C>(
     transport: C,
-    roots: rustls::RootCertStore,
+    roots: TrustedRoots,
     request: http::Request<http_body_util::Full<Bytes>>,
     limits: HttpLimits,
 ) -> Result<HttpResponse, HttpError>
@@ -372,7 +373,7 @@ where
     use hyper_util::rt::TokioExecutor;
 
     let https = HttpsConnectorBuilder::new()
-        .with_tls_config(crate::client_tls_config(roots))
+        .with_tls_config(crate::client_tls_config(roots.into_store()))
         .https_only()
         .enable_http1()
         .enable_http2()

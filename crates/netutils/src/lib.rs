@@ -1326,8 +1326,28 @@ mod tests {
     ) -> Result<uplink::HttpResponse, uplink::HttpError> {
         let request = uplink::request(http::Method::GET, uri, headers, Bytes::new())?;
         let transport = indexer_connector(dns::hyper_resolver(dns::Resolver::Encrypted));
-        let roots = with_localhost_cert(RootCertStore::empty());
+        let roots = uplink::TrustedRoots::for_tests(with_localhost_cert(RootCertStore::empty()));
         uplink::fetch(transport, roots, request, limits).await
+    }
+
+    #[tokio::test]
+    async fn the_shipped_trust_refuses_a_certificate_outside_the_mozilla_set() {
+        let host = RecordingHost::start(answer_ok).await;
+        let request = uplink::request(
+            http::Method::GET,
+            host.uri.clone(),
+            http::HeaderMap::new(),
+            Bytes::new(),
+        )
+        .expect("the recording host's URI has the https scheme");
+        let transport = indexer_connector(dns::hyper_resolver(dns::Resolver::Encrypted));
+        let roots = uplink::TrustedRoots::mozilla();
+        let answered = uplink::fetch(transport, roots, request, RECORDED_LIMITS).await;
+        assert!(
+            matches!(answered, Err(uplink::HttpError::Unreached(_))),
+            "the shipped trust must refuse the test certificate, got {answered:?}"
+        );
+        assert_eq!(host.stop().await, Vec::<http::HeaderMap>::new());
     }
 
     fn names_and_values(headers: &http::HeaderMap) -> usize {
