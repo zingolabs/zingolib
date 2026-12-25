@@ -101,7 +101,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `nym_http_post(url, headers, body, limits)` take the request headers as a
   list of `HttpHeader { name, value }`. The `content_type` argument of
   `nym_http_post` is gone: pass `content-type` in `headers`. A repeated name
-  is sent once per entry, in the order given.
+  is sent once per entry. The entries of one name keep the order given. They
+  are sent together, at the place of the first entry of that name.
 - **Breaking:** `HttpLimits` has a new field, `max_headers`: the bound on the
   bytes of the response header names and values. A response over it fails with
   the new `NymRequestError::HeadersTooLarge { limit }` before the body is
@@ -109,8 +110,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `BodyTooLarge` before the body is read. A response that has ended when
   its headers arrive, such as a `304 Not Modified`, is returned whatever
   length it declares.
-- **Breaking:** `HttpResponse` carries `headers`, every response header in
-  the order the host sent it. Names are lowercase. A value that is not UTF-8
+- **Breaking:** `HttpResponse` carries `headers`, every response header the
+  host sent. The headers are grouped by name: the names stand in the order of
+  their first appearance, and the values of one name keep the order the host
+  sent them. The order between headers of different names is not the order
+  on the wire. Names are lowercase. A value that is not UTF-8
   has each invalid byte replaced by U+FFFD.
 - `NymRequestError::InvalidHeader { index, fault }` reports a header that is
   not legal HTTP by its position in the list, and never shows its text.
