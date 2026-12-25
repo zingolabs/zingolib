@@ -12,11 +12,15 @@ pub struct HeaderRefused {
     pub reason: HeaderRefusal,
 }
 
-const DEVICE_NAMING_FRAGMENTS: [&str; 6] = [
+const DEVICE_NAMING_FRAGMENTS: [&str; 10] = [
     "client-ip",
+    "clientip",
     "connecting-ip",
     "connection-ip",
     "forwarded-for",
+    "forwarded-ip",
+    "pseudo-ip",
+    "real-ip",
     "remote-addr",
     "socketip",
 ];
@@ -33,12 +37,10 @@ pub fn refusal(name: &http::HeaderName) -> Option<HeaderRefusal> {
         | "via"
         | "x-forwarded"
         | "x-forwarded-server"
-        | "x-real-ip"
         | "x-originating-ip"
         | "x-remote-ip"
         | "x-envoy-external-address"
         | "x-appengine-user-ip"
-        | "x-azure-clientip"
         | "x-proxyuser-ip" => Some(HeaderRefusal::NamesTheDevice),
         name if holds_a_device_naming_fragment(name) => Some(HeaderRefusal::NamesTheDevice),
         "host" => Some(HeaderRefusal::OwnedByTheUrl),
@@ -104,7 +106,12 @@ mod tests {
         "true_client_ip",
     ];
 
-    const UNLISTED_SPELLINGS: [&str; 7] = [
+    const UNLISTED_SPELLINGS: [&str; 12] = [
+        "x-sucuri-clientip",
+        "ali-cdn-real-ip",
+        "x-original-real-ip",
+        "x-forwarded-ip",
+        "cf-pseudo-ipv4",
         "fly-client-ip",
         "x-azure-socketip",
         "x-vercel-forwarded-for",
