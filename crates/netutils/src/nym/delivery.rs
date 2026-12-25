@@ -42,8 +42,8 @@ impl Delivery {
     /// stream too fast for it
     ///
     /// - too fast: under [`KEPT_SHARE`] of the stream acknowledged over [`MIXNET_DELIVERY_WINDOW`]
-    ///   → carries [`MIXNET_DELIVERY_RECENT`]'s rate (window's own = 60% of the stream by
-    ///   construction, its start predates the slowdown)
+    ///   → carries the lesser of the window's rate and [`MIXNET_DELIVERY_RECENT`]'s (the window's
+    ///   start predates a slowdown, a delivered backlog inflates the tail)
     /// - count gone down = another socket: judged afresh after [`WARM_UP_READINGS`]
     /// - [`OUTAGE_READINGS`] without progress: window dropped (link down ≠ link slow)
     pub(super) fn sample(&mut self, acked: u64) -> Option<u64> {
@@ -70,12 +70,11 @@ impl Delivery {
         if self.window.len() > readings(MIXNET_DELIVERY_WINDOW) + 1 {
             self.window.pop_front();
         }
-        let carried = self.carried_over(MIXNET_DELIVERY_WINDOW)?;
-        let kept = self.rate.saturating_mul(KEPT_SHARE) / 100;
-        if carried >= kept {
-            return None;
-        }
-        self.carried_over(MIXNET_DELIVERY_RECENT)
+        carried_when_too_fast(
+            self.rate,
+            self.carried_over(MIXNET_DELIVERY_WINDOW)?,
+            self.carried_over(MIXNET_DELIVERY_RECENT)?,
+        )
     }
 
     /// Bytes/s acknowledged over the last `span`, `None` until the window holds that much
@@ -85,6 +84,11 @@ impl Delivery {
         let first = self.window.get(first_index)?;
         Some((last - first) / span.as_secs())
     }
+}
+
+fn carried_when_too_fast(rate: u64, over_window: u64, recent: u64) -> Option<u64> {
+    let kept = rate.saturating_mul(KEPT_SHARE) / 100;
+    (over_window < kept).then_some(over_window.min(recent))
 }
 
 /// Readings one `span` holds, one per [`MIXNET_DELIVERY_SAMPLE`]
@@ -97,16 +101,40 @@ fn readings(span: Duration) -> usize {
 mod tests {
     use super::Delivery;
 
+    const STREAM: u64 = 135_000;
+
+    fn warmed_up() -> Delivery {
+        let mut delivery = Delivery::new(STREAM);
+        let skipped: Vec<_> = (0..30).map(|second| delivery.sample(second)).collect();
+        assert_eq!(skipped, [None; 30], "warm-up");
+        delivery
+    }
+
+    #[test]
+    fn a_backlog_flush_never_raises_the_carried_rate_above_the_window_rate() {
+        let mut delivery = warmed_up();
+        let flushed = |second: u64| match second {
+            0..=45 => second * 40_000,
+            _ => 45 * 40_000 + (second - 45) * 150_000,
+        };
+        let verdicts: Vec<_> = (0..=60)
+            .map(|second| delivery.sample(flushed(second)))
+            .collect();
+        let mut expected = [None; 61];
+        expected[60] = Some(67_500);
+        assert_eq!(
+            verdicts, expected,
+            "40 kB/s for 45 s, then a 150 kB/s flush for 15 s"
+        );
+    }
+
     /// 20 ms stream (135 kB/s) on a link that carried it for 50 s, then carries 30 kB/s
     ///
     /// - too fast at the 31st slow reading (60 s window: 29 fast + 31 slow = 80.75 kB/s, under 60%)
     /// - carried = the last 15 s (30 kB/s), never the window's 80.75 kB/s
     #[test]
     fn a_link_slowed_inside_the_window_is_measured_by_its_last_15_seconds() {
-        let mut delivery = Delivery::new(135_000);
-        for reading in 0..30 {
-            assert_eq!(delivery.sample(reading), None, "warm-up reading {reading}");
-        }
+        let mut delivery = warmed_up();
         let mut acked = 0;
         for second in 0..50 {
             acked += 135_000;
@@ -128,13 +156,7 @@ mod tests {
     /// - count restarting (another socket): warm-up again
     #[test]
     fn acknowledged_bytes_measure_what_the_link_carries() {
-        let warm_up = |delivery: &mut Delivery| {
-            let skipped: Vec<_> = (0..30).map(|second| delivery.sample(second)).collect();
-            assert_eq!(skipped, [None; 30], "warm-up");
-        };
-
-        let mut carried = Delivery::new(135_000);
-        warm_up(&mut carried);
+        let mut carried = warmed_up();
         let stalled = |second: u64| match second {
             40..44 => 40 * 121_500,
             _ => second * 121_500,
@@ -144,8 +166,7 @@ mod tests {
             .collect();
         assert_eq!(verdicts, [None; 200], "90% acknowledged");
 
-        let mut slow = Delivery::new(135_000);
-        warm_up(&mut slow);
+        let mut slow = warmed_up();
         let verdicts: Vec<_> = (0..=60)
             .map(|second| slow.sample(second * 60_000))
             .collect();
@@ -153,8 +174,7 @@ mod tests {
         expected[60] = Some(60_000);
         assert_eq!(verdicts, expected, "44% acknowledged over 60 s");
 
-        let mut outage = Delivery::new(135_000);
-        warm_up(&mut outage);
+        let mut outage = warmed_up();
         let through_outage = |second: u64| match second {
             0..50 => second * 121_500,
             50..70 => 50 * 121_500,
