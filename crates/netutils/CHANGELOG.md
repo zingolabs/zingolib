@@ -53,7 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `NetworkAccess`: `start(route)`, `grpc(uri)`, `transmitter(uri)`, `nym()`,
   `status()`, `os_reported_change()`, `shutdown()`. One per session, any
   number of servers, one Nym client.
-- `uplink::HttpLimits { timeout, max_body }`: the caller's bounds on a
+- `uplink::HttpLimits { timeout, max_headers, max_body }`: the caller's bounds on a
   `get`/`post`, taken as given. `uplink::HttpError` names each failure
   (`BodyTooLarge`, `Deadline`, `SenderExposed`, ...).
 - Attributed status: `PathStatus` on `NetworkAccess::status`, `ServerStatus`
