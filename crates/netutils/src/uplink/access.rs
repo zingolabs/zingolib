@@ -206,7 +206,7 @@ struct Inner {
 /// #     timeout: std::time::Duration::from_secs(1),
 /// #     max_body: 1,
 /// # };
-/// let _ = access.get(url, limits).await;
+/// let _ = access.get(url, http::HeaderMap::new(), limits).await;
 /// # }
 /// ```
 #[derive(Clone)]
