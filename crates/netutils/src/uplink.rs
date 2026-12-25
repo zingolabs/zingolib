@@ -11,6 +11,7 @@ mod access;
 mod channel;
 mod headers;
 mod record;
+mod trust;
 pub mod watch;
 
 pub(crate) use access::ExitChannel;
@@ -24,6 +25,8 @@ pub use channel::{IndexerChannel, ObservedCall};
 pub(crate) use channel::{LeastDeadline, Observed};
 pub use hyper::body::Bytes;
 pub use record::ServerRecorder;
+#[cfg(test)]
+pub(crate) use trust::TrustedRoots;
 
 /// Samples kept per recorder (older ones no longer describe the path or the server)
 const WINDOW: usize = 8;
