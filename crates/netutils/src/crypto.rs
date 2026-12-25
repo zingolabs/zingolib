@@ -1,5 +1,9 @@
 //! Process-level rustls `CryptoProvider` management.
 
+use std::sync::Arc;
+
+use rustls::crypto::CryptoProvider;
+
 /// Installs rustls's `aws-lc-rs` provider as the process-level default
 /// if no provider is installed yet.
 ///
@@ -23,5 +27,15 @@ pub fn ensure_default_crypto_provider() {
         // A racing concurrent install is the only error case; either
         // install serves.
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    }
+}
+
+/// - Installs rustls's `aws-lc-rs` provider as the process-level default if no provider is
+///   installed yet.
+pub(crate) fn process_crypto_provider() -> Arc<CryptoProvider> {
+    ensure_default_crypto_provider();
+    match CryptoProvider::get_default() {
+        Some(provider) => provider.clone(),
+        None => Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
     }
 }

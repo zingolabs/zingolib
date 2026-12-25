@@ -123,8 +123,9 @@ fn mozilla_roots() -> rustls::RootCertStore {
 }
 
 fn client_tls_config(roots: rustls::RootCertStore) -> rustls::ClientConfig {
-    ensure_default_crypto_provider();
-    let mut config = rustls::ClientConfig::builder()
+    let mut config = rustls::ClientConfig::builder_with_provider(crypto::process_crypto_provider())
+        .with_safe_default_protocol_versions()
+        .expect("the process crypto provider holds a cipher suite for a default TLS version")
         .with_root_certificates(roots)
         .with_no_client_auth();
 
@@ -1011,7 +1012,9 @@ mod tests {
             .expect("failed to read private key")
             .expect("no private key found");
 
-        let config = rustls::ServerConfig::builder()
+        let config = rustls::ServerConfig::builder_with_provider(crypto::process_crypto_provider())
+            .with_safe_default_protocol_versions()
+            .expect("the process crypto provider holds a cipher suite for a default TLS version")
             .with_no_client_auth()
             .with_single_cert(certs, key)
             .expect("bad cert or key");
@@ -1098,9 +1101,14 @@ mod tests {
         // Build client root store and add the test cert.
         let roots = with_localhost_cert(rustls::RootCertStore::empty());
 
-        let client_config = rustls::ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
+        let client_config =
+            rustls::ClientConfig::builder_with_provider(crypto::process_crypto_provider())
+                .with_safe_default_protocol_versions()
+                .expect(
+                    "the process crypto provider holds a cipher suite for a default TLS version",
+                )
+                .with_root_certificates(roots)
+                .with_no_client_auth();
 
         // This MUST allow http1 since the server uses hyper http1 builder.
         let https = hyper_rustls::HttpsConnectorBuilder::new()
