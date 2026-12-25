@@ -123,8 +123,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `NymRequestError::InvalidHeader { index, fault }` reports a header that is
   not legal HTTP by its position in the list, and never shows its text.
   It fails before anything is sent.
-- The library does not inspect the names of the request headers and refuses
-  none that is legal HTTP. The app owns that duty: never pass a header that
+- **Breaking:** `NymRequestError::ContentLengthMismatch { declared, actual }`
+  is a new variant. A request whose `Content-Length` header is not the byte
+  count of its body fails before anything is sent. `declared` is absent when
+  the header is not a plain number. Count the bytes of the body, not the
+  characters of a string, or pass no `Content-Length`.
+- The library inspects no other request header and refuses none by name that
+  is legal HTTP. The app owns that duty: never pass a header that
   names the device (`Forwarded`, `Via`, `X-Forwarded-For`, `X-Real-IP` and
   their kind), `Host`, or a hop-by-hop header. A header that names the device
   tells the host the address the mixnet hides.

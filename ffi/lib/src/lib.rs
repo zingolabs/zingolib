@@ -4356,6 +4356,8 @@ pub enum NymRequestError {
     InvalidRequest { detail: String },
     #[error("request header {index} is invalid: {fault:?}")]
     InvalidHeader { index: u64, fault: HeaderFault },
+    #[error("content-length header says {declared:?} bytes, the body has {actual}")]
+    ContentLengthMismatch { declared: Option<u64>, actual: u64 },
     #[error("unknown method: {method}")]
     UnknownMethod { method: String },
     #[error("host not reached: {detail}")]
@@ -4387,6 +4389,12 @@ fn nym_request_error(error: LightClientError) -> NymRequestError {
         LightClientError::HttpError(http) => match http {
             HttpError::NotHttps => NymRequestError::NotHttps,
             HttpError::SenderExposed => NymRequestError::MixnetOff,
+            HttpError::ContentLengthMismatch { declared, actual } => {
+                NymRequestError::ContentLengthMismatch {
+                    declared,
+                    actual: u64::try_from(actual).unwrap_or(u64::MAX),
+                }
+            }
             HttpError::Unreached(_) => NymRequestError::Unreached { detail },
             HttpError::Lost(_) => NymRequestError::Lost { detail },
             HttpError::HeadersTooLarge { limit, status } => NymRequestError::HeadersTooLarge {
@@ -4687,10 +4695,21 @@ mod nym_request_tests {
 
     #[test]
     fn a_nym_request_failure_keeps_its_kind_and_its_numbers_across_the_ffi() {
-        let cases: [(LightClientError, NymRequestError); 10] = [
+        let cases: [(LightClientError, NymRequestError); 11] = [
             (LightClientError::Offline, NymRequestError::Offline),
             (HttpError::NotHttps.into(), NymRequestError::NotHttps),
             (HttpError::SenderExposed.into(), NymRequestError::MixnetOff),
+            (
+                HttpError::ContentLengthMismatch {
+                    declared: Some(5),
+                    actual: 3,
+                }
+                .into(),
+                NymRequestError::ContentLengthMismatch {
+                    declared: Some(5),
+                    actual: 3,
+                },
+            ),
             (
                 HttpError::HeadersTooLarge {
                     limit: 4096,

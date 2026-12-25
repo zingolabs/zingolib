@@ -134,6 +134,7 @@ pub(crate) fn request(
     if url.scheme_str() != Some("https") {
         return Err(HttpError::NotHttps);
     }
+    check_content_length(&headers, body.len())?;
     let mut request = http::Request::new(http_body_util::Full::new(body));
     *request.method_mut() = method;
     *request.uri_mut() = url;
@@ -176,6 +177,11 @@ pub enum HttpError {
     NotHttps,
     #[error("refused: mixnet off, the host would see the wallet's IP")]
     SenderExposed,
+    #[error("content-length header says {declared:?} bytes, the body has {actual}")]
+    ContentLengthMismatch {
+        declared: Option<u64>,
+        actual: usize,
+    },
     #[error("host not reached: {0}")]
     Unreached(hyper_util::client::legacy::Error),
     #[error("connection lost mid-request: {0}")]
@@ -353,6 +359,33 @@ async fn watch_path(path: watch::Sender<PathReport>, os_changed: Arc<Notify>) {
                 return;
             },
         }
+    }
+}
+
+fn declared_content_length(value: &http::HeaderValue) -> Option<u64> {
+    value
+        .to_str()
+        .ok()
+        .filter(|text| text.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|text| text.parse().ok())
+}
+
+pub(super) fn check_content_length(
+    headers: &http::HeaderMap,
+    body_bytes: usize,
+) -> Result<(), HttpError> {
+    let actual = u64::try_from(body_bytes).unwrap_or(u64::MAX);
+    let contradiction = headers
+        .get_all(http::header::CONTENT_LENGTH)
+        .iter()
+        .map(declared_content_length)
+        .find(|declared| *declared != Some(actual));
+    match contradiction {
+        Some(declared) => Err(HttpError::ContentLengthMismatch {
+            declared,
+            actual: body_bytes,
+        }),
+        None => Ok(()),
     }
 }
 

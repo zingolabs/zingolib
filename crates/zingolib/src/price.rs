@@ -171,6 +171,7 @@ fn fixed_refusal(error: &PriceError) -> bool {
         PriceError::RequestFailed(
             HttpError::NotHttps
             | HttpError::SenderExposed
+            | HttpError::ContentLengthMismatch { .. }
             | HttpError::HeadersTooLarge { .. }
             | HttpError::BodyTooLarge { .. },
         ) => true,

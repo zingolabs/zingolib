@@ -1643,6 +1643,41 @@ mod tests {
         assert!(matches!(built, Err(uplink::HttpError::NotHttps)));
     }
 
+    #[test]
+    fn a_content_length_that_contradicts_the_body_is_refused() {
+        let mut headers = callers_headers();
+        headers.append(
+            http::header::CONTENT_LENGTH,
+            http::HeaderValue::from_static("5"),
+        );
+        let built = uplink::request(
+            http::Method::POST,
+            http::Uri::from_static("https://example.com/"),
+            headers,
+            Bytes::from_static(b"abc"),
+        );
+        assert!(matches!(
+            built,
+            Err(uplink::HttpError::ContentLengthMismatch {
+                declared: Some(5),
+                actual: 3,
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_content_length_that_matches_the_body_reaches_the_host() {
+        let host = RecordingHost::start(answer_ok).await;
+        let mut headers = callers_headers();
+        headers.append(
+            http::header::CONTENT_LENGTH,
+            http::HeaderValue::from_static("0"),
+        );
+        let answered = host.fetch(headers.clone()).await;
+        assert_eq!(answered.expect(HOST_ANSWERS).status, http::StatusCode::OK);
+        assert_eq!(host.stop().await, vec![headers]);
+    }
+
     async fn handshake_kinds_over_redials<D>(
         mut dial: D,
         uri: http::Uri,

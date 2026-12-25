@@ -72,7 +72,9 @@ request.
 
 Both calls send the request headers you pass and return every response header.
 zingolib adds no header, keeps none between calls, and follows no redirect. It
-does not inspect the names you pass: never pass a header that names the device
+refuses a `Content-Length` that is not the byte count of the body
+(`HttpError::ContentLengthMismatch`, nothing was sent). It inspects no other
+name you pass: never pass a header that names the device
 (`Forwarded`, `X-Forwarded-For`, `X-Real-IP` and their kind), `Host`, or a
 hop-by-hop header. A header with
 the same value on every call lets the host link those calls across exits: an

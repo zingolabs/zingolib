@@ -26,6 +26,50 @@ fn a_declared_length_fails_early_only_when_it_is_over_the_limit() {
 }
 
 #[test]
+fn a_content_length_passes_only_when_it_is_the_bytes_of_the_body() {
+    use super::access::{HttpError, check_content_length};
+
+    const BODY_BYTES: usize = 3;
+    let declaring = |values: &[&'static str]| {
+        let mut headers = http::HeaderMap::new();
+        for value in values {
+            headers.append(
+                http::header::CONTENT_LENGTH,
+                http::HeaderValue::from_static(value),
+            );
+        }
+        headers
+    };
+    let refused_as = |values: &[&'static str], declared: Option<u64>| {
+        matches!(
+            check_content_length(&declaring(values), BODY_BYTES),
+            Err(HttpError::ContentLengthMismatch { declared: found, actual: BODY_BYTES })
+                if found == declared
+        )
+    };
+
+    assert!(matches!(
+        check_content_length(&declaring(&[]), BODY_BYTES),
+        Ok(())
+    ));
+    assert!(matches!(
+        check_content_length(&declaring(&["3"]), BODY_BYTES),
+        Ok(())
+    ));
+    assert!(matches!(
+        check_content_length(&declaring(&["3", "3"]), BODY_BYTES),
+        Ok(())
+    ));
+    assert!(refused_as(&["4"], Some(4)));
+    assert!(refused_as(&["2"], Some(2)));
+    assert!(refused_as(&["3", "5"], Some(5)));
+    assert!(refused_as(&["three"], None));
+    assert!(refused_as(&["+3"], None));
+    assert!(refused_as(&["3, 3"], None));
+    assert!(refused_as(&[""], None));
+}
+
+#[test]
 fn a_size_refusal_carries_the_status_of_the_response_it_refuses() {
     use super::access::{HttpError, HttpLimits, check_size_limits};
     use http::StatusCode;

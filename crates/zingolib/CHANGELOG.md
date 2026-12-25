@@ -69,6 +69,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   treats that variant as a fixed refusal and does not retry it.
   `HeadersTooLarge` and `BodyTooLarge` are struct variants, `{ limit, status }`,
   that carry the status of the response they refused.
+  `netutils::HttpError::ContentLengthMismatch` is a new variant: `https_get`
+  and `https_post` refuse a `Content-Length` header that is not the byte
+  count of the body, before anything is sent. The price race treats it as a
+  fixed refusal.
 - **Breaking:** `SendError::Unroutable` is a new variant. It carries the
   `GetClientError` of a session that is online and cannot make a
   `Transmitter` for its indexer, for example a mixnet route to an `http`

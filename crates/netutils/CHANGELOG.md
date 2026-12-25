@@ -87,13 +87,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `SenderExposed` and `Unreached` mean that nothing was sent.
 - **Breaking:** `HttpError::Request` is gone. A request is built from parts
   that are already valid, so that failure cannot occur.
-- zingolib does not inspect the names of the request headers and refuses
-  none. The caller owns three duties. A header that names the device, such as
+- **Breaking:** `HttpError::ContentLengthMismatch { declared, actual }` is a
+  new variant. A request whose `Content-Length` header is not the byte count
+  of its body is refused before anything is sent. `declared` is `None` when
+  the header is not a plain number. A request with no `Content-Length`, or
+  with the true count, is sent as the caller wrote it.
+- zingolib inspects no other request header and refuses none by name. The
+  caller owns three duties. A header that names the device, such as
   `Forwarded`, `Via`, `X-Forwarded-For` or `X-Real-IP`, reaches the host and
   tells it the address the mixnet hides: never pass one. A `Host` header can
-  contradict the URL: never pass one. A `Connection`, `Content-Length`,
-  `Transfer-Encoding` or other hop-by-hop header can contradict the framing
-  of the request: never pass one.
+  contradict the URL: never pass one. A `Connection`, `Transfer-Encoding` or
+  other hop-by-hop header can contradict the framing of the request: never
+  pass one.
 - Privacy of request headers. zingolib adds no header, stores no header
   between calls, and follows no redirect, so a header reaches only the host of
   the URL. The exit sees the request's encrypted length, which grows with the

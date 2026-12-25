@@ -31,7 +31,7 @@ impl ZingolibError::text(&self) -> String
 #[derive(uniffi::Record)] HttpResponse { status: u16, headers: Vec<HttpHeader>, body: Vec<u8> }
 #[derive(uniffi::Record)] HttpHeader { name: String, value: String }
 #[derive(uniffi::Enum)] HeaderFault = Name | Value | Count
-#[derive(uniffi::Error)] NymRequestError = Offline | MixnetOff | NotHttps | InvalidRequest { detail: String } | InvalidHeader { index: u64, fault: HeaderFault } | UnknownMethod { method: String } | Unreached { detail: String } | Lost { detail: String } | HeadersTooLarge { limit: u64, status: u16 } | BodyTooLarge { limit: u64, status: u16 } | Deadline { after_ms: u64 } | GrpcStatus { code: i32, detail: String } | Internal { detail: String }
+#[derive(uniffi::Error)] NymRequestError = Offline | MixnetOff | NotHttps | InvalidRequest { detail: String } | InvalidHeader { index: u64, fault: HeaderFault } | ContentLengthMismatch { declared: Option<u64>, actual: u64 } | UnknownMethod { method: String } | Unreached { detail: String } | Lost { detail: String } | HeadersTooLarge { limit: u64, status: u16 } | BodyTooLarge { limit: u64, status: u16 } | Deadline { after_ms: u64 } | GrpcStatus { code: i32, detail: String } | Internal { detail: String }
 init_logging() -> Result<String, ZingolibError>
 init_new(connection: IndexerConnection, birthday: u32) -> Result<String, ZingolibError>
 init_from_seed(seed: String, birthday: u32, connection: IndexerConnection) -> Result<String, ZingolibError>
