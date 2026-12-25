@@ -43,7 +43,8 @@ impl Delivery {
     ///
     /// - too fast: under [`KEPT_SHARE`] of the stream acknowledged over [`MIXNET_DELIVERY_WINDOW`]
     ///   → carries the lesser of the window's rate and [`MIXNET_DELIVERY_RECENT`]'s (the window's
-    ///   start predates a slowdown, a delivered backlog inflates the tail)
+    ///   start predates a slowdown, a delivered backlog inflates the tail); the tail's rate
+    ///   counts only its readings that acknowledged bytes (a stall under an outage ≠ slower)
     /// - count gone down = another socket: judged afresh after [`WARM_UP_READINGS`]
     /// - [`OUTAGE_READINGS`] without progress: window dropped (link down ≠ link slow)
     pub(super) fn sample(&mut self, acked: u64) -> Option<u64> {
@@ -73,17 +74,48 @@ impl Delivery {
         carried_when_too_fast(
             self.rate,
             self.carried_over(MIXNET_DELIVERY_WINDOW)?,
-            self.carried_over(MIXNET_DELIVERY_RECENT)?,
+            self.carried_while_progressing(MIXNET_DELIVERY_RECENT)?,
         )
     }
 
-    /// Bytes/s acknowledged over the last `span`, `None` until the window holds that much
     fn carried_over(&self, span: Duration) -> Option<u64> {
-        let last = self.window.back()?;
-        let first_index = self.window.len().checked_sub(readings(span) + 1)?;
-        let first = self.window.get(first_index)?;
-        Some((last - first) / span.as_secs())
+        let progress = self.progress_over(span)?;
+        Some(progress.bytes / span.as_secs())
     }
+
+    fn carried_while_progressing(&self, span: Duration) -> Option<u64> {
+        let progress = self.progress_over(span)?;
+        let seconds = progress.readings * MIXNET_DELIVERY_SAMPLE.as_secs();
+        Some(progress.bytes.checked_div(seconds).unwrap_or(0))
+    }
+
+    fn progress_over(&self, span: Duration) -> Option<Progress> {
+        let first_index = self.window.len().checked_sub(readings(span) + 1)?;
+        Some(progress(self.window.iter().skip(first_index).copied()))
+    }
+}
+
+struct Progress {
+    bytes: u64,
+    readings: u64,
+}
+
+fn progress(acked: impl Iterator<Item = u64> + Clone) -> Progress {
+    acked
+        .clone()
+        .zip(acked.skip(1))
+        .map(|(before, after)| after.saturating_sub(before))
+        .filter(|gained| *gained > 0)
+        .fold(
+            Progress {
+                bytes: 0,
+                readings: 0,
+            },
+            |progress, gained| Progress {
+                bytes: progress.bytes + gained,
+                readings: progress.readings + 1,
+            },
+        )
 }
 
 fn carried_when_too_fast(rate: u64, over_window: u64, recent: u64) -> Option<u64> {
@@ -125,6 +157,25 @@ mod tests {
         assert_eq!(
             verdicts, expected,
             "40 kB/s for 45 s, then a 150 kB/s flush for 15 s"
+        );
+    }
+
+    #[test]
+    fn a_stall_shorter_than_an_outage_does_not_lower_the_carried_rate_of_the_tail() {
+        let mut delivery = warmed_up();
+        let stalled = |second: u64| match second {
+            0..=50 => second * 60_000,
+            51..=53 => 50 * 60_000,
+            _ => (second - 3) * 60_000,
+        };
+        let verdicts: Vec<_> = (0..=60)
+            .map(|second| delivery.sample(stalled(second)))
+            .collect();
+        let mut expected = [None; 61];
+        expected[60] = Some(57_000);
+        assert_eq!(
+            verdicts, expected,
+            "60 kB/s with a 3 s stall in the last 15 s: the window's 57 kB/s, never the tail's 48 kB/s"
         );
     }
 
