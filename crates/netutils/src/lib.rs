@@ -122,12 +122,24 @@ fn mozilla_roots() -> rustls::RootCertStore {
     rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned())
 }
 
-fn client_tls_config(roots: rustls::RootCertStore) -> rustls::ClientConfig {
-    let mut config = rustls::ClientConfig::builder_with_provider(crypto::process_crypto_provider())
+fn safe_default_versions<Side: rustls::ConfigSide>(
+    builder: rustls::ConfigBuilder<Side, rustls::WantsVersions>,
+) -> rustls::ConfigBuilder<Side, rustls::WantsVerifier> {
+    builder
         .with_safe_default_protocol_versions()
         .expect("the process crypto provider holds a cipher suite for a default TLS version")
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+}
+
+fn client_config_trusting(roots: rustls::RootCertStore) -> rustls::ClientConfig {
+    safe_default_versions(rustls::ClientConfig::builder_with_provider(
+        crypto::process_crypto_provider(),
+    ))
+    .with_root_certificates(roots)
+    .with_no_client_auth()
+}
+
+fn client_tls_config(roots: rustls::RootCertStore) -> rustls::ClientConfig {
+    let mut config = client_config_trusting(roots);
 
     // Resumption MUST be set to disabled to stop us from resending
     // tracking tokens to server when switching from wifi->cellular backhaul
@@ -993,9 +1005,6 @@ mod tests {
     /// This is used to verify that the client-side root-store injection
     /// (`with_localhost_cert`) actually enables successful TLS handshakes.
     fn load_test_server_config() -> std::sync::Arc<rustls::ServerConfig> {
-        // Tests build rustls configs directly, outside client_tls_config's
-        // install path.
-        crate::ensure_default_crypto_provider();
         let cert_pem =
             std::fs::read("test-data/localhost.pem").expect("missing test-data/localhost.pem");
         let key_pem =
@@ -1012,12 +1021,12 @@ mod tests {
             .expect("failed to read private key")
             .expect("no private key found");
 
-        let config = rustls::ServerConfig::builder_with_provider(crypto::process_crypto_provider())
-            .with_safe_default_protocol_versions()
-            .expect("the process crypto provider holds a cipher suite for a default TLS version")
-            .with_no_client_auth()
-            .with_single_cert(certs, key)
-            .expect("bad cert or key");
+        let config = safe_default_versions(rustls::ServerConfig::builder_with_provider(
+            crypto::process_crypto_provider(),
+        ))
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .expect("test-data holds a certificate and the private key that matches it");
 
         std::sync::Arc::new(config)
     }
@@ -1101,14 +1110,7 @@ mod tests {
         // Build client root store and add the test cert.
         let roots = with_localhost_cert(rustls::RootCertStore::empty());
 
-        let client_config =
-            rustls::ClientConfig::builder_with_provider(crypto::process_crypto_provider())
-                .with_safe_default_protocol_versions()
-                .expect(
-                    "the process crypto provider holds a cipher suite for a default TLS version",
-                )
-                .with_root_certificates(roots)
-                .with_no_client_auth();
+        let client_config = client_config_trusting(roots);
 
         // This MUST allow http1 since the server uses hyper http1 builder.
         let https = hyper_rustls::HttpsConnectorBuilder::new()
