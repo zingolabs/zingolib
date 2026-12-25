@@ -76,9 +76,26 @@ pub(super) fn sealed(headers: http::HeaderMap) -> Result<http::HeaderMap, Header
     }
 }
 
+pub(super) fn size(headers: &http::HeaderMap) -> usize {
+    headers
+        .iter()
+        .map(|(name, value)| name.as_str().len().saturating_add(value.len()))
+        .fold(0, usize::saturating_add)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{HeaderRefusal, HeaderRefused, hidden_from_debug, refusal, sealed};
+    use super::{HeaderRefusal, HeaderRefused, hidden_from_debug, refusal, sealed, size};
+
+    #[test]
+    fn the_size_of_a_header_block_is_the_bytes_of_its_names_and_values() {
+        let mut headers = http::HeaderMap::new();
+        assert_eq!(size(&headers), 0);
+        headers.append("a", http::HeaderValue::from_static("12"));
+        headers.append("a", http::HeaderValue::from_static("3"));
+        headers.append("bc", http::HeaderValue::from_static(""));
+        assert_eq!(size(&headers), 7);
+    }
 
     const UNDERSCORE_SPELLINGS: [&str; 4] = [
         "x_forwarded_for",

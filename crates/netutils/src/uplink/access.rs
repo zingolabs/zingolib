@@ -155,6 +155,7 @@ pub struct NetworkStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HttpLimits {
     pub timeout: Duration,
+    pub max_headers: usize,
     pub max_body: usize,
 }
 
@@ -180,6 +181,8 @@ pub enum HttpError {
     Unreached(hyper_util::client::legacy::Error),
     #[error("connection lost mid-request: {0}")]
     Lost(tower::BoxError),
+    #[error("response headers over {0} bytes")]
+    HeadersTooLarge(usize),
     #[error("response body over {0} bytes")]
     BodyTooLarge(usize),
     #[error("no answer within {0:?}")]
@@ -204,6 +207,7 @@ struct Inner {
 /// # async fn fetch(access: NetworkAccess, url: http::Uri) {
 /// # let limits = zl_netutils::uplink::HttpLimits {
 /// #     timeout: std::time::Duration::from_secs(1),
+/// #     max_headers: 1,
 /// #     max_body: 1,
 /// # };
 /// let _ = access.get(url, http::HeaderMap::new(), limits).await;
@@ -347,6 +351,10 @@ async fn watch_path(path: watch::Sender<PathReport>, os_changed: Arc<Notify>) {
     }
 }
 
+pub(super) fn declares_more_than(declared: &http_body::SizeHint, max_body: usize) -> bool {
+    u64::try_from(max_body).is_ok_and(|max_body| declared.lower() > max_body)
+}
+
 pub(crate) async fn fetch<C>(
     transport: C,
     roots: rustls::RootCertStore,
@@ -357,6 +365,7 @@ where
     hyper_rustls::HttpsConnector<C>:
         hyper_util::client::legacy::connect::Connect + Clone + Send + Sync + 'static,
 {
+    use http_body::Body as _;
     use http_body_util::{BodyExt, LengthLimitError, Limited};
     use hyper_rustls::HttpsConnectorBuilder;
     use hyper_util::client::legacy::Client;
@@ -378,6 +387,12 @@ where
                 false => HttpError::Lost(error.into()),
             })?;
         let (answer, body) = response.into_parts();
+        if headers::size(&answer.headers) > limits.max_headers {
+            return Err(HttpError::HeadersTooLarge(limits.max_headers));
+        }
+        if declares_more_than(&body.size_hint(), limits.max_body) {
+            return Err(HttpError::BodyTooLarge(limits.max_body));
+        }
         let body = Limited::new(body, limits.max_body).collect().await;
         let body = body.map_err(|error| match error.is::<LengthLimitError>() {
             true => HttpError::BodyTooLarge(limits.max_body),

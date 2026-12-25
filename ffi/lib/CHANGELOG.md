@@ -102,6 +102,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   list of `HttpHeader { name, value }`. The `content_type` argument of
   `nym_http_post` is gone: pass `content-type` in `headers`. A repeated name
   is sent once per entry, in the order given.
+- **Breaking:** `HttpLimits` has a new field, `max_headers`: the bound on the
+  bytes of the response header names and values. A response over it fails with
+  the new `NymRequestError::HeadersTooLarge { limit }` before the body is
+  read. A response that declares a `Content-Length` over `max_body` fails with
+  `BodyTooLarge` before the body is read.
 - **Breaking:** `HttpResponse` carries `headers`, every response header in
   the order the host sent it. Names are lowercase. A value that is not UTF-8
   has each invalid byte replaced by U+FFFD.

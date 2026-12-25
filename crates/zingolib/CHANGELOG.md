@@ -65,6 +65,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that zingolib refuses to send: one that names the device, `Host`, or a
   hop-by-hop header. The `zl-netutils` changelog states what a request header
   reveals to the host.
+- **Breaking:** `netutils::HttpLimits` has a new field, `max_headers`, and
+  `netutils::HttpError` has a new variant, `HeadersTooLarge`. The price race
+  treats that variant as a fixed refusal and does not retry it.
 - **Breaking:** `SendError::Unroutable` is a new variant. It carries the
   `GetClientError` of a session that is online and cannot make a
   `Transmitter` for its indexer, for example a mixnet route to an `http`

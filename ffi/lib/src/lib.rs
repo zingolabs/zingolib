@@ -79,6 +79,7 @@ const INDEXER_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// `zec_price()`: sources raced until 90 s (a Nym fetch at the README's design floor takes 30–90 s)
 const PRICE_LIMITS: zingolib::netutils::HttpLimits = zingolib::netutils::HttpLimits {
     timeout: Duration::from_secs(90),
+    max_headers: 1 << 14,
     max_body: 1 << 20,
 };
 
@@ -4305,6 +4306,7 @@ pub fn os_reported_change() -> Result<(), ZingolibError> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct HttpLimits {
     pub timeout_ms: u64,
+    pub max_headers: u64,
     pub max_body: u64,
 }
 
@@ -4379,6 +4381,8 @@ pub enum NymRequestError {
     Unreached { detail: String },
     #[error("connection lost mid-request: {detail}")]
     Lost { detail: String },
+    #[error("response headers over {limit} bytes")]
+    HeadersTooLarge { limit: u64 },
     #[error("response body over {limit} bytes")]
     BodyTooLarge { limit: u64 },
     #[error("no answer within {after_ms} ms")]
@@ -4408,6 +4412,9 @@ fn nym_request_error(error: LightClientError) -> NymRequestError {
             },
             HttpError::Unreached(_) => NymRequestError::Unreached { detail },
             HttpError::Lost(_) => NymRequestError::Lost { detail },
+            HttpError::HeadersTooLarge(limit) => NymRequestError::HeadersTooLarge {
+                limit: u64::try_from(limit).unwrap_or(u64::MAX),
+            },
             HttpError::BodyTooLarge(limit) => NymRequestError::BodyTooLarge {
                 limit: u64::try_from(limit).unwrap_or(u64::MAX),
             },
@@ -4457,12 +4464,20 @@ where
 }
 
 fn http_limits(limits: HttpLimits) -> Result<zingolib::netutils::HttpLimits, NymRequestError> {
+    let max_headers =
+        usize::try_from(limits.max_headers).map_err(|_| NymRequestError::InvalidRequest {
+            detail: format!(
+                "max_headers {} does not fit this device",
+                limits.max_headers
+            ),
+        })?;
     let max_body =
         usize::try_from(limits.max_body).map_err(|_| NymRequestError::InvalidRequest {
             detail: format!("max_body {} does not fit this device", limits.max_body),
         })?;
     Ok(zingolib::netutils::HttpLimits {
         timeout: Duration::from_millis(limits.timeout_ms),
+        max_headers,
         max_body,
     })
 }
@@ -4681,7 +4696,7 @@ mod nym_request_tests {
             name: http::HeaderName::from_static("x-real-ip"),
             reason: zingolib::netutils::HeaderRefusal::NamesTheDevice,
         };
-        let cases: [(LightClientError, NymRequestError); 10] = [
+        let cases: [(LightClientError, NymRequestError); 11] = [
             (LightClientError::Offline, NymRequestError::Offline),
             (
                 HttpError::HeaderRefused(refused).into(),
@@ -4692,6 +4707,10 @@ mod nym_request_tests {
             ),
             (HttpError::NotHttps.into(), NymRequestError::NotHttps),
             (HttpError::SenderExposed.into(), NymRequestError::MixnetOff),
+            (
+                HttpError::HeadersTooLarge(4096).into(),
+                NymRequestError::HeadersTooLarge { limit: 4096 },
+            ),
             (
                 HttpError::BodyTooLarge(1024).into(),
                 NymRequestError::BodyTooLarge { limit: 1024 },
@@ -4735,6 +4754,7 @@ mod nym_request_tests {
         // refused before the session is touched
         let limits = HttpLimits {
             timeout_ms: 1000,
+            max_headers: 4096,
             max_body: 1024,
         };
         assert!(matches!(
