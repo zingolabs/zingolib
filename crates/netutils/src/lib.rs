@@ -122,20 +122,12 @@ fn mozilla_roots() -> rustls::RootCertStore {
     rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned())
 }
 
-fn safe_default_versions<Side: rustls::ConfigSide>(
-    builder: rustls::ConfigBuilder<Side, rustls::WantsVersions>,
-) -> rustls::ConfigBuilder<Side, rustls::WantsVerifier> {
-    builder
+fn client_config_trusting(roots: rustls::RootCertStore) -> rustls::ClientConfig {
+    rustls::ClientConfig::builder_with_provider(crypto::process_crypto_provider())
         .with_safe_default_protocol_versions()
         .expect("the process crypto provider holds a cipher suite for a default TLS version")
-}
-
-fn client_config_trusting(roots: rustls::RootCertStore) -> rustls::ClientConfig {
-    safe_default_versions(rustls::ClientConfig::builder_with_provider(
-        crypto::process_crypto_provider(),
-    ))
-    .with_root_certificates(roots)
-    .with_no_client_auth()
+        .with_root_certificates(roots)
+        .with_no_client_auth()
 }
 
 fn client_tls_config(roots: rustls::RootCertStore) -> rustls::ClientConfig {
@@ -1021,12 +1013,12 @@ mod tests {
             .expect("failed to read private key")
             .expect("no private key found");
 
-        let config = safe_default_versions(rustls::ServerConfig::builder_with_provider(
-            crypto::process_crypto_provider(),
-        ))
-        .with_no_client_auth()
-        .with_single_cert(certs, key)
-        .expect("test-data holds a certificate and the private key that matches it");
+        let config = rustls::ServerConfig::builder_with_provider(crypto::process_crypto_provider())
+            .with_safe_default_protocol_versions()
+            .expect("the process crypto provider holds a cipher suite for a default TLS version")
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .expect("test-data holds a certificate and the private key that matches it");
 
         std::sync::Arc::new(config)
     }
