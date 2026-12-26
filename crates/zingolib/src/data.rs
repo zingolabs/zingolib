@@ -12,7 +12,7 @@ pub mod proposal;
 const OPAQUE_PANIC_PAYLOAD: &str = "a panic payload that is neither &str nor String";
 
 /// Return type for fns that poll the status of task handles.
-pub enum PollReport<T, E> {
+pub enum PollOutcome<T, E> {
     /// Task has not been launched.
     NoHandle,
     /// Task is not complete.
@@ -22,9 +22,9 @@ pub enum PollReport<T, E> {
     Panicked(String),
 }
 
-impl<T, E> PollReport<T, E> {
+impl<T, E> PollOutcome<T, E> {
     /// ```
-    /// use zingolib::data::PollReport;
+    /// use zingolib::data::PollOutcome;
     ///
     /// let runtime = tokio::runtime::Builder::new_current_thread()
     ///     .build()
@@ -36,29 +36,29 @@ impl<T, E> PollReport<T, E> {
     ///     }
     ///     Ok::<(), ()>(())
     /// });
-    /// let report = PollReport::from_join(runtime.block_on(task));
-    /// assert!(matches!(report, PollReport::Panicked(text) if text == "the task gives up"));
+    /// let report = PollOutcome::from_join(runtime.block_on(task));
+    /// assert!(matches!(report, PollOutcome::Panicked(text) if text == "the task gives up"));
     /// ```
     pub fn from_join(joined: Result<Result<T, E>, JoinError>) -> Self {
         match joined {
-            Ok(result) => PollReport::Ready(result),
+            Ok(result) => PollOutcome::Ready(result),
             Err(join_error) if join_error.is_panic() => {
-                PollReport::Panicked(panic_text(join_error.into_panic().as_ref()))
+                PollOutcome::Panicked(panic_text(join_error.into_panic().as_ref()))
             }
-            Err(join_error) => PollReport::Panicked(join_error.to_string()),
+            Err(join_error) => PollOutcome::Panicked(join_error.to_string()),
         }
     }
 
     /// - Takes the handle out of `handle` when its task has ended.
     pub(crate) fn poll(handle: &mut Option<task::JoinHandle<Result<T, E>>>) -> Self {
         let Some(mut running) = handle.take() else {
-            return PollReport::NoHandle;
+            return PollOutcome::NoHandle;
         };
         match (&mut running).now_or_never() {
-            Some(joined) => PollReport::from_join(joined),
+            Some(joined) => PollOutcome::from_join(joined),
             None => {
                 *handle = Some(running);
-                PollReport::NotReady
+                PollOutcome::NotReady
             }
         }
     }

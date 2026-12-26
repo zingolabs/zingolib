@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   calls any unary lightwallet-protocol method by its path, with proto3 JSON in
   and out.
 - `network_status()` answers `NetworkStatus { indexer, nym }`, absent while
-  offline: `indexer` is an `UplinkReport { status, label, severity }` and
+  offline: `indexer` is an `UplinkSummary { status, label, severity }` and
   `nym` a `NymStatus`. The library restarts a lost Nym client by itself.
 - `os_reported_change()` tells the uplink the host's network changed.
 - `parse_address` answers `can_receive_memo` for every address and
@@ -97,6 +97,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   three proposing calls now say so.
 
 ### Changed
+- **Breaking:** `nym_http_get(url, headers, limits)` and
+  `nym_http_post(url, headers, body, limits)` take the request headers as a
+  list of `HttpHeader { name, value }`. The `content_type` argument of
+  `nym_http_post` is gone: pass `content-type` in `headers`. A repeated name
+  is sent once per entry. The entries of one name keep the order given. They
+  are sent together, at the place of the first entry of that name.
+- **Breaking:** `HttpLimits` has a new field, `max_headers`: the bound on the
+  bytes of the response header names and values. A response over it fails with
+  the new `NymRequestError::HeadersTooLarge { limit, status }` before the body
+  is read. A response that declares a `Content-Length` over `max_body` fails
+  with `BodyTooLarge { limit, status }` before the body is read. **Breaking:**
+  `status` is new on both: the status of the response that was refused. Both
+  arrive after the host has answered, and `Lost` and `Deadline` can arrive
+  after the host has acted, so repeat only an idempotent request after any of
+  the four. A response that has ended when
+  its headers arrive, such as a `304 Not Modified`, is returned whatever
+  length it declares.
+- **Breaking:** `HttpResponse` carries `headers`, every response header the
+  host sent. The headers are grouped by name: the names stand in the order of
+  their first appearance, and the values of one name keep the order the host
+  sent them. The order between headers of different names is not the order
+  on the wire. Names are lowercase. A value that is not UTF-8
+  has each invalid byte replaced by U+FFFD.
+- `NymRequestError::InvalidHeader { index, fault }` reports a header that is
+  not legal HTTP by its position in the list, and never shows its text.
+  It fails before anything is sent.
+- **Breaking:** `NymRequestError::ContentLengthMismatch { declared, actual }`
+  is a new variant. A request whose `Content-Length` header is not the byte
+  count of its body fails before anything is sent. `declared` is absent when
+  the header is not a plain number. Count the bytes of the body, not the
+  characters of a string, or pass no `Content-Length`.
+- The library inspects no other request header and refuses none by name that
+  is legal HTTP. The app owns that duty: never pass a header that
+  names the device (`Forwarded`, `Via`, `X-Forwarded-For`, `X-Real-IP` and
+  their kind), `Host`, or a hop-by-hop header. A header that names the device
+  tells the host the address the mixnet hides.
+- Privacy of request headers. The library adds no header, stores no header
+  between calls, and follows no redirect. A header whose value is the same on
+  every call lets the host link those calls across fresh exits: a key shared
+  by every user of an app narrows the caller to that app, and a value unique
+  to an install or a user is a lasting pseudonym. Sending back a `Set-Cookie`
+  or an `ETag` links calls the same way. The Rust `Debug` output of
+  `HttpHeader` hides the value, but the Kotlin and Swift text forms of the
+  record print it, so do not log a header.
 - A send, a shield or a migration part on a session that runs no Nym client
   fails, where it transmitted over nakednet. The Binding Layer does not
   enable zingolib's `experimental` feature, and it always sets the
@@ -266,6 +310,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Indexer connections and the untunneled price fetch resolve host names over
   DNS-over-HTTPS and DNS-over-TLS, where they asked the operating system's
   resolver, so no lookup goes out as plaintext DNS.
+- **Breaking:** `execute_due_parts`, which exists only in a build with the
+  `unstable` feature, answers with new JSON keys. The list `outcomes` is
+  `part_reports`, and the key `result` of each entry is `outcome`. Zingolib
+  now names an enum of the ways a call ended an `Outcome` and a struct of
+  facts about what a call did a `Report`, and retires the suffix `Result`.
+  The keys follow the renamed `BatchReport::part_reports`
+  and `PartReport::outcome`. The values under each key are unchanged.
 
 ### Removed
 - **Breaking:** `attach_mixnet`, `enable_mixnet`, `disable_mixnet`,

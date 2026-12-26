@@ -1,12 +1,117 @@
 use std::time::Duration;
 
 use super::{
-    Call, Dial, Limits, PathReport, PathStatus, ServerObservations, ServerStatus, Severity,
+    Call, Dial, Limits, PathStatus, PathSummary, ServerObservations, ServerStatus, Severity,
     UplinkStatus,
 };
 
 const fn ms(millis: u64) -> Duration {
     Duration::from_millis(millis)
+}
+
+#[test]
+fn a_declared_length_fails_early_only_when_it_is_over_the_limit() {
+    use super::access::declares_more_than;
+    use http_body::SizeHint;
+
+    const LIMIT: usize = 1024;
+    let over = SizeHint::with_exact(1025);
+    let at = SizeHint::with_exact(1024);
+    let undeclared = SizeHint::default();
+    assert!(declares_more_than(&over, LIMIT));
+    assert!(!declares_more_than(&at, LIMIT));
+    assert!(!declares_more_than(&undeclared, LIMIT));
+    assert!(!declares_more_than(&undeclared, 0));
+    assert!(declares_more_than(&SizeHint::with_exact(1), 0));
+}
+
+#[test]
+fn a_content_length_passes_only_when_it_is_the_bytes_of_the_body() {
+    use super::access::{HttpError, check_content_length};
+
+    const BODY_BYTES: usize = 3;
+    let declaring = |values: &[&'static str]| {
+        let mut headers = http::HeaderMap::new();
+        for value in values {
+            headers.append(
+                http::header::CONTENT_LENGTH,
+                http::HeaderValue::from_static(value),
+            );
+        }
+        headers
+    };
+    let refused_as = |values: &[&'static str], declared: Option<u64>| {
+        matches!(
+            check_content_length(&declaring(values), BODY_BYTES),
+            Err(HttpError::ContentLengthMismatch { declared: found, actual: BODY_BYTES })
+                if found == declared
+        )
+    };
+
+    assert!(matches!(
+        check_content_length(&declaring(&[]), BODY_BYTES),
+        Ok(())
+    ));
+    assert!(matches!(
+        check_content_length(&declaring(&["3"]), BODY_BYTES),
+        Ok(())
+    ));
+    assert!(matches!(
+        check_content_length(&declaring(&["3", "3"]), BODY_BYTES),
+        Ok(())
+    ));
+    assert!(refused_as(&["4"], Some(4)));
+    assert!(refused_as(&["2"], Some(2)));
+    assert!(refused_as(&["3", "5"], Some(5)));
+    assert!(refused_as(&["three"], None));
+    assert!(refused_as(&["+3"], None));
+    assert!(refused_as(&["3, 3"], None));
+    assert!(refused_as(&[""], None));
+}
+
+#[test]
+fn a_size_refusal_carries_the_status_of_the_response_it_refuses() {
+    use super::access::{HttpError, HttpLimits, check_size_limits};
+    use http::StatusCode;
+    use http_body::SizeHint;
+
+    const LIMITS: HttpLimits = HttpLimits {
+        timeout: ms(1000),
+        max_headers: 64,
+        max_body: 1024,
+    };
+    let fits = SizeHint::with_exact(1024);
+    let over = SizeHint::with_exact(1025);
+
+    assert!(matches!(
+        check_size_limits(StatusCode::CREATED, 64, false, &fits, LIMITS),
+        Ok(())
+    ));
+    assert!(matches!(
+        check_size_limits(StatusCode::CREATED, 65, false, &fits, LIMITS),
+        Err(HttpError::HeadersTooLarge {
+            limit: 64,
+            status: StatusCode::CREATED
+        })
+    ));
+    assert!(matches!(
+        check_size_limits(StatusCode::CREATED, 64, false, &over, LIMITS),
+        Err(HttpError::BodyTooLarge {
+            limit: 1024,
+            status: StatusCode::CREATED
+        })
+    ));
+    assert!(matches!(
+        check_size_limits(StatusCode::TOO_MANY_REQUESTS, 65, false, &over, LIMITS),
+        Err(HttpError::HeadersTooLarge {
+            limit: 64,
+            status: StatusCode::TOO_MANY_REQUESTS
+        })
+    ));
+    assert!(matches!(
+        check_size_limits(StatusCode::NOT_MODIFIED, 64, true, &over, LIMITS),
+        Ok(())
+    ));
 }
 
 #[test]
@@ -521,12 +626,12 @@ async fn a_path_change_redials_once_for_every_clone_of_a_channel() {
     });
 
     let uri: http::Uri = format!("http://{address}").parse().expect("uri");
-    let (path, path_reports) = watch::channel(PathReport {
+    let (path, path_summaries) = watch::channel(PathSummary {
         status: PathStatus::Up,
         changes: 0,
     });
-    let resolver = crate::dns::NetworkResolver::new(path_reports.clone());
-    let channel = IndexerChannel::redialled(uri, resolver, path_reports).expect("http URI");
+    let resolver = crate::dns::NetworkResolver::new(path_summaries.clone());
+    let channel = IndexerChannel::redialled(uri, resolver, path_summaries).expect("http URI");
     let mut first = crate::GrpcIndexer::over_channel(channel.clone());
     let mut second = crate::GrpcIndexer::over_channel(channel);
     let call = Duration::from_secs(5);
@@ -612,13 +717,17 @@ async fn live_nym_access_reaches_the_indexer_and_fetches_through_exits() {
 
     let limits = HttpLimits {
         timeout: ROUTED_RPC_TIMEOUT,
+        max_headers: 1 << 14,
         max_body: 1 << 20,
     };
-    let page = nym.get(uri.clone(), limits).await;
+    let page = nym.get(uri.clone(), http::HeaderMap::new(), limits).await;
     assert!(page.is_ok(), "GET through a fresh exit: {page:?}");
-    let json = http::HeaderValue::from_static("application/json");
+    let json = http::HeaderMap::from_iter([(
+        http::header::CONTENT_TYPE,
+        http::HeaderValue::from_static("application/json"),
+    )]);
     let posted = nym
-        .post(uri, hyper::body::Bytes::from_static(b"{}"), json, limits)
+        .post(uri, json, hyper::body::Bytes::from_static(b"{}"), limits)
         .await;
     assert!(posted.is_ok(), "POST through a fresh exit: {posted:?}");
     access.shutdown().await;
