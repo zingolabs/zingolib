@@ -152,7 +152,7 @@ where
 ///
 /// This is only intended to be used for transactions that pay everything to external recipients and therefore evaded
 /// trial decryption and transparent output scanning.
-/// For targetted scanning of transactions, scan targets should be added to the wallet using [`crate::add_scan_targets`] and
+/// For targetted scanning of transactions, scan targets should be added to the wallet using `SyncState::new_with_scan_targets` and
 /// the `FoundNote` priorities will be automatically set for scan prioritisation. Transactions with incoming notes
 /// are required to be scanned in the context of a scan task to correctly derive the nullifiers and positions for
 /// spending.

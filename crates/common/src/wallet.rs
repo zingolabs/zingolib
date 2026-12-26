@@ -97,8 +97,6 @@ impl ScanTargetPools {
 }
 
 impl ScanTarget {
-    /// A target to add through `pepper_sync::sync::add_scan_targets`. The blocks around `block_height` are prioritised for
-    /// scanning, and the transaction `txid` is scanned there when given.
     #[must_use]
     pub fn new(block_height: BlockHeight, txid: Option<TxId>) -> Self {
         Self {

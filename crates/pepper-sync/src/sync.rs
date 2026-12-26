@@ -62,7 +62,6 @@ pub mod truncate;
 pub(crate) use zl_common::engine::overlaps;
 pub use zl_common::sync::{
     MAX_REORG_ALLOWANCE, SHARDTREE_CHECKPOINT_ROLLING_WINDOW_SIZE, ScanPriority, ScanRange,
-    add_scan_targets,
 };
 
 // TODO: investigate a potential case where:
@@ -2181,7 +2180,9 @@ where
     let sync_state = wallet
         .get_sync_state_mut()
         .map_err(SyncError::WalletError)?;
-    add_scan_targets(sync_state, &scan_targets);
+    for scan_target in scan_targets {
+        sync_state.insert_scan_target(scan_target);
+    }
     wallet.set_save_flag().map_err(SyncError::WalletError)?;
 
     Ok(())
