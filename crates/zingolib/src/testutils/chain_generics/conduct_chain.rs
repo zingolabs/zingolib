@@ -1,4 +1,5 @@
 use zcash_primitives::transaction::TxId;
+use zcash_protocol::value::Zatoshis;
 
 use crate::config::{ClientConfig, WalletConfig};
 use crate::get_base_address_macro;
@@ -6,6 +7,7 @@ use crate::lightclient::LightClient;
 use crate::testutils::lightclient::from_inputs;
 use crate::testutils::timed;
 use crate::wallet::LightWallet;
+use crate::wallet::fees::REVISION_1_MARGINAL_FEE;
 use crate::wallet::keys::unified::ReceiverSelection;
 
 #[allow(async_fn_in_trait)]
@@ -113,6 +115,12 @@ pub trait ConductChain {
         .await;
 
         recipient
+    }
+
+    /// The ZIP 317 marginal fee a wallet pays on this chain when the indexer reports no other.
+    /// The default is Revision 1's, which every mocked chain charges.
+    fn marginal_fee(&self) -> Zatoshis {
+        REVISION_1_MARGINAL_FEE
     }
 
     /// how many blocks of leeway to allow the chain to Confirm a transaction

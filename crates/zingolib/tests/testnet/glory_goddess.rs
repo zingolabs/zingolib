@@ -46,11 +46,13 @@ async fn faucet_self_send(pool: PoolType, value: u64) -> (NetworkedTestEnvironme
 
 #[tokio::test]
 async fn testnet_send_to_self_orchard_glory_goddess() {
+    tracing_subscriber::fmt().init();
     faucet_self_send(PoolType::ORCHARD, SELF_SEND_VALUE).await;
 }
 
 #[tokio::test]
 async fn testnet_refuses_to_move_ironwood_funds_into_sapling_glory_goddess() {
+    tracing_subscriber::fmt().init();
     let mut environment = NetworkedTestEnvironment::setup().await;
     let mut client = environment.create_faucet().await;
     let sapling_address = get_base_address(&client, PoolType::SAPLING).await;
@@ -65,6 +67,7 @@ async fn testnet_refuses_to_move_ironwood_funds_into_sapling_glory_goddess() {
 
 #[tokio::test]
 async fn testnet_send_to_self_transparent_and_then_shield_glory_goddess() {
+    tracing_subscriber::fmt().init();
     let (mut environment, mut client) =
         faucet_self_send(PoolType::Transparent, TRANSPARENT_SELF_SEND_THEN_SHIELD).await;
     shield(&mut environment, &mut client).await;
@@ -72,6 +75,7 @@ async fn testnet_send_to_self_transparent_and_then_shield_glory_goddess() {
 
 #[tokio::test]
 async fn testnet_send_to_self_open_pools_glory_goddess() {
+    tracing_subscriber::fmt().init();
     let mut environment = NetworkedTestEnvironment::setup().await;
     let mut client = environment.create_faucet().await;
     for (pool, value) in [

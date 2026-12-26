@@ -249,7 +249,7 @@ where
         // mempool scan shows the same
         timed(
             "follow_proposal::mempool_sender_sync",
-            sender.sync_and_await(),
+            sender.sync_to_tip_and_await(),
         )
         .await
         .unwrap();
@@ -318,7 +318,7 @@ where
         for (recipient_index, recipient) in recipients.iter_mut().enumerate() {
             timed(
                 format!("follow_proposal::mempool_recipient[{recipient_index}]_sync").as_str(),
-                recipient.sync_and_await(),
+                recipient.sync_to_tip_and_await(),
             )
             .await
             .unwrap();
@@ -358,7 +358,7 @@ where
     timestamped_test_log("cross-checked mempool records.");
 
     let mut attempts = 0;
-    loop {
+    let sender_confirmed_statuses = loop {
         timed(
             format!("follow_proposal::confirm[{attempts}]::increase_chain_height").as_str(),
             environment.increase_chain_height(),
@@ -413,9 +413,9 @@ where
         assert_eq!(sender_confirmed_outputs, sender_recorded_outputs);
 
         let mut any_transaction_not_yet_confirmed = false;
-        for status in sender_confirmed_statuses {
+        for status in &sender_confirmed_statuses {
             timestamped_test_log(format!("matching on transaction status {status}.").as_str());
-            match status {
+            match *status {
                 ConfirmationStatus::Calculated(_block_height) => {
                     panic!("status regression to Calculated")
                 }
@@ -441,15 +441,15 @@ where
             attempts += 1;
             assert!((attempts <= patience), "ran out of patience");
         } else {
-            break;
+            break sender_confirmed_statuses;
         }
-    }
+    };
 
     let mut recipients_confirmed_outputs = vec![];
     for (recipient_index, recipient) in recipients.iter_mut().enumerate() {
         timed(
             format!("follow_proposal::confirmed_recipient[{recipient_index}]_sync").as_str(),
-            recipient.sync_and_await(),
+            recipient.sync_to_tip_and_await(),
         )
         .await
         .unwrap();
@@ -471,12 +471,9 @@ where
         .map(|stepwise_result| stepwise_result.unwrap())
         .map(|(value, status)| (Zatoshis::from_u64(value).unwrap(), status))
         .collect();
-        for status in recipient_confirmed_statuses {
-            assert_eq!(
-                status,
-                ConfirmationStatus::Confirmed(server_height_at_send + 1)
-            );
-        }
+        // A real chain may confirm a transaction later than the block after the send, so the recipient
+        // agrees with the height the sender saw.
+        assert_eq!(recipient_confirmed_statuses, sender_confirmed_statuses);
         recipients_confirmed_outputs.push(recipient_confirmed_outputs);
     }
     timestamped_test_log("cross-checked confirmed records.");

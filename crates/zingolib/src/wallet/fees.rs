@@ -55,7 +55,10 @@ fn fee_reduction_height(chain: &ChainType) -> Option<BlockHeight> {
 /// expected to mine at `expected_height`. An unknown height keeps
 /// Revision 1: a wallet that overpays still mines, one that underpays may
 /// not relay.
-fn revision_parameters(chain: &ChainType, expected_height: Option<BlockHeight>) -> (u64, u64) {
+pub(crate) fn revision_parameters(
+    chain: &ChainType,
+    expected_height: Option<BlockHeight>,
+) -> (u64, u64) {
     let reduced = fee_reduction_height(chain)
         .is_some_and(|height| expected_height.is_some_and(|expected| expected >= height));
     if reduced {
