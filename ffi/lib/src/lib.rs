@@ -39,7 +39,7 @@ use zingolib::config::{
     ChainType, ClientConfig, WalletConfig, construct_indexer_uri, lib_birthday,
 };
 use zingolib::data;
-use zingolib::data::PollReport;
+use zingolib::data::PollOutcome;
 use zingolib::data::parsed_address::parse_address_json;
 use zingolib::data::proposal::{ProportionalFeeProposal, ProportionalFeeShieldProposal, total_fee};
 use zingolib::data::receivers::Receivers;
@@ -2407,11 +2407,11 @@ pub fn get_value_transfers() -> Result<String, ZingolibError> {
 #[uniffi::export]
 pub fn poll_sync() -> Result<String, ZingolibError> {
     with_initialized_lightclient(|lightclient| match lightclient.poll_sync() {
-        PollReport::NoHandle => Ok("Sync task has not been launched.".to_string()),
-        PollReport::NotReady => Ok("Sync task is not complete.".to_string()),
-        PollReport::Panicked(text) => Err(FailureKind::Panic.with(text)),
-        PollReport::Ready(result) => match result {
-            Ok(sync_result) => {
+        PollOutcome::NoHandle => Ok("Sync task has not been launched.".to_string()),
+        PollOutcome::NotReady => Ok("Sync task is not complete.".to_string()),
+        PollOutcome::Panicked(text) => Err(FailureKind::Panic.with(text)),
+        PollOutcome::Ready(result) => match result {
+            Ok(sync_report) => {
                 // A bucket boundary's tree state is witnessable only while its
                 // checkpoint is retained, so the witness has to be taken on the
                 // sync that crosses it. `await_sync` does this for its own
@@ -2420,7 +2420,7 @@ pub fn poll_sync() -> Result<String, ZingolibError> {
                 RT.block_on(lightclient.capture_migration_witnesses())
                     .map_err(ffi_error)?;
                 Ok(json::object! {
-                    "sync_complete" => json::JsonValue::from(sync_progress::SessionReport::from(sync_result))
+                    "sync_complete" => json::JsonValue::from(sync_progress::SessionReport::from(sync_report))
                 }
                 .pretty(2))
             }
@@ -3893,15 +3893,15 @@ pub fn drain_orchard_to_ironwood() -> Result<String, ZingolibError> {
             // quick_immediate_migration holds the pause internally: it plans,
             // builds, and transmits under one stable wallet state, then resumes
             // sync on return. resume_sync: true is the normal case.
-            let summary = lightclient
+            let report = lightclient
                 .quick_immediate_migration(AccountId::ZERO, true)
                 .await
                 .map_err(ffi_error)?;
             Ok(object! {
-                "txids" => summary.txids.iter().map(|txid| txid.to_string()).collect::<Vec<_>>(),
-                "migrated" => summary.migrated,
-                "fee" => summary.fee,
-                "residual" => summary.residual,
+                "txids" => report.txids.iter().map(|txid| txid.to_string()).collect::<Vec<_>>(),
+                "migrated" => report.migrated,
+                "fee" => report.fee,
+                "residual" => report.residual,
             }
             .pretty(2))
         });
@@ -4196,15 +4196,15 @@ pub enum UplinkSeverity {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
-pub struct UplinkReport {
+pub struct UplinkSummary {
     pub status: UplinkStatus,
     pub label: String,
     pub severity: UplinkSeverity,
 }
 
-fn uplink_report(status: zingolib::netutils::UplinkStatus) -> UplinkReport {
+fn uplink_summary(status: zingolib::netutils::UplinkStatus) -> UplinkSummary {
     use zingolib::netutils::{Severity, UplinkStatus as Status};
-    UplinkReport {
+    UplinkSummary {
         status: match status {
             Status::Connecting => UplinkStatus::Connecting,
             Status::Fast => UplinkStatus::Fast,
@@ -4261,13 +4261,13 @@ fn nym_report(status: zingolib::netutils::NymStatus) -> NymStatus {
 /// price fetches go through, `None` with the mixnet off.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct NetworkStatus {
-    pub indexer: UplinkReport,
+    pub indexer: UplinkSummary,
     pub nym: Option<NymStatus>,
 }
 
 fn network_report(status: zingolib::netutils::NetworkStatus) -> NetworkStatus {
     NetworkStatus {
-        indexer: uplink_report(status.indexer),
+        indexer: uplink_summary(status.indexer),
         nym: status.nym.map(nym_report),
     }
 }
@@ -4803,7 +4803,7 @@ mod nym_request_tests {
 }
 
 #[cfg(test)]
-mod uplink_report_tests {
+mod uplink_summary_tests {
     use super::*;
 
     #[test]
@@ -4818,7 +4818,7 @@ mod uplink_report_tests {
         assert_eq!(
             network_report(reconnecting),
             NetworkStatus {
-                indexer: UplinkReport {
+                indexer: UplinkSummary {
                     status: UplinkStatus::Connected,
                     label: "Connected".to_string(),
                     severity: UplinkSeverity::Good,
@@ -4837,7 +4837,7 @@ mod uplink_report_tests {
         assert_eq!(
             network_report(mixnet_off),
             NetworkStatus {
-                indexer: UplinkReport {
+                indexer: UplinkSummary {
                     status: UplinkStatus::Slow,
                     label: "Slow".to_string(),
                     severity: UplinkSeverity::Warn,
@@ -4855,19 +4855,19 @@ mod uplink_report_tests {
                 zingolib::netutils::UplinkStatus::Slow,
                 zingolib::netutils::UplinkStatus::ServerOffline,
             ]
-            .map(uplink_report),
+            .map(uplink_summary),
             [
-                UplinkReport {
+                UplinkSummary {
                     status: UplinkStatus::Connected,
                     label: "Connected".to_string(),
                     severity: UplinkSeverity::Good,
                 },
-                UplinkReport {
+                UplinkSummary {
                     status: UplinkStatus::Slow,
                     label: "Slow".to_string(),
                     severity: UplinkSeverity::Warn,
                 },
-                UplinkReport {
+                UplinkSummary {
                     status: UplinkStatus::ServerOffline,
                     label: "Server Offline".to_string(),
                     severity: UplinkSeverity::Bad,
