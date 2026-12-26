@@ -17,10 +17,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 
 ### Removed
-- **Breaking:** `sync::add_scan_targets` is removed. It added targets to any
-  sync state, including one that a running engine reads, and the engine does
-  not see such a change until its next event. Every caller added targets to
-  a new sync state, which `SyncState::new_with_scan_targets` now makes.
 
 ### Fixed
 
