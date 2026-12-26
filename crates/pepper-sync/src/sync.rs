@@ -162,7 +162,7 @@ impl SyncStatus {
 
 /// Returned when [`crate::sync::sync`] successfully completes.
 #[derive(Debug, Clone)]
-pub struct SyncResult {
+pub struct SyncReport {
     pub sync_start_height: BlockHeight,
     pub sync_end_height: BlockHeight,
     pub blocks_scanned: u32,
@@ -247,7 +247,7 @@ pub async fn sync<C, P, W>(
     sync_mode: Arc<AtomicU8>,
     progress: watch::Sender<Option<SyncStatus>>,
     config: SyncConfig,
-) -> Result<SyncResult, SyncError<W::Error>>
+) -> Result<SyncReport, SyncError<W::Error>>
 where
     C: Clone
         + Indexer<TreeState = blockchain::TreeStateReply>
@@ -757,7 +757,7 @@ where
             panic!("unreachable. outside of the context of progress channel.");
         }
     };
-    // error is ignored as correct sync status data will be returned in the SyncResult return
+    // error is ignored as correct sync status data will be returned in the SyncReport return
     let _ignore_error = progress.send(Some(sync_status.clone()));
 
     drop(wallet_guard);
@@ -791,7 +791,7 @@ where
             scan_range.block_range().end - 1
         });
 
-    Ok(SyncResult {
+    Ok(SyncReport {
         sync_start_height: sync_status.sync_start_height,
         sync_end_height,
         blocks_scanned: sync_status.session_blocks_scanned,
@@ -1969,11 +1969,21 @@ where
         .expect("wallet height must exist after sync is initialised")
         + 1;
 
-    let transaction = zcash_primitives::transaction::Transaction::read(
-        &raw_transaction.data[..],
-        consensus::BranchId::for_height(consensus_parameters, mempool_height),
-    )
-    .map_err(ServerError::InvalidTransaction)?;
+    let transaction = match client::read_transaction(
+        consensus_parameters,
+        mempool_height,
+        &raw_transaction.data,
+    ) {
+        Ok(transaction) => transaction,
+        // mostly a stranger's. one of this wallet stops the sync once it is mined
+        Err(ServerError::UnrecognizedBundles { bundles, .. }) => {
+            tracing::warn!(
+                "skipped a mempool transaction with bundles this version cannot read: {bundles:?}"
+            );
+            return Ok(());
+        }
+        Err(error) => return Err(error.into()),
+    };
 
     tracing::debug!(
         "mempool received txid {} at height {}",
@@ -2713,7 +2723,7 @@ where
                 interval.reset();
                 loop {
                     tokio::select! {
-                        mempool_stream_message = mempool_stream.message() => {
+                        mempool_stream_message = mempool_stream.next() => {
                             match mempool_stream_message {
                                 Ok(Some(raw_transaction)) => {
                                      // counted before sending so the drain verdict never observes a zero count
@@ -6399,6 +6409,44 @@ mod test {
     }
 
     /// A session-start request is abandoned when shutdown is requested while it is pending.
+    mod mempool_transaction {
+        use std::collections::HashMap;
+
+        use zcash_protocol::consensus::{BlockHeight, TEST_NETWORK};
+
+        use crate::mocks::MockWalletBuilder;
+        use crate::protocol::RawTransaction;
+        use crate::sync::{ScanPriority, ScanRange, process_mempool_transaction};
+        use crate::wallet::SyncState;
+
+        const V7_UNKNOWN_BUNDLE_HEX: &str = include_str!("client/test_data/v7_unknown_bundle.hex");
+        const CHAIN_TIP: u32 = 4_732_143;
+
+        #[tokio::test]
+        async fn an_unrecognized_bundle_does_not_stop_the_sync() {
+            let mut wallet = MockWalletBuilder::new()
+                .sync_state(SyncState::new_for_test(vec![ScanRange::from_parts(
+                    BlockHeight::from_u32(CHAIN_TIP)..BlockHeight::from_u32(CHAIN_TIP + 1),
+                    ScanPriority::Scanned,
+                )]))
+                .create_mock_wallet();
+            let raw_transaction = RawTransaction {
+                data: hex::decode(V7_UNKNOWN_BUNDLE_HEX.trim()).expect("the test data is hex"),
+                height: 0,
+            };
+
+            let processed = process_mempool_transaction(
+                &TEST_NETWORK,
+                &HashMap::new(),
+                &mut wallet,
+                raw_transaction,
+            )
+            .await;
+
+            assert!(processed.is_ok(), "{processed:?}");
+        }
+    }
+
     mod unless_shutdown {
         use std::sync::atomic::{AtomicU8, Ordering};
         use std::time::Duration;

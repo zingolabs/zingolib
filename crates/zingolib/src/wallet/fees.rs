@@ -78,7 +78,7 @@ fn revision_parameters(chain: &ChainType, expected_height: Option<BlockHeight>) 
 /// received (an old backend answers `Unimplemented`, any transport failure)
 /// leave the revision's standard rule standing.
 pub(crate) fn effective_fee_rule(
-    reported: Option<StandardFeeReport>,
+    reported: Option<StandardFeeSummary>,
     chain: &ChainType,
     expected_height: Option<BlockHeight>,
 ) -> zip317::FeeRule {
@@ -108,7 +108,7 @@ pub(crate) fn effective_fee_rule(
 /// contact. Copyable and proto-free, so an event can carry it unchanged
 /// (zingolabs/zingolib#2820).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct StandardFeeReport {
+pub struct StandardFeeSummary {
     /// The reported marginal fee, zatoshis per logical action.
     pub fee_zat: u64,
     /// The backend fee-estimator version, `0` for the static ZIP 317
@@ -116,7 +116,7 @@ pub struct StandardFeeReport {
     pub estimator_version: u32,
 }
 
-impl From<StandardFee> for StandardFeeReport {
+impl From<StandardFee> for StandardFeeSummary {
     fn from(fee: StandardFee) -> Self {
         Self {
             fee_zat: fee.fee_zat,
@@ -125,7 +125,7 @@ impl From<StandardFee> for StandardFeeReport {
     }
 }
 
-impl Default for StandardFeeReport {
+impl Default for StandardFeeSummary {
     fn default() -> Self {
         Self {
             fee_zat: REVISION_1_MARGINAL_FEE.into_u64(),
@@ -146,8 +146,8 @@ mod tests {
     use zcash_primitives::transaction::fees::transparent::InputSize;
     use zcash_primitives::transaction::fees::zip317::P2PKH_STANDARD_OUTPUT_SIZE;
 
-    fn report(fee_zat: u64, estimator_version: u32) -> Option<StandardFeeReport> {
-        Some(StandardFeeReport {
+    fn report(fee_zat: u64, estimator_version: u32) -> Option<StandardFeeSummary> {
+        Some(StandardFeeSummary {
             fee_zat,
             estimator_version,
         })
@@ -266,7 +266,7 @@ mod tests {
     }
 
     #[test]
-    fn a_nonsense_fee_report_is_honored_at_the_cap() {
+    fn a_nonsense_fee_summary_is_honored_at_the_cap() {
         let mainnet = ChainType::Mainnet;
         let rule = effective_fee_rule(
             report(u64::MAX, STATIC_ZIP317_ESTIMATOR),
