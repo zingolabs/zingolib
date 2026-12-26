@@ -9,7 +9,9 @@ use std::time::Duration;
 
 mod access;
 mod channel;
+mod headers;
 mod record;
+mod trust;
 pub mod watch;
 
 pub(crate) use access::ExitChannel;
@@ -17,10 +19,14 @@ pub use access::{
     HttpError, HttpLimits, HttpResponse, NetworkAccess, NetworkStatus, NymClient, NymConfig,
     NymStatus, RequestTiming, Route, SendRoute,
 };
+#[cfg(test)]
+pub(crate) use access::{fetch, request};
 pub use channel::{IndexerChannel, ObservedCall};
 pub(crate) use channel::{LeastDeadline, Observed};
 pub use hyper::body::Bytes;
 pub use record::ServerRecorder;
+#[cfg(test)]
+pub(crate) use trust::TrustedRoots;
 
 /// Samples kept per recorder (older ones no longer describe the path or the server)
 const WINDOW: usize = 8;
@@ -71,7 +77,7 @@ pub enum PathStatus {
 /// Every channel's view of the path: `changes` = OS reports of another network since start
 /// (first report ≠ a change)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PathReport {
+pub(crate) struct PathSummary {
     pub(crate) status: PathStatus,
     pub(crate) changes: u64,
 }

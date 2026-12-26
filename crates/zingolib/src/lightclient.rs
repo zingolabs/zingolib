@@ -21,7 +21,7 @@ use zcash_transparent::address::TransparentAddress;
 use pepper_sync::{
     error::SyncError,
     keys::transparent::TransparentAddressId,
-    sync::{SyncResult, SyncStatus},
+    sync::{SyncReport, SyncStatus},
     wallet::SyncMode,
 };
 use zl_netutils::Indexer as _;
@@ -34,7 +34,7 @@ use crate::{
         LightWallet, RecoveryInfo, WalletSettings,
         balance::AccountBalance,
         error::{BalanceError, KeyError, SummaryError, WalletError},
-        fees::StandardFeeReport,
+        fees::StandardFeeSummary,
         keys::unified::{ReceiverSelection, UnifiedAddressId},
         summary::data::TransactionSummaries,
     },
@@ -124,7 +124,7 @@ pub struct LightClient {
     network: session::Session,
     wallet: WalletMeta,
     sync_mode: Arc<AtomicU8>,
-    sync_handle: Option<JoinHandle<Result<SyncResult, SyncError<WalletError>>>>,
+    sync_handle: Option<JoinHandle<Result<SyncReport, SyncError<WalletError>>>>,
     /// The receiving end of the sync engine's progress channel, answering status queries without the wallet lock.
     sync_progress: tokio::sync::watch::Receiver<Option<SyncStatus>>,
     save_active: Arc<AtomicBool>,
@@ -382,15 +382,15 @@ impl LightClient {
     ///
     /// // The one-call entry pauses any running sync itself, migrates against
     /// // that stable state, and resumes sync afterwards (the `true`).
-    /// // Completion is the returned summary (not a progress value), after
+    /// // Completion is the returned report (not a progress value), after
     /// // which the handle reads `None` again.
-    /// let summary = client.quick_immediate_migration(account, true).await?;
+    /// let report = client.quick_immediate_migration(account, true).await?;
     /// reporter.abort();
     ///
     /// println!(
     ///     "migrated {} zat across {} transactions",
-    ///     summary.migrated,
-    ///     summary.txids.len(),
+    ///     report.migrated,
+    ///     report.txids.len(),
     /// );
     /// # Ok(())
     /// # }
@@ -491,41 +491,74 @@ impl LightClient {
         self.network.sends_over_nakednet()
     }
 
+    /// - Holds the session's network access until the call returns.
+    fn over_nym<Refusal, Call, Calling, Answer, Failure>(
+        &self,
+        sender_exposed: Refusal,
+        call: Call,
+    ) -> impl Future<Output = Result<Answer, LightClientError>>
+    + Send
+    + use<Refusal, Call, Calling, Answer, Failure>
+    where
+        Refusal: Send,
+        Call: FnOnce(zl_netutils::uplink::NymClient) -> Calling + Send,
+        Calling: Future<Output = Result<Answer, Failure>> + Send,
+        LightClientError: From<Refusal> + From<Failure>,
+    {
+        let access = self.network.access().cloned();
+        async move {
+            let access = access.ok_or(LightClientError::Offline)?;
+            let nym = access.nym().cloned().ok_or(sender_exposed)?;
+            let answer = call(nym).await?;
+            drop(access);
+            Ok(answer)
+        }
+    }
+
     /// `GET url` through a fresh Nym exit ([`zl_netutils::uplink::NymClient::get`]), refused off
     /// the mixnet; returned future borrows nothing (drop the client's lock before awaiting it)
     pub fn https_get(
         &self,
         url: http::Uri,
+        headers: http::HeaderMap,
         limits: zl_netutils::uplink::HttpLimits,
     ) -> impl Future<Output = Result<zl_netutils::uplink::HttpResponse, LightClientError>> + Send + use<>
     {
-        let access = self.network.access().cloned();
-        async move {
-            let access = access.ok_or(LightClientError::Offline)?;
-            let nym = access
-                .nym()
-                .ok_or(zl_netutils::uplink::HttpError::SenderExposed)?;
-            Ok(nym.get(url, limits).await?)
-        }
+        self.over_nym(
+            zl_netutils::uplink::HttpError::SenderExposed,
+            move |nym| async move { nym.get(url, headers, limits).await },
+        )
     }
 
     /// `POST url` like [`Self::https_get`] ([`zl_netutils::uplink::NymClient::post`])
     pub fn https_post(
         &self,
         url: http::Uri,
+        headers: http::HeaderMap,
         body: zl_netutils::uplink::Bytes,
-        content_type: http::HeaderValue,
         limits: zl_netutils::uplink::HttpLimits,
     ) -> impl Future<Output = Result<zl_netutils::uplink::HttpResponse, LightClientError>> + Send + use<>
     {
-        let access = self.network.access().cloned();
-        async move {
-            let access = access.ok_or(LightClientError::Offline)?;
-            let nym = access
-                .nym()
-                .ok_or(zl_netutils::uplink::HttpError::SenderExposed)?;
-            Ok(nym.post(url, body, content_type, limits).await?)
-        }
+        self.over_nym(
+            zl_netutils::uplink::HttpError::SenderExposed,
+            move |nym| async move { nym.post(url, headers, body, limits).await },
+        )
+    }
+
+    /// One unary lightwallet-protocol call to `server` through a fresh Nym exit, request and answer
+    /// as proto3 JSON ([`zl_netutils::uplink::NymClient::unary_json`]), refused off the mixnet;
+    /// returned future borrows nothing (drop the client's lock before awaiting it)
+    pub fn grpc_json(
+        &self,
+        server: http::Uri,
+        method: String,
+        request: String,
+        timeout: std::time::Duration,
+    ) -> impl Future<Output = Result<String, LightClientError>> + Send + use<> {
+        self.over_nym(
+            zl_netutils::JsonCallError::SenderExposed,
+            move |nym| async move { nym.unary_json(server, &method, &request, timeout).await },
+        )
     }
 
     pub fn connected_indexer_uri(&self) -> Option<http::Uri> {
@@ -537,7 +570,7 @@ impl LightClient {
     /// serve the RPC (an old lightwalletd answers `Unimplemented`). Priced
     /// by the wallet's effective fee rule, which never pays below the ZIP 317
     /// standard marginal fee whatever the report says.
-    pub async fn standard_fee(&self) -> Option<StandardFeeReport> {
+    pub async fn standard_fee(&self) -> Option<StandardFeeSummary> {
         self.wallet().read().await.standard_fee()
     }
 

@@ -140,10 +140,11 @@ jobs:
           name: ${{ env.ARCHIVE }}
 
       # The partition count is the matrix's own size, so the shards and
-      # the denominator cannot drift apart.
+      # the denominator cannot drift apart. The ci profile sets the retries:
+      # a --retries flag here would override its rule for the live Nym tests.
       - name: Run the ${{ inputs.suite }} tests
         run: |
-          cargo nextest run --verbose --profile ci --retries 0 \
+          cargo nextest run --verbose --profile ci \
             --archive-file "${ARCHIVE}.tar.zst" \
             --workspace-remap ./ \
             --partition count:${{ matrix.partition }}/${{ strategy.job-total }} \

@@ -14,7 +14,7 @@ use crate::testutils::lightclient::{from_inputs, get_base_address};
 use crate::testutils::mock_indexer::{Fault, MockChain, MockNet, Rpc};
 use crate::testutils::synthetic_wallet;
 use crate::wallet::error::ProposeSendError;
-use crate::wallet::fees::StandardFeeReport;
+use crate::wallet::fees::StandardFeeSummary;
 use crate::wallet::keys::unified::ReceiverSelection;
 
 mod indexer_switch_findings;
@@ -1400,7 +1400,7 @@ async fn transparent_funds_mined_during_sync_session_are_detected() {
 
     tokio::time::timeout(std::time::Duration::from_secs(60), async {
         loop {
-            if let crate::data::PollReport::Ready(result) = client.poll_sync() {
+            if let crate::data::PollOutcome::Ready(result) = client.poll_sync() {
                 panic!("sync returned before the transparent funds were detected: {result:?}");
             }
             let transparent_balance = client
@@ -1768,7 +1768,7 @@ async fn scan_results_in_flight_when_chain_height_drops_are_discarded_and_rescan
 
     tokio::time::timeout(std::time::Duration::from_secs(60), async {
         loop {
-            if let crate::data::PollReport::Ready(result) = client.poll_sync() {
+            if let crate::data::PollOutcome::Ready(result) = client.poll_sync() {
                 panic!("sync returned before the lower chain was scanned: {result:?}");
             }
             {
@@ -2177,7 +2177,7 @@ async fn sync_rejects_server_below_minimum_lightwallet_protocol_version() {
 #[tokio::test]
 async fn a_backend_fee_above_standard_raises_the_effective_rule() {
     let mut net = MockNet::launch().await;
-    net.chain.write().await.standard_fee = StandardFeeReport {
+    net.chain.write().await.standard_fee = StandardFeeSummary {
         fee_zat: 7_000,
         estimator_version: 0,
     };
@@ -2185,7 +2185,7 @@ async fn a_backend_fee_above_standard_raises_the_effective_rule() {
 
     assert_eq!(
         client.standard_fee().await,
-        Some(StandardFeeReport {
+        Some(StandardFeeSummary {
             fee_zat: 7_000,
             estimator_version: 0,
         })
@@ -2211,7 +2211,7 @@ async fn a_backend_fee_in_the_revision_2_band_is_honored() {
     for fee_zat in [1_000, 5_000] {
         let mut net = MockNet::launch().await;
         net.chain.write().await.mine_empty_blocks(SYNCED_TIP_HEIGHT);
-        net.chain.write().await.standard_fee = StandardFeeReport {
+        net.chain.write().await.standard_fee = StandardFeeSummary {
             fee_zat,
             estimator_version: 0,
         };
@@ -2230,7 +2230,7 @@ async fn a_backend_fee_in_the_revision_2_band_is_honored() {
 
     let mut net = MockNet::launch().await;
     net.chain.write().await.mine_empty_blocks(SYNCED_TIP_HEIGHT);
-    net.chain.write().await.standard_fee = StandardFeeReport {
+    net.chain.write().await.standard_fee = StandardFeeSummary {
         fee_zat: 100,
         estimator_version: 0,
     };
@@ -2284,7 +2284,7 @@ async fn an_unimplemented_standard_fee_keeps_the_standard_rule() {
 async fn an_unknown_estimator_version_is_never_priced() {
     let mut net = MockNet::launch().await;
     net.chain.write().await.mine_empty_blocks(SYNCED_TIP_HEIGHT);
-    net.chain.write().await.standard_fee = StandardFeeReport {
+    net.chain.write().await.standard_fee = StandardFeeSummary {
         fee_zat: 7_000,
         estimator_version: 1,
     };
@@ -2296,7 +2296,7 @@ async fn an_unknown_estimator_version_is_never_priced() {
 
     assert_eq!(
         client.standard_fee().await,
-        Some(StandardFeeReport {
+        Some(StandardFeeSummary {
             fee_zat: 7_000,
             estimator_version: 1,
         })
@@ -2317,7 +2317,7 @@ async fn a_1_000_report_never_underpays_before_the_reduction() {
         crate::config::ChainType::DEFAULT_REGTEST_NETWORK,
     ))
     .await;
-    net.chain.write().await.standard_fee = StandardFeeReport {
+    net.chain.write().await.standard_fee = StandardFeeSummary {
         fee_zat: 1_000,
         estimator_version: 0,
     };
@@ -2378,7 +2378,7 @@ async fn stored_shield_proposal_pauses_continuous_sync_until_declined() {
     tokio::time::sleep(std::time::Duration::from_secs(12)).await;
 
     assert!(
-        matches!(client.poll_sync(), crate::data::PollReport::NotReady),
+        matches!(client.poll_sync(), crate::data::PollOutcome::NotReady),
         "the session is still running"
     );
     assert_eq!(client.sync_mode(), pepper_sync::wallet::SyncMode::Paused);
@@ -4949,7 +4949,7 @@ mod boundary_pruning {
     use crate::testutils::mock_indexer::{Fault, MockChain, MockNet, Rpc};
     use crate::wallet::LightWallet;
     use crate::wallet::migration::parts::SkipReason;
-    use crate::wallet::migration::{MigrationParams, PartState, PrepareResult};
+    use crate::wallet::migration::{MigrationParams, PartState, PrepareOutcome};
 
     use super::{HOSPITAL_MUSEUM, fund};
 
@@ -5139,13 +5139,13 @@ mod boundary_pruning {
             .prepare_part(account, &mut probe, &params)
             .expect("an unavailable boundary is a skip, not an error")
         {
-            PrepareResult::Skip(SkipReason::MissedBoundary { boundary }) => {
+            PrepareOutcome::Skip(SkipReason::MissedBoundary { boundary }) => {
                 assert_eq!(boundary, anchor_boundary);
             }
-            PrepareResult::Skip(other) => {
+            PrepareOutcome::Skip(other) => {
                 panic!("the part skipped for the wrong reason: {other:?}")
             }
-            PrepareResult::Ready { .. } => {
+            PrepareOutcome::Ready { .. } => {
                 panic!("the anchor boundary's tree state must be unavailable")
             }
         }
