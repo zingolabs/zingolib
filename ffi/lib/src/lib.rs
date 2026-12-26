@@ -18,7 +18,6 @@ use std::sync::RwLock;
 use std::time::Duration;
 
 use json::object;
-use once_cell::sync::Lazy;
 
 use zcash_address::unified::{Container, Encoding, Ufvk};
 use zcash_keys::keys::UnifiedFullViewingKey;
@@ -397,7 +396,7 @@ where
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct PanicReport {
     msg: String,
     file: Option<String>,
@@ -406,8 +405,24 @@ struct PanicReport {
     backtrace: Option<String>,
 }
 
+impl PanicReport {
+    const EMPTY: PanicReport = PanicReport {
+        msg: String::new(),
+        file: None,
+        line: None,
+        col: None,
+        backtrace: None,
+    };
+}
+
+impl Default for PanicReport {
+    fn default() -> Self {
+        PanicReport::EMPTY
+    }
+}
+
 thread_local! {
-    static LAST_PANIC: RefCell<PanicReport> = RefCell::new(PanicReport::default());
+    static LAST_PANIC: RefCell<PanicReport> = const { RefCell::new(PanicReport::EMPTY) };
 }
 
 fn set_last_panic(report: PanicReport) {
@@ -513,9 +528,7 @@ fn format_panic_text(payload: Box<dyn Any + Send>) -> String {
 // We'll use a RwLock to store a global lightclient instance,
 // so we don't have to keep creating it. We need to store it here, in rust
 // because we can't return such a complex structure back to JS
-lazy_static! {
-    static ref LIGHTCLIENT: RwLock<Option<LightClient>> = RwLock::new(None);
-}
+static LIGHTCLIENT: RwLock<Option<LightClient>> = RwLock::new(None);
 
 // Live progress of the in-flight immediate Orchard->Ironwood drain, held in a
 // side channel *outside* the LIGHTCLIENT lock. `drain_orchard_to_ironwood`
@@ -525,12 +538,11 @@ lazy_static! {
 // Arc<Mutex<Option<ImmediateMigrationStatus>>>) here; the poller reads only
 // this global and never contends for the drain's wallet/lightclient lock.
 // `None` between drains.
-lazy_static! {
-    static ref DRAIN_PROGRESS: RwLock<Option<zingolib::lightclient::migrate::ImmediateMigrationProgressHandle>> =
-        RwLock::new(None);
-}
+static DRAIN_PROGRESS: RwLock<
+    Option<zingolib::lightclient::migrate::ImmediateMigrationProgressHandle>,
+> = RwLock::new(None);
 
-static PENDING_INDEXER_URI: Lazy<RwLock<Option<http::Uri>>> = Lazy::new(|| RwLock::new(None));
+static PENDING_INDEXER_URI: RwLock<Option<http::Uri>> = RwLock::new(None);
 
 lazy_static! {
     pub static ref RT: Runtime = tokio::runtime::Runtime::new().unwrap();
