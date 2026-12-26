@@ -13,11 +13,11 @@ use tokio::time::MissedTickBehavior;
 use tokio::time::interval;
 use tokio::time::timeout;
 
-use crate::data::PollReport;
+use crate::data::PollOutcome;
 use crate::wallet::error::WalletError;
 
 use super::LightClient;
-use super::SyncResult;
+use super::SyncReport;
 use super::error::LightClientError;
 
 use zl_netutils::time::SYNC_START_TIMEOUT;
@@ -97,14 +97,14 @@ impl LightClient {
         .is_err()
         {
             match self.poll_sync() {
-                PollReport::Ready(sync_result) => {
+                PollOutcome::Ready(sync_result) => {
                     // sync can only return an error in this context so ignore success and return errror.
                     let _ignore_sync_success = sync_result?;
                 }
-                PollReport::Panicked(text) => {
+                PollOutcome::Panicked(text) => {
                     return Err(LightClientError::SyncPanicked(text));
                 }
-                PollReport::NotReady => {
+                PollOutcome::NotReady => {
                     // this error should never be reached.
                     // timeout only occurs when sync has returned an error so handle will always be ready.
                     // cleans up sync handle and sets sync mode back to 'not running'.
@@ -116,7 +116,7 @@ impl LightClient {
                         .store(SyncMode::NotRunning as u8, atomic::Ordering::Release);
                     return Err(LightClientError::SyncLaunchError);
                 }
-                PollReport::NoHandle => {
+                PollOutcome::NoHandle => {
                     // this error should never be reached.
                     // sync handle must exist in this scope.
                     return Err(LightClientError::SyncLaunchError);
@@ -137,7 +137,7 @@ impl LightClient {
             let mut interval = tokio::time::interval(Duration::from_millis(500));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             interval.tick().await;
-            while matches!(self.poll_sync(), PollReport::NotReady) {
+            while matches!(self.poll_sync(), PollOutcome::NotReady) {
                 interval.tick().await;
             }
         }
@@ -227,21 +227,21 @@ impl LightClient {
         }
     }
 
-    /// Polls the sync task, returning [`self::PollReport`].
-    pub fn poll_sync(&mut self) -> PollReport<SyncResult, SyncError<WalletError>> {
+    /// Polls the sync task, returning [`self::PollOutcome`].
+    pub fn poll_sync(&mut self) -> PollOutcome<SyncReport, SyncError<WalletError>> {
         if let Some(mut sync_handle) = self.sync_handle.take() {
             if let Some(sync_result) = sync_handle.borrow_mut().now_or_never() {
                 self.sync_mode
                     .store(SyncMode::NotRunning as u8, atomic::Ordering::Release);
-                PollReport::from_join(sync_result)
+                PollOutcome::from_join(sync_result)
             } else {
                 self.sync_handle = Some(sync_handle);
-                PollReport::NotReady
+                PollOutcome::NotReady
             }
         } else {
             self.sync_mode
                 .store(SyncMode::NotRunning as u8, atomic::Ordering::Release);
-            PollReport::NoHandle
+            PollOutcome::NoHandle
         }
     }
 
@@ -256,7 +256,7 @@ impl LightClient {
     }
 
     /// Awaits until sync has successfully completed or failed.
-    /// Returns [`pepper_sync::sync::SyncResult`] if successful.
+    /// Returns [`pepper_sync::sync::SyncReport`] if successful.
     /// Returns [`crate::lightclient::error::LightClientError`] on failure.
     ///
     /// A continuous Sync Session, one with `shutdown_on_completion` unset,
@@ -268,7 +268,7 @@ impl LightClient {
     /// A successful session's return is also when the migration part
     /// witnesses are captured. See [`Self::capture_migration_witnesses`] for
     /// capturing them while a continuous Sync Session runs.
-    pub async fn await_sync(&mut self) -> Result<SyncResult, LightClientError> {
+    pub async fn await_sync(&mut self) -> Result<SyncReport, LightClientError> {
         // Completion-detection quantum: at 500ms this added up to half a
         // second of pure quantization to every sync_and_await, a visible
         // fraction of every test's sync cost.
@@ -277,10 +277,10 @@ impl LightClient {
         loop {
             interval.tick().await;
             match self.poll_sync() {
-                PollReport::NoHandle => return Err(LightClientError::SyncNotRunning),
-                PollReport::NotReady => (),
-                PollReport::Panicked(text) => return Err(LightClientError::SyncPanicked(text)),
-                PollReport::Ready(result) => {
+                PollOutcome::NoHandle => return Err(LightClientError::SyncNotRunning),
+                PollOutcome::NotReady => (),
+                PollOutcome::Panicked(text) => return Err(LightClientError::SyncPanicked(text)),
+                PollOutcome::Ready(result) => {
                     let result = result.map_err(LightClientError::SyncError);
                     if result.is_ok() {
                         // Boundary checkpoints are only retained for a finite
@@ -295,7 +295,7 @@ impl LightClient {
     }
 
     /// Calls [`crate::lightclient::LightClient::sync`] and then [`crate::lightclient::LightClient::await_sync`].
-    pub async fn sync_and_await(&mut self) -> Result<SyncResult, LightClientError> {
+    pub async fn sync_and_await(&mut self) -> Result<SyncReport, LightClientError> {
         self.sync().await?;
         self.await_sync().await
     }
@@ -310,7 +310,7 @@ impl LightClient {
     /// A running or paused sync is stopped and awaited first, and its result is discarded.
     /// The stopped sync is not relaunched: a consumer that keeps sync running relaunches it
     /// with [`Self::sync`] when this returns.
-    pub async fn sync_to_tip_and_await(&mut self) -> Result<SyncResult, LightClientError> {
+    pub async fn sync_to_tip_and_await(&mut self) -> Result<SyncReport, LightClientError> {
         if self.stop_sync().is_ok() {
             let _stopped_session_result = self.await_sync().await;
         }
@@ -327,7 +327,7 @@ impl LightClient {
     }
 
     /// Calls [`crate::lightclient::LightClient::rescan`] and then [`crate::lightclient::LightClient::await_sync`].
-    pub async fn rescan_and_await(&mut self) -> Result<SyncResult, LightClientError> {
+    pub async fn rescan_and_await(&mut self) -> Result<SyncReport, LightClientError> {
         self.rescan().await?;
         self.await_sync().await
     }
@@ -406,7 +406,7 @@ impl LightClient {
     /// or completed successfully.
     pub fn poll_sync_recovery(&mut self) -> Option<(SyncRecoveryObservables, String)> {
         match self.poll_sync() {
-            PollReport::Ready(Err(e)) => {
+            PollOutcome::Ready(Err(e)) => {
                 let action = e.recovery_recommendation();
                 let description =
                     zl_netutils::diag::chain_texts(&e).join(super::migrate::CAUSE_CHAIN_SEPARATOR);
@@ -463,15 +463,17 @@ mod tests {
     use zcash_protocol::consensus::H0;
 
     use super::atomic;
-    use crate::data::PollReport;
-    use crate::lightclient::{LightClient, SyncResult};
+    use crate::data::PollOutcome;
+    use crate::lightclient::{LightClient, SyncReport};
     use crate::testutils::synthetic_wallet::SyntheticWalletBuilder;
 
     /// An offline client whose sync-mode atomic the tests drive directly.
     /// No engine runs, so every observed transition is the guard's own.
     async fn offline_client(mode: SyncMode) -> LightClient {
-        let wallet =
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED).build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .build();
         let client = LightClient::new_for_test(wallet).await;
         client
             .sync_mode
@@ -598,15 +600,15 @@ mod tests {
             "the next session can launch"
         );
         assert!(
-            matches!(client.poll_sync(), PollReport::NoHandle),
+            matches!(client.poll_sync(), PollOutcome::NoHandle),
             "going offline collected the session"
         );
     }
 
     /// The result of a session that was stopped before it scanned a block.
-    fn session_without_scanning() -> SyncResult {
+    fn session_without_scanning() -> SyncReport {
         const NOTHING_SCANNED: u32 = 0;
-        SyncResult {
+        SyncReport {
             sync_start_height: H0,
             sync_end_height: H0,
             blocks_scanned: NOTHING_SCANNED,

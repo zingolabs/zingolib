@@ -8,16 +8,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+
+### Changed
+- **Breaking:** `ServerError::RequestFailed` carries `zl_netutils::IndexerError`.
+  A stalled stream is `ServerError::StreamStalled`.
+- Every request is retried up to 3 times, 3 s apart, after a failure the same
+  server may recover from (`MaybeRecoverableServer`). A cut block or
+  subtree-root stream resumes after the last item received.
+- **Breaking:** `sync::SyncResult` is renamed `sync::SyncReport`. Its fields
+  are unchanged. The type is a struct of facts about a finished sync, which
+  the project names a `Report`. The suffix `Result` is retired because it
+  collided with `std::result::Result`.
+
+### Deprecated
+
+### Removed
+
+### Fixed
+
+## [0.8.0] - 2026-12-17
+
+### Added
 - `pending_spends` reports the wallet's outputs that its pending transactions
   spend, derived from each pending transaction's inputs every time it is
   called.
 - `wallet::serialization::write_string`.
 - `vocabulary::Zcash`, the `zl_netutils::wire::Vocabulary` whose tree state
-  is `zl_common::chain::TreeStateReply`.
+  is `zl_common::blockchain::TreeStateReply`.
 - The `test-features` feature adds
   `WalletBlock::clear_pool_tree_bounds_for_test`,
   `TransactionRecord::clear_pool_notes_for_test` and
   `SyncState::set_shard_ranges_for_test`.
+- A sync session records `SyncState::caught_up_height` each time it has
+  scanned the block at the chain height and goes on to check for new blocks.
+  It unsets the height when the session starts and when the wallet is
+  truncated below it.
 
 ### Changed
 - The chain tip is scanned as two ranges, split at the start of the latest
@@ -25,6 +50,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the upper range is scanned first, so the nullifiers of the blocks nearest
   the chain height are mapped before the nullifier map limit is reached. At
   0.7.0 the chain tip was one range scanned from its lowest block.
+- **Breaking:** the sync engine reads and moves the wallet's
+  `zl_common::address_book::TransparentAddressBook` where it kept its own
+  maps of transparent addresses. `SyncWallet::get_transparent_address_book`
+  and `get_transparent_address_book_mut` replace
+  `get_transparent_addresses` and `get_transparent_addresses_mut`. Address
+  discovery searches every receiver the book watches. A payment in a
+  confirmed transaction marks its receiver used, which moves the lookahead
+  window of its chain. A payment in a pending transaction is matched against
+  the receivers the wallet handed out and marks none used.
+- **Breaking:** `SyncError::TransparentAddressBookError` replaces
+  `TransparentAddressDerivationError`, and
+  `ScanError::TransparentAddressBookError` replaces `AllAddressesInUse` and
+  `TransparentAddressDerivationError`. Each holds a `BookError`.
+- **Breaking:** `wallet::TransparentCoin` is `wallet::TransparentOutput` and
+  `TransparentCoinOps` is `TransparentOutputOps`. The output holds the
+  `zcash_transparent::bundle::TxOut` the chain carried, which `txout`
+  returns, where it held a script, a value and an encoded address. `address`
+  returns the `Option<TransparentAddress>` of that script, and `script` is
+  removed. `TransactionRecord::transparent_coins` and `transparent_coins_mut`
+  are `transparent_outputs` and `transparent_outputs_mut`,
+  `TransactionRecordParts::transparent_coins` is `transparent_outputs`, and
+  `TransactionRecord::with_transparent_coins_for_test` is
+  `with_transparent_outputs_for_test`.
+- **Breaking:** a wallet's transparent addresses are
+  `zcash_transparent::address::TransparentAddress` values, where they were
+  encoded strings.
+- The stored form of a transparent output is version 2, which leaves out the
+  encoded address. A version 1 record still reads.
+- A scan reads a transaction's incoming transparent coins from its legacy
+  outputs alone. An output that pays a post-quantum key (ZIP 273) is never a
+  wallet coin, because the wallet derives no such key. Spend detection reads
+  every outpoint the transaction spends.
+- BREAKING: the Zcash stack moves to the librustzcash NU8 release cohort on
+  crates.io: `zcash_client_backend` 0.26.0, `zcash_keys` 0.18.1,
+  `zcash_primitives` 0.32.1, `zcash_proofs` 0.32.0, `zcash_protocol` 0.12.1,
+  `zcash_address` 0.15.1, `zcash_transparent` 0.13.1, `zcash_encoding` 0.6.0,
+  `orchard` 0.17.0 and `sapling-crypto` 0.10.0.
+  `zcash_protocol` 0.12.1 sets the NU8 mainnet activation height, 3,685,000.
+  The transparent key types are now those of `zcash_keys::keys::transparent`,
+  where 0.7.0 used `zcash_transparent::keys`. `LocalNetwork` hides its fields
+  and is built with `LocalNetwork::new` from activation steps in order.
 - A scan requests a wallet transaction from the server together with every
   other transaction of its block. At 0.7.0 a scan requested the wallet's
   transactions alone, which showed the server which transactions belong to
@@ -41,7 +107,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `zingo-netutils`. A consumer that names a type of that crate moves to
   the new package name.
 - BREAKING: `sync` bounds its client by
-  `Indexer<TreeState = zl_common::chain::TreeStateReply>`. A `GrpcIndexer`
+  `Indexer<TreeState = zl_common::blockchain::TreeStateReply>`. A `GrpcIndexer`
   meets the bound after `with_vocabulary::<vocabulary::Zcash>()`.
 - `scan_pending_transaction` records no spend on the wallet's outputs. A
   pending transaction's spends derive through `pending_spends` from its
@@ -65,9 +131,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   0.3.0 wrote. A consumer that names the status through `zingo-status` names
   it through `zl-common`.
 
-### Deprecated
-
 ### Removed
+- **Breaking:** `keys::decode_address`, `keys::decode_unified_address` and
+  `keys::transparent::encode_address`. Parse with
+  `zcash_address::ZcashAddress::try_from_encoded` and
+  `zcash_keys::address::Address::try_from_zcash_address`, decode a unified
+  address with `UnifiedAddress::decode`, and encode with
+  `zcash_keys::encoding::AddressCodec::encode`.
 - BREAKING: `SyncError::recommend_same_server` and
   `ServerError::recommend_same_server`. Call `recovery_recommendation`
   instead. It returns `SyncRecoveryObservables::MaybeRecoverableServer`
@@ -81,6 +151,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   enables it through `zl-common/serialization`.
 
 ### Fixed
+- **Breaking:** `ServerError::UnrecognizedBundles` is a new variant. The sync
+  ends with it when a transaction of the wallet holds a v7 bundle this build
+  cannot read, where it ended with `ServerError::InvalidTransaction` and
+  recommended another server. It recommends `SyncRecoveryObservables::Abort`,
+  and its message asks the user to update the wallet to the latest version.
+  The block stays unscanned, so the updated wallet reads it on the next sync.
+  The sync skips such a transaction in the mempool and logs a warning.
 - A fetch of a block range that holds no block sends no request. The fetcher
   computed the last block as the end height minus one and did not compare it
   with the start, so an empty range such as `5..5` asked the indexer for

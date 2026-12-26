@@ -2,9 +2,13 @@
 
 #[cfg(feature = "serialization")]
 use std::io::{Read, Write};
+use std::num::NonZeroU32;
 
 #[cfg(feature = "serialization")]
 use byteorder::{ReadBytesExt, WriteBytesExt};
+use zcash_keys::keys::transparent::gap_limits::GapLimits;
+
+use crate::keys::transparent::TransparentScope;
 
 /// Performance level.
 ///
@@ -215,6 +219,28 @@ impl TransparentAddressDiscovery {
                 internal: false,
                 refund: false,
             },
+        }
+    }
+
+    /// Lookahead window of every searched scope: `None` if `gap_limit` = 0
+    #[must_use]
+    pub fn gap_limits(&self) -> Option<GapLimits> {
+        let limit = NonZeroU32::new(u32::from(self.gap_limit))?;
+
+        Some(GapLimits::new(
+            limit,
+            limit,
+            limit,
+            GapLimits::default().pq_external(),
+        ))
+    }
+
+    #[must_use]
+    pub fn searches(&self, scope: TransparentScope) -> bool {
+        match scope {
+            TransparentScope::External => self.scopes.external,
+            TransparentScope::Internal => self.scopes.internal,
+            TransparentScope::Refund => self.scopes.refund,
         }
     }
 }

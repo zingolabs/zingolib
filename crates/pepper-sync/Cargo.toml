@@ -2,7 +2,7 @@
 name = "pepper-sync"
 description = "Pepper-sync is a crate providing a sync engine for the zcash network."
 authors = ["<zingo@zingolabs.org>"]
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 repository = "https://github.com/zingolabs/zingolib"
 homepage = "https://github.com/zingolabs/zingolib"
@@ -71,5 +71,5 @@ simple-mermaid.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
-zcash_protocol = { workspace = true, features = [ "local-consensus"] }
+tokio = { workspace = true, features = ["test-util"] }
 zl-common = { workspace = true, features = ["test-features"] }

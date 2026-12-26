@@ -168,12 +168,6 @@ const WALLET_HEADER: &str = "zingoFFI.h";
 /// The wallet's generated module map.
 const WALLET_MODULEMAP: &str = "zingoFFI.modulemap";
 
-/// The proxy's generated C header.
-const PROXY_HEADER: &str = "zingo_nym_proxy_ffiFFI.h";
-
-/// The proxy's generated module map.
-const PROXY_MODULEMAP: &str = "zingo_nym_proxy_ffiFFI.modulemap";
-
 /// The module map that declares both modules inside the wallet XCFramework.
 const COMBINED_MODULEMAP: &str = "module.modulemap";
 
@@ -773,15 +767,10 @@ fn android_steps(roots: &Roots, abis: &[&binding_layer::AndroidAbi]) -> Vec<Step
         )
     };
     let wallet_file = shared_library(binding_layer::WALLET_LIB_NAME);
-    let proxy_file = shared_library(binding_layer::PROXY_LIB_NAME);
     let wallet_library = |abi: &binding_layer::AndroidAbi| {
         format!("{target}/{}/{PROFILE_DIR}/{wallet_file}", abi.triple)
     };
-    let proxy_library = |abi: &binding_layer::AndroidAbi| {
-        format!("{target}/{}/{PROFILE_DIR}/{proxy_file}", abi.triple)
-    };
     let wallet_crate_dir = roots.run_path(binding_layer::WALLET_CRATE_DIR);
-    let proxy_crate_dir = roots.run_path(binding_layer::PROXY_CRATE_DIR);
     let inputs = binding_layer::BindgenInputs {
         language: binding_layer::KOTLIN,
         profile: BUILDER_PROFILE,
@@ -845,35 +834,12 @@ fn android_steps(roots: &Roots, abis: &[&binding_layer::AndroidAbi]) -> Vec<Step
         ))
         .chain(strip(wallet_library(abi), &abi.env(&target)))
     });
-    let proxy_steps = abis.iter().enumerate().flat_map(|(position, abi)| {
-        [ndk_build(
-            abi,
-            &proxy_crate_dir,
-            &target,
-            BUILDER_PROFILE,
-            &["--package", binding_layer::PROXY_PACKAGE],
-        )]
-        .into_iter()
-        .chain(generate_once(
-            position,
-            binding_layer::Generation::Proxy,
-            proxy_library(abi),
-        ))
-        .chain(strip(proxy_library(abi), &abi.env(&target)))
-    });
     let host_copies = abis.iter().flat_map(|abi| {
         let jni = format!("{}/{}", binding_layer::JNI_LIBS_DIR, abi.jni_dir);
-        [
-            Step::Copy {
-                from: host_of(roots, &wallet_library(abi)),
-                to: roots
-                    .out_host_path(&format!("{jni}/{}", binding_layer::ANDROID_WALLET_LIBRARY)),
-            },
-            Step::Copy {
-                from: host_of(roots, &proxy_library(abi)),
-                to: roots.out_host_path(&format!("{jni}/{proxy_file}")),
-            },
-        ]
+        [Step::Copy {
+            from: host_of(roots, &wallet_library(abi)),
+            to: roots.out_host_path(&format!("{jni}/{}", binding_layer::ANDROID_WALLET_LIBRARY)),
+        }]
     });
     let descriptor = abis.first().map(|abi| {
         describe_step(
@@ -886,11 +852,7 @@ fn android_steps(roots: &Roots, abis: &[&binding_layer::AndroidAbi]) -> Vec<Step
             roots.out_host_path(binding_layer::DESCRIPTOR_FILE),
         )
     });
-    wallet_steps
-        .chain(proxy_steps)
-        .chain(host_copies)
-        .chain(descriptor)
-        .collect()
+    wallet_steps.chain(host_copies).chain(descriptor).collect()
 }
 
 const HOST_PROFILE: binding_layer::Profile = binding_layer::Profile::Debug;
@@ -930,15 +892,6 @@ fn kotlin_plan(roots: &Roots) -> Vec<Step> {
             bindgen(
                 binding_layer::Generation::Wallet,
                 &host_library(binding_layer::WALLET_LIB_NAME, &target),
-            ),
-            build(
-                binding_layer::PROXY_CRATE_DIR,
-                &target,
-                &["--package", binding_layer::PROXY_PACKAGE],
-            ),
-            bindgen(
-                binding_layer::Generation::Proxy,
-                &host_library(binding_layer::PROXY_LIB_NAME, &target),
             ),
         ],
     )
@@ -998,9 +951,6 @@ fn ios_plan(roots: &Roots, phase: IosPhase) -> Vec<Step> {
             binding_layer::WALLET_LIB_NAME,
             OBJECT_SUFFIX,
         );
-        // One pattern pair per crate. The wallet's pair covers the proxy's
-        // exports by prefix today, which the layer's unit test pins as
-        // incidental, so a renamed proxy stays exported.
         let exports = binding_layer::GENERATIONS
             .into_iter()
             .flat_map(|generation| {
@@ -1113,7 +1063,7 @@ fn ios_plan(roots: &Roots, phase: IosPhase) -> Vec<Step> {
                 None,
                 triple,
                 BUILDER_PROFILE,
-                &binding_layer::PROXY_FEATURE_ARGS,
+                &[],
                 host_of(roots, &slice(triple, binding_layer::DESCRIPTOR_FILE)),
             )
         });
@@ -1125,7 +1075,7 @@ fn ios_plan(roots: &Roots, phase: IosPhase) -> Vec<Step> {
                     &with_target(&wallet_target),
                     &["build", "--target", triple],
                     BUILDER_PROFILE,
-                    &binding_layer::PROXY_FEATURE_ARGS,
+                    &[],
                 ),
                 Step::Copy {
                     from: host_of(roots, &built),
@@ -1165,14 +1115,14 @@ fn ios_plan(roots: &Roots, phase: IosPhase) -> Vec<Step> {
             )],
             hide(),
             vec![lipo(&wallet_static)],
-            [WALLET_HEADER, PROXY_HEADER]
+            [WALLET_HEADER]
                 .map(|header| Step::Copy {
                     from: host(&format!("{generated}/{header}")),
                     to: host(&format!("{headers}/{header}")),
                 })
                 .into_iter()
                 .chain(iter::once(Step::Concatenate {
-                    sources: [WALLET_MODULEMAP, PROXY_MODULEMAP]
+                    sources: [WALLET_MODULEMAP]
                         .map(|modulemap| host(&format!("{generated}/{modulemap}")))
                         .to_vec(),
                     separator: MODULEMAP_SEPARATOR,
@@ -1592,8 +1542,7 @@ mod tests {
     }
 
     #[test]
-    fn the_ios_plan_hides_every_symbol_but_the_uniffi_exports_of_both_crates(
-    ) -> Result<(), Vec<String>> {
+    fn the_ios_plan_hides_every_symbol_but_the_uniffi_exports() -> Result<(), Vec<String>> {
         let commands = commands(&ios_plan(&host_roots()?, IosPhase::Full));
         let archive_file = ios_static_library(binding_layer::WALLET_LIB_NAME);
         let object_file = binding_layer::library_file(
@@ -1601,14 +1550,9 @@ mod tests {
             binding_layer::WALLET_LIB_NAME,
             OBJECT_SUFFIX,
         );
-        let exports = [
-            binding_layer::WALLET_LIB_NAME,
-            binding_layer::PROXY_LIB_NAME,
-        ]
-        .map(|lib_name| {
-            format!("-exported_symbol _uniffi_{lib_name}_* -exported_symbol _ffi_{lib_name}_*")
-        })
-        .join(" ");
+        let lib_name = binding_layer::WALLET_LIB_NAME;
+        let exports =
+            format!("-exported_symbol _uniffi_{lib_name}_* -exported_symbol _ffi_{lib_name}_*");
         for target in iter_ios_targets() {
             let slice_dir = format!("{}/{}", ios_slices(), target.triple());
             let archive = format!("{slice_dir}/{archive_file}");
@@ -1661,10 +1605,6 @@ mod tests {
     #[test]
     fn the_ios_plan_ships_one_rust_archive_so_the_app_links_one_std() -> Result<(), Vec<String>> {
         let commands = commands(&ios_plan(&host_roots()?, IosPhase::Full));
-        let proxy_archive = ios_static_library(binding_layer::PROXY_LIB_NAME);
-        assert!(commands
-            .iter()
-            .all(|command| !command.contains(&proxy_archive)));
         for target in iter_ios_targets() {
             let in_slice = format!("/{}/", target.triple());
             let links = commands
@@ -1753,10 +1693,6 @@ mod tests {
                 )]);
             };
             assert!(build.contains(&format!("--target {triple}")));
-            assert!(
-                build.ends_with(&binding_layer::PROXY_FEATURE_ARGS.join(" ")),
-                "{build} leaves the proxy crate out of the archive"
-            );
             assert!(commands.iter().all(|command| {
                 !command.contains(LIBRARY_FLAG)
                     && ASSEMBLY_PROGRAMS
@@ -2311,7 +2247,7 @@ mod tests {
     }
 
     #[test]
-    fn kotlin_plan_generates_each_set_after_its_own_host_build() -> Result<(), Vec<String>> {
+    fn kotlin_plan_generates_the_set_after_the_host_build() -> Result<(), Vec<String>> {
         let plan = kotlin_plan(&host_roots()?);
         let commands = commands(&plan);
         assert!(
@@ -2322,10 +2258,7 @@ mod tests {
             workbench::required(commands.iter().position(predicate), what)
         };
         let wallet_build = position(
-            |command| {
-                command.starts_with("cargo build")
-                    && !command.contains(binding_layer::PROXY_PACKAGE)
-            },
+            |command| command.starts_with("cargo build"),
             "wallet build step",
         )?;
         let wallet_generation = position(
@@ -2336,23 +2269,7 @@ mod tests {
             },
             "wallet generation step",
         )?;
-        let proxy_build = position(
-            |command| {
-                command.starts_with("cargo build") && command.contains(binding_layer::PROXY_PACKAGE)
-            },
-            "proxy build step",
-        )?;
-        let proxy_generation = position(
-            |command| {
-                command.contains(&binding_layer::host_library_file(
-                    binding_layer::PROXY_LIB_NAME,
-                ))
-            },
-            "proxy generation step",
-        )?;
         assert!(wallet_build < wallet_generation);
-        assert!(wallet_generation < proxy_build);
-        assert!(proxy_build < proxy_generation);
         assert_eq!(
             commands
                 .iter()
@@ -2387,10 +2304,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        let lib_names = [
-            binding_layer::WALLET_LIB_NAME,
-            binding_layer::PROXY_LIB_NAME,
-        ];
+        let lib_names = [binding_layer::WALLET_LIB_NAME];
         assert_eq!(build_targets.len(), lib_names.len());
         assert_eq!(libraries.len(), lib_names.len());
         for ((build_target, library), lib_name) in
@@ -2483,7 +2397,7 @@ mod tests {
         assert_eq!(
             targets.len(),
             1,
-            "the wallet and the proxy build into separate target directories, and every dependency they share compiles twice per ABI: {targets:?}"
+            "the libraries build into separate target directories: {targets:?}"
         );
         Ok(())
     }

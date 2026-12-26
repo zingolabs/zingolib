@@ -8,10 +8,11 @@ use bip0039::Mnemonic;
 use zcash_keys::address::UnifiedAddress;
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::consensus::BlockHeight;
+use zcash_transparent::address::TransparentAddress;
 
 use zl_common::price::PriceList;
 use zl_common::{
-    chain::ChainType,
+    blockchain::ChainType,
     config::SyncConfig,
     keys::{UnifiedAddressId, UnifiedKeyStore, transparent::TransparentAddressId},
     sync::SyncState,
@@ -91,7 +92,7 @@ pub struct WalletFileParts<M> {
     pub birthday: BlockHeight,
     pub unified_key_store: BTreeMap<zip32::AccountId, UnifiedKeyStore>,
     pub unified_addresses: BTreeMap<UnifiedAddressId, UnifiedAddress>,
-    pub transparent_addresses: BTreeMap<TransparentAddressId, String>,
+    pub transparent_addresses: BTreeMap<TransparentAddressId, TransparentAddress>,
     pub wallet_blocks: BTreeMap<BlockHeight, WalletBlock>,
     pub wallet_transactions: HashMap<TxId, TransactionRecord>,
     pub nullifier_map: NullifierMap,
@@ -110,7 +111,7 @@ pub struct WalletFileRef<'a, M> {
     pub birthday: BlockHeight,
     pub unified_key_store: &'a BTreeMap<zip32::AccountId, UnifiedKeyStore>,
     pub unified_addresses: &'a BTreeMap<UnifiedAddressId, UnifiedAddress>,
-    pub transparent_addresses: &'a BTreeMap<TransparentAddressId, String>,
+    pub transparent_addresses: BTreeMap<TransparentAddressId, TransparentAddress>,
     pub wallet_blocks: &'a BTreeMap<BlockHeight, WalletBlock>,
     pub wallet_transactions: &'a HashMap<TxId, TransactionRecord>,
     pub nullifier_map: &'a NullifierMap,
@@ -149,7 +150,7 @@ mod tests {
 
     use super::{MigrationSection, RawMigration, WalletFile, WalletFileRef, WalletSettings};
     use zcash_protocol::consensus::BlockHeight;
-    use zl_common::chain::ChainType;
+    use zl_common::blockchain::ChainType;
     use zl_common::price::PriceList;
     use zl_common::shardtree_ext::{DOWNSTREAM_BOUNDARY_PATH, assert_raw_boolean_calls_confined};
     use zl_common::sync::SyncState;
@@ -168,7 +169,7 @@ mod tests {
             birthday: BlockHeight::from_u32(BIRTHDAY),
             unified_key_store: &BTreeMap::new(),
             unified_addresses: &BTreeMap::new(),
-            transparent_addresses: &BTreeMap::new(),
+            transparent_addresses: BTreeMap::new(),
             wallet_blocks: &BTreeMap::new(),
             wallet_transactions: &HashMap::new(),
             nullifier_map: &NullifierMap::new(),

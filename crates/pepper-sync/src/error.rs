@@ -3,11 +3,16 @@
 use std::{array::TryFromSliceError, convert::Infallible};
 
 use shardtree::error::ShardTreeError;
-use zcash_primitives::{block::BlockHash, transaction::TxId};
+use zcash_primitives::{
+    block::BlockHash,
+    transaction::{TxId, zip248::BundleId},
+};
 use zcash_protocol::consensus::BlockHeight;
 use zcash_protocol::{PoolType, ShieldedPool};
 
-use crate::{protocol, wallet::OutputId};
+use crate::protocol::{self, IndexerError};
+use crate::wallet::OutputId;
+use zl_common::address_book::BookError;
 
 /// The separator between two layers of a rendered cause chain.
 pub(crate) const CAUSE_CHAIN_SEPARATOR: &str = ": ";
@@ -82,43 +87,12 @@ where
         /// The tree size the wallet's history accounts for.
         calculated_size: u32,
     },
-    /// Transparent address derivation error.
-    #[error("transparent address derivation error. {0}")]
-    TransparentAddressDerivationError(bip32::Error),
+    /// Transparent address book error.
+    #[error("transparent address book error. {0}")]
+    TransparentAddressBookError(BookError),
     /// Wallet error.
     #[error("wallet error. {0}")]
     WalletError(E),
-}
-
-// Whether a failed gRPC request hit network weather: a tonic transport error, a client-side timeout or an I/O
-// error in the status's source chain, or one of the codes gRPC names as transient. Every other status is an answer
-// from a server that cannot serve the request.
-pub(crate) fn status_is_network_weather(status: &protocol::Status) -> bool {
-    let mut link = std::error::Error::source(status);
-    while let Some(cause) = link {
-        if cause.is::<protocol::transport::Error>()
-            || cause.is::<protocol::TimeoutExpired>()
-            || cause.is::<std::io::Error>()
-        {
-            return true;
-        }
-        link = cause.source();
-    }
-    matches!(
-        status.code(),
-        protocol::Code::Unavailable
-            | protocol::Code::DeadlineExceeded
-            | protocol::Code::Cancelled
-            | protocol::Code::ResourceExhausted
-            | protocol::Code::Aborted
-    )
-}
-
-const UNEXPECTED_STREAM_EOF: &str = "Unexpected EOF decoding stream.";
-
-pub(crate) fn stream_error_is_retryable(status: &protocol::Status) -> bool {
-    status.code() == protocol::Code::DeadlineExceeded
-        || status.message().contains(UNEXPECTED_STREAM_EOF)
 }
 
 /// Recommended action when sync fails.
@@ -181,7 +155,7 @@ impl<E: std::fmt::Debug + std::fmt::Display> SyncError<E> {
             | SyncError::BirthdayBelowSapling(..)
             | SyncError::ShardTreeError(_)
             | SyncError::TruncationError(..)
-            | SyncError::TransparentAddressDerivationError(_)
+            | SyncError::TransparentAddressBookError(_)
             | SyncError::WalletError(_)
             | SyncError::SyncStatusError(_) => SyncRecoveryObservables::Abort,
         }
@@ -200,14 +174,19 @@ impl ServerError {
             ServerError::ChainHeightBelowScanRange { .. } => {
                 SyncRecoveryObservables::MaybeRecoverableServer
             }
-            // Network weather is transient. The same server may answer the
-            // next request on a fresh connection.
-            ServerError::RequestFailed(status) if status_is_network_weather(status) => {
+            // connection failed, not the server: a fresh one may carry the next request
+            ServerError::RequestFailed(
+                IndexerError::Unreached(_) | IndexerError::Lost(_) | IndexerError::Deadline(_),
+            )
+            | ServerError::StreamStalled { .. } => SyncRecoveryObservables::MaybeRecoverableServer,
+            ServerError::RequestFailed(IndexerError::Answered(status))
+                if answer_is_passing(status) =>
+            {
                 SyncRecoveryObservables::MaybeRecoverableServer
             }
             // The server answered but cannot serve the request, or returned
             // bad data. Try a different server.
-            ServerError::RequestFailed(_)
+            ServerError::RequestFailed(IndexerError::Answered(_))
             | ServerError::InvalidFrontier(_)
             | ServerError::InvalidTransaction(_)
             | ServerError::InvalidSubtreeRoot
@@ -216,10 +195,23 @@ impl ServerError {
             | ServerError::UnsupportedProtocolVersion { .. } => {
                 SyncRecoveryObservables::ServerUnavailable
             }
+            // every server serves the same bytes, so only a newer build reads them
+            ServerError::UnrecognizedBundles { .. } => SyncRecoveryObservables::Abort,
             // Empty chain. No point retrying anywhere.
             ServerError::GenesisBlockOnly => SyncRecoveryObservables::Abort,
         }
     }
+}
+
+/// Server's own answer naming a passing condition (gRPC status codes guide: retry, with backoff)
+pub(crate) fn answer_is_passing(status: &protocol::Status) -> bool {
+    matches!(
+        status.code(),
+        protocol::Code::Unavailable
+            | protocol::Code::ResourceExhausted
+            | protocol::Code::Aborted
+            | protocol::Code::DeadlineExceeded
+    )
 }
 
 /// Sync status errors.
@@ -343,12 +335,9 @@ pub enum ScanError {
         "compact transaction contained transparent output with value {0} which is outside the valid zatoshi range"
     )]
     TransparentOutputInvalidValue(u64),
-    /// All transparent addresses are already in use.
-    #[error("all transparent addresses are already in use")]
-    AllAddressesInUse,
-    /// Transparent address derivation error.
-    #[error("transparent address derivation error. {0}")]
-    TransparentAddressDerivationError(bip32::Error),
+    /// Transparent address book error.
+    #[error("transparent address book error. {0}")]
+    TransparentAddressBookError(BookError),
 }
 
 /// The encoding of a compact Sapling output or compact Orchard action was invalid.
@@ -416,13 +405,26 @@ pub enum ContinuityError {
 pub enum ServerError {
     /// Server request failed.
     #[error("server request failed")]
-    RequestFailed(#[from] protocol::Status),
+    RequestFailed(#[from] protocol::IndexerError),
+    /// Open stream sent no message within `timeout` ([`zl_netutils::time::STREAM_MSG_TIMEOUT`])
+    #[error("{stream} stream sent no message within {timeout:?}")]
+    StreamStalled {
+        stream: &'static str,
+        timeout: std::time::Duration,
+    },
     /// Server returned invalid frontier.
     #[error("server returned invalid frontier. {0}")]
     InvalidFrontier(std::io::Error),
     /// Server returned invalid transaction.
     #[error("server returned invalid transaction. {0}")]
     InvalidTransaction(std::io::Error),
+    #[error(
+        "block {block_height} holds a transaction of this wallet that this version cannot read. update the wallet to the latest version and sync again."
+    )]
+    UnrecognizedBundles {
+        block_height: BlockHeight,
+        bundles: Vec<BundleId>,
+    },
     /// Server returned invalid subtree root.
     // TODO: add more info
     #[error("server returned invalid subtree root.")]
@@ -517,8 +519,10 @@ mod tests {
     #[test]
     fn a_failed_server_request_renders_its_status_once() {
         const DETAIL: &str = "the indexer refused the block range";
-        let failure: TestSyncError =
-            ServerError::RequestFailed(protocol::Status::unavailable(DETAIL)).into();
+        let failure: TestSyncError = ServerError::RequestFailed(IndexerError::Answered(
+            protocol::Status::unavailable(DETAIL),
+        ))
+        .into();
         let rendered = chain_rendering(&failure);
         assert_eq!(
             rendered.matches(DETAIL).count(),
@@ -570,62 +574,30 @@ mod tests {
         );
     }
 
-    /// Stands in for `tonic::transport::Error`, which cannot be built
-    /// outside tonic, wrapping the client-side timeout as its cause.
-    #[derive(Debug)]
-    struct TransportError(protocol::TimeoutExpired);
-
-    impl std::fmt::Display for TransportError {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            write!(f, "transport error")
-        }
-    }
-
-    impl std::error::Error for TransportError {
-        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-            Some(&self.0)
-        }
-    }
-
-    /// A request cut off by the client-side timeout, as tonic reports it:
-    /// `Cancelled` with the transport timeout in the source chain.
-    fn client_timeout() -> ServerError {
-        let status =
-            protocol::Status::from_error(Box::new(TransportError(protocol::TimeoutExpired(()))));
-        assert_eq!(status.code(), protocol::Code::Cancelled);
-        ServerError::RequestFailed(status)
-    }
-
-    /// A connection the peer reset. tonic finds no code in the cause chain
-    /// and reports `Unknown`, keeping the I/O error as the source.
-    fn connection_reset() -> ServerError {
-        let status = protocol::Status::from_error(Box::new(std::io::Error::from(
-            std::io::ErrorKind::ConnectionReset,
-        )));
-        assert_eq!(status.code(), protocol::Code::Unknown);
-        ServerError::RequestFailed(status)
-    }
-
-    /// The codes gRPC names as transient, as a server or the transport
-    /// reports them.
-    fn network_weather_statuses() -> [protocol::Status; 5] {
+    /// Failed connections (whatever status tonic gave them) and the server's
+    /// own passing answers.
+    fn transient_failures() -> [IndexerError; 8] {
         [
-            protocol::Status::unavailable("down"),
-            protocol::Status::deadline_exceeded("timeout"),
-            protocol::Status::cancelled("cancelled"),
-            protocol::Status::resource_exhausted("overloaded"),
-            protocol::Status::aborted("aborted"),
+            IndexerError::Unreached(protocol::Status::unavailable("no exit")),
+            IndexerError::Lost(protocol::Status::unknown("connection reset")),
+            IndexerError::Lost(protocol::Status::internal("h2 protocol error")),
+            IndexerError::Deadline(protocol::Status::cancelled("timeout expired")),
+            IndexerError::Answered(protocol::Status::unavailable("down")),
+            IndexerError::Answered(protocol::Status::deadline_exceeded("backend timeout")),
+            IndexerError::Answered(protocol::Status::resource_exhausted("overloaded")),
+            IndexerError::Answered(protocol::Status::aborted("aborted")),
         ]
     }
 
-    /// Codes a server answers with when it cannot serve the request.
-    fn server_refusal_statuses() -> [protocol::Status; 5] {
+    /// The server's answers that it cannot serve the request.
+    fn server_refusals() -> [IndexerError; 6] {
         [
-            protocol::Status::unimplemented("no such method"),
-            protocol::Status::invalid_argument("bad request"),
-            protocol::Status::not_found("no such block"),
-            protocol::Status::internal("indexer bug"),
-            protocol::Status::unknown("unknown"),
+            IndexerError::Answered(protocol::Status::unimplemented("no such method")),
+            IndexerError::Answered(protocol::Status::invalid_argument("bad request")),
+            IndexerError::Answered(protocol::Status::not_found("no such block")),
+            IndexerError::Answered(protocol::Status::internal("indexer bug")),
+            IndexerError::Answered(protocol::Status::unknown("unknown")),
+            IndexerError::Answered(protocol::Status::cancelled("cancelled")),
         ]
     }
 
@@ -644,43 +616,24 @@ mod tests {
             }
 
             #[test]
-            fn request_network_weather() {
-                for status in network_weather_statuses() {
-                    let code = status.code();
-                    let e = ServerError::RequestFailed(status);
+            fn request_transient_failure() {
+                for failure in transient_failures() {
+                    let rendered = format!("{failure:?}");
+                    let e: TestSyncError = ServerError::RequestFailed(failure).into();
                     assert_eq!(
                         e.recovery_recommendation(),
                         SyncRecoveryObservables::MaybeRecoverableServer,
-                        "{code:?}"
+                        "{rendered}"
                     );
                 }
             }
 
             #[test]
-            fn sync_error_from_unavailable() {
-                let e: TestSyncError =
-                    ServerError::RequestFailed(protocol::Status::unavailable("down")).into();
-                assert_eq!(
-                    e.recovery_recommendation(),
-                    SyncRecoveryObservables::MaybeRecoverableServer
-                );
-            }
-
-            /// A reset connection carries no transient code, only the I/O
-            /// error behind it, and is still network weather.
-            #[test]
-            fn request_connection_reset() {
-                assert_eq!(
-                    connection_reset().recovery_recommendation(),
-                    SyncRecoveryObservables::MaybeRecoverableServer
-                );
-            }
-
-            /// A connection left idle until the client-side timeout expires
-            /// is replaced by the next request, so the same server is kept.
-            #[test]
-            fn sync_error_from_client_timeout() {
-                let e: TestSyncError = client_timeout().into();
+            fn stream_stalled() {
+                let e = ServerError::StreamStalled {
+                    stream: "CompactBlockRange",
+                    timeout: std::time::Duration::from_secs(30),
+                };
                 assert_eq!(
                     e.recovery_recommendation(),
                     SyncRecoveryObservables::MaybeRecoverableServer
@@ -732,26 +685,15 @@ mod tests {
 
             #[test]
             fn request_refused_by_server() {
-                for status in server_refusal_statuses() {
-                    let code = status.code();
-                    let e = ServerError::RequestFailed(status);
+                for refusal in server_refusals() {
+                    let rendered = format!("{refusal:?}");
+                    let e: TestSyncError = ServerError::RequestFailed(refusal).into();
                     assert_eq!(
                         e.recovery_recommendation(),
                         SyncRecoveryObservables::ServerUnavailable,
-                        "{code:?}"
+                        "{rendered}"
                     );
                 }
-            }
-
-            #[test]
-            fn sync_error_from_request_refused() {
-                let e: TestSyncError =
-                    ServerError::RequestFailed(protocol::Status::unimplemented("no such method"))
-                        .into();
-                assert_eq!(
-                    e.recovery_recommendation(),
-                    SyncRecoveryObservables::ServerUnavailable
-                );
             }
 
             #[test]

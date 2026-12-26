@@ -16,6 +16,5 @@ disallowed-methods = [
 disallowed-types = [
     { path = "zl_netutils::Indexer", reason = "ZIP 318: the transmission path must not hold a network client that can fetch chain data" },
     { path = "zl_netutils::GrpcIndexer", reason = "ZIP 318: the transmission path must not hold a network client that can fetch chain data" },
-    { path = "zl_netutils::Socks5Indexer", reason = "ZIP 318: the transmission path must not hold a network client that can fetch chain data", allow-invalid = true },
     { path = "zl_netutils::TransparentIndexer", reason = "ZIP 318: the transmission path must not hold a network client that can fetch chain data", allow-invalid = true },
 ]

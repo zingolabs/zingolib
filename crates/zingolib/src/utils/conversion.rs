@@ -1,6 +1,5 @@
 //! Conversion specific utilities
 
-use zcash_address::ZcashAddress;
 use zcash_protocol::{TxId, value::Zatoshis};
 
 use super::error::ConversionError;
@@ -14,11 +13,6 @@ pub fn txid_from_hex_encoded_str(txid: &str) -> Result<TxId, ConversionError> {
         .map_err(|e| ConversionError::InvalidTxidLength(e.len()))?;
     txid_bytes.reverse();
     Ok(TxId::from_bytes(txid_bytes))
-}
-
-/// Convert a &str to a `ZcashAddress`
-pub fn address_from_str(address: &str) -> Result<ZcashAddress, ConversionError> {
-    Ok(ZcashAddress::try_from_encoded(address)?)
 }
 
 /// Convert a valid u64 into Zatoshis.

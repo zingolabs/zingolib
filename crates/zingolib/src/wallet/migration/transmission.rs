@@ -17,19 +17,15 @@ use zcash_protocol::consensus::BlockHeight;
 /// session's policy after the fact. Mirrors the send path's `TransmitRoute`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TransmissionRoute {
-    /// Nakednet submission to this endpoint's host: reachable only by the
-    /// deliberate mixnet opt-out, or a build without the `nym` feature.
+    /// Nakednet submission to this endpoint's host.
     Nakednet {
         /// The endpoint's host.
         endpoint: String,
     },
-    /// Mixnet submission to this Destination's host, through the local
-    /// SOCKS5 tunnel endpoint.
+    /// Mixnet submission to this Destination's host, through a Nym exit.
     Mixnet {
-        /// The drawn Destination's host.
+        /// The Destination's host.
         destination: String,
-        /// The local SOCKS5 endpoint of the mixnet tunnel.
-        via_socks5: String,
     },
 }
 
@@ -64,8 +60,7 @@ pub trait TransmissionClient: Send + Sync {
 /// Why a submission failed.
 #[derive(Debug, thiserror::Error)]
 pub enum PartTransmissionError {
-    /// The endpoint could not be reached. The transaction was not consumed
-    /// and the attempt can be retried.
+    /// Connection failed before the endpoint's answer (resubmitting = safe: a duplicate is refused)
     #[error("transmission transport failure: {0}")]
     Transport(String),
     /// The endpoint rejected the transaction.

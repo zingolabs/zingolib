@@ -7,7 +7,6 @@ use zcash_protocol::TxId;
 use pepper_sync::error::{SyncError, SyncModeError};
 use zl_netutils::GetClientError;
 
-#[cfg(feature = "nym")]
 use crate::wallet::error::PriceError;
 use crate::wallet::{
     error::{CalculateTransactionError, ProposeSendError, ProposeShieldError, WalletError},
@@ -38,7 +37,7 @@ pub enum LightClientError {
     ClientError(#[from] GetClientError),
     /// Indexer request error.
     #[error("Indexer request error.")]
-    IndexerError(#[from] zl_netutils::Status),
+    IndexerError(#[from] zl_netutils::IndexerError),
     /// File error.
     #[error("File error. {0}")]
     FileError(std::io::Error),
@@ -51,24 +50,15 @@ pub enum LightClientError {
     /// No indexer configured. Call set_indexer_uri() to connect before calling network operations.
     #[error("Offline: no indexer configured. Call set_indexer_uri() to connect.")]
     Offline,
-    /// Price fetch error. Exists only in nym builds: the fetch compiles
-    /// only with the mixnet stack, so other builds have no fetch to fail.
-    #[cfg(feature = "nym")]
+    /// HTTPS GET or POST through Nym failed
+    #[error("HTTPS request failed.")]
+    HttpError(#[from] zl_netutils::uplink::HttpError),
+    /// Unary gRPC call through Nym failed
+    #[error("gRPC call over Nym failed.")]
+    JsonCallError(#[from] zl_netutils::JsonCallError),
+    /// Price fetch error.
     #[error("Price fetch error.")]
     PriceError(#[from] PriceError),
-    /// A mixnet-covered surface was attempted while the mixnet was unavailable.
-    #[cfg(feature = "nym")]
-    #[error(transparent)]
-    MixnetNotReady(#[from] crate::mixnet::MixnetNotReady),
-    /// A probe target outside the one endpoint shape the mixnet exit
-    /// policy carries.
-    #[cfg(feature = "nym")]
-    #[error("probe targets must be https on port 443; got '{0}'")]
-    IneligibleProbeTarget(http::Uri),
-    /// A consumer's fetch over the mixnet returned no body.
-    #[cfg(feature = "nym")]
-    #[error(transparent)]
-    MixnetFetch(#[from] crate::mixnet::fetch::MixnetFetchError),
 }
 
 /// Errors from the Orchard→Ironwood migration entry points
@@ -158,6 +148,8 @@ pub enum SendError {
     /// No proposal found in the wallet.
     #[error("No proposal found in the wallet.")]
     NoStoredProposal,
+    #[error("No route to the indexer for a transmission. {0}")]
+    Unroutable(zl_netutils::GetClientError),
     /// Transmission error.
     #[error("Transmission error.")]
     TransmissionError(#[from] TransmissionError),

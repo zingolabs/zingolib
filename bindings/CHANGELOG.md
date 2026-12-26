@@ -17,6 +17,853 @@ publish workflow recorded them from `cargo metadata`; each section names them
 in its `Audited` line. A change in another crate of this repository appears
 only where one of those changelogs records it.
 
+## 113b4aab8def24c452ccfea3e3aab47bc20bb812
+
+Since c75d5c0c3073a929ac3b6a2cee57f2e6c78d1aff.
+
+Audited `zingolib-ffi`, `zingolib`.
+
+### zingolib-ffi
+
+#### [Unreleased]
+
+##### Changed
+- **Breaking:** `nym_http_get(url, headers, limits)` and
+  `nym_http_post(url, headers, body, limits)` take the request headers as a
+  list of `HttpHeader { name, value }`. The `content_type` argument of
+  `nym_http_post` is gone: pass `content-type` in `headers`. A repeated name
+  is sent once per entry. The entries of one name keep the order given. They
+  are sent together, at the place of the first entry of that name.
+- **Breaking:** `HttpLimits` has a new field, `max_headers`: the bound on the
+  bytes of the response header names and values. A response over it fails with
+  the new `NymRequestError::HeadersTooLarge { limit, status }` before the body
+  is read. A response that declares a `Content-Length` over `max_body` fails
+  with `BodyTooLarge { limit, status }` before the body is read. **Breaking:**
+  `status` is new on both: the status of the response that was refused. Both
+  arrive after the host has answered, and `Lost` and `Deadline` can arrive
+  after the host has acted, so repeat only an idempotent request after any of
+  the four. A response that has ended when
+  its headers arrive, such as a `304 Not Modified`, is returned whatever
+  length it declares.
+- **Breaking:** `HttpResponse` carries `headers`, every response header the
+  host sent. The headers are grouped by name: the names stand in the order of
+  their first appearance, and the values of one name keep the order the host
+  sent them. The order between headers of different names is not the order
+  on the wire. Names are lowercase. A value that is not UTF-8
+  has each invalid byte replaced by U+FFFD.
+- `NymRequestError::InvalidHeader { index, fault }` reports a header that is
+  not legal HTTP by its position in the list, and never shows its text.
+  It fails before anything is sent.
+- **Breaking:** `NymRequestError::ContentLengthMismatch { declared, actual }`
+  is a new variant. A request whose `Content-Length` header is not the byte
+  count of its body fails before anything is sent. `declared` is absent when
+  the header is not a plain number. Count the bytes of the body, not the
+  characters of a string, or pass no `Content-Length`.
+- The library inspects no other request header and refuses none by name that
+  is legal HTTP. The app owns that duty: never pass a header that
+  names the device (`Forwarded`, `Via`, `X-Forwarded-For`, `X-Real-IP` and
+  their kind), `Host`, or a hop-by-hop header. A header that names the device
+  tells the host the address the mixnet hides.
+- Privacy of request headers. The library adds no header, stores no header
+  between calls, and follows no redirect. A header whose value is the same on
+  every call lets the host link those calls across fresh exits: a key shared
+  by every user of an app narrows the caller to that app, and a value unique
+  to an install or a user is a lasting pseudonym. Sending back a `Set-Cookie`
+  or an `ETag` links calls the same way. The Rust `Debug` output of
+  `HttpHeader` hides the value, but the Kotlin and Swift text forms of the
+  record print it, so do not log a header.
+
+### zingolib
+
+#### [Unreleased]
+
+##### Changed
+- **Breaking:** `LightClient::https_get(url, headers, limits)` and
+  `https_post(url, headers, body, limits)` take the caller's request headers
+  as an `http::HeaderMap`, and the `content_type` argument of `https_post` is
+  gone. The `HttpResponse` they return carries every response header.
+  zingolib does not inspect the names of the request headers: the caller must
+  not pass one that names the device, `Host`, or a hop-by-hop header. The
+  `zl-netutils` changelog states what a request header reveals to the host.
+- **Breaking:** `netutils::HttpLimits` has a new field, `max_headers`, and
+  `netutils::HttpError` has a new variant, `HeadersTooLarge`. The price race
+  treats that variant as a fixed refusal and does not retry it.
+  `HeadersTooLarge` and `BodyTooLarge` are struct variants, `{ limit, status }`,
+  that carry the status of the response they refused.
+  `netutils::HttpError::ContentLengthMismatch` is a new variant: `https_get`
+  and `https_post` refuse a `Content-Length` header that is not the byte
+  count of the body, before anything is sent. The price race treats it as a
+  fixed refusal.
+
+## c75d5c0c3073a929ac3b6a2cee57f2e6c78d1aff
+
+Since 994eb73c1605cdaf30fd166cbe04117dc9cc656a.
+
+Audited `zingolib-ffi`, `zingolib`.
+
+### zingolib-ffi
+
+#### [Unreleased]
+
+##### Added
+- `nym_http_get`, `nym_http_post` and `nym_grpc_call` send a request to any
+  server over Nym and fail with the typed `NymRequestError`. `nym_grpc_call`
+  calls any unary lightwallet-protocol method by its path, with proto3 JSON in
+  and out.
+
+##### Changed
+- A send, a shield or a migration part on a session that runs no Nym client
+  fails, where it transmitted over nakednet. The Binding Layer does not
+  enable zingolib's `experimental` feature, and it always sets the
+  mixnet, so a
+  session it builds is not affected.
+- **Breaking:** `change_server` restarts a running or paused sync, running, on
+  the new indexer and drops a stored proposal. Do not call `stop_sync` before
+  it or `run_sync` after it.
+
+##### Removed
+- **Breaking:** `UplinkStatus.Intermittent`. The path is the OS's report
+  (down or up); a lossy link shows as its server's status.
+
+### zingolib
+
+#### [Unreleased]
+
+##### Added
+- `LightClient::grpc_json`: one unary lightwallet-protocol call to any server
+  over Nym, proto3 JSON in and out. `LightClientError::JsonCallError` and
+  `netutils::JsonCallError` carry its failure.
+- `ClientConfigBuilder::send_over_nakednet`, which exists only in a build with
+  the `experimental` feature. It opts the client in to nakednet
+  sends, and the choice is fixed when the client is built. A later
+  `ClientConfigBuilder::set_nym` leaves the opt-in in place.
+- `ClientConfig::send_route`, the `netutils::SendRoute` the client sends
+  over. It replaces `ClientConfig::nym`.
+- `LightClient::new_for_test_with`, which exists only in a build with the
+  `experimental` feature. It wraps a wallet that is already built
+  and takes the indexer, the send route and the wallet path from a
+  `ClientConfig`. `LightClient::new_for_test` keeps its signature and now
+  builds its session from a default `ClientConfig`.
+- `LightClient::sends_over_nakednet`, which is true only when the build
+  compiles `experimental` and the client opted in. While the session
+  is online, the answer is the route of its `NetworkAccess`.
+- **Breaking:** a build with `experimental` no longer sends over
+  nakednet by itself. A client that does not call
+  `ClientConfigBuilder::send_over_nakednet` starts a Nym client and sends
+  through the mixnet, as a default build does. A consumer that relied on the
+  feature alone must add the call.
+- The `netutils::SendRoute` re-export, the route a `NetworkAccess` is started
+  with. Its `Nakednet` variant exists only in a build with the
+  `experimental` feature.
+- `LightClient::go_online_over`, in an `experimental` build only. It
+  takes the session online over a `NetworkAccess` the caller built.
+- With the `experimental` feature, a client can opt in to nakednet sends. A
+  session of such a client starts no Nym client, and it sends, shields and
+  transmits migration parts over a direct connection. The price fetch takes a
+  `NymClient`, so such a session cannot fetch a price.
+- `LightClient::https_get` and `https_post`: HTTPS through a fresh Nym exit,
+  bounded by the caller's `HttpLimits`. The returned future holds no borrow.
+- **Breaking:** `update_current_price(limits)` races every source again until
+  the caller's `limits.timeout`; its future holds no borrow. `REQUEST_TIMEOUT`
+  and `PriceError::TimedOut` are gone (a timeout is
+  `RequestFailed(HttpError::Deadline)`).
+
+##### Changed
+- **Breaking:** `SendError::Unroutable` is a new variant. It carries the
+  `GetClientError` of a session that is online and cannot make a
+  `Transmitter` for its indexer, for example a mixnet route to an `http`
+  indexer. A send, a shield and a stored-proposal confirm return it before
+  any transaction is built, where they returned
+  `TransmissionError::TransmissionFailed`. A quick `OP_RETURN` send that is
+  refused this way releases the refund address it reserved.
+- **Breaking:** the `testutils` feature is renamed `experimental`.
+  It is off by default and is never part of a shipped build. It compiles the
+  test scaffolding and the nakednet send route. A consumer that enabled
+  `testutils` must enable `experimental`.
+- **Breaking:** in a default build, which has no `experimental`
+  feature, every online session runs a Nym client, and a send, a shield and a
+  migration part go through the mixnet, where they transmitted over nakednet.
+  Such a build cannot name the nakednet route, so it holds no code that
+  transmits over a direct connection.
+- **Breaking:** `price::race` and `price::get_source_price` take a
+  `NymClient` in place of a `NetworkAccess`.
+- **Breaking:** `GrpcTransmissionClient::new` is no longer public.
+- **Breaking:** `set_indexer_uri` returns `GetClientError`; an error changes
+  nothing. It drops a stored proposal and restarts a running or paused sync,
+  running, on the new indexer. `ChooseIndexerError::Resync` is gone.
+- **Breaking:** `LightClientError::IndexerError` carries `netutils::IndexerError`.
+  `update_current_price` returns at once when every source is refused before
+  sending (e.g. mixnet off).
+
+##### Removed
+- **Breaking:** `LightClient::set_nym`. The Nym setting of a client is fixed
+  when the client is built, through `ClientConfigBuilder::set_nym`. A session
+  keeps the network access it started until it goes offline.
+- **Breaking:** `LightClient::nym`. A consumer that asked it whether the
+  mixnet is on calls `LightClient::sends_over_nakednet`.
+- **Breaking:** `ClientConfig::nym`. A consumer reads the Nym setting from
+  the `SendRoute::Mixnet` that `ClientConfig::send_route` returns.
+- **Breaking:** the optional Nym setting. `ClientConfigBuilder::set_nym` takes
+  a `NymConfig`. The default is `NymConfig::default()`. A build without
+  `experimental` therefore starts a Nym client in every online
+  session, and such a session can always transmit. A build with
+  `experimental` starts none, so it transmits only over a direct
+  connection and `LightClient::update_current_price` always answers
+  `PriceError::SenderExposed`. A consumer that passed `None` must drop the
+  argument's `Option`.
+- **Breaking:** the `nym` feature. Every build compiles the in-process Nym
+  client. The `price` module, `PriceFetch`, `PriceError`,
+  `LightClientError::PriceError`, `LightClient::update_current_price` and
+  the `netutils::nym` re-export exist in every build. The `testnet` feature
+  no longer turns another feature on. A consumer that named the feature
+  must drop it.
+  `netutils::NetworkAccess` replaces them.
+- **Breaking:** `netutils::UplinkStatus::Intermittent` (the path is the OS's
+  report alone).
+
+##### Fixed
+- A migration part and the price fetch take their route from the running
+  session, as a send does. After `LightClient::set_nym(None)` on a session
+  that ran the mixnet, a part went over nakednet while a send still used a
+  Nym exit. A nakednet send dials its own channel.
+
+## 994eb73c1605cdaf30fd166cbe04117dc9cc656a
+
+Since a71bd053d4d5d177d787066d9abaf2552ec1753d.
+
+Audited `zingolib-ffi`, `zingolib`.
+
+### zingolib
+
+#### [Unreleased]
+
+##### Fixed
+- A send to a transparent-only unified address (`tu`) with a P2PKH or P2SH
+  receiver names that address in its value transfer, read from the change
+  memo, where it named the bare transparent address.
+
+## a71bd053d4d5d177d787066d9abaf2552ec1753d
+
+Since c50a0bdf1c393eca7a7b9431d723c273582206e2.
+
+Audited `zingolib-ffi`, `zingolib`.
+
+### zingolib-ffi
+
+#### [Unreleased]
+
+##### Added
+- `parse_address` answers `can_receive_memo` for every address and
+  `transparent_receiver` (`p2pkh`, `p2sh` or `pq_p2sh`) for a transparent
+  address, a TEX address and a unified address that holds one. A unified
+  address also carries `revision` (`r0` or `r2`), `unknown_receivers`,
+  `expiry_height` and `expiry_time`, the last two null when the address has
+  no expiry.
+
+### zingolib
+
+#### [Unreleased]
+
+##### Added
+- `data::parsed_address::ParsedAddress` implements `FromStr` and reads an
+  encoded address into its chain and its `ParsedAddressKind`. A unified
+  address carries its ZIP 316 revision, its receivers, the typecodes of its
+  unknown receivers and its expiry metadata. `TransparentReceiverKind` tells
+  P2PKH, P2SH and post-quantum P2SH apart. A failure is a
+  `ParseAddressError`. `parse_address_json` renders the answer of the
+  `parse_address` commands.
+
+## c50a0bdf1c393eca7a7b9431d723c273582206e2
+
+Since 1b088d2c63fb798e92799186a2061bcae17260d1.
+
+Audited `zingolib-ffi`, `zingolib`.
+
+### zingolib-ffi
+
+#### [Unreleased]
+
+##### Added
+- `network_status()` answers `NetworkStatus { indexer, nym }`, absent while
+  offline: `indexer` is an `UplinkReport { status, label, severity }` and
+  `nym` a `NymStatus`. The library restarts a lost Nym client by itself.
+- `os_reported_change()` tells the uplink the host's network changed.
+- **Breaking:** `IndexerConnection.nym_cache_dir`, an optional directory
+  where the Nym client keeps its state between sessions.
+
+##### Changed
+- The Swift package links the `Network` framework and `libresolv` beside
+  `SystemConfiguration`, because the in-process Nym client reads the device's
+  network interfaces and DNS servers. An app that takes the package needs no
+  change. An app that links `Zingolib.xcframework` by itself must add both.
+- **Breaking:** the package is `zingolib-ffi`, renamed from `zingo`.
+- The iOS Prebuilt Bundle ships one archive, `Zingolib.xcframework`, and
+
+##### Removed
+- **Breaking:** `attach_mixnet`, `enable_mixnet`, `disable_mixnet`,
+  `mixnet_indicator`, `mixnet_bootstrap_detail`, `mixnet_fetch`,
+  `ZingolibError.Mixnet`, and the `zingolib-nym-proxy-ffi` feature.
+
+### zingolib
+
+#### [Unreleased]
+
+##### Added
+- `LightClient::network_status`, a watch on
+  `netutils::NetworkStatus { indexer, nym }`, `None` while offline.
+- `LightClient::os_reported_change`, for a host-reported network change.
+
+##### Changed
+- **Breaking:** the `nym` feature builds the in-process nym-sdk 4.0 client in
+  place of the SOCKS5 proxy. `update_current_price` refuses with
+  `PriceError::SenderExposed` unless the uplink sends through Nym.
+- **Breaking:** `set_indexer_uri` returns `LightClientError` and restarts a
+  running sync on the new indexer once it answers.
+
+##### Removed
+- **Breaking:** the `mixnet` module and `LightClient::fetch_over_mixnet`.
+  `netutils::uplink::Uplink` replaces them.
+
+## 1b088d2c63fb798e92799186a2061bcae17260d1
+
+Since 0d1c32abfb7055814a7fe30e151b4e1d82ca3081.
+
+Audited `zingolib-ffi`, `zingolib`, `zingolib-nym-proxy-ffi`, `zl-netutils`.
+
+### zingolib-ffi
+
+#### [Unreleased]
+
+##### Added
+- `preview_send(send_json)`, `preview_send_all_shielded_funds(address, memo)`
+  and `preview_shield()` answer exactly what `send`,
+  `send_all_shielded_funds` and `shield` answer, without storing a proposal or pausing sync. They are the calls for
+- `decline()` drops the proposal `send`, `send_all_shielded_funds` or
+  `shield` stored, without transmitting it, and lets sync resume: the counterpart of
+
+##### Changed
+- `send_all_shielded_funds`, `preview_send_all_shielded_funds` and
+  `get_spendable_balance_with_address` no longer fail for a wallet with more
+  notes than one transaction holds. They cover the most valuable notes that fit,
+  and the other notes stay in the wallet. `amount` is what that one send pays, so
+  a consumer must not tell the user that the send empties the wallet.
+- **Breaking:** `send_all` is `send_all_shielded_funds`, and
+  `preview_send_all` is `preview_send_all_shielded_funds`. The new names say
+  what the calls always did: they send the shielded funds and leave the
+  transparent funds in the wallet. The arguments and the answers are
+  unchanged.
+- BREAKING: moves to the librustzcash release cohort zingolib requires
+  (`zcash_client_backend` 0.26.0, `zcash_keys` 0.18.1,
+  `zcash_primitives` 0.32.1, `zcash_protocol` 0.12.1 and
+
+### zingolib
+
+#### [9.0.0] - 2026-12-17
+
+##### Added
+- `LightWallet::unified_address_ownership` returns the
+  `wallet::keys::ownership::UnifiedAddressOwnership` of a unified address:
+  `Mine` when the wallet owns every receiver, `Mixed` when it owns some, and
+  `NotMine` when it owns none. A receiver with an unknown typecode counts as a
+  receiver that the wallet does not own.
+
+##### Changed
+- `LightClient::propose_send_all_shielded_funds`, its preview and `max_send_value`
+  no longer fail for a wallet whose notes do not fit one transaction. The proposal
+  spends the most valuable notes that fit the 320,000-byte relay limit of ZIP 273
+  and the action limits of ZIP 218. The other notes stay in the wallet, so such a
+  wallet needs more than one send to empty it, and `max_send_value` is the amount
+  that one send pays.
+- **Breaking:** `LightClient::propose_send_all` is
+  `propose_send_all_shielded_funds`, and `LightClient::preview_send_all` is
+  `preview_send_all_shielded_funds`. The new names say what the methods always
+  did: they send the shielded funds and leave the transparent funds in the
+  wallet.
+- **Breaking:** the Zcash stack moves to the librustzcash NU8 release
+  cohort on crates.io: `zcash_client_backend` 0.26.0, `zcash_keys` 0.18.1,
+  `zcash_primitives` 0.32.1, `zcash_proofs` 0.32.0, `zcash_protocol` 0.12.1,
+  `zcash_address` 0.15.1, `zcash_transparent` 0.13.1, `zcash_encoding` 0.6.0,
+  `zcash_pool_migration` 0.3.0, `zip321` 0.11.0, `orchard` 0.17.0 and
+  `sapling-crypto` 0.10.0.
+  `zcash_protocol` 0.12.1 sets the NU8 mainnet activation height, 3,685,000,
+  through zingolib's public API moves with them, so a consumer depends on
+  the same cohort. The transparent key types (`AccountPrivKey`, `AccountPubKey`,
+- A send proposal is refused with `ProposalError::TransactionTooLarge` when no
+  selection of notes keeps each of its transactions within an estimated 320,000
+  bytes, the size ZIP 273 asks nodes to relay. At 8.0.0 the limit was the block
+  size, 2,000,000 bytes, so a proposal between the two was built and then could
+  not be broadcast.
+- From NU7 activation on, a send proposal is refused with
+  `ProposalError::ShieldedActionLimitExceeded`
+  when no selection of notes keeps its transaction within the shielded action
+  limits of ZIP 218.
+
+##### Fixed
+- `LightWallet::address_ownership` reports a unified address as the wallet's
+  own only when the wallet owns every receiver in it. One owned shielded
+  receiver was enough before. A wallet that lacks the viewing key of one
+  receiver reports the address as not its own.
+- `LightWallet::address_ownership` reports a unified address that holds only a
+  transparent receiver of the wallet as `AddressOwnership::Transparent`.
+- A payment to an address that the wallet's keys derive, but that the wallet
+  does not store, is a send to self.
+
+##### Removed
+- **Breaking:** `LightWallet::is_orchard_address_in_unified_addresses`,
+  `LightWallet::is_sapling_address_in_unified_addresses`,
+  `LightWallet::is_orchard_address_derived_from_fvks`,
+  `LightWallet::is_sapling_address_derived_from_fvks` and
+  `LightWallet::is_transparent_wallet_address`. Each checked one receiver
+  alone. Use `LightWallet::address_ownership`.
+
+## 0d1c32abfb7055814a7fe30e151b4e1d82ca3081
+
+Since 2e639c63f853059febf88cd0afe0c4b2877d98aa.
+
+Audited `zingolib-ffi`, `zingolib`, `zingolib-nym-proxy-ffi`, `zl-netutils`.
+
+### zingolib-ffi
+
+#### [Unreleased]
+
+##### Changed
+- The schedule of a `regtest:<schedule>` chain hint accepts the key `nu8`.
+  A schedule out of activation order now fails when it is parsed: an upgrade
+  below an earlier one, or an upgrade scheduled above one that is `off`.
+  The key `all` still stops at NU6.3.
+- **Breaking:** the JSON of a transaction summary names its transparent
+  outputs `transparent_outputs` and `outgoing_transparent_outputs`, where it
+  named them `transparent_coins` and `outgoing_transparent_coins`.
+- BREAKING: moves to the librustzcash revision zingolib pins, `main` of
+  2026-12-15 (`zcash_client_backend` 0.25.0, `zcash_keys`
+  0.18.0, `zcash_primitives` 0.32.0, `zcash_protocol` 0.12.0 and
+  their siblings), which sets the NU7 mainnet activation height, 3,543,405,
+  and the NU8 mainnet activation height, 3,685,000. The viewing key parser lists a P2SH
+
+### zingolib
+
+#### [Unreleased]
+
+##### Added
+- `testutils::test_vectors`, under the `testutils` feature, holds the seeds,
+  addresses and txid that tests share.
+- `BasicNoteSummary::key_id` and `BasicTransparentOutputSummary::key_id` identify the key
+  and scope for a note, and account, scope and address index for a transparent output.
+  Their JSON carries `account_id` and `scope`, and a transparent output's carries
+- `LightWallet::address_ownership` takes a `zcash_address::ZcashAddress` and
+  returns the `wallet::keys::AddressOwnership` of an address the wallet's
+  keys derive, or `None` for any other address. An address of another network
+  is a `KeyError::AddressConversion`. `AddressOwnership::to_json` renders an
+  owned address as the JSON object `check_address` prints, and
+  `AddressOwnership::json` renders an `Option` of one, where `None` is
+  `{"is_wallet_address": false}`.
+
+##### Changed
+- The `testutils` feature no longer depends on `zingo_test_vectors` or
+  `zaino-proto`. The mock indexer takes `tonic` and `prost` directly.
+- **Breaking:** `config::ChainType::Regtest` holds a `zcash_protocol`
+  `LocalNetwork`, which the crate re-exports where it re-exported
+  `ActivationHeights`. The crate no longer depends on
+  `zingo_common_components`. `ChainType::DEFAULT_REGTEST` replaces
+  `ChainType::Regtest(ActivationHeights::default())`.
+- **Breaking:** `testutils::mock_activation_heights_with` is removed. A test
+  builds its regtest heights with `LocalNetwork::new` from activation steps
+  in order, which refuses heights out of activation order.
+- **Breaking:** `testutils::chain_generics::fixtures::create_various_value_transfers`
+  takes the pool of the address that the sender pays itself with a memo. A
+  chain with NU8 active passes `ShieldedPool::Orchard`, because it accepts no
+  payment into Sapling from the funds the fixture gives the sender.
+- **Breaking:** the wallet keeps its transparent receivers in a
+  `TransparentAddressBook`, which `LightWallet::transparent_address_book`
+  returns. `LightWallet::transparent_addresses` returns an owned map of the
+  addresses handed out or found in use, where it returned a reference. A
+  refund address released after a failed send stays if a confirmed
+  transaction paid it. A key error from the book is
+  `KeyError::TransparentAddressBook`. The wallet file is unchanged.
+- **Breaking:** "coin" is "transparent output" in every name.
+  `wallet::summary::data::CoinSummary`, `BasicCoinSummary`,
+  `OutgoingCoinSummary`, `BasicCoinSummaries` and `OutgoingCoinSummaries` are
+  `TransparentOutputSummary`, `BasicTransparentOutputSummary`,
+  `OutgoingTransparentOutputSummary`, `BasicTransparentOutputSummaries` and
+  `OutgoingTransparentOutputSummaries`. `LightWallet::coin_summaries` is
+  `transparent_output_summaries`. The JSON of a `TransactionSummary` carries
+  `transparent_outputs` and `outgoing_transparent_outputs`, where it carried
+  `transparent_coins` and `outgoing_transparent_coins`.
+- **Breaking:** `LightClient::propose_send_with_op_return` and
+  `quick_send_with_op_return` take the recipient as a
+  `zcash_address::ZcashAddress`, where they took a string.
+- **Breaking:** `ProposeSendError::Proposal`, `ProposeShieldError::Component`
+  and `CalculateTransactionError::Calculation` hold the
+  `zcash_client_backend` error in a `Box`. The alignment of that error rose
+  from 8 to 16 in the cohort, which padded every error that holds it. A
+  caller that matched the error inside one of these variants now binds the
+  box and matches its contents.
+- **Breaking:** `WalletWrite::put_blocks` on `LightWallet` returns
+  `PutBlocksError`, the error type the cohort's trait names.
+- A unified address's transparent receiver is read as a wallet address only
+  when it is a legacy P2PKH or P2SH receiver.
+- The dust line and the fee tables read the ZIP 317 Revision 1 marginal fee
+  from `wallet::fees`, in place of `zip317::MARGINAL_FEE`, which the cohort
+  deprecates. The value, 5,000 zatoshi, is unchanged.
+- **Breaking:** the Zcash stack moves to librustzcash `main` of 2026-12-15,
+  184 commits past the `zcash_protocol-0.12.0` tag, pinned by git revision: `zcash_client_backend` 0.25.0, `zcash_keys` 0.18.0, `zcash_primitives` 0.32.0, `zcash_proofs` 0.32.0, `zcash_protocol` 0.12.0, `zcash_address` 0.15.0, `zcash_transparent` 0.13.0, `zcash_encoding` 0.6.0, `zcash_pool_migration` 0.2.0, `zip321` 0.11.0, `orchard` 0.17.0 and `sapling-crypto` 0.10.0.
+  `zcash_protocol` 0.12.0 sets the NU8 mainnet activation height, 3,685,000,
+  so a mainnet session crosses NU8 on the network's schedule and commits to
+  the NU8 branch id `0x42E13092` above it. Every type these crates export
+  through zingolib's public API moves with them, so a consumer pins the same
+  revision. The transparent key types (`AccountPrivKey`, `AccountPubKey`,
+  `NonHardenedChildIndex`, `TransparentKeyScope`) are now those of
+  `zcash_keys::keys::transparent`, where 8.0.0 used `zcash_transparent::keys`.
+  A regtest chain has no NU8 activation height unless its `LocalNetwork` names
+  one.
+
+##### Fixed
+- **Breaking:** `ProposeSendError::SaplingPoolClosed` is a new variant. From
+  NU8 activation on, a send or a send-all that would move funds into the
+  Sapling pool fails with it when it is proposed, previewed or measured by
+  `LightClient::max_send_value`. The consensus rules of NU8 allow no
+  transaction to add value to that pool. A Sapling balance that covers the
+  payment and its fee can still pay a Sapling address.
+- A payment to a post-quantum transparent address appears in the transaction
+  summaries and value transfers with its recipient and value. The recipient is
+  a unified address that holds the post-quantum receiver alone.
+
+##### Removed
+- **Breaking:** `utils::conversion::address_from_str` and
+  `wallet::keys::transparent_address_from_encoded`. Parse with
+  `zcash_address::ZcashAddress::try_from_encoded`.
+- **Breaking:** `LightWallet::is_address_derived_by_keys` and
+  `wallet::keys::WalletAddressRef`. `LightWallet::address_ownership` answers
+  the same question with a `wallet::keys::AddressOwnership`, which has the
+  same four variants and fields.
+- **Breaking:** `LightWallet::is_wallet_address`, which looked an encoded
+  address up in the wallet's stored address lists. The wallet's value
+  transfers were its one caller.
+
+### zl-netutils
+
+#### [Unreleased]
+
+##### Changed
+- **Breaking:** `lightwallet_protocol` is a module of this crate, generated
+  at build time from the `.proto` files of `zcash/lightwallet-protocol`
+  in `proto/walletrpc`, taken at commit `04ebce12`: `main` after v0.6.0,
+  with the post-quantum transparent messages (`CompactPqTxOut`,
+  `CompactTx.pq_vin` and `pq_vout`, `PoolType::PqTransparent`,
+  `LightdInfo.pq_transparent_support` and `pq_compact_support`,
+  `PqOutputData`, `GetAddressUtxosReply.pq`). It was a re-export of the
+  `lightwallet-protocol` crate, which this crate no longer depends on. The
+  same files produced that crate's code, so every message, the client and
+  their paths are unchanged, except that the nested path
+  `lightwallet_protocol::cash::z::wallet::sdk::rpc` is gone. The server
+  items `CompactTxStreamer` and `CompactTxStreamerServer` exist only under
+  the `testutils` feature. The build needs no `protoc`.
+
+## 2e639c63f853059febf88cd0afe0c4b2877d98aa
+
+Since 846ae80a36629b04dbc2e0a04d2867779d249693.
+
+Audited `zingolib-ffi`, `zingolib`, `zingolib-nym-proxy-ffi`, `zl-netutils`.
+
+### zingolib-ffi
+
+#### [Unreleased]
+
+##### Added
+  `IndexerConnection.chain_hint` takes, and an unknown hint is an
+  `Initialization` failure.
+  step failed, it answers a `SendAfterDeshield` failure and the proposal
+- `Failure::SendAfterDeshield`, the kind of the answer above. Its `detail`
+- `FailureKind::WalletChainMismatch`: `init_from_bytes` returns a failure of
+  this kind, in place of `Initialization`, when the wallet bytes were written
+  for another chain.
+
+##### Changed
+- **Breaking:** `ZingolibError` exposes its fields to Kotlin and Swift. Every
+  variant that held a `String` is now the one variant `Failed`. `Failed` has
+  two fields. `failure` is a value of the new enum `FailureKind`, and it names
+  the kind of failure with the name the variant had, such as `Sync`, `Read`
+  or `InvalidInput`. `detail` is the `String`. A consumer that caught
+  `InvalidInput` catches `Failed` and reads `failure`. The variants that
+  held no `String`, such as `Offline`, are unchanged. The method `text()`
+  gives the whole text, such as `Error: send: ...`, in Kotlin and in Swift.
+  That text is unchanged for every error except a failed transmission. The
+  next entry gives the new text of a failed transmission.
+  - `message` in Kotlin was the whole text. It is `failure=..., detail=...`
+    for `Failed`, and the empty string for a variant with no field, such as
+    `Offline`. `toString()` in Kotlin is the exception class and `message`.
+  - In Swift, `localizedDescription`, string interpolation and
+    `String(describing:)` give the case and its fields.
+- **Breaking:** a failed transmission gives
+  `ZingolibError::Transmission { detail, reject }`, where it gave `Failed`
+  with the `failure` `Send`. Its `text()` is `Error: transmission: ...`,
+  where it was `Error: send: ...`. A consumer that matched the prefix
+  `Error: send:` to find a failed transmission catches the variant
+  `Transmission`. `reject` is a `NodeReject { code, reason }` when
+  the indexer answers the send with a reply that holds a nonzero
+  `error_code`. zingod and lightwalletd refuse a transaction with such a
+  reply. `code` is that `error_code`, which zingod fills with the JSON-RPC
+  code of the node, such as `-25`. `reason` is the `error_message`. The
+  wallet sends a transaction more than once, and `reject` is the latest
+  refusal of any attempt. A send whose attempts all end in a gRPC status,
+  a transport failure or a timeout gives a `Transmission` with no `reject`.
+  The text of `detail` changes for a refusal by reply: its cause reads
+  `code -25: <message>`, where it read as a gRPC status with the code
+  `Unknown`. A consumer reads `reject.code` and `reject.reason` and does
+  not parse `detail`.
+  Two errors of the transmit step are not a `Transmission`. A transaction
+  that the wallet holds in the wrong state gives `Failed` with the
+  `failure` `Wallet`, and the wallet sent nothing. A txid from the indexer
+  that differs from the txid of the wallet gives `Failed` with the
+  `failure` `Indexer`. The indexer accepted that transaction, so a
+  consumer must not send it again.
+  `Default` attaches to the chain's Default Indexer, failing
+  `Initialization` on a chain without one; `chain_hint`; and `sync`) in
+  place of the four loose arguments, and `set_config_wallet_to_prod` takes
+  one `SyncSettings` record
+  `init_*` calls failed `Initialization` and `change_server` failed
+  `InvalidInput`.
+
+##### Fixed
+- `get_value_transfers` answers a memo-to-self with the value of the notes
+  that carry a memo. Its value added the shielded change.
+- `get_value_transfers` answers a send-to-self without a memo with a value
+  that leaves out internal-scope notes, which are change.
+- `get_value_transfers` answers step one of a send to a TEX address or of an
+  OP_RETURN send with kind
+  `tex-deshield` and the amount paid to the wallet's ephemeral address as its
+  value. It answered `send-to-self` with a value that added the shielded
+  change.
+- `run_sync` gives `Offline` for a wallet with no indexer, and `Panic` when
+  the sync task panics at launch. `run_sync` gave `Sync` for both, so a
+  handler for `Offline` or `Panic` never ran.
+- `run_rescan` gives `Offline` for a wallet with no indexer. It gave
+  `Rescan`, so a handler for `Offline` never ran.
+
+### zingolib
+
+#### [Unreleased]
+
+##### Added
+- `BasicNoteSummary::key_id` and `BasicCoinSummary::key_id` identify the key
+  each wallet-received output of a `TransactionSummary` belongs to: account
+  and scope for a note, and account, scope and address index for a coin.
+  Their JSON carries `account_id` and `scope`, and a coin's carries
+  `address_index`.
+- `netutils::SendTransactionError` and `netutils::SendRejection`, the
+  `zl-netutils` types of a send that failed.
+  `netutils::Indexer::send_transaction` gives the first, and its variant
+  `Rejected` holds the second.
+- `mixnet::ROLE_EXIT_COUNT`, the number of Exit Nodes a boot proves, one
+  for each role.
+- The `runtime-sapling-params` feature reads the Sapling proving parameters
+  from a directory the consumer names with `wallet::sapling_params::set_directory`
+  and checks each file's length and BLAKE2b digest. A mobile build ships
+  without the 51 MB of parameters and its build makes no network fetch. The
+  consumer fetches the files: `SaplingParamFile::ALL` lists them, `file_name`
+  names each and `verify` checks downloaded bytes before they are written.
+  `proves_sapling` tells the consumer whether a proposal needs the parameters,
+  to fetch them before it signs. A send that spends, pays or changes to
+  Sapling loads them first and reports a missing or altered file as
+  `CalculateTransactionError::SaplingParams`, which carries a
+  `SaplingParamsError`.
+
+##### Changed
+- **Breaking:** `SelfSendValueTransfer::Refund` is renamed
+  `SelfSendValueTransfer::TexDeshield` and displays as `tex-deshield` in place
+  of `refund`. The old name read as receiving a refund, where the transfer
+  sends the wallet's own funds to one of its refund addresses.
+- **Breaking:** `BasicNoteSummary::from_parts` and
+  `BasicCoinSummary::from_parts` take the output's `key_id` as a last
+  argument.
+- A Sync Session requests a wallet transaction from the Indexer together
+  with every other transaction of its block. The Indexer learns which block
+  holds a wallet transaction and no longer learns which transaction it is. A
+  sync makes more transaction requests than at 8.0.0.
+- **Breaking:** `mixnet::Indicator::PreviouslyProvenThisEpoch` is removed,
+  with its wire token `previously_proven_this_epoch`. `Indicator::ALL`
+  holds five states. A client whose transport is ready reads
+  `Indicator::Ready`, and a parser refuses the retired token.
+- The Standing Client's exit is no longer probed when its proof is one Nym
+  epoch old. The Sentinel is probed only after a task through the exit
+  fails.
+- A client birth no longer probes the Sentinel, and no birth trusts an exit
+  that an earlier client proved. The first task of a client proves its
+  exit. For the client that `enable_mixnet` births for the Session Indexer,
+  the first task is a health round trip to that indexer. A later birth
+  opens its round trip to the indexer that the session is bound to at that
+  time. When the session has no indexer, the first task is a Sentinel
+  probe. For a price or `fetch_over_mixnet` client, it is the lookup.
+- The health round trip of a birth makes one attempt. The Sentinel is
+  probed when that attempt fails, or when it has run for
+  `EXIT_ANNOUNCEMENT_GRACE`. An attempt that completes while the Sentinel
+  is probed proves the exit. A Sentinel answer lets the birth stand at
+  once, and Sentinel silence convicts the exit at once.
+- The Sentinel arbitrates a failed task. An answer charges the Destination
+  and leaves the exit unconvicted. A birth logs a warning when it charges
+  the Session Indexer. Silence convicts the exit for one Nym epoch. A
+  failed price run or fetch no longer convicts its exit without that
+  probe. A fetch is arbitrated only when its request failed in transit. A
+  client that has no local address is retired with its exit unconvicted. A birth draws a convicted exit only when no other unissued
+  exit is left.
+- Enabling Mixnet Mode proves two Exit Nodes, one for each role. The
+  spare client that boot proved and held is removed. The client proven for
+  the price fetch stays held until a price fetch takes it. A session whose
+  directory answer holds two Exit Nodes can now enable Mixnet Mode. A role
+  whose exit fails takes one fresh birth, and that birth draws an Exit
+  Node that no client of the session holds.
+- **Breaking:** `mixnet::acquire::ProxyHosting::start_transport` takes one
+  `&ExitNodeId` in place of a slice. A host binds the one Exit Node it is
+  given. The spawned `nym-proxy` child receives one `--exit` argument.
+- **Breaking:** `TransmissionError::TransmissionFailed` holds the fields
+  `detail` and `reject`, where it held one `String`. `reject` is a
+  `netutils::SendRejection`. Its fields `code` and `message` carry the
+  `error_code` and the `error_message` of the indexer's reply. `reject` is
+  `Some` when the indexer answers the send with a reply that holds a
+  nonzero `error_code`, on the nakednet and on the mixnet. zingod refuses
+  a transaction with such a reply. The wallet sends a transaction more
+  than once, and `reject` is the latest refusal of any attempt. A send
+  whose attempts all end in a gRPC status, a transport failure or a
+  timeout gives `None`. The text of `detail` changes for a refusal by
+  reply: its cause reads `code -25: <message>`, where it read as a gRPC
+  status with the code `Unknown`. The text of every other failure is the
+  same. A caller reads `reject` and does not parse `detail`.
+
+##### Fixed
+- The spendable balance no longer drops to zero, and a proposal no longer
+  fails for lack of funds, each time a block is mined while the wallet is
+  syncing. A newly mined block made every note and coin unspendable until it
+  was scanned. A block mined after the wallet scanned the chain tip now
+  counts against an output only once it is scanned and holds a spend of it.
+  This covers at most 10 unscanned blocks above the height the wallet caught
+  up to, and never a block mined while the wallet was not syncing.
+- A memo-to-self value transfer of a send-to-self transaction has the value
+  of the notes that carry a memo. Its value added the shielded change, so a
+  0 ZEC memo-to-self read as nearly the whole spent note.
+- A send-to-self value transfer without a memo has the value of the
+  transparent coins and the external-scope notes the wallet received. Its
+  value added the internal-scope notes, which are change, so a 1 ZEC payment
+  to the wallet's own address from a 10 ZEC note read as nearly 10 ZEC.
+  Change that another wallet or an earlier version of this one sent to an
+  external address is still counted.
+- Step one of a send to a TEX address or of an OP_RETURN send, which pays
+  one of the wallet's own refund (ephemeral) addresses, is a
+  `SelfSendValueTransfer::TexDeshield` value transfer whose value is the
+  amount paid to that address. It was a
+  `SelfSendValueTransfer::Basic` whose value added the shielded change, so a
+  1 ZEC send from a 10 ZEC note read as nearly 10 ZEC.
+- **Breaking:** `CalculateTransactionError::SaplingParams` carries a
+  `wallet::sapling_params::SaplingParamsError` in place of a `String`.
+- A send to a TEX address shows the `tex1…` address the user paid as the
+  recipient in the transaction summaries and the value transfers. 8.0.0
+  showed the `t1…` address of the same key. The change memo of the
+  transaction that funds the refund address records the TEX address in a
+  version 3 memo, so the recipient is read back after a rescan or a restore
+  from seed. An OP_RETURN send to a TEX address is recorded the same way.
+  Every other send keeps writing the memo versions 8.0.0 reads. 8.0.0 cannot
+  read a version 3 memo, so it shows the bare receiver of a unified address
+  paid in the same send as a TEX address. A TEX send made with 8.0.0 keeps
+  showing the `t1…` address.
+
+### zingolib-nym-proxy-ffi
+
+#### [Unreleased]
+
+##### Added
+- `discover_exit_nodes` returns the identities of the Exit Nodes that the
+  Nym directory declares. A host passes one of them to
+  `MixnetProxyHandle::start`.
+
+##### Changed
+- **Breaking:** `MixnetProxyHandle::start` takes the Exit Node to bind as
+  its first argument, `exit_node`. It no longer queries the Nym directory
+  and no longer races several Exit Nodes. A bind that fails raises
+  `ProxyFfiError::Connect` after one attempt. A blank `exit_node` raises
+  the new `ProxyFfiError::BlankExitNode`. An `exit_node` that is not a Nym
+  address raises the new `ProxyFfiError::MalformedExitNode`.
+- **Breaking:** `ProxyFfiError` gains the variants `Directory`,
+  `BlankExitNode` and `MalformedExitNode`.
+
+### zl-netutils
+
+#### [Unreleased]
+
+##### Added
+- `NymProxy::bind(exit_node)` connects a proxy to one Exit Node, bounded
+  by `time::PER_ATTEMPT_CONNECT_TIMEOUT`. A bind that fails returns
+  `NymProxyError::ExitNodeBind`, which carries one `diag::NetOpFailure`:
+  the stage, the shortened Exit Node name and the cause chain. An identity
+  that is not a Nym address returns the new
+  `NymProxyError::MalformedExitNode` before any network use.
+
+##### Changed
+- The `nym` feature builds on the Nym 3.0.1 release. `nym-sdk` and its
+  thirteen pinned sibling crates move from 1.21.6 to 3.0.1. No public
+  item of this crate changes.
+- `time::SENTINEL_BUDGET` falls from 3500 milliseconds to 2555. The
+  `birth-trial` workbench tool measured 130 births against mainnet on
+  2026-12-02, in four runs. The 123 Sentinel round trips averaged 1043
+  milliseconds with a standard deviation of 378, and the slowest took
+  2455. The budget is the mean plus four deviations, with no rounding.
+  The new constants `time::OBSERVED_SENTINEL_MEAN`,
+  `time::OBSERVED_SENTINEL_DEVIATION` and `time::SENTINEL_DEVIATIONS`
+  record the measurement.
+- `time::OBSERVED_ANNOUNCEMENT_MEAN` is 5142 milliseconds, and
+  `time::OBSERVED_ANNOUNCEMENT_DEVIATION` is 516, from the same births
+  over 128 announcements. `time::EXIT_ANNOUNCEMENT_GRACE` rises from 7000
+  milliseconds to 7206, which is the mean plus four deviations, with no
+  rounding. The slowest announcement took 6805 milliseconds.
+- `time::SPEED_ACQUISITION_DEADLINE` falls from 105 seconds to 72.06. It
+  counts ten births, each one grace long, and no longer adds a Sentinel
+  budget to each.
+- BREAKING: `Indexer::send_transaction` gives the new
+  `SendTransactionError`, where it gave `tonic::Status`. The variant
+  `Rejected` holds a `SendRejection`. Its fields `code` and `message`
+  carry the `error_code` and the `error_message` of a reply that refuses
+  the transaction. The variant `Rpc` holds the `tonic::Status` of a call
+  that ended in a gRPC status. A refusal that an indexer sends as a gRPC
+  status is an `Rpc`. `tonic::Status::from` gives the status that the
+  method gave before.
+- BREAKING: `NymProxy::discover_exit_nodes` returns `Vec<exit::ExitNodeId>`
+  in place of `Vec<String>`, and `NymProxy::exit_node` returns
+  `&exit::ExitNodeId` in place of `&str`. Each identity renders as the
+  address the string held.
+- BREAKING: `exit::NodeHealthIndex` holds convictions only. `convict` and
+  `convicted` replace `remember`, `epoch_proven`, `epoch_failed` and
+  `proven_until`, on `exit::ExitPool` too. A conviction lasts one
+  `time::NYM_EPOCH`.
+- `exit::ExitPool::draw_exit` draws uniformly from the Exit Nodes that are
+  neither issued nor convicted, where it preferred proven nodes. It draws
+  a convicted node only when no other unissued node is left.
+- BREAKING: `provider::ProxyHosting::start_transport` and
+  `provider::HostedProvider::start_transport` take one `&ExitNodeId` in
+  place of a slice. A host binds the one Exit Node it is given.
+- BREAKING: the `nym-proxy` binary takes exactly one `--exit <identity>`.
+  It refuses a spawn that names no exit, where it drew its own, and a
+  spawn that names two, where it raced them. `--discover` is unchanged. Its
+  status narration is the one line `binding the drawn exit`.
+
+##### Removed
+- BREAKING: every `NymProxy` constructor but `NymProxy::bind`:
+  `start`, `start_observed`, `start_over`, `start_over_observed`,
+  `start_with_exit_node` and `start_with_config`. A proxy binds one Exit
+  Node that its caller names, and it races nothing. Pass `NymProxy::bind`
+  an identity that `NymProxy::discover_exit_nodes` returned.
+- BREAKING: `NymProxy::reconnect` and `NymProxy::reconnect_observed`. A
+  caller that wants another Exit Node disconnects and binds a new proxy.
+- BREAKING: `BootstrapEvent`, the `arm_race` module, `time::HEDGE_INTERVAL`
+  and `time::test::PLANNER_HEDGE`, which served the race.
+- BREAKING: `NymProxyError::AttemptsExhausted`.
+  `NymProxyError::ExitNodeBind` replaces it.
+- BREAKING: `exit::ExitNodeHealthVerdict` and `exit::Observation`. No
+  record says that an Exit Node is proven.
+
+##### Fixed
+- Exit Node discovery admits only nodes that declare the exit role with a
+  network requester. Every node publishes a network requester address, so
+  discovery formerly admitted nodes that declare only mixing or entry, and
+  those nodes carry no exit traffic.
+
 ## 846ae80a36629b04dbc2e0a04d2867779d249693
 
 Since bb149ecae37607151c6c51ef186880dcb884a0b9.

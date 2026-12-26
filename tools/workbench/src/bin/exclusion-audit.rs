@@ -332,7 +332,7 @@ zingolib v5.0.0 (/repo/crates/zingolib)
 zingolib feature \"nym\"
 zingolib feature \"perspective\" (*)
 zl-netutils v5.0.1 (/repo/crates/netutils)
-zl-netutils feature \"socks5-transmit\"
+zl-netutils feature \"nym\"
 zl-memo v0.1.1 (/repo/crates/memo)
 [dev-dependencies]
 ";

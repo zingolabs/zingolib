@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-#![cfg(all(feature = "perspective", feature = "testutils"))]
+#![cfg(all(feature = "perspective", feature = "experimental"))]
 //! Unit tests of the value-transfer derivation over fabricated wallet
 //! transaction records.
 
@@ -9,14 +9,13 @@ mod common;
 use pepper_sync::wallet::{IronwoodNote, OutputId, TransactionRecord};
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::memo::Memo;
-use zingo_common_components::protocol::ActivationHeights;
-use zingo_test_vectors::seeds;
 use zingolib::ZENNIES_FOR_ZINGO_REGTEST_ADDRESS;
 use zingolib::config::ChainType;
 use zingolib::mocks::orchard_note::OrchardCryptoNoteBuilder;
 use zingolib::perspective::value_transfer::{
     SelfSendValueTransfer, SentValueTransfer, ValueTransferKind, ValueTransfers,
 };
+use zingolib::testutils::test_vectors::seeds;
 use zingolib::wallet::keys::unified::ReceiverSelection;
 use zl_common::status::ConfirmationStatus;
 
@@ -50,7 +49,7 @@ async fn message_thread() {
     // wallet (different seed), exactly as the integration test used the
     // faucet's addresses.
     let mut alice_wallet = regtest_wallet(seeds::HOSPITAL_MUSEUM_SEED);
-    let network = ChainType::Regtest(ActivationHeights::default());
+    let network = ChainType::DEFAULT_REGTEST;
     let alice = alice_wallet
         .unified_addresses()
         .values()

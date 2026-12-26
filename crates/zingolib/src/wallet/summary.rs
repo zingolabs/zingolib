@@ -3,19 +3,28 @@
 /// Not to be used for internal logic in the system.
 use std::cmp::Ordering;
 
+use zcash_keys::encoding::AddressCodec;
+use zcash_keys::keys::transparent::pq::output_receiver;
+use zcash_protocol::consensus::Parameters;
 use zcash_protocol::memo::Memo;
 
-use pepper_sync::keys::transparent;
+use pepper_sync::keys::transparent::TransparentScope;
 use pepper_sync::wallet::{
-    KeyIdInterface, NoteInterface, OutgoingNoteInterface, OutputInterface, TransparentCoin,
+    KeyIdInterface, NoteInterface, OutgoingNoteInterface, OutputInterface, TransactionRecord,
+    TransparentOutput,
 };
+use zcash_keys::address::{Address, Receiver, TransparentReceiver, UnifiedAddress};
+use zcash_transparent::address::TransparentAddress;
+use zcash_transparent::bundle::OutputRef;
+use zl_common::memo::{ParsedMemo, TexHash};
 
 use super::LightWallet;
 use super::error::SummaryError;
+use super::transaction::SpendsByPool;
 use data::{
-    BasicCoinSummary, BasicNoteSummary, CoinSummary, NoteSummaries, NoteSummary,
-    OutgoingCoinSummary, OutgoingNoteSummary, Scope, SendType, TransactionKind,
-    TransactionSummaries, TransactionSummary,
+    BasicNoteSummary, BasicTransparentOutputSummary, NoteSummaries, NoteSummary,
+    OutgoingNoteSummary, OutgoingTransparentOutputSummary, Scope, SendType, TransactionKind,
+    TransactionSummaries, TransactionSummary, TransparentOutputSummary,
 };
 
 pub mod data;
@@ -66,6 +75,7 @@ impl LightWallet {
                             spend_status,
                             output.output_id().output_index(),
                             memo,
+                            output.key_id(),
                         )
                     })
                     .collect::<Vec<_>>();
@@ -86,6 +96,7 @@ impl LightWallet {
                             spend_status,
                             output.output_id().output_index(),
                             memo,
+                            output.key_id(),
                         )
                     })
                     .collect::<Vec<_>>();
@@ -106,19 +117,21 @@ impl LightWallet {
                             spend_status,
                             output.output_id().output_index(),
                             memo,
+                            output.key_id(),
                         )
                     })
                     .collect::<Vec<_>>();
-                let transparent_coins = transaction
-                    .transparent_coins()
+                let transparent_outputs = transaction
+                    .transparent_outputs()
                     .iter()
                     .map(|output| {
                         let spend_status = self.output_spend_status(output, &pending_spends);
 
-                        BasicCoinSummary::from_parts(
+                        BasicTransparentOutputSummary::from_parts(
                             output.value(),
                             spend_status,
                             output.output_id().output_index(),
+                            output.key_id(),
                         )
                     })
                     .collect::<Vec<_>>();
@@ -196,33 +209,10 @@ impl LightWallet {
                     })
                     .collect::<Vec<_>>();
 
-                let outgoing_transparent_coins = if kind == TransactionKind::Received {
+                let outgoing_transparent_outputs = if kind == TransactionKind::Received {
                     Vec::new()
                 } else {
-                    transaction
-                        .transaction()
-                        .transparent_bundle()
-                        .map_or(Vec::new(), |bundle| {
-                            bundle
-                                .vout
-                                .iter()
-                                .enumerate()
-                                .filter_map(|(output_index, transparent_output)| {
-                                    transparent_output.recipient_address().map(|address| {
-                                        OutgoingCoinSummary {
-                                            value: transparent_output.value().into_u64(),
-                                            recipient: transparent::encode_address(
-                                                &self.chain_type,
-                                                address,
-                                            ),
-                                            output_index: output_index
-                                                .try_into()
-                                                .expect("output index should be valid u32"),
-                                        }
-                                    })
-                                })
-                                .collect()
-                        })
+                    self.outgoing_transparent_output_summaries(transaction, &spends)
                 };
 
                 // add price to transaction summary
@@ -262,11 +252,11 @@ impl LightWallet {
                     ironwood_notes,
                     orchard_notes,
                     sapling_notes,
-                    transparent_coins,
+                    transparent_outputs,
                     outgoing_ironwood_notes,
                     outgoing_orchard_notes,
                     outgoing_sapling_notes,
-                    outgoing_transparent_coins,
+                    outgoing_transparent_outputs,
                     op_return_data: super::transparent::op_return_texts(transaction.transaction()),
                 })
             })
@@ -287,6 +277,75 @@ impl LightWallet {
         }
 
         Ok(TransactionSummaries::new(transaction_summaries))
+    }
+
+    fn outgoing_transparent_output_summaries(
+        &self,
+        transaction: &TransactionRecord,
+        spends: &SpendsByPool<'_>,
+    ) -> Vec<OutgoingTransparentOutputSummary> {
+        let tex_recipients = self.tex_recipients(spends);
+        let unified_recipients = transaction
+            .change_memos()
+            .into_iter()
+            .flat_map(ParsedMemo::into_unified_addresses)
+            .collect::<Vec<_>>();
+        transaction
+            .transaction()
+            .transparent_bundle()
+            .map_or(Vec::new(), |bundle| {
+                bundle
+                    .outputs_with_index()
+                    .filter_map(|(output_index, output)| {
+                        let recipient = match output {
+                            OutputRef::Legacy(legacy) => match legacy.recipient_address()? {
+                                TransparentAddress::PublicKeyHash(hash)
+                                    if tex_recipients.contains(&hash) =>
+                                {
+                                    Address::Tex(hash).encode(&self.chain_type)
+                                }
+                                address => unified_recipient_of(&address, &unified_recipients)
+                                    .map_or_else(
+                                        || address.encode(&self.chain_type),
+                                        |unified| unified.encode(&self.chain_type),
+                                    ),
+                            },
+                            OutputRef::Pq(post_quantum) => {
+                                Receiver::PqP2sh(output_receiver(post_quantum))
+                                    .to_zcash_address(self.chain_type.network_type())
+                                    .encode()
+                            }
+                        };
+
+                        Some(OutgoingTransparentOutputSummary {
+                            value: output.value().into_u64(),
+                            recipient,
+                            output_index,
+                        })
+                    })
+                    .collect()
+            })
+    }
+
+    // A send to a TEX address deshields to a refund address first, and the
+    // change memo of that transaction records the TEX address. The chain
+    // holds the recipient of the transaction that spends the refund coin as
+    // a P2PKH script alone. A stranger can pay a refund address and attach
+    // any memo to a note it sends, so only change memos are read.
+    fn tex_recipients(&self, spends: &SpendsByPool<'_>) -> Vec<TexHash> {
+        let spends_refund_coins_alone = spends.spends_no_shielded()
+            && spends
+                .transparent
+                .iter()
+                .all(|coin| coin.key_id().scope() == TransparentScope::Refund);
+        spends
+            .transparent
+            .iter()
+            .filter(|_| spends_refund_coins_alone)
+            .filter_map(|coin| self.wallet_transactions.get(&coin.output_id().txid()))
+            .flat_map(TransactionRecord::change_memos)
+            .flat_map(ParsedMemo::into_tex_recipients)
+            .collect()
     }
 
     #[must_use]
@@ -333,44 +392,61 @@ impl LightWallet {
     }
 
     #[must_use]
-    pub fn coin_summaries(&self, include_spent_coins: bool) -> Vec<CoinSummary> {
+    pub fn transparent_output_summaries(
+        &self,
+        include_spent_transparent_outputs: bool,
+    ) -> Vec<TransparentOutputSummary> {
         let pending_spends = pepper_sync::pending_spends(&self.wallet_transactions);
-        self.wallet_outputs::<TransparentCoin>()
+        self.wallet_outputs::<TransparentOutput>()
             .into_iter()
-            .filter(|&coin| {
-                if include_spent_coins {
+            .filter(|&transparent_output| {
+                if include_spent_transparent_outputs {
                     true
                 } else {
-                    coin.spending_transaction().is_none()
-                        && !pending_spends.contains_key(&coin.output_id())
+                    transparent_output.spending_transaction().is_none()
+                        && !pending_spends.contains_key(&transparent_output.output_id())
                 }
             })
-            .map(|coin| {
-                let transaction = self.output_transaction(coin);
+            .map(|transparent_output| {
+                let transaction = self.output_transaction(transparent_output);
 
-                CoinSummary {
-                    value: coin.value(),
+                TransparentOutputSummary {
+                    value: transparent_output.value(),
                     status: transaction.status(),
                     block_height: transaction.status().get_height(),
-                    spend_status: self.output_spend_status(coin, &pending_spends),
+                    spend_status: self.output_spend_status(transparent_output, &pending_spends),
                     time: transaction.datetime(),
-                    txid: coin.output_id().txid(),
-                    output_index: coin.output_id().output_index(),
-                    account_id: coin.key_id().account_id(),
-                    scope: coin.key_id().scope(),
-                    address_index: coin.key_id().address_index().index(),
+                    txid: transparent_output.output_id().txid(),
+                    output_index: transparent_output.output_id().output_index(),
+                    account_id: transparent_output.key_id().account_id(),
+                    scope: transparent_output.key_id().scope(),
+                    address_index: transparent_output.key_id().address_index().index(),
                 }
             })
             .collect()
     }
 }
 
+// A transparent-only unified address is paid at its transparent receiver, so
+// the chain holds the bare receiver. The change memo of the send records the
+// address the user typed.
+fn unified_recipient_of<'a>(
+    address: &TransparentAddress,
+    unified_recipients: &'a [UnifiedAddress],
+) -> Option<&'a UnifiedAddress> {
+    unified_recipients.iter().find(|unified| {
+        !unified.has_orchard()
+            && !unified.has_sapling()
+            && unified.transparent().and_then(TransparentReceiver::legacy) == Some(address)
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    use crate::testutils::test_vectors::seeds;
     use pepper_sync::wallet::{IronwoodNote, OrchardNote, OutputId, TransactionRecord};
     use zcash_primitives::transaction::TxId;
     use zcash_protocol::memo::Memo;
-    use zingo_test_vectors::seeds;
     use zl_common::status::ConfirmationStatus;
 
     use crate::mocks::orchard_note::OrchardCryptoNoteBuilder;
@@ -378,6 +454,160 @@ mod tests {
 
     fn regtest_wallet(mnemonic_phrase: &str) -> LightWallet {
         crate::testutils::synthetic_wallet::SyntheticWalletBuilder::new(mnemonic_phrase).build()
+    }
+
+    #[test]
+    fn a_transparent_output_is_named_by_the_transparent_only_unified_address_recorded() {
+        use zcash_keys::address::UnifiedAddress;
+        use zcash_transparent::address::TransparentAddress;
+
+        const PAID: TransparentAddress = TransparentAddress::PublicKeyHash([3; 20]);
+        const OTHER: TransparentAddress = TransparentAddress::PublicKeyHash([4; 20]);
+        const UNRECORDED: TransparentAddress = TransparentAddress::PublicKeyHash([5; 20]);
+        let transparent_only = |address| {
+            UnifiedAddress::from_receivers(None, None, Some(address), None, None)
+                .expect("a transparent receiver suffices")
+        };
+        let recorded = [transparent_only(OTHER), transparent_only(PAID)];
+
+        assert_eq!(
+            super::unified_recipient_of(&PAID, &recorded),
+            Some(&recorded[1])
+        );
+        assert_eq!(super::unified_recipient_of(&UNRECORDED, &recorded), None);
+    }
+
+    #[test]
+    fn a_transparent_output_keeps_its_address_when_the_recorded_address_has_a_shielded_receiver() {
+        use zcash_keys::address::UnifiedAddress;
+        use zcash_transparent::address::TransparentAddress;
+
+        const PAID: TransparentAddress = TransparentAddress::PublicKeyHash([3; 20]);
+        let wallet = regtest_wallet(seeds::HOSPITAL_MUSEUM_SEED);
+        let orchard = wallet
+            .unified_addresses()
+            .values()
+            .next()
+            .expect("a new wallet holds its first unified address")
+            .orchard()
+            .copied();
+        let recorded = [
+            UnifiedAddress::from_receivers(orchard, None, Some(PAID), None, None)
+                .expect("an orchard receiver suffices"),
+        ];
+
+        assert_eq!(super::unified_recipient_of(&PAID, &recorded), None);
+    }
+
+    #[test]
+    fn tex_recipients_are_read_from_change_memos_alone() {
+        use zl_common::memo::{Recipient, TEX_HASH_LEN, create_wallet_internal_memo};
+
+        const FROM_A_STRANGER: [u8; TEX_HASH_LEN] = [1; TEX_HASH_LEN];
+        const FROM_THIS_WALLET: [u8; TEX_HASH_LEN] = [2; TEX_HASH_LEN];
+        let chain_type = regtest_wallet(seeds::HOSPITAL_MUSEUM_SEED).chain_type();
+        let txid = TxId::from_bytes([1; 32]);
+        let notes = [
+            (zip32::Scope::External, FROM_A_STRANGER),
+            (zip32::Scope::Internal, FROM_THIS_WALLET),
+        ]
+        .into_iter()
+        .zip(0..)
+        .map(|((scope, hash), output_index)| {
+            let memo = create_wallet_internal_memo(&chain_type, &[Recipient::Tex(hash)])
+                .expect("a TEX address encodes");
+            IronwoodNote::new_for_test(
+                OutputId::new(txid, output_index),
+                zip32::AccountId::ZERO,
+                scope,
+                OrchardCryptoNoteBuilder::default().build(),
+                Memo::Arbitrary(Box::new(memo.bytes)),
+                None,
+            )
+        })
+        .collect();
+        let record = TransactionRecord::new_for_test_with_ironwood_notes(
+            txid,
+            ConfirmationStatus::Confirmed(10.into()),
+            notes,
+            vec![],
+        );
+
+        let recorded = record
+            .change_memos()
+            .into_iter()
+            .flat_map(zl_common::memo::ParsedMemo::into_tex_recipients)
+            .collect::<Vec<_>>();
+        assert_eq!(recorded, [FROM_THIS_WALLET]);
+    }
+
+    #[test]
+    fn tex_recipients_are_read_only_for_a_spend_of_refund_coins_alone() {
+        use pepper_sync::keys::transparent::{TransparentAddressId, TransparentScope};
+        use pepper_sync::wallet::TransparentOutput;
+        use zcash_keys::keys::transparent::NonHardenedChildIndex;
+        use zcash_protocol::value::Zatoshis;
+        use zcash_transparent::address::Script;
+        use zcash_transparent::bundle::TxOut;
+        use zl_common::engine::TransparentOutputOps as _;
+        use zl_common::memo;
+
+        use crate::wallet::transaction::SpendsByPool;
+
+        const RECORDED: memo::TexHash = [2; memo::TEX_HASH_LEN];
+        const OUTPUT_VALUE: Zatoshis = Zatoshis::const_from_u64(10_000);
+        let mut wallet = regtest_wallet(seeds::HOSPITAL_MUSEUM_SEED);
+        let funding_txid = TxId::from_bytes([1; 32]);
+        let change_memo = memo::create_wallet_internal_memo(
+            &wallet.chain_type(),
+            &[memo::Recipient::Tex(RECORDED)],
+        )
+        .expect("a TEX address encodes");
+        let change = IronwoodNote::new_for_test(
+            OutputId::new(funding_txid, 0),
+            zip32::AccountId::ZERO,
+            zip32::Scope::Internal,
+            OrchardCryptoNoteBuilder::default().build(),
+            Memo::Arbitrary(Box::new(change_memo.bytes)),
+            None,
+        );
+        wallet.wallet_transactions.insert(
+            funding_txid,
+            TransactionRecord::new_for_test_with_ironwood_notes(
+                funding_txid,
+                ConfirmationStatus::Confirmed(10.into()),
+                vec![change],
+                vec![],
+            ),
+        );
+        let output = |scope, output_index| {
+            TransparentOutput::from_parts(
+                OutputId::new(funding_txid, output_index),
+                TransparentAddressId::new(
+                    zip32::AccountId::ZERO,
+                    scope,
+                    NonHardenedChildIndex::ZERO,
+                ),
+                TxOut::new(OUTPUT_VALUE, Script::default()),
+            )
+        };
+        let refund_output = output(TransparentScope::Refund, 1);
+        let external_output = output(TransparentScope::External, 2);
+        let spends = |transparent| SpendsByPool {
+            transparent,
+            sapling: Vec::new(),
+            orchard: Vec::new(),
+            ironwood: Vec::new(),
+        };
+
+        assert_eq!(
+            wallet.tex_recipients(&spends(vec![&refund_output])),
+            [RECORDED]
+        );
+        assert_eq!(
+            wallet.tex_recipients(&spends(vec![&refund_output, &external_output])),
+            Vec::<memo::TexHash>::new()
+        );
     }
 
     /// Migrated from libtonode
@@ -450,6 +680,68 @@ mod tests {
             100_000
         );
     }
+
+    #[tokio::test]
+    async fn a_payment_to_my_unstored_address_is_a_send_to_self() {
+        use pepper_sync::wallet::OutgoingSaplingNote;
+
+        use super::data::{SendType, TransactionKind};
+        use crate::mocks::SaplingCryptoNoteBuilder;
+        use crate::wallet::keys::unified::ReceiverSelection;
+
+        let kind_of_a_payment_to = async |recipient_seed: &str| {
+            let mut wallet = regtest_wallet(seeds::HOSPITAL_MUSEUM_SEED);
+            let (_, recipient) = regtest_wallet(recipient_seed)
+                .generate_unified_address(ReceiverSelection::sapling_only(), zip32::AccountId::ZERO)
+                .expect("a full viewing key derives a sapling address");
+            let recipient = *recipient
+                .sapling()
+                .expect("a sapling-only selection holds a sapling receiver");
+            assert!(
+                wallet
+                    .unified_addresses()
+                    .values()
+                    .all(|stored| stored.sapling() != Some(&recipient))
+            );
+
+            let txid = TxId::from_bytes([1; 32]);
+            let mut paid_note = SaplingCryptoNoteBuilder::default();
+            paid_note.recipient(recipient);
+            let outgoing_note = OutgoingSaplingNote::new_for_test(
+                OutputId::new(txid, 0),
+                zip32::AccountId::ZERO,
+                zip32::Scope::External,
+                paid_note.build(),
+                Memo::Empty,
+                None,
+            );
+            wallet.wallet_transactions.insert(
+                txid,
+                TransactionRecord::new_for_test(txid, ConfirmationStatus::Confirmed(5.into()))
+                    .with_outgoing_sapling_notes_for_test(vec![outgoing_note]),
+            );
+            wallet
+                .transaction_summaries(false)
+                .await
+                .expect("every recorded transaction has a summary")
+                .0
+                .into_iter()
+                .map(|summary| summary.kind)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            [
+                kind_of_a_payment_to(seeds::HOSPITAL_MUSEUM_SEED).await,
+                kind_of_a_payment_to(seeds::ABANDON_ART_SEED).await,
+            ],
+            [
+                vec![TransactionKind::Sent(SendType::SendToSelf)],
+                vec![TransactionKind::Sent(SendType::Send)],
+            ]
+        );
+    }
+
     /// Migrated from libtonode `slow::sapling_to_sapling_scan_together`:
     /// transaction summaries order a sapling funding receive and its
     /// subsequent spend by height, with correct txids and values, and the
@@ -747,7 +1039,7 @@ mod tests {
             .orchard_note(value)
             .ironwood_note(value)
             .sapling_note(value)
-            .transparent_coin(value)
+            .transparent_output(value)
             .build();
         let client = LightClient::new_for_test(wallet).await;
         check_client_balances!(client, i: value o: value s: value t: value);

@@ -145,27 +145,22 @@ pub enum WalletError {
     TransparentBuild(String),
 }
 
-/// Price error. Exists only in nym builds: the fetch compiles only with
-/// the mixnet stack, so other builds have no fetch and therefore no
-/// fetch failures.
-#[cfg(feature = "nym")]
+/// Price error
 #[derive(Debug, thiserror::Error)]
 pub enum PriceError {
     /// Price error
     #[error("price error.")]
     PriceError(#[from] crate::price::PriceError),
-    /// Every source in the three-source race failed; the report names each
-    /// source's typed failure with its cause chain.
+    /// Every source in the race failed; the report names each source's
+    /// typed failure with its cause chain.
     #[error("price race failed.")]
     RaceFailed(#[from] crate::price::PriceRaceFailure),
     /// Price list not initialised
     #[error("price list not initialised. please wait for sync to obtain time of wallet birthday")]
     NotInitialised,
-    /// The run reached no source at all: it acquired no transport, or every
-    /// exit it drew carried nothing. Shared with every speed-priority
-    /// operation, because neither failure is about prices.
-    #[error("the price run reached no source.")]
-    Speed(#[source] crate::mixnet::speed::SpeedError),
+    /// The uplink's transport would show the price sources the wallet's IP.
+    #[error("the price fetch runs only over a transport that hides the sender.")]
+    SenderExposed,
 }
 
 /// Summary error
@@ -252,16 +247,18 @@ pub enum CalculateTransactionError<NoteRef> {
     #[error("No unified spending key found for this account. {0}")]
     NoSpendingKey(#[from] KeyError),
     #[error("Failed to load sapling paramaters. {0}")]
-    SaplingParams(String),
+    SaplingParams(#[from] crate::wallet::sapling_params::SaplingParamsError),
     #[error("Failed to calculate transaction. {0}")]
     Calculation(
-        zcash_client_backend::data_api::error::Error<
-            WalletError,
-            Infallible,
-            Infallible,
-            zcash_primitives::transaction::fees::zip317::FeeError,
-            zcash_primitives::transaction::fees::zip317::FeeError,
-            NoteRef,
+        Box<
+            zcash_client_backend::data_api::error::Error<
+                WalletError,
+                Infallible,
+                Infallible,
+                zcash_primitives::transaction::fees::zip317::FeeError,
+                zcash_primitives::transaction::fees::zip317::FeeError,
+                NoteRef,
+            >,
         >,
     ),
     #[error("Only tex multistep transactions are supported!")]
@@ -274,18 +271,24 @@ pub enum ProposeSendError {
     /// error in using trait to create spend proposal
     #[error("{0}")]
     Proposal(
-        zcash_client_backend::data_api::error::Error<
-            WalletError,
-            WalletError,
-            zcash_client_backend::data_api::wallet::input_selection::GreedyInputSelectorError,
-            zcash_primitives::transaction::fees::zip317::FeeError,
-            zcash_primitives::transaction::fees::zip317::FeeError,
-            OutputRef,
+        Box<
+            zcash_client_backend::data_api::error::Error<
+                WalletError,
+                WalletError,
+                zcash_client_backend::data_api::wallet::input_selection::GreedyInputSelectorError,
+                zcash_primitives::transaction::fees::zip317::FeeError,
+                zcash_primitives::transaction::fees::zip317::FeeError,
+                OutputRef,
+            >,
         >,
     ),
     /// failed to construct a transaction request
     #[error("{0}")]
     TransactionRequestFailed(#[from] zcash_client_backend::zip321::Zip321Error),
+    #[error(
+        "the Sapling pool accepts no new funds since NU8. Ask the recipient for an address with an Orchard or transparent receiver. A Sapling address can be paid only from a Sapling balance that covers the payment and its fee"
+    )]
+    SaplingPoolClosed,
 }
 
 /// Errors that can result from constructing shield proposals.
@@ -294,13 +297,15 @@ pub enum ProposeShieldError {
     /// error in using trait to create shielding proposal
     #[error("{0}")]
     Component(
-        zcash_client_backend::data_api::error::Error<
-            WalletError,
-            WalletError,
-            zcash_client_backend::data_api::wallet::input_selection::GreedyInputSelectorError,
-            zcash_primitives::transaction::fees::zip317::FeeError,
-            zcash_primitives::transaction::fees::zip317::FeeError,
-            Infallible,
+        Box<
+            zcash_client_backend::data_api::error::Error<
+                WalletError,
+                WalletError,
+                zcash_client_backend::data_api::wallet::input_selection::GreedyInputSelectorError,
+                zcash_primitives::transaction::fees::zip317::FeeError,
+                zcash_primitives::transaction::fees::zip317::FeeError,
+                Infallible,
+            >,
         >,
     ),
     /// Insufficient transparent funds to shield.
