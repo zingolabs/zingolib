@@ -116,7 +116,6 @@ pub mod vocabulary;
 pub mod wallet;
 pub(crate) mod witness;
 
-pub use sync::add_scan_targets;
 pub use sync::reset_spends;
 pub use sync::scan_pending_transaction;
 pub use sync::set_transactions_failed;

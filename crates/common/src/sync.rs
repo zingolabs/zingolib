@@ -12,13 +12,6 @@ pub use crate::wallet::{MAX_REORG_ALLOWANCE, SHARDTREE_CHECKPOINT_ROLLING_WINDOW
 
 mod state;
 
-/// - Inserts each target of `scan_targets` into `sync_state`.
-pub fn add_scan_targets(sync_state: &mut SyncState, scan_targets: &[ScanTarget]) {
-    for scan_target in scan_targets {
-        sync_state.insert_scan_target(*scan_target);
-    }
-}
-
 /// Scanning range priority levels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ScanPriority {
