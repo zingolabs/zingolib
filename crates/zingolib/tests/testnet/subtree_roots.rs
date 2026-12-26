@@ -8,7 +8,7 @@ use shardtree::ShardTree;
 use shardtree::store::ShardStore;
 use zcash_protocol::ShieldedPool;
 use zingolib::config::{ChainType, ClientConfig, WalletConfig, construct_indexer_uri};
-use zingolib::data::PollReport;
+use zingolib::data::PollOutcome;
 use zingolib::lightclient::error::LightClientError;
 use zingolib::lightclient::{DEFAULT_REQUEST_TIMEOUT, LightClient};
 use zingolib::sync::SyncModeError;
@@ -148,7 +148,7 @@ async fn session_start_then_stop(lightclient: &mut LightClient) {
     // The session's first status is published once its start, which fetches
     // the subtree roots, is complete.
     while !(lightclient.latest_sync_status().is_some()
-        || matches!(lightclient.poll_sync(), PollReport::Ready(_)))
+        || matches!(lightclient.poll_sync(), PollOutcome::Ready(_)))
     {
         tokio::time::sleep(SESSION_POLL).await;
     }

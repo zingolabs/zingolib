@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use super::{
-    Call, Dial, Limits, PathReport, PathStatus, ServerObservations, ServerStatus, Severity,
+    Call, Dial, Limits, PathStatus, PathSummary, ServerObservations, ServerStatus, Severity,
     UplinkStatus,
 };
 
@@ -626,12 +626,12 @@ async fn a_path_change_redials_once_for_every_clone_of_a_channel() {
     });
 
     let uri: http::Uri = format!("http://{address}").parse().expect("uri");
-    let (path, path_reports) = watch::channel(PathReport {
+    let (path, path_summaries) = watch::channel(PathSummary {
         status: PathStatus::Up,
         changes: 0,
     });
-    let resolver = crate::dns::NetworkResolver::new(path_reports.clone());
-    let channel = IndexerChannel::redialled(uri, resolver, path_reports).expect("http URI");
+    let resolver = crate::dns::NetworkResolver::new(path_summaries.clone());
+    let channel = IndexerChannel::redialled(uri, resolver, path_summaries).expect("http URI");
     let mut first = crate::GrpcIndexer::over_channel(channel.clone());
     let mut second = crate::GrpcIndexer::over_channel(channel);
     let call = Duration::from_secs(5);

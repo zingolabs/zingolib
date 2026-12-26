@@ -24,9 +24,9 @@ impl ZingolibError::text(&self) -> String
 #[derive(uniffi::Record)] NodeReject { code: i32, reason: String }
 #[derive(uniffi::Enum)] UplinkSeverity = Good | Warn | Bad
 #[derive(uniffi::Enum)] UplinkStatus = Connecting | Fast | Connected | Degraded | Slow | ServerOverloaded | ServerOffline | NoConnection
-#[derive(uniffi::Record)] UplinkReport { status: UplinkStatus, label: String, severity: UplinkSeverity }
+#[derive(uniffi::Record)] UplinkSummary { status: UplinkStatus, label: String, severity: UplinkSeverity }
 #[derive(uniffi::Enum)] NymStatus = Starting | Ready | Stalled | Reconnecting { attempt: u32, cause: String } | Stopped
-#[derive(uniffi::Record)] NetworkStatus { indexer: UplinkReport, nym: Option<NymStatus> }
+#[derive(uniffi::Record)] NetworkStatus { indexer: UplinkSummary, nym: Option<NymStatus> }
 #[derive(uniffi::Record)] HttpLimits { timeout_ms: u64, max_headers: u64, max_body: u64 }
 #[derive(uniffi::Record)] HttpResponse { status: u16, headers: Vec<HttpHeader>, body: Vec<u8> }
 #[derive(uniffi::Record)] HttpHeader { name: String, value: String }

@@ -41,7 +41,7 @@ use crate::time::{
     MIXNET_SEND_DELAYS, MIXNET_STABLE_AFTER, MIXNET_START_ATTEMPT, MIXNET_START_STRETCH,
     MIXNET_TEARDOWN, ROUTED_CONNECT_DEADLINES, ROUTED_DIAL_ATTEMPT_DEADLINES,
 };
-use crate::uplink::{PathReport, PathStatus};
+use crate::uplink::{PathStatus, PathSummary};
 
 /// Self-pings whose median sets the client's round trip
 const PING_RTT_WINDOW: usize = 8;
@@ -413,7 +413,7 @@ fn median(returned: &VecDeque<Duration>) -> Duration {
 }
 
 /// Device no longer on network `on` (a later OS report) or on none (its sockets lead nowhere)
-fn off_network(path: &PathReport, on: u64) -> bool {
+fn off_network(path: &PathSummary, on: u64) -> bool {
     path.changes != on || path.status == PathStatus::Down
 }
 
@@ -421,7 +421,7 @@ fn off_network(path: &PathReport, on: u64) -> bool {
 async fn interrupted(
     up: &ExitClient,
     stop: &CancellationToken,
-    path: &mut watch::Receiver<PathReport>,
+    path: &mut watch::Receiver<PathSummary>,
     on: u64,
 ) -> End {
     tokio::select! {
@@ -481,7 +481,7 @@ async fn hold(
     up: &ExitClient,
     network: &mut Network,
     stop: &CancellationToken,
-    path: &mut watch::Receiver<PathReport>,
+    path: &mut watch::Receiver<PathSummary>,
     on: u64,
     status: &watch::Sender<NymStatus>,
     exit: &watch::Sender<Option<ExitClient>>,
@@ -605,7 +605,7 @@ enum Restart {
 async fn supervise<S, F>(
     mut start: S,
     timing: RequestTiming,
-    mut path: watch::Receiver<PathReport>,
+    mut path: watch::Receiver<PathSummary>,
     stop: CancellationToken,
     status: watch::Sender<NymStatus>,
     exit: watch::Sender<Option<ExitClient>>,
@@ -721,7 +721,7 @@ impl NymClient {
     ///
     /// - `path`: OS reports (another network = restart at once, none = no start); sender dropped =
     ///   client stopped
-    pub(crate) fn start(config: NymConfig, path: watch::Receiver<PathReport>) -> Self {
+    pub(crate) fn start(config: NymConfig, path: watch::Receiver<PathSummary>) -> Self {
         let timing = config.request_timing;
         let start = move |schedule| {
             let cache = config.cache.clone();
@@ -730,7 +730,7 @@ impl NymClient {
         Self::supervised(start, timing, path)
     }
 
-    fn supervised<S, F>(start: S, timing: RequestTiming, path: watch::Receiver<PathReport>) -> Self
+    fn supervised<S, F>(start: S, timing: RequestTiming, path: watch::Receiver<PathSummary>) -> Self
     where
         S: FnMut(Schedule) -> F + Send + 'static,
         F: Future<Output = Result<ExitClient, NymError>> + Send + 'static,
@@ -842,7 +842,7 @@ mod tests {
         ExitClient, ExitError, NymClient, NymConfig, NymError, NymStatus, RequestTiming, Schedule,
         backoff,
     };
-    use crate::uplink::{PathReport, PathStatus};
+    use crate::uplink::{PathStatus, PathSummary};
 
     /// Next self-ping a fake client sends (open streams' keepalives skipped)
     async fn next_ping(requests: &mut mpsc::Receiver<InputMessage>) -> InputMessage {
@@ -867,7 +867,7 @@ mod tests {
         let (starts, scripted) = mpsc::unbounded_channel::<Result<ExitClient, NymError>>();
         let scripted = Arc::new(tokio::sync::Mutex::new(scripted));
         let (starting, mut started) = mpsc::unbounded_channel::<Schedule>();
-        let (path, path_reports) = watch::channel(PathReport {
+        let (path, path_summaries) = watch::channel(PathSummary {
             status: PathStatus::Up,
             changes: 0,
         });
@@ -884,7 +884,7 @@ mod tests {
             }
         };
         // Immediate: no send rate to step, every start = `OnArrival`
-        let nym = NymClient::supervised(start, RequestTiming::Immediate, path_reports);
+        let nym = NymClient::supervised(start, RequestTiming::Immediate, path_summaries);
         let mut status = nym.status();
         let uri = http::Uri::from_static("https://indexer.example:443");
 
@@ -1177,7 +1177,7 @@ mod tests {
         let (starts, scripted) = mpsc::unbounded_channel::<Result<ExitClient, NymError>>();
         let scripted = Arc::new(tokio::sync::Mutex::new(scripted));
         let (starting, mut started) = mpsc::unbounded_channel::<Schedule>();
-        let (_path, path_reports) = watch::channel(PathReport {
+        let (_path, path_summaries) = watch::channel(PathSummary {
             status: PathStatus::Up,
             changes: 0,
         });
@@ -1193,7 +1193,7 @@ mod tests {
                     .expect("a scripted start")
             }
         };
-        let nym = NymClient::supervised(start, RequestTiming::Hidden, path_reports);
+        let nym = NymClient::supervised(start, RequestTiming::Hidden, path_summaries);
         let status = nym.status();
         let uri = http::Uri::from_static("https://indexer.example:443");
 
@@ -1367,12 +1367,12 @@ mod tests {
             names
         };
 
-        let (_path, path_reports) = watch::channel(PathReport {
+        let (_path, path_summaries) = watch::channel(PathSummary {
             status: PathStatus::Up,
             changes: 0,
         });
         let cold = std::time::Instant::now();
-        let first = NymClient::start(config.clone(), path_reports.clone());
+        let first = NymClient::start(config.clone(), path_summaries.clone());
         first.ready().await.expect("cold start");
         let cold = cold.elapsed();
         assert_eq!(
@@ -1402,7 +1402,7 @@ mod tests {
         assert_eq!(*first.status().borrow(), NymStatus::Stopped);
 
         let warm = std::time::Instant::now();
-        let second = NymClient::start(config, path_reports);
+        let second = NymClient::start(config, path_summaries);
         second.ready().await.expect("warm start");
         let warm = warm.elapsed();
         second.disconnect().await;
