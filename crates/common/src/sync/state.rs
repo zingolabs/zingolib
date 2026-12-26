@@ -1236,6 +1236,30 @@ mod tests {
             );
         }
 
+        #[test]
+        fn a_state_made_with_scan_targets_holds_one_external_target_per_transaction() {
+            let sync_state = SyncState::new_with_scan_targets([
+                (height(250), txid(2)),
+                (height(50), txid(1)),
+                (height(50), txid(1)),
+            ]);
+
+            let targets = sync_state.scan_targets.iter().copied().collect::<Vec<_>>();
+            assert_eq!(
+                targets,
+                [
+                    ScanTarget::new(height(50), Some(txid(1))),
+                    ScanTarget::new(height(250), Some(txid(2))),
+                ]
+            );
+            assert!(
+                targets
+                    .iter()
+                    .all(|target| target.origin() == ScanTargetOrigin::External)
+            );
+            assert!(sync_state.scan_ranges.is_empty());
+        }
+
         // Targets naming the same block height and txid are one target: it holds the pools of every insertion,
         // and it is internal once any insertion was.
         #[test]

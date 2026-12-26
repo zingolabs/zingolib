@@ -1,5 +1,6 @@
 use std::{collections::BTreeSet, ops::Range};
 
+use zcash_primitives::transaction::TxId;
 use zcash_protocol::{ShieldedPool, consensus::BlockHeight};
 
 use crate::{
@@ -10,21 +11,6 @@ use crate::{
 pub use crate::wallet::{MAX_REORG_ALLOWANCE, SHARDTREE_CHECKPOINT_ROLLING_WINDOW_SIZE};
 
 mod state;
-
-/// API for targetted scanning.
-///
-/// Adds `scan_targets` to the wallet's `sync_state`, where they are prioritised for scanning at the start of every
-/// sync session until the fully scanned height passes them. The narrow range of blocks around each target's block
-/// height is prioritised, and once a transaction at a target is found to hold the wallet's notes, the whole shard of
-/// each such pool is prioritised instead, so the notes become spendable. A target's txid is scanned there when given,
-/// and a target is dropped where the server does not serve its transaction or where its block height lies outside
-/// the chain range the wallet scans. A spending transaction that holds no decryptable incoming note is scanned when
-/// the transaction holding the spent notes is scanned instead, through its nullifier.
-pub fn add_scan_targets(sync_state: &mut SyncState, scan_targets: &[ScanTarget]) {
-    for scan_target in scan_targets {
-        sync_state.insert_scan_target(*scan_target);
-    }
-}
 
 /// Scanning range priority levels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -330,6 +316,17 @@ impl SyncState {
             transparent_scan_floor: None,
             caught_up_height: None,
         }
+    }
+
+    #[must_use]
+    pub fn new_with_scan_targets(
+        confirmed_transactions: impl IntoIterator<Item = (BlockHeight, TxId)>,
+    ) -> Self {
+        let mut sync_state = Self::new();
+        for (block_height, txid) in confirmed_transactions {
+            sync_state.insert_scan_target(ScanTarget::new(block_height, Some(txid)));
+        }
+        sync_state
     }
 
     /// Scan ranges
