@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which holds `Running`, and gives a clone to `sync`. `get` reads the mode,
   `pause`, `resume` and `stop` change it, and `subscribe` returns a watch
   receiver that sends a notification on each change.
+- `wallet::SyncState::new_with_scan_targets` makes a new sync state that
+  holds one scan target for each `(BlockHeight, TxId)` pair it is given.
+  `add_scan_targets` stays. A target that it adds to the sync state of a
+  running engine is not seen by that engine until its next event.
 
 ### Changed
 - **Breaking:** `ServerError::RequestFailed` carries `zl_netutils::IndexerError`.
@@ -53,11 +57,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `SyncMode::from_u8`, `SyncMode::from_atomic_u8`, `SyncMode::apply` and
   `SyncMode::transition`, whose work `wallet::SyncModeHandle` does, and
   `SyncModeError::InvalidSyncMode`, which a typed mode cannot produce.
-- **Breaking:** `add_scan_targets` is removed, with its re-export at
-  `sync::add_scan_targets`. A consumer could add scan targets to the sync
-  state of a running engine, and the engine does not see such a change
-  until its next event. `wallet::SyncState::new_with_scan_targets` makes a
-  new sync state that holds the targets.
 
 ### Fixed
 - The mempool stream request is held until the server answers it or the
