@@ -933,6 +933,20 @@ mod offline_contract {
         }
 
         #[test]
+        fn pq_address() {
+            let mut client = offline_client();
+            let first = assert_works_offline(&mut client, "pq_address", &[]);
+            let second = assert_works_offline(&mut client, "pq_address", &[]);
+
+            let address = json::parse(&first).expect("pq_address returns JSON");
+            assert_eq!(address["account"], 0);
+            assert_eq!(address["address_index"], 0);
+            assert_eq!(address["scope"], "post_quantum");
+            assert!(address["encoded_address"].is_string(), "{first}");
+            assert_eq!(first, second);
+        }
+
+        #[test]
         fn balance() {
             let output = assert_works_offline(&mut funded_offline_client(), "balance", &[]);
             assert!(!output.is_empty());

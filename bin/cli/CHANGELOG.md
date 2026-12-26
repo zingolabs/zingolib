@@ -22,6 +22,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   address, a TEX address and a unified address that holds one. A unified
   address also prints `revision` (`r0` or `r2`), `unknown_receivers`,
   `expiry_height` and `expiry_time`.
+- `pq_address` shows the wallet's post-quantum transparent address (ZIP 333):
+  a unified address that holds the post-quantum receiver alone. An account
+  has one such address, and every call shows the same one. The wallet must
+  hold its seed: a view-only wallet has no such address, and the command
+  fails. The help says that payments to the address are public and linked,
+  and that `shield` moves them.
+- The help of `t_addresses` points to `pq_address`, whose address that list
+  leaves out.
 
 ### Changed
 - **Breaking:** the `nakednet-test-mode` feature is renamed
