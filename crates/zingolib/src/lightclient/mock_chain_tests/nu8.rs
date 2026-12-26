@@ -1,11 +1,14 @@
 use zcash_address::ZcashAddress;
-use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
+use zcash_address::unified::{PqP2shReceiver, PqScheme};
+use zcash_keys::address::Receiver;
+use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade, Parameters};
 use zcash_protocol::local_consensus::LocalNetwork;
 use zcash_protocol::{PoolType, ShieldedPool};
 
 use super::{confirmed_balance, funded_client};
 use crate::lightclient::LightClient;
 use crate::lightclient::error::{LightClientError, SendError};
+use crate::perspective::value_transfer::{SentValueTransfer, ValueTransferKind};
 use crate::testutils::lightclient::from_inputs;
 use crate::testutils::mock_indexer::{MockChain, MockNet};
 use crate::testutils::synthetic_wallet;
@@ -220,4 +223,63 @@ async fn ironwood_funds_pay_a_sapling_recipient_up_to_the_last_block_before_nu8(
         matches!(at_activation, Err(ProposeSendError::SaplingPoolClosed)),
         "{at_activation:?}"
     );
+}
+
+async fn transfers_out(client: &LightClient) -> Vec<(ValueTransferKind, Option<String>, u64)> {
+    client
+        .value_transfers(false)
+        .await
+        .expect("the wallet holds every output its transactions spend")
+        .iter()
+        .filter(|transfer| transfer.kind != ValueTransferKind::Received)
+        .map(|transfer| {
+            (
+                transfer.kind,
+                transfer.recipient_address.clone(),
+                transfer.value,
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_payment_to_a_post_quantum_address_shows_its_recipient_and_value() {
+    const COMMITMENT: [u8; 32] = [7; 32];
+    const LEGACY_PAYMENT: u64 = 30_000;
+    let legacy = synthetic_wallet::external_address(PoolType::Transparent);
+
+    for pays_legacy_too in [false, true] {
+        let (net, mut client) = client_funded_before_nu8(&[(PoolType::IRONWOOD, FUNDS)]).await;
+        // the mock signature hash covers no V7 transaction
+        net.chain.write().await.rules.orchard_bundles = false;
+        let network = client.wallet().read().await.chain_type().network_type();
+        let post_quantum =
+            Receiver::PqP2sh(PqP2shReceiver::from_parts(PqScheme::BONSAI, COMMITMENT))
+                .to_zcash_address(network)
+                .encode();
+        let mut request = vec![(post_quantum.as_str(), PAYMENT, None)];
+        let payment_to = |recipient: &String, value| {
+            let kind = ValueTransferKind::Sent(SentValueTransfer::Send);
+            (kind, Some(recipient.clone()), value)
+        };
+        let mut expected = vec![payment_to(&post_quantum, PAYMENT)];
+        if pays_legacy_too {
+            request.push((legacy.as_str(), LEGACY_PAYMENT, None));
+            expected.insert(0, payment_to(&legacy, LEGACY_PAYMENT));
+        }
+
+        from_inputs::quick_send(&mut client, request)
+            .await
+            .expect("the Ironwood funds cover the payments and the fee");
+        assert_eq!(transfers_out(&client).await, expected);
+
+        mine_and_sync(&net, &mut client).await;
+        assert_eq!(transfers_out(&client).await, expected);
+
+        client
+            .rescan_and_await()
+            .await
+            .expect("the mock chain serves every block again");
+        assert_eq!(transfers_out(&client).await, expected);
+    }
 }

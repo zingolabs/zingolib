@@ -65,6 +65,19 @@ pub struct SyntheticWalletBuilder {
     transparent_output_values: Vec<u64>,
 }
 
+const IRONWOOD_TXID_FAMILY: u8 = 0x01;
+const ORCHARD_TXID_FAMILY: u8 = 0x40;
+const SAPLING_TXID_FAMILY: u8 = 0x80;
+const TRANSPARENT_TXID_FAMILY: u8 = 0xC0;
+
+fn fabricated_txid(family: u8, index: usize) -> TxId {
+    let mut bytes = [family; 32];
+    for (byte, digit) in bytes.iter_mut().rev().zip(index.to_le_bytes()) {
+        *byte = digit;
+    }
+    TxId::from_bytes(bytes)
+}
+
 impl SyntheticWalletBuilder {
     /// A regtest wallet for `mnemonic` with birthday 1. The chain is
     /// considered fully scanned through [`Self::tip`] (default 20). The
@@ -170,7 +183,7 @@ impl SyntheticWalletBuilder {
             .address_at(0u32, zip32::Scope::External);
 
         for (index, value) in self.ironwood_note_values.iter().enumerate() {
-            let txid = TxId::from_bytes([u8::try_from(index).unwrap() + 1; 32]);
+            let txid = fabricated_txid(IRONWOOD_TXID_FAMILY, index);
             let crypto_note = OrchardCryptoNoteBuilder::default()
                 .recipient(orchard_recipient)
                 .value(NoteValue::from_raw(*value))
@@ -208,9 +221,7 @@ impl SyntheticWalletBuilder {
         }
         let mut note_count = self.ironwood_note_values.len();
         for (index, value) in self.orchard_note_values.iter().enumerate() {
-            // Txid bytes offset past the ironwood range (which starts at 1)
-            // so the two note families never collide in wallet_transactions.
-            let txid = TxId::from_bytes([0x40 + u8::try_from(index).unwrap(); 32]);
+            let txid = fabricated_txid(ORCHARD_TXID_FAMILY, index);
             let crypto_note = OrchardCryptoNoteBuilder::default()
                 .recipient(orchard_recipient)
                 .value(NoteValue::from_raw(*value))
@@ -256,9 +267,7 @@ impl SyntheticWalletBuilder {
             .default_address()
             .1;
         for (index, value) in self.sapling_note_values.iter().enumerate() {
-            // Txid bytes offset past the orchard range so the two note
-            // families never collide.
-            let txid = TxId::from_bytes([0x80 + u8::try_from(index).unwrap(); 32]);
+            let txid = fabricated_txid(SAPLING_TXID_FAMILY, index);
             let mut crypto_note = SaplingCryptoNoteBuilder::default();
             crypto_note
                 .recipient(sapling_recipient)
@@ -328,8 +337,7 @@ impl SyntheticWalletBuilder {
             + self.orchard_note_values.len()
             + self.sapling_note_values.len();
         for (index, value) in self.transparent_output_values.iter().enumerate() {
-            // Txid bytes offset past both shielded ranges.
-            let txid = TxId::from_bytes([0xC0 + u8::try_from(index).unwrap(); 32]);
+            let txid = fabricated_txid(TRANSPARENT_TXID_FAMILY, index);
             let (key_id, address) = wallet
                 .transparent_addresses()
                 .iter()
@@ -359,6 +367,22 @@ impl SyntheticWalletBuilder {
 
         wallet
     }
+}
+
+#[cfg(test)]
+pub(crate) const FRAGMENTED_NOTE_VALUE: u64 = 1_000_000;
+
+#[cfg(test)]
+pub(crate) fn fragmented_orchard_wallet(note_count: u32) -> LightWallet {
+    (0..note_count)
+        .fold(
+            SyntheticWalletBuilder::new(
+                crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+            )
+            .tip(note_count + 2),
+            |builder, _| builder.orchard_note(FRAGMENTED_NOTE_VALUE),
+        )
+        .build()
 }
 
 #[cfg(test)]
