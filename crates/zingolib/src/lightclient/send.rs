@@ -11,9 +11,9 @@ use zcash_client_backend::zip321::TransactionRequest;
 use zcash_primitives::transaction::{TxId, fees::zip317};
 use zcash_protocol::consensus::{BlockHeight, BranchId};
 use zl_common::status::ConfirmationStatus;
-use zl_netutils::Indexer as _;
 use zl_netutils::lightwallet_protocol::RawTransaction;
 use zl_netutils::request;
+use zl_netutils::{Transmitter, TransmitterRoute};
 
 use crate::config::ChainType;
 use crate::data::proposal::{OpReturnProposal, ZingoProposal};
@@ -142,23 +142,28 @@ fn retarget_for_offline_signing<NoteRef: Clone>(
     )
 }
 
-/// A gRPC indexer as a [`TransmitTarget`].
-struct IndexerTarget(zl_netutils::GrpcIndexer);
+fn send_failure(
+    failure: &zl_netutils::SendTransactionError,
+    host: &crate::destination::Host,
+) -> zl_netutils::diag::NetOpFailure {
+    zl_netutils::diag::NetOpFailure::from_error(
+        zl_netutils::diag::NetOpStage::RemoteHttp,
+        host,
+        failure,
+    )
+}
 
-impl IndexerTarget {
-    fn failure(
-        failure: &zl_netutils::SendTransactionError,
-        host: &crate::destination::Host,
-    ) -> zl_netutils::diag::NetOpFailure {
-        zl_netutils::diag::NetOpFailure::from_error(
-            zl_netutils::diag::NetOpStage::RemoteHttp,
-            host,
-            failure,
-        )
+impl From<TransmitterRoute> for Wire {
+    fn from(route: TransmitterRoute) -> Self {
+        if route.is_mixnet() {
+            Wire::Mixnet
+        } else {
+            Wire::Nakednet
+        }
     }
 }
 
-impl TransmitTarget for IndexerTarget {
+impl TransmitTarget for Transmitter {
     type Failure = zl_netutils::SendTransactionError;
 
     fn submit(
@@ -166,21 +171,24 @@ impl TransmitTarget for IndexerTarget {
         raw_tx: &[u8],
         height: u64,
     ) -> impl Future<Output = Result<String, zl_netutils::SendTransactionError>> + Send {
-        let mut client = self.0.clone();
-        let data = raw_tx.to_vec();
+        let mut transmitter = self.clone();
+        let transaction = RawTransaction {
+            data: raw_tx.to_vec(),
+            height,
+        };
         async move {
-            client
-                .send_transaction(RawTransaction { data, height }, DEFAULT_REQUEST_TIMEOUT)
+            transmitter
+                .send_transaction(transaction, DEFAULT_REQUEST_TIMEOUT)
                 .await
         }
     }
 
     fn knows_transaction(&self, txid: &TxId) -> impl Future<Output = bool> + Send {
-        let mut client = self.0.clone();
-        let hash = txid.as_ref().to_vec();
+        let mut transmitter = self.clone();
+        let filter = request::tx_filter(txid.as_ref().to_vec());
         async move {
-            client
-                .get_transaction(request::tx_filter(hash), DEFAULT_REQUEST_TIMEOUT)
+            transmitter
+                .get_transaction(filter, DEFAULT_REQUEST_TIMEOUT)
                 .await
                 .is_ok()
         }
@@ -223,7 +231,7 @@ struct TransmitContext<'a> {
 /// - Records one attempt against the Session Indexer in the session's history.
 async fn transmit_one_transaction(
     wire: Wire,
-    target: &IndexerTarget,
+    target: &Transmitter,
     host: &crate::destination::Host,
     tx_bytes: &[u8],
     height: u64,
@@ -234,7 +242,7 @@ async fn transmit_one_transaction(
         wire,
         host,
         target,
-        IndexerTarget::failure,
+        send_failure,
         tx_bytes,
         height,
         txid,
@@ -309,7 +317,7 @@ impl LightClient {
         proposal: Proposal<zip317::FeeRule, OutputRef>,
         sending_account: zip32::AccountId,
     ) -> Result<NonEmpty<TransmitReport>, LightClientError> {
-        self.preflight_transmit()?;
+        let target = self.preflight_transmit()?;
         let indexerless = !self.network.is_online();
         let mut wallet = self.wallet().write().await;
         // An Indexerless calculation cannot trust the wallet's stale chain
@@ -333,7 +341,7 @@ impl LightClient {
             })?;
         drop(wallet);
 
-        self.transmit_transactions(calculated_txids).await
+        self.transmit_transactions(target, calculated_txids).await
     }
 
     async fn shield(
@@ -341,6 +349,7 @@ impl LightClient {
         proposal: Proposal<zip317::FeeRule, Infallible>,
         shielding_account: zip32::AccountId,
     ) -> Result<NonEmpty<TransmitReport>, LightClientError> {
+        let target = self.preflight_transmit()?;
         let calculated_txids = self
             .wallet()
             .write()
@@ -349,7 +358,7 @@ impl LightClient {
             .await
             .map_err(SendError::CalculateShieldError)?;
 
-        self.transmit_transactions(calculated_txids).await
+        self.transmit_transactions(target, calculated_txids).await
     }
 
     /// Creates and transmits transactions from a stored proposal.
@@ -363,7 +372,7 @@ impl LightClient {
         &mut self,
         resume_sync: bool,
     ) -> Result<NonEmpty<TxId>, LightClientError> {
-        self.require_indexer()?;
+        self.preflight_transmit()?;
         let opt_proposal = self.wallet().write().await.take_proposal();
         if let Some(proposal) = opt_proposal {
             let reports = match proposal {
@@ -465,8 +474,12 @@ impl LightClient {
     /// Pre-flights the transmission route without transmitting, so a route
     /// that would refuse is caught before any transaction is built and no
     /// freshly Calculated transaction is stranded.
-    fn preflight_transmit(&self) -> Result<(), LightClientError> {
-        self.require_indexer().map(|_| ())
+    pub(crate) fn preflight_transmit(&self) -> Result<Transmitter, LightClientError> {
+        let transmitter = self
+            .network
+            .transmitter()
+            .ok_or(LightClientError::Offline)?;
+        Ok(transmitter.map_err(SendError::Unroutable)?)
     }
 
     /// Transmits previously calculated transactions to the Indexer, in the
@@ -478,7 +491,8 @@ impl LightClient {
         &mut self,
         calculated_txids: NonEmpty<TxId>,
     ) -> Result<NonEmpty<TxId>, LightClientError> {
-        self.transmit_transactions(calculated_txids)
+        let target = self.preflight_transmit()?;
+        self.transmit_transactions(target, calculated_txids)
             .await
             .map(|reports| reports.map(|report| report.txid))
     }
@@ -618,11 +632,7 @@ impl LightClient {
                         (Some(reports), txid)
                     }
                     Err(e) => {
-                        let transmitted = matches!(
-                            e,
-                            LightClientError::SendError(SendError::TransmissionError(_))
-                        );
-                        if !transmitted {
+                        if !reached_transmission(&e) {
                             self.wallet()
                                 .write()
                                 .await
@@ -680,14 +690,18 @@ impl LightClient {
             }
         };
 
-        let op_return_reports = self
-            .transmit_transactions(NonEmpty::new(op_return_txid))
-            .await
-            .map_err(|e| SendError::OpReturnAfterDeshield {
-                deshield_txid,
-                op_return_txid: Some(op_return_txid),
-                source: Box::new(e),
-            })?;
+        let op_return_reports = match self.preflight_transmit() {
+            Ok(target) => {
+                self.transmit_transactions(target, NonEmpty::new(op_return_txid))
+                    .await
+            }
+            Err(refused) => Err(refused),
+        }
+        .map_err(|e| SendError::OpReturnAfterDeshield {
+            deshield_txid,
+            op_return_txid: Some(op_return_txid),
+            source: Box::new(e),
+        })?;
 
         Ok(match deshield_reports {
             Some(mut reports) => {
@@ -728,6 +742,7 @@ impl LightClient {
     /// Returns list of txids for successfully transmitted transactions.
     pub(crate) async fn transmit_transactions(
         &mut self,
+        target: Transmitter,
         calculated_txids: NonEmpty<TxId>,
     ) -> Result<NonEmpty<TransmitReport>, LightClientError> {
         // wire + target resolved once per send: the session's sending route, never a fallback (ADR 0011)
@@ -736,17 +751,7 @@ impl LightClient {
             .indexer_uri()
             .ok_or(LightClientError::Offline)?;
         let host = crate::destination::Host::of_uri(indexer_uri);
-        let transmitter = self
-            .network
-            .transmitter()
-            .ok_or(LightClientError::Offline)?;
-        let (indexer, wire) = transmitter.map_err(|unroutable| {
-            SendError::TransmissionError(TransmissionError::TransmissionFailed {
-                detail: unroutable.to_string(),
-                reject: None,
-            })
-        })?;
-        let target = IndexerTarget(indexer);
+        let wire = Wire::from(target.route());
 
         // Narrate the transmission into the side channel; the scope clears it
         // on every exit so no stale line outlives this call.
@@ -862,9 +867,33 @@ impl LightClient {
 /// `LightWallet::calculate_transactions` is the build-without-transmit
 /// seam (it proves and stores the transaction without transmitting),
 /// so these cells run offline over a synthetic wallet.
+fn reached_transmission(error: &LightClientError) -> bool {
+    matches!(
+        error,
+        LightClientError::SendError(SendError::TransmissionError(_))
+    )
+}
+
 #[cfg(test)]
 mod transmit_error_seam {
     use super::*;
+
+    #[test]
+    fn a_send_without_a_route_did_not_reach_transmission() {
+        let unroutable = LightClientError::SendError(SendError::Unroutable(
+            zl_netutils::GetClientError::InvalidScheme,
+        ));
+        let failed = LightClientError::SendError(SendError::TransmissionError(
+            TransmissionError::TransmissionFailed {
+                detail: String::new(),
+                reject: None,
+            },
+        ));
+
+        assert!(!reached_transmission(&unroutable));
+        assert!(!reached_transmission(&LightClientError::Offline));
+        assert!(reached_transmission(&failed));
+    }
 
     #[test]
     fn each_wire_records_and_reports_its_own_transport() {

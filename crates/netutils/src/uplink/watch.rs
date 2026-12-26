@@ -1,4 +1,4 @@
-//! OS network-path events → [`PathChange`]
+//! OS network-path events → [`PathStatus`]
 //!
 //! - Linux, macOS, iOS, Windows: `netwatch` route monitor
 //! - Android: OS forbids route monitoring; host forwards `ConnectivityManager` callbacks → [`PathWatch::os_reported_change`]
@@ -6,7 +6,7 @@
 use n0_watcher::{Direct, Watcher};
 use netwatch::netmon::{Monitor, State};
 
-use super::PathChange;
+use super::PathStatus;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PathWatchError {
@@ -34,13 +34,13 @@ impl PathWatch {
         })
     }
 
-    pub fn current(&self) -> PathChange {
+    pub fn current(&self) -> PathStatus {
         path(&self.seen)
     }
 
     /// Resolves on another network: interface set, default route or address family changed
-    /// (address churn on one network skipped: each report clears `Observations`)
-    pub async fn changed(&mut self) -> Result<PathChange, PathWatchError> {
+    /// (address churn on one network skipped: each report = redials + a Nym restart)
+    pub async fn changed(&mut self) -> Result<PathStatus, PathWatchError> {
         loop {
             let state = self.state.updated().await;
             let state = state.map_err(|_| PathWatchError::Stopped)?;
@@ -57,9 +57,15 @@ impl PathWatch {
     }
 }
 
-pub(super) fn path(state: &State) -> PathChange {
-    match state.have_v4 || state.have_v6 {
-        true => PathChange::Available,
-        false => PathChange::Unavailable,
+/// No default route = `Unknown`, never `Down` (netwatch misses some: Linux main table only, BSD/iOS
+/// gateway-flagged only, Android an `ip` spawn the sandbox may refuse)
+pub(super) fn path(state: &State) -> PathStatus {
+    let addressed = state.have_v4 || state.have_v6;
+    if !addressed {
+        return PathStatus::Down;
+    }
+    match state.default_route_interface {
+        Some(_) => PathStatus::Up,
+        None => PathStatus::Unknown,
     }
 }

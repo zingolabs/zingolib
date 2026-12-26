@@ -41,16 +41,15 @@
 //!     "connection refused",
 //! );
 //! let failure = NetOpFailure::from_error(
-//!     NetOpStage::LocalProxyConnect,
-//!     "127.0.0.1:1080",
+//!     NetOpStage::RemoteConnect,
+//!     "zec.rocks:443",
 //!     &refused,
 //! );
 //!
-//! // The consumer side: dispatch on fields, never on rendered prose.
+//! // consumer: dispatch on fields, never on rendered prose
 //! match &failure.stage {
-//!     NetOpStage::LocalProxyConnect => {
-//!         // The local SOCKS endpoint is down: repair the proxy before
-//!         // any remote target is worth probing.
+//!     NetOpStage::RemoteConnect => {
+//!         // indexer unreachable: try another before blaming the transaction
 //!     }
 //!     NetOpStage::TimedOut { after_ms } => {
 //!         println!("gave up after {after_ms}ms");
@@ -60,55 +59,36 @@
 //! assert_eq!(failure.cause_chain, ["connection refused"]);
 //! assert_eq!(
 //!     failure.to_string(),
-//!     "failed at local-proxy-connect to 127.0.0.1:1080: connection refused",
+//!     "failed at remote-connect to zec.rocks:443: connection refused",
 //! );
 //! ```
 
 use std::fmt;
 
-/// Where, along a covered network operation, the failure occurred.
+/// Where along a network operation it failed
 ///
-/// Kept deliberately small: two adjacent stages with a documented boundary
-/// beat five precise ones nobody can produce. The [`fmt::Display`] rendering
-/// is kebab-case (`remote-tls`, `timed-out(25000ms)`) and is part of the
-/// stability contract described on [`NetOpFailure`]. Behind the `diag-serde`
-/// feature the wire discriminant is minted from the same kebab tokens by
-/// `rename_all`, and zingolib's `mixnet::driver::wire_contract` pins every
-/// variant's token against its `Display` rendering.
+/// - `Display` = kebab-case (`remote-tls`, `timed-out(25000ms)`), stable per [`NetOpFailure`]
+/// - `diag-serde` tokens = same kebab-case (`rename_all`)
+/// - `RemoteConnect`: whole connect phase (DNS, TCP, TLS) where the transport reports it as one
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "diag-serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "diag-serde", serde(rename_all = "kebab-case"))]
 pub enum NetOpStage {
-    /// The local proxy binary exited during launch, before announcing its
-    /// protocol.
-    ProxyLaunch,
-    /// Refused before any network touch: the mixnet route resolved to
-    /// off, bootstrapping, or died, or a policy check refused the target.
+    /// Refused before any network touch (mixnet off / not ready, policy)
     RouteResolution,
-    /// The direct (untunneled) connection to the remote target could not be
-    /// established. Where the transport reports its whole connect phase as
-    /// one failure (DNS, TCP, and the secure channel undistinguished), that
-    /// failure lands here; the staged sync-path probe separates the phases.
-    /// This is the direct-path sibling of [`Self::LocalProxyConnect`], added
-    /// by the design's sync-path addendum.
+    /// Remote target unreachable
     RemoteConnect,
-    /// The local SOCKS5 endpoint could not be reached.
-    LocalProxyConnect,
-    /// SOCKS5 negotiation with the local proxy failed, including a tunnel
-    /// the proxy's exit could not establish to the destination.
-    SocksHandshake,
-    /// The transport was established and the data path then broke.
+    /// Connected, then data path broke
     TunnelTransport,
-    /// TLS with the remote target failed.
+    /// TLS with the remote target
     RemoteTls,
-    /// The remote target answered with an HTTP-level failure (a status, a
-    /// gRPC verdict, or an application rejection).
+    /// HTTP status, gRPC verdict or application rejection
     RemoteHttp,
-    /// The target's response body was undecodable or structurally short.
+    /// Response body undecodable or short
     PayloadDecode,
-    /// The operation exceeded its client-side bound.
+    /// Client-side bound exceeded
     TimedOut {
-        /// The client-side bound that was exceeded, in milliseconds.
+        /// Bound, ms
         after_ms: u64,
     },
 }
@@ -116,11 +96,8 @@ pub enum NetOpStage {
 impl fmt::Display for NetOpStage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            NetOpStage::ProxyLaunch => write!(f, "proxy-launch"),
             NetOpStage::RouteResolution => write!(f, "route-resolution"),
             NetOpStage::RemoteConnect => write!(f, "remote-connect"),
-            NetOpStage::LocalProxyConnect => write!(f, "local-proxy-connect"),
-            NetOpStage::SocksHandshake => write!(f, "socks-handshake"),
             NetOpStage::TunnelTransport => write!(f, "tunnel-transport"),
             NetOpStage::RemoteTls => write!(f, "remote-tls"),
             NetOpStage::RemoteHttp => write!(f, "remote-http"),
@@ -141,8 +118,7 @@ impl fmt::Display for NetOpStage {
 pub struct NetOpFailure {
     /// The stage along the operation at which the failure occurred.
     pub stage: NetOpStage,
-    /// The remote target, as a host or URI string. For stages before the
-    /// tunnel, the local SOCKS endpoint.
+    /// The remote target, as a host or URI string.
     pub target: String,
     /// The full cause chain, one text per layer, outermost first.
     pub cause_chain: Vec<String>,
@@ -220,11 +196,8 @@ mod tests {
     #[test]
     fn stage_rendering_is_the_pinned_kebab_case_contract() {
         let table = [
-            (NetOpStage::ProxyLaunch, "proxy-launch"),
             (NetOpStage::RouteResolution, "route-resolution"),
             (NetOpStage::RemoteConnect, "remote-connect"),
-            (NetOpStage::LocalProxyConnect, "local-proxy-connect"),
-            (NetOpStage::SocksHandshake, "socks-handshake"),
             (NetOpStage::TunnelTransport, "tunnel-transport"),
             (NetOpStage::RemoteTls, "remote-tls"),
             (NetOpStage::RemoteHttp, "remote-http"),

@@ -17,6 +17,216 @@ publish workflow recorded them from `cargo metadata`; each section names them
 in its `Audited` line. A change in another crate of this repository appears
 only where one of those changelogs records it.
 
+## 113b4aab8def24c452ccfea3e3aab47bc20bb812
+
+Since c75d5c0c3073a929ac3b6a2cee57f2e6c78d1aff.
+
+Audited `zingolib-ffi`, `zingolib`.
+
+### zingolib-ffi
+
+#### [Unreleased]
+
+##### Changed
+- **Breaking:** `nym_http_get(url, headers, limits)` and
+  `nym_http_post(url, headers, body, limits)` take the request headers as a
+  list of `HttpHeader { name, value }`. The `content_type` argument of
+  `nym_http_post` is gone: pass `content-type` in `headers`. A repeated name
+  is sent once per entry. The entries of one name keep the order given. They
+  are sent together, at the place of the first entry of that name.
+- **Breaking:** `HttpLimits` has a new field, `max_headers`: the bound on the
+  bytes of the response header names and values. A response over it fails with
+  the new `NymRequestError::HeadersTooLarge { limit, status }` before the body
+  is read. A response that declares a `Content-Length` over `max_body` fails
+  with `BodyTooLarge { limit, status }` before the body is read. **Breaking:**
+  `status` is new on both: the status of the response that was refused. Both
+  arrive after the host has answered, and `Lost` and `Deadline` can arrive
+  after the host has acted, so repeat only an idempotent request after any of
+  the four. A response that has ended when
+  its headers arrive, such as a `304 Not Modified`, is returned whatever
+  length it declares.
+- **Breaking:** `HttpResponse` carries `headers`, every response header the
+  host sent. The headers are grouped by name: the names stand in the order of
+  their first appearance, and the values of one name keep the order the host
+  sent them. The order between headers of different names is not the order
+  on the wire. Names are lowercase. A value that is not UTF-8
+  has each invalid byte replaced by U+FFFD.
+- `NymRequestError::InvalidHeader { index, fault }` reports a header that is
+  not legal HTTP by its position in the list, and never shows its text.
+  It fails before anything is sent.
+- **Breaking:** `NymRequestError::ContentLengthMismatch { declared, actual }`
+  is a new variant. A request whose `Content-Length` header is not the byte
+  count of its body fails before anything is sent. `declared` is absent when
+  the header is not a plain number. Count the bytes of the body, not the
+  characters of a string, or pass no `Content-Length`.
+- The library inspects no other request header and refuses none by name that
+  is legal HTTP. The app owns that duty: never pass a header that
+  names the device (`Forwarded`, `Via`, `X-Forwarded-For`, `X-Real-IP` and
+  their kind), `Host`, or a hop-by-hop header. A header that names the device
+  tells the host the address the mixnet hides.
+- Privacy of request headers. The library adds no header, stores no header
+  between calls, and follows no redirect. A header whose value is the same on
+  every call lets the host link those calls across fresh exits: a key shared
+  by every user of an app narrows the caller to that app, and a value unique
+  to an install or a user is a lasting pseudonym. Sending back a `Set-Cookie`
+  or an `ETag` links calls the same way. The Rust `Debug` output of
+  `HttpHeader` hides the value, but the Kotlin and Swift text forms of the
+  record print it, so do not log a header.
+
+### zingolib
+
+#### [Unreleased]
+
+##### Changed
+- **Breaking:** `LightClient::https_get(url, headers, limits)` and
+  `https_post(url, headers, body, limits)` take the caller's request headers
+  as an `http::HeaderMap`, and the `content_type` argument of `https_post` is
+  gone. The `HttpResponse` they return carries every response header.
+  zingolib does not inspect the names of the request headers: the caller must
+  not pass one that names the device, `Host`, or a hop-by-hop header. The
+  `zl-netutils` changelog states what a request header reveals to the host.
+- **Breaking:** `netutils::HttpLimits` has a new field, `max_headers`, and
+  `netutils::HttpError` has a new variant, `HeadersTooLarge`. The price race
+  treats that variant as a fixed refusal and does not retry it.
+  `HeadersTooLarge` and `BodyTooLarge` are struct variants, `{ limit, status }`,
+  that carry the status of the response they refused.
+  `netutils::HttpError::ContentLengthMismatch` is a new variant: `https_get`
+  and `https_post` refuse a `Content-Length` header that is not the byte
+  count of the body, before anything is sent. The price race treats it as a
+  fixed refusal.
+
+## c75d5c0c3073a929ac3b6a2cee57f2e6c78d1aff
+
+Since 994eb73c1605cdaf30fd166cbe04117dc9cc656a.
+
+Audited `zingolib-ffi`, `zingolib`.
+
+### zingolib-ffi
+
+#### [Unreleased]
+
+##### Added
+- `nym_http_get`, `nym_http_post` and `nym_grpc_call` send a request to any
+  server over Nym and fail with the typed `NymRequestError`. `nym_grpc_call`
+  calls any unary lightwallet-protocol method by its path, with proto3 JSON in
+  and out.
+
+##### Changed
+- A send, a shield or a migration part on a session that runs no Nym client
+  fails, where it transmitted over nakednet. The Binding Layer does not
+  enable zingolib's `experimental` feature, and it always sets the
+  mixnet, so a
+  session it builds is not affected.
+- **Breaking:** `change_server` restarts a running or paused sync, running, on
+  the new indexer and drops a stored proposal. Do not call `stop_sync` before
+  it or `run_sync` after it.
+
+##### Removed
+- **Breaking:** `UplinkStatus.Intermittent`. The path is the OS's report
+  (down or up); a lossy link shows as its server's status.
+
+### zingolib
+
+#### [Unreleased]
+
+##### Added
+- `LightClient::grpc_json`: one unary lightwallet-protocol call to any server
+  over Nym, proto3 JSON in and out. `LightClientError::JsonCallError` and
+  `netutils::JsonCallError` carry its failure.
+- `ClientConfigBuilder::send_over_nakednet`, which exists only in a build with
+  the `experimental` feature. It opts the client in to nakednet
+  sends, and the choice is fixed when the client is built. A later
+  `ClientConfigBuilder::set_nym` leaves the opt-in in place.
+- `ClientConfig::send_route`, the `netutils::SendRoute` the client sends
+  over. It replaces `ClientConfig::nym`.
+- `LightClient::new_for_test_with`, which exists only in a build with the
+  `experimental` feature. It wraps a wallet that is already built
+  and takes the indexer, the send route and the wallet path from a
+  `ClientConfig`. `LightClient::new_for_test` keeps its signature and now
+  builds its session from a default `ClientConfig`.
+- `LightClient::sends_over_nakednet`, which is true only when the build
+  compiles `experimental` and the client opted in. While the session
+  is online, the answer is the route of its `NetworkAccess`.
+- **Breaking:** a build with `experimental` no longer sends over
+  nakednet by itself. A client that does not call
+  `ClientConfigBuilder::send_over_nakednet` starts a Nym client and sends
+  through the mixnet, as a default build does. A consumer that relied on the
+  feature alone must add the call.
+- The `netutils::SendRoute` re-export, the route a `NetworkAccess` is started
+  with. Its `Nakednet` variant exists only in a build with the
+  `experimental` feature.
+- `LightClient::go_online_over`, in an `experimental` build only. It
+  takes the session online over a `NetworkAccess` the caller built.
+- With the `experimental` feature, a client can opt in to nakednet sends. A
+  session of such a client starts no Nym client, and it sends, shields and
+  transmits migration parts over a direct connection. The price fetch takes a
+  `NymClient`, so such a session cannot fetch a price.
+- `LightClient::https_get` and `https_post`: HTTPS through a fresh Nym exit,
+  bounded by the caller's `HttpLimits`. The returned future holds no borrow.
+- **Breaking:** `update_current_price(limits)` races every source again until
+  the caller's `limits.timeout`; its future holds no borrow. `REQUEST_TIMEOUT`
+  and `PriceError::TimedOut` are gone (a timeout is
+  `RequestFailed(HttpError::Deadline)`).
+
+##### Changed
+- **Breaking:** `SendError::Unroutable` is a new variant. It carries the
+  `GetClientError` of a session that is online and cannot make a
+  `Transmitter` for its indexer, for example a mixnet route to an `http`
+  indexer. A send, a shield and a stored-proposal confirm return it before
+  any transaction is built, where they returned
+  `TransmissionError::TransmissionFailed`. A quick `OP_RETURN` send that is
+  refused this way releases the refund address it reserved.
+- **Breaking:** the `testutils` feature is renamed `experimental`.
+  It is off by default and is never part of a shipped build. It compiles the
+  test scaffolding and the nakednet send route. A consumer that enabled
+  `testutils` must enable `experimental`.
+- **Breaking:** in a default build, which has no `experimental`
+  feature, every online session runs a Nym client, and a send, a shield and a
+  migration part go through the mixnet, where they transmitted over nakednet.
+  Such a build cannot name the nakednet route, so it holds no code that
+  transmits over a direct connection.
+- **Breaking:** `price::race` and `price::get_source_price` take a
+  `NymClient` in place of a `NetworkAccess`.
+- **Breaking:** `GrpcTransmissionClient::new` is no longer public.
+- **Breaking:** `set_indexer_uri` returns `GetClientError`; an error changes
+  nothing. It drops a stored proposal and restarts a running or paused sync,
+  running, on the new indexer. `ChooseIndexerError::Resync` is gone.
+- **Breaking:** `LightClientError::IndexerError` carries `netutils::IndexerError`.
+  `update_current_price` returns at once when every source is refused before
+  sending (e.g. mixnet off).
+
+##### Removed
+- **Breaking:** `LightClient::set_nym`. The Nym setting of a client is fixed
+  when the client is built, through `ClientConfigBuilder::set_nym`. A session
+  keeps the network access it started until it goes offline.
+- **Breaking:** `LightClient::nym`. A consumer that asked it whether the
+  mixnet is on calls `LightClient::sends_over_nakednet`.
+- **Breaking:** `ClientConfig::nym`. A consumer reads the Nym setting from
+  the `SendRoute::Mixnet` that `ClientConfig::send_route` returns.
+- **Breaking:** the optional Nym setting. `ClientConfigBuilder::set_nym` takes
+  a `NymConfig`. The default is `NymConfig::default()`. A build without
+  `experimental` therefore starts a Nym client in every online
+  session, and such a session can always transmit. A build with
+  `experimental` starts none, so it transmits only over a direct
+  connection and `LightClient::update_current_price` always answers
+  `PriceError::SenderExposed`. A consumer that passed `None` must drop the
+  argument's `Option`.
+- **Breaking:** the `nym` feature. Every build compiles the in-process Nym
+  client. The `price` module, `PriceFetch`, `PriceError`,
+  `LightClientError::PriceError`, `LightClient::update_current_price` and
+  the `netutils::nym` re-export exist in every build. The `testnet` feature
+  no longer turns another feature on. A consumer that named the feature
+  must drop it.
+  `netutils::NetworkAccess` replaces them.
+- **Breaking:** `netutils::UplinkStatus::Intermittent` (the path is the OS's
+  report alone).
+
+##### Fixed
+- A migration part and the price fetch take their route from the running
+  session, as a send does. After `LightClient::set_nym(None)` on a session
+  that ran the mixnet, a part went over nakednet while a send still used a
+  Nym exit. A nakednet send dials its own channel.
+
 ## 994eb73c1605cdaf30fd166cbe04117dc9cc656a
 
 Since a71bd053d4d5d177d787066d9abaf2552ec1753d.

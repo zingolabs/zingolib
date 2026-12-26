@@ -8,7 +8,7 @@ use shardtree::ShardTree;
 use shardtree::store::ShardStore;
 use zcash_protocol::ShieldedPool;
 use zingolib::config::{ChainType, ClientConfig, WalletConfig, construct_indexer_uri};
-use zingolib::data::PollReport;
+use zingolib::data::PollOutcome;
 use zingolib::lightclient::error::LightClientError;
 use zingolib::lightclient::{DEFAULT_REQUEST_TIMEOUT, LightClient};
 use zingolib::sync::SyncModeError;
@@ -133,7 +133,7 @@ async fn server_roots(grpc_client: &mut GrpcIndexer, pool: ShieldedPool) -> Vec<
         .await
         .expect("the indexer streams its subtree roots");
     while let Some(root) = stream
-        .message()
+        .next()
         .await
         .expect("the subtree root stream delivers every root")
     {
@@ -148,7 +148,7 @@ async fn session_start_then_stop(lightclient: &mut LightClient) {
     // The session's first status is published once its start, which fetches
     // the subtree roots, is complete.
     while !(lightclient.latest_sync_status().is_some()
-        || matches!(lightclient.poll_sync(), PollReport::Ready(_)))
+        || matches!(lightclient.poll_sync(), PollOutcome::Ready(_)))
     {
         tokio::time::sleep(SESSION_POLL).await;
     }
@@ -182,6 +182,7 @@ async fn add_subtree_roots() {
     let temp_dir = TempDir::new().expect("the host provides a temporary wallet directory");
     let config = ClientConfig::builder()
         .set_indexer_uri(uri)
+        .send_over_nakednet()
         .set_chain_type(ChainType::Testnet)
         .set_wallet_dir(temp_dir.path().to_path_buf())
         .set_wallet_config(WalletConfig::MnemonicPhrase {

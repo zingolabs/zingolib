@@ -492,12 +492,78 @@ slow-timeout = { period = "60s", terminate-after = 20, grace-period = "30s" }
         Ok(())
     }
 
+    const CI_ONLY_SETTINGS: [&str; 1] = ["retries"];
+
+    fn without_ci_only_additions(default: &[Override], ci: Vec<Override>) -> Vec<Override> {
+        ci.into_iter()
+            .enumerate()
+            .map(|(position, mut ci_override)| {
+                let shared = default.get(position).map(|shared| &shared.settings);
+                ci_override.settings.retain(|key, _| {
+                    !CI_ONLY_SETTINGS.contains(&key.as_str())
+                        || shared.is_some_and(|settings| settings.contains_key(key))
+                });
+                ci_override
+            })
+            .collect()
+    }
+
     #[test]
     fn the_ci_profile_carries_the_overrides_of_the_default_profile() -> Result<(), Vec<String>> {
         let config = committed_config()?;
         let [default, ci] =
             PROFILES.map(|profile| overrides(&config, profile).map_err(|error| vec![error]));
-        assert_eq!(default?, ci?);
+        let default = default?;
+        assert_eq!(without_ci_only_additions(&default, ci?), default);
+        Ok(())
+    }
+
+    const DEFAULT_PROFILE_WITH_ONE_OVERRIDE: &str = "
+[[profile.default.overrides]]
+filter = 'test(~live_nym)'
+test-group = 'live-nym'
+";
+
+    fn ci_addition_survives(ci_setting: &str) -> Result<bool, String> {
+        let config = format!(
+            "{DEFAULT_PROFILE_WITH_ONE_OVERRIDE}
+[[profile.ci.overrides]]
+filter = 'test(~live_nym)'
+test-group = 'live-nym'
+{ci_setting}
+"
+        );
+        let default = overrides(&config, "default")?;
+        let ci = overrides(&config, "ci")?;
+        Ok(without_ci_only_additions(&default, ci) != default)
+    }
+
+    #[test]
+    fn a_retries_setting_that_only_the_ci_profile_adds_is_allowed() -> Result<(), String> {
+        assert!(!ci_addition_survives("retries = 2")?);
+        Ok(())
+    }
+
+    #[test]
+    fn any_other_setting_that_only_the_ci_profile_adds_is_a_difference() -> Result<(), String> {
+        assert!(ci_addition_survives("slow-timeout = '60s'")?);
+        Ok(())
+    }
+
+    #[test]
+    fn a_retries_setting_that_differs_between_the_profiles_is_a_difference() -> Result<(), String> {
+        let config = "
+[[profile.default.overrides]]
+filter = 'test(~live_nym)'
+retries = 1
+
+[[profile.ci.overrides]]
+filter = 'test(~live_nym)'
+retries = 2
+";
+        let default = overrides(config, "default")?;
+        let ci = overrides(config, "ci")?;
+        assert_ne!(without_ci_only_additions(&default, ci), default);
         Ok(())
     }
 }

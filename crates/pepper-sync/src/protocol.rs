@@ -17,11 +17,12 @@ pub(crate) use zl_netutils::lightwallet_protocol::{
     ChainMetadata, CompactPqTxOut, CompactSaplingSpend, CompactTxIn, TxOut,
 };
 
-pub(crate) use tonic::{Code, Status, Streaming, TimeoutExpired, transport};
+pub(crate) use tonic::{Code, Status};
+pub(crate) use zl_netutils::{IndexerError, IndexerStream};
 
-pub(crate) type CompactBlocks = Streaming<CompactBlock>;
-pub(crate) type RawTransactions = Streaming<RawTransaction>;
-pub(crate) type SubtreeRoots = Streaming<SubtreeRoot>;
+pub(crate) type CompactBlocks = IndexerStream<CompactBlock>;
+pub(crate) type RawTransactions = IndexerStream<RawTransaction>;
+pub(crate) type SubtreeRoots = IndexerStream<SubtreeRoot>;
 
 pub(crate) const UNLIMITED_ENTRIES: u32 = 0;
 

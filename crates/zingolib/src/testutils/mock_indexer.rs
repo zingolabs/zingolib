@@ -19,8 +19,8 @@
 //! appends every output to its commitment trees and the wallet's scan
 //! of those blocks reconstructs the same tree.
 //!
-//! Available to zingolib's own unit tests and, via the `testutils`
-//! feature, to downstream test crates (e.g. libtonode-tests), the
+//! Available to zingolib's own unit tests and, via the
+//! `experimental` feature, to downstream test crates (e.g. libtonode-tests), the
 //! rescan-idempotence family's offline seam.
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -95,7 +95,7 @@ use crate::testutils::synthetic_wallet::SyntheticWalletBuilder;
 use crate::wallet::WalletSettings;
 #[cfg(test)]
 use crate::wallet::fees::REVISION_1_MARGINAL_FEE;
-use crate::wallet::fees::StandardFeeReport;
+use crate::wallet::fees::StandardFeeSummary;
 use crate::wallet::transparent::{MAX_OP_RETURN_BYTES, null_data_payload};
 
 type SaplingTree =
@@ -670,7 +670,7 @@ pub struct MockChain {
     /// standard marginal fee, estimator version 0, so every test prices by
     /// the standard rule unless it sets this to a backend the wallet must
     /// pay more than standard.
-    pub standard_fee: StandardFeeReport,
+    pub standard_fee: StandardFeeSummary,
     /// Bumped by [`MockChain::reorg_to`]. Folded into the hashes of
     /// blocks mined afterwards so a re-mined branch is distinguishable
     /// from the branch it replaced. A wallet detects the reorg by hash
@@ -1140,7 +1140,7 @@ impl MockChain {
             transaction_request_log: Vec::new(),
             serve_counters: ServeCounters::default(),
             lightwallet_protocol_version: "v0.5.0".to_string(),
-            standard_fee: StandardFeeReport::default(),
+            standard_fee: StandardFeeSummary::default(),
             branch_seed: 0,
         }
     }
@@ -2908,6 +2908,7 @@ impl MockNet {
         let builder = ClientConfig::builder()
             .set_chain_type(self.chain_type)
             .set_indexer_uri(self.indexer_uri.clone())
+            .send_over_nakednet_if_compiled()
             .set_wallet_dir(wallet_dir.path().to_path_buf());
         self.wallet_dirs.push(wallet_dir);
         builder
@@ -2967,6 +2968,7 @@ impl MockNet {
         let config = ClientConfig::builder()
             .set_chain_type(self.chain_type)
             .set_indexer_uri(self.indexer_uri.clone())
+            .send_over_nakednet_if_compiled()
             .set_wallet_dir(wallet_dir.path().to_path_buf())
             .set_wallet_config(WalletConfig::Read)
             .build()
@@ -3075,6 +3077,59 @@ pub fn post_quantum_funding_transaction(
             height,
         )
         .expect("the faucet's post-quantum payment builds")
+}
+
+/// - Runs the Halo2 prover for the Ironwood bundle.
+/// - Panics unless NU8 is active at `height`.
+pub async fn post_quantum_and_ironwood_funding_transaction(
+    activation_heights: LocalNetwork,
+    height: BlockHeight,
+    receiver: &PqP2shReceiver,
+    unified_address: &str,
+    value: u64,
+) -> Vec<u8> {
+    let branch_id = BranchId::for_height(&ChainType::Regtest(activation_heights), height);
+    let parse = |bytes: Vec<u8>| {
+        Transaction::read(bytes.as_slice(), branch_id)
+            .expect("the faucet's own transaction parses on the branch it was aimed at")
+    };
+    let post_quantum = parse(post_quantum_funding_transaction(
+        activation_heights,
+        height,
+        receiver,
+        value,
+    ));
+    let shielded = parse(
+        faucet_funding_transaction_on(
+            activation_heights,
+            height,
+            vec![(unified_address, value, None)],
+        )
+        .await,
+    );
+    let transparent_fee = post_quantum
+        .fee_amount()
+        .expect("a version 7 transaction states its fee");
+    let held_by_the_faucet = Zatoshis::const_from_u64(value + FAUCET_HEADROOM);
+    let mut bytes = vec![];
+    TransactionData::<Authorized>::from_parts_v7_balanced(
+        branch_id,
+        post_quantum.lock_time(),
+        post_quantum.expiry_height(),
+        ZatBalance::from(transparent_fee),
+        |_| Some(held_by_the_faucet),
+        Zatoshis::ZERO,
+        post_quantum.transparent_bundle().cloned(),
+        None,
+        None,
+        shielded.ironwood_bundle().cloned(),
+    )
+    .expect("each bundle pays its own fee, so their sum is a fee in range")
+    .freeze()
+    .expect("a transaction with authorized bundles freezes")
+    .write(&mut bytes)
+    .expect("in-memory serialization is infallible");
+    bytes
 }
 
 /// - Runs the Sapling and Halo2 provers for the built bundles.
