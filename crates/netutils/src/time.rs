@@ -9,12 +9,11 @@
 //! quantity, never because their numbers coincide — the census behind this
 //! module adjudicated every coincidence. Values that exist only for tests
 //! live in the `test` submodule, which `cfg(test)` exposes to this crate's
-//! own tests and the `testutils` feature exposes to downstream test code.
+//! own tests and the `experimental` feature exposes to downstream
+//! test code.
 //!
-//! The one production exception: `zingolib::price::REQUEST_TIMEOUT` (20 s) and
-//! `zingolib::price::CONNECT_TIMEOUT` (10 s) stay in the `price` module of
-//! `zingolib`, role-tuned to a decorative datum under the mobile UI's
-//! 25-second watchdog.
+//! Exception: HTTPS `get`/`post` (and the price race) take the top-level caller's
+//! `uplink::HttpLimits`.
 #![forbid(unsafe_code)]
 
 use std::time::Duration;
@@ -26,7 +25,12 @@ use std::time::Duration;
 /// One start of the Nym client (directory + gateway connection); past it = a failed start
 ///
 /// - cold start 5–7 s on mainnet (2026-12-16), directory up to [`DISCOVERY_TIMEOUT`] on top
+/// - × (1 + starts timed out in a row), up to [`MIXNET_START_STRETCH`] (gateway auth ~58 s in on a
+///   2 s, 5% loss link, 2026-12-20)
 pub const MIXNET_START_ATTEMPT: Duration = Duration::from_secs(60);
+
+/// Most a start attempt stretches, in [`MIXNET_START_ATTEMPT`]s
+pub const MIXNET_START_STRETCH: u32 = 3;
 
 /// Pause before a Nym client restart: doubled per consecutive failure, from `MIN` up to `MAX`
 pub const MIXNET_RESTART_BACKOFF_MIN: Duration = Duration::from_secs(1);
@@ -35,22 +39,64 @@ pub const MIXNET_RESTART_BACKOFF_MAX: Duration = Duration::from_secs(30);
 /// `Ready` held this long clears the failure count (a client that flaps keeps its backoff)
 pub const MIXNET_STABLE_AFTER: Duration = Duration::from_secs(60);
 
-/// Self-ping cadence of a running Nym client (a miss is retried at once)
+/// Self-ping cadence of a running Nym client (proof the mixnet round trip is alive)
 pub const MIXNET_PING_INTERVAL: Duration = Duration::from_secs(30);
 
-/// Self-ping round trip (3 mix hops + our gateway); past it = one miss
+/// Mean gap between a rate-hidden client's main stream packets (2.4 kB each), fastest first
 ///
+/// - 20 ms = nym default (≈ 1.1 Mbit/s up), 80 ms ≈ 280 kbit/s, 160 ms ≈ 150 kbit/s
+/// - README floor (500 kbit/s, 2 s round trip, 1% loss): requests complete at 160 ms, not at 20 ms
+///   (2026-12-23)
+pub const MIXNET_SEND_DELAYS: [Duration; 3] = [
+    Duration::from_millis(20),
+    Duration::from_millis(80),
+    Duration::from_millis(160),
+];
+
+/// Gateway socket's delivered bytes read this often (every OS but Windows)
+pub const MIXNET_DELIVERY_SAMPLE: Duration = Duration::from_secs(1);
+
+/// Under 60% of the stream acknowledged over this = link too slow for the current
+/// [`MIXNET_SEND_DELAYS`] step (30 s: jitter and loss at the README floor trip it)
+pub const MIXNET_DELIVERY_WINDOW: Duration = Duration::from_secs(60);
+
+/// Slowed Nym client restarted one [`MIXNET_SEND_DELAYS`] step faster (while no stream is open)
+/// after `MIN`, doubled per slowdown on one network up to `MAX`
+pub const MIXNET_FASTER_RETRY_MIN: Duration = Duration::from_secs(10 * 60);
+pub const MIXNET_FASTER_RETRY_MAX: Duration = Duration::from_secs(2 * 60 * 60);
+
+/// Nym's wait for a packet's ack, on top of the packet's own mix delays (nym default 1.5 s)
+///
+/// - default < the README floor's 2 s round trip: every packet sent twice there
+pub const MIXNET_ACK_WAIT: Duration = Duration::from_secs(6);
+
+/// Mean gap between the Nym client's loop cover packets (nym default 200 ms)
+///
+/// - 1/s × ~2.7 kB ≈ 22 kbit/s on top of the main stream
+pub const MIXNET_LOOP_COVER_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Self-ping back within it = in time ([`MIXNET_READY_PINGS`] in a row = `Ready`), later = `Stalled`
+/// (link below the README's design floor)
+///
+/// - also the floor of a client's round trip: slower links stretch that (exits, routed dials and
+///   RPCs wait as long) to [`MIXNET_PING_DEADLINE_RTTS`] × the median returned ping
 /// - healthy fetch through an exit and back: median 2.4 s on mainnet (2026-12-17)
 pub const MIXNET_PING_DEADLINE: Duration = Duration::from_secs(10);
 
-/// Consecutive missed self-pings that restart the Nym client
+/// Ping deadline in median returned pings (late replies count: the median follows a slower link)
+pub const MIXNET_PING_DEADLINE_RTTS: u32 = 4;
+
+/// Self-ping not back after this = one miss; also the round trip's cap
+///
+/// - 2 s each way: pings dropped at the 10 s floor restarted ready clients, start after start
+///   (2026-12-18)
+pub const MIXNET_PING_LOST: Duration = Duration::from_secs(30);
+
+/// Consecutive missed self-pings that restart the Nym client (= how a dead gateway socket is found)
 pub const MIXNET_PING_MISSES: u32 = 2;
 
-/// Gateway socket's `TCP_USER_TIMEOUT`: unacknowledged this long = the kernel drops the connection
-///
-/// - cover traffic never stops, so a half-open socket always holds unacknowledged bytes
-/// - without it: 948 s until the kernel gave up after a NAT rebind (2026-12-17)
-pub const MIXNET_GATEWAY_UNACKED: Duration = Duration::from_secs(20);
+/// Consecutive in-time self-pings that make a client `Ready` (the second sent at once)
+pub const MIXNET_READY_PINGS: u32 = 2;
 
 /// One Nym client's teardown; past it the client is abandoned (logged)
 pub const MIXNET_TEARDOWN: Duration = Duration::from_secs(10);
@@ -58,25 +104,41 @@ pub const MIXNET_TEARDOWN: Duration = Duration::from_secs(10);
 /// One nym-api directory query: topology, node descriptions (unbounded otherwise)
 pub const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Stream's first write → exit's first reply; past it the stream moves to the next exit
-///
-/// - healthy 1.1–2.5 s on mainnet (2026-11-24 scout)
-pub const EXIT_FIRST_REPLY_DEADLINE: Duration = Duration::from_secs(10);
-
 /// Empty `Send` cadence on an open mixnet stream (exits drop a stream silent for 5 min)
 pub const MIXNET_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(60);
 
-/// Connect (incl. TLS, HTTP/2) over a routed connector: every exit's first-reply deadline + margin
-pub const ROUTED_CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
+/// Replies held behind a missing one this long = stream failed (an exit resends a lost reply at
+/// most 10 times, ≈ 1.6 s apart)
+pub const MIXNET_REPLY_GAP: Duration = Duration::from_secs(30);
 
-/// One dial attempt over a routed connector, then a fresh exit
+/// Exit that has replied, then sends nothing this long = stream failed (exits send an empty reply
+/// every 60 s on an idle stream: two missed + margin)
+pub const MIXNET_EXIT_SILENCE: Duration = Duration::from_secs(150);
+
+/// Routed dial attempt, in client round trips; timed out or failed with no verdict on the server
+/// (exit refused, silent, or closed mid-handshake) → next attempt on a fresh exit
 ///
-/// - an exit that answers and then goes silent mid-handshake has no failover of its own (bytes already exchanged)
-/// - = one silent exit's [`EXIT_FIRST_REPLY_DEADLINE`] + a handshake (≤ 9 s of 40 on mainnet, 2026-12-09)
-pub const ROUTED_DIAL_ATTEMPT: Duration = Duration::from_secs(20);
+/// - a silent exit fails its stream after one round trip: this bounds the handshake after it
+pub const ROUTED_DIAL_ATTEMPT_DEADLINES: u32 = 2;
 
-/// One unary RPC over a routed connector (mixnet round trip tails ≫ [`UNARY_RPC_TIMEOUT`])
-pub const ROUTED_RPC_TIMEOUT: Duration = Duration::from_secs(30);
+/// Routed connect (incl. TLS, HTTP/2), all attempts, in client round trips
+pub const ROUTED_CONNECT_DEADLINES: u32 = 6;
+
+/// Least deadline of one routed RPC, in client round trips (a caller's shorter one raised to it)
+pub const ROUTED_RPC_DEADLINES: u32 = 3;
+
+/// Connect over a routed connector with no round trip of its own (`indexer_channel_over`)
+pub const ROUTED_CONNECT_TIMEOUT: Duration =
+    Duration::from_secs(MIXNET_PING_DEADLINE.as_secs() * ROUTED_CONNECT_DEADLINES as u64);
+
+/// One dial attempt of [`ROUTED_CONNECT_TIMEOUT`]
+pub const ROUTED_DIAL_ATTEMPT: Duration =
+    Duration::from_secs(MIXNET_PING_DEADLINE.as_secs() * ROUTED_DIAL_ATTEMPT_DEADLINES as u64);
+
+/// One unary RPC over a routed connector with no round trip of its own (mixnet round trip tails ≫
+/// [`UNARY_RPC_TIMEOUT`])
+pub const ROUTED_RPC_TIMEOUT: Duration =
+    Duration::from_secs(MIXNET_PING_DEADLINE.as_secs() * ROUTED_RPC_DEADLINES as u64);
 
 // ---------------------------------------------------------------------------
 // The gRPC data path (sync and send)
@@ -156,6 +218,9 @@ pub const SYNC_START_TIMEOUT: Duration = Duration::from_secs(3);
 /// The interval between transmit retries and queued-verdict probes.
 pub const TRANSMIT_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
+/// Pause before racing every price source again, once all failed (fresh exits each race)
+pub const PRICE_RACE_RETRY_INTERVAL: Duration = Duration::from_secs(1);
+
 /// Bound on one migration-part submission through the tunnel. More
 /// patient than [`DEFAULT_REQUEST_TIMEOUT`] because a part transmission
 /// tolerates latency better than an interactive send.
@@ -189,10 +254,10 @@ pub const NYM_EPOCH: Duration = Duration::from_secs(60 * 60);
 
 /// Temporal parameters owned by tests. Gated so production code cannot
 /// reference it: this crate's own unit tests see it via `cfg(test)`, and
-/// downstream crates' test code opts in through the `testutils` feature
-/// (declared in their dev-dependencies, so the gate never leaks into a
-/// production build).
-#[cfg(any(test, feature = "testutils"))]
+/// downstream crates' test code opts in through the `experimental`
+/// feature (declared in their dev-dependencies, so the gate never leaks into
+/// a production build).
+#[cfg(any(test, feature = "experimental"))]
 pub mod test {
     use std::time::Duration;
 

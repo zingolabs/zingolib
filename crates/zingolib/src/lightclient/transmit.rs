@@ -80,16 +80,20 @@ pub(crate) trait SubmitFailure: std::fmt::Display {
 
 impl SubmitFailure for zl_netutils::SendTransactionError {
     fn rejection_text(&self) -> Option<&str> {
+        use zl_netutils::{IndexerError, SendTransactionError};
         match self {
-            zl_netutils::SendTransactionError::Rejected(rejection) => Some(&rejection.message),
-            zl_netutils::SendTransactionError::Rpc(status) => Some(status.message()),
+            SendTransactionError::Rejected(rejection) => Some(&rejection.message),
+            SendTransactionError::Failed(IndexerError::Answered(status)) => Some(status.message()),
+            SendTransactionError::Failed(
+                IndexerError::Unreached(_) | IndexerError::Lost(_) | IndexerError::Deadline(_),
+            ) => None,
         }
     }
 
     fn rejection(&self) -> Option<&zl_netutils::SendRejection> {
         match self {
             zl_netutils::SendTransactionError::Rejected(rejection) => Some(rejection),
-            zl_netutils::SendTransactionError::Rpc(_) => None,
+            zl_netutils::SendTransactionError::Failed(_) => None,
         }
     }
 }
@@ -572,9 +576,10 @@ mod tests {
                 code,
                 message: verdict.to_string(),
             });
-            let status = zl_netutils::SendTransactionError::Rpc(zl_netutils::Status::internal(
-                format!("RPC Error (code: {code}): {verdict}"),
-            ));
+            let status =
+                zl_netutils::SendTransactionError::Failed(zl_netutils::IndexerError::Answered(
+                    zl_netutils::Status::internal(format!("RPC Error (code: {code}): {verdict}")),
+                ));
             for failure in [reply, status] {
                 assert_eq!(
                     classify_rejection(failure.rejection_text().unwrap_or_default()),

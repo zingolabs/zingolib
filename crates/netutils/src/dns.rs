@@ -136,6 +136,63 @@ async fn lookup_uri_addrs(
     lookup_through(resolver, name.as_str()).await.map(uri_addrs)
 }
 
+/// Encrypted resolver for the network `path` last reported: rebuilt on each `changes` bump (pooled
+/// DoH/DoT sockets = the old network's after a move)
+#[derive(Clone)]
+pub(crate) struct NetworkResolver {
+    path: tokio::sync::watch::Receiver<crate::uplink::PathSummary>,
+    built: sync::Arc<sync::Mutex<Option<(u64, hickory_resolver::TokioResolver)>>>,
+}
+
+impl NetworkResolver {
+    pub(crate) fn new(path: tokio::sync::watch::Receiver<crate::uplink::PathSummary>) -> Self {
+        Self {
+            path,
+            built: sync::Arc::default(),
+        }
+    }
+
+    fn current(&self) -> Result<hickory_resolver::TokioResolver, resolver_net::NetError> {
+        let changes = self.path.borrow().changes;
+        let mut built = self
+            .built
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((on, resolver)) = built.as_ref()
+            && *on == changes
+        {
+            return Ok(resolver.clone());
+        }
+        let resolver = build_resolver(
+            resolver_config(),
+            crate::client_tls_config(crate::mozilla_roots()),
+        )?;
+        *built = Some((changes, resolver.clone()));
+        Ok(resolver)
+    }
+
+    pub(crate) fn hyper(
+        self,
+    ) -> impl tower::Service<
+        hyper_dns::Name,
+        Response = vec::IntoIter<net::SocketAddr>,
+        Error = io::Error,
+        Future: Send,
+    > + Clone
+    + Send
+    + Sync
+    + 'static {
+        tower::service_fn(move |name: hyper_dns::Name| {
+            let resolver = self.current();
+            async move {
+                let resolver = resolver.map_err(io_error)?;
+                let ips = lookup_with(&resolver, name.as_str()).await;
+                ips.map(uri_addrs).map_err(io_error)
+            }
+        })
+    }
+}
+
 pub fn hyper_resolver(
     resolver: Resolver,
 ) -> impl tower::Service<

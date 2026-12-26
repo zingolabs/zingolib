@@ -173,6 +173,7 @@ impl NetworkedTestEnvironment {
     fn config_for(&self, wallet_dir: PathBuf) -> crate::config::ClientConfigBuilder {
         ClientConfig::builder()
             .set_indexer_uri(self.indexer_uri.clone())
+            .send_over_nakednet_if_compiled()
             .set_chain_type(ChainType::Testnet)
             .set_wallet_dir(wallet_dir)
     }
