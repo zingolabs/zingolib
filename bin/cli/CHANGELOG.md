@@ -36,6 +36,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   address as `shielded_only_ua`, where it printed `only_orchard_ua`.
 - **Breaking.** `settings transparent_gap_limit` takes 1 to 100, where it
   took 0 to 255, and refuses any other value.
+- **Breaking:** the `execute` subcommand of the migration command prints new
+  JSON keys. The list `outcomes` is `part_reports`, and the key `result` of
+  each entry is `outcome`. Zingolib now names an enum of the ways a call ended
+  an `Outcome` and a struct of facts about what a call did a `Report`, and
+  retires the suffix `Result`. The keys follow the renamed
+  `BatchReport::part_reports` and `PartReport::outcome`. The values under each
+  key are unchanged.
+- **Breaking:** `clear`, `decline` and `delete` no longer print the key
+  `result` with the value `success`. The key restated that the command
+  succeeded, which a command already shows by not failing. `clear` prints
+  `Wallet sync data cleared.` and `decline` prints
+  `The wallet holds no stored proposal.` `delete` prints a JSON object with
+  `wallet_path` alone. A path that is not valid UTF-8 prints with replacement
+  characters, where it formerly made the command panic.
 
 ### Deprecated
 

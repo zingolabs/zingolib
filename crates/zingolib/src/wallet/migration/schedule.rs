@@ -653,7 +653,7 @@ pub fn upcoming_windows(
 /// windows. This reports every window the schedule touches, finished ones
 /// included.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WindowReport {
+pub struct WindowSummary {
     /// The bucket this window is.
     pub bucket_index: u64,
     /// The window's opening boundary (inclusive).
@@ -681,7 +681,7 @@ pub fn window_timeline(
     parts: &[PartRecord],
     now_height: BlockHeight,
     grid: &BucketGrid,
-) -> Vec<WindowReport> {
+) -> Vec<WindowSummary> {
     #[derive(Default)]
     struct Tally {
         parts_total: u32,
@@ -708,7 +708,7 @@ pub fn window_timeline(
 
     buckets
         .into_iter()
-        .map(|(bucket, tally)| WindowReport {
+        .map(|(bucket, tally)| WindowSummary {
             bucket_index: bucket,
             boundary: grid.boundary_of(bucket),
             close: grid.boundary_of(bucket + 1),

@@ -85,6 +85,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `RequestFailed(HttpError::Deadline)`).
 
 ### Changed
+- **Breaking:** `LightClient::https_get(url, headers, limits)` and
+  `https_post(url, headers, body, limits)` take the caller's request headers
+  as an `http::HeaderMap`, and the `content_type` argument of `https_post` is
+  gone. The `HttpResponse` they return carries every response header.
+  zingolib does not inspect the names of the request headers: the caller must
+  not pass one that names the device, `Host`, or a hop-by-hop header. The
+  `zl-netutils` changelog states what a request header reveals to the host.
+- **Breaking:** `netutils::HttpLimits` has a new field, `max_headers`, and
+  `netutils::HttpError` has a new variant, `HeadersTooLarge`. The price race
+  treats that variant as a fixed refusal and does not retry it.
+  `HeadersTooLarge` and `BodyTooLarge` are struct variants, `{ limit, status }`,
+  that carry the status of the response they refused.
+  `netutils::HttpError::ContentLengthMismatch` is a new variant: `https_get`
+  and `https_post` refuse a `Content-Length` header that is not the byte
+  count of the body, before anything is sent. The price race treats it as a
+  fixed refusal.
 - **Breaking:** `SendError::Unroutable` is a new variant. It carries the
   `GetClientError` of a session that is online and cannot make a
   `Transmitter` for its indexer, for example a mixnet route to an `http`
@@ -123,10 +139,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in its transparent address book. From NU8 activation on, each sync of such
   a wallet asks the indexer for the transactions of that receiver, so it
   fails with the error of an indexer that refuses the request.
+- **Breaking:** the type a call returns is named with one of four suffixes,
+  and each suffix has one meaning. An `Outcome` is an enum of the ways a call
+  ended. A `Report` is a struct of facts about what a call did. A `Verdict`
+  is a judgement about existing state, where the call did nothing. A
+  `Summary` is a read-only view of state that already exists, so the types of
+  `wallet::summary` keep their names. The suffix `Result` is retired, because
+  it collided with `std::result::Result`, as in `Result<PrepareResult, E>`.
+  The two migration types named `Summary` describe what a call did, so they
+  become `Report`. Two types named `Report` are views of existing state, so
+  they become `Summary`. A field that holds such a value is named for it. The
+  renames change no behaviour and no variant.
+  - `pepper_sync::sync::SyncResult` is `SyncReport`.
+  - `wallet::migration::parts::PrepareResult` is `PrepareOutcome`.
+  - `lightclient::migrate::PartSendResult` is `PartSendOutcome`.
+  - `lightclient::migrate::MigrationSummary` is `MigrationReport`.
+  - `lightclient::migrate::ImmediateMigrationSummary` is
+    `ImmediateMigrationReport`.
+  - `data::PollReport` is `PollOutcome`, because it is an enum.
+  - `lightclient::migrate::PartOutcome` is `PartReport`, because it is a
+    struct. Its field `result` is `outcome`.
+  - `lightclient::migrate::BatchReport::outcomes` is `part_reports`.
+  - `wallet::migration::WindowReport` is `WindowSummary`.
+  - `wallet::fees::StandardFeeReport` is `StandardFeeSummary`.
+- **Breaking:** `price::PriceError` gains `StalePrice { age_seconds }`.
+  `price::get_source_price` refuses a price whose time is more than thirty
+  minutes before the device clock, so a quiet market cannot win the race
+  with an old trade.
+- A trades answer that holds more than eleven trades yields the median of its
+  first eleven. It yielded the sixth-lowest price of the whole answer.
 
 ### Deprecated
 
 ### Removed
+- **Breaking:** `price::PriceSource::Gemini` and `price::PriceSource::GateIo`.
+  The hosts `api.gemini.com` and `api.gateio.ws` negotiate TLS 1.2 only, and
+  TLS 1.2 has no post-quantum key exchange.
+- **Breaking:** `price::PriceSource::Kucoin`. Its endpoint takes no count of
+  trades and answers with a hundred, so each fetch pulled about nine times
+  the eleven trades that the median reads through the mixnet.
+- **Breaking:** `price::PriceSource::CoinGecko`. The host `api.coingecko.com`
+  refuses a request that carries no `User-Agent` header, and a `User-Agent`
+  names the software that asks. The price fetch sends no header beyond the
+  host.
+- **Breaking:** `price::RACED_SOURCES` still holds nine sources, but four of
+  them are new. `price::PriceSource` gains `Bitget` (ZEC/USDT), `Poloniex`
+  (ZEC/USDT), `Htx` (ZEC/USDT) and `BinanceUs` (ZEC/USD). The Bitget,
+  Poloniex and Binance.US endpoints are asked for eleven trades. The HTX
+  endpoint is asked for eleven batches, and a batch holds one trade or more,
+  so its answer can hold more than eleven trades. Every host of the nine completes a TLS 1.3
+  handshake that offers only the hybrid group `X25519MLKEM768`, and answers
+  a request that carries no header beyond the host.
 - **Breaking:** `LightClient::set_nym`. The Nym setting of a client is fixed
   when the client is built, through `ClientConfigBuilder::set_nym`. A session
   keeps the network access it started until it goes offline.

@@ -17,6 +17,84 @@ publish workflow recorded them from `cargo metadata`; each section names them
 in its `Audited` line. A change in another crate of this repository appears
 only where one of those changelogs records it.
 
+## 113b4aab8def24c452ccfea3e3aab47bc20bb812
+
+Since c75d5c0c3073a929ac3b6a2cee57f2e6c78d1aff.
+
+Audited `zingolib-ffi`, `zingolib`.
+
+### zingolib-ffi
+
+#### [Unreleased]
+
+##### Changed
+- **Breaking:** `nym_http_get(url, headers, limits)` and
+  `nym_http_post(url, headers, body, limits)` take the request headers as a
+  list of `HttpHeader { name, value }`. The `content_type` argument of
+  `nym_http_post` is gone: pass `content-type` in `headers`. A repeated name
+  is sent once per entry. The entries of one name keep the order given. They
+  are sent together, at the place of the first entry of that name.
+- **Breaking:** `HttpLimits` has a new field, `max_headers`: the bound on the
+  bytes of the response header names and values. A response over it fails with
+  the new `NymRequestError::HeadersTooLarge { limit, status }` before the body
+  is read. A response that declares a `Content-Length` over `max_body` fails
+  with `BodyTooLarge { limit, status }` before the body is read. **Breaking:**
+  `status` is new on both: the status of the response that was refused. Both
+  arrive after the host has answered, and `Lost` and `Deadline` can arrive
+  after the host has acted, so repeat only an idempotent request after any of
+  the four. A response that has ended when
+  its headers arrive, such as a `304 Not Modified`, is returned whatever
+  length it declares.
+- **Breaking:** `HttpResponse` carries `headers`, every response header the
+  host sent. The headers are grouped by name: the names stand in the order of
+  their first appearance, and the values of one name keep the order the host
+  sent them. The order between headers of different names is not the order
+  on the wire. Names are lowercase. A value that is not UTF-8
+  has each invalid byte replaced by U+FFFD.
+- `NymRequestError::InvalidHeader { index, fault }` reports a header that is
+  not legal HTTP by its position in the list, and never shows its text.
+  It fails before anything is sent.
+- **Breaking:** `NymRequestError::ContentLengthMismatch { declared, actual }`
+  is a new variant. A request whose `Content-Length` header is not the byte
+  count of its body fails before anything is sent. `declared` is absent when
+  the header is not a plain number. Count the bytes of the body, not the
+  characters of a string, or pass no `Content-Length`.
+- The library inspects no other request header and refuses none by name that
+  is legal HTTP. The app owns that duty: never pass a header that
+  names the device (`Forwarded`, `Via`, `X-Forwarded-For`, `X-Real-IP` and
+  their kind), `Host`, or a hop-by-hop header. A header that names the device
+  tells the host the address the mixnet hides.
+- Privacy of request headers. The library adds no header, stores no header
+  between calls, and follows no redirect. A header whose value is the same on
+  every call lets the host link those calls across fresh exits: a key shared
+  by every user of an app narrows the caller to that app, and a value unique
+  to an install or a user is a lasting pseudonym. Sending back a `Set-Cookie`
+  or an `ETag` links calls the same way. The Rust `Debug` output of
+  `HttpHeader` hides the value, but the Kotlin and Swift text forms of the
+  record print it, so do not log a header.
+
+### zingolib
+
+#### [Unreleased]
+
+##### Changed
+- **Breaking:** `LightClient::https_get(url, headers, limits)` and
+  `https_post(url, headers, body, limits)` take the caller's request headers
+  as an `http::HeaderMap`, and the `content_type` argument of `https_post` is
+  gone. The `HttpResponse` they return carries every response header.
+  zingolib does not inspect the names of the request headers: the caller must
+  not pass one that names the device, `Host`, or a hop-by-hop header. The
+  `zl-netutils` changelog states what a request header reveals to the host.
+- **Breaking:** `netutils::HttpLimits` has a new field, `max_headers`, and
+  `netutils::HttpError` has a new variant, `HeadersTooLarge`. The price race
+  treats that variant as a fixed refusal and does not retry it.
+  `HeadersTooLarge` and `BodyTooLarge` are struct variants, `{ limit, status }`,
+  that carry the status of the response they refused.
+  `netutils::HttpError::ContentLengthMismatch` is a new variant: `https_get`
+  and `https_post` refuse a `Content-Length` header that is not the byte
+  count of the body, before anything is sent. The price race treats it as a
+  fixed refusal.
+
 ## c75d5c0c3073a929ac3b6a2cee57f2e6c78d1aff
 
 Since 994eb73c1605cdaf30fd166cbe04117dc9cc656a.
