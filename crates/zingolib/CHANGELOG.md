@@ -299,7 +299,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `wallet::keys::ownership::UnifiedAddressOwnership` of a unified address:
   `Mine` when the wallet owns every receiver, `Mixed` when it owns some, and
   `NotMine` when it owns none. A receiver with an unknown typecode counts as a
-  receiver that the wallet does not own.
+  receiver that the wallet does not own. A transparent receiver is the
+  wallet's own when the wallet reserved it. Beside an owned shielded receiver
+  it is also the wallet's own when the wallet watches it, or when its child
+  index is the diversifier index of that receiver or the ordinal of that
+  Sapling receiver. Any other transparent receiver counts as not owned,
+  since its hash does not reveal a child index.
 
 ### Changed
 - `LightClient::propose_send_all_shielded_funds`, its preview and `max_send_value`
@@ -557,6 +562,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read a version 3 memo, so it shows the bare receiver of a unified address
   paid in the same send as a TEX address. A TEX send made with 8.0.0 keeps
   showing the `t1…` address.
+- A unified address is the wallet's own only when the wallet owns every
+  receiver in it. One owned shielded receiver was enough in 8.0.0. A wallet
+  that lacks the viewing key of one receiver reports the address as not its
+  own.
+- A unified address that holds only a transparent receiver of the wallet is
+  reported as `AddressOwnership::Transparent`.
+- A payment to an address that the wallet's keys derive, but that the wallet
+  does not store, is a send to self.
+
+### Deprecated
 - `LightWallet::address_ownership` reports a unified address as the wallet's
   own only when the wallet owns every receiver in it. One owned shielded
   receiver was enough before. A wallet that lacks the viewing key of one

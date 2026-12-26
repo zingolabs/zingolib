@@ -42,13 +42,14 @@ impl UnifiedAddressOwnership {
 mod tests {
     use zcash_address::ZcashAddress;
     use zcash_address::unified::{self, Container, Encoding};
-    use zcash_keys::address::UnifiedAddress;
-    use zcash_keys::keys::transparent::{AccountPubKey, NonHardenedChildIndex};
+    use zcash_keys::address::{TransparentReceiver, UnifiedAddress};
+    use zcash_keys::keys::transparent::NonHardenedChildIndex;
     use zcash_protocol::consensus::Parameters;
     use zcash_transparent::address::TransparentAddress;
-    use zip32::AccountId;
-    use zl_common::keys::transparent::{TransparentScope, derive_address};
+    use zip32::{AccountId, DiversifierIndex};
+    use zl_common::keys::transparent::{TransparentAddressId, TransparentScope};
 
+    use super::{OwnedReceivers, UnifiedAddressOwnership};
     use crate::config::ChainType;
     use crate::testutils::synthetic_wallet::SyntheticWalletBuilder;
     use crate::testutils::test_vectors::seeds;
@@ -172,6 +173,43 @@ mod tests {
             self.wallet
                 .address_ownership(&address)
                 .expect("the wallet decodes an address of its own chain")
+        }
+
+        fn my_shielded_receivers_at(
+            &self,
+            index: u32,
+            receivers: ReceiverSelection,
+        ) -> UnifiedAddress {
+            self.wallet.unified_key_store[&AccountId::ZERO]
+                .generate_unified_address(index, receivers)
+                .expect("a seeded wallet derives its shielded receivers at any index")
+        }
+
+        fn my_transparent_receiver_at(&self, index: u32) -> TransparentAddress {
+            self.wallet.unified_key_store[&AccountId::ZERO]
+                .generate_transparent_address(
+                    NonHardenedChildIndex::from_index(index)
+                        .expect("the tests name indexes below the hardened range"),
+                    TransparentScope::External,
+                )
+                .expect("a seeded wallet derives its external receivers at any index")
+        }
+
+        fn watched_id(&self, address: TransparentAddress) -> Option<TransparentAddressId> {
+            self.wallet
+                .transparent_book
+                .id_of(&TransparentReceiver::Legacy(address))
+        }
+
+        fn ownership_of_receivers(
+            &self,
+            orchard: Option<orchard::Address>,
+            sapling: Option<sapling_crypto::PaymentAddress>,
+            transparent: Option<TransparentAddress>,
+        ) -> UnifiedAddressOwnership {
+            let unified = UnifiedAddress::from_receivers(orchard, sapling, transparent, None, None)
+                .expect("the tests blend at least one receiver");
+            self.wallet.unified_address_ownership(&unified)
         }
 
         fn blends_reported_as_mine(&self, chosen: impl Fn(Blend) -> bool) -> Vec<Blend> {
@@ -300,21 +338,10 @@ mod tests {
     {
         const INDEX: u32 = 500;
         let cast = Cast::new();
-        let key = &cast.wallet.unified_key_store[&AccountId::ZERO];
-        let orchard = key
-            .generate_unified_address(INDEX, ReceiverSelection::orchard_only())
-            .expect("a seeded wallet derives an orchard receiver at any index")
+        let orchard = cast
+            .my_shielded_receivers_at(INDEX, ReceiverSelection::orchard_only())
             .orchard()
             .copied();
-        let transparent_at = |index| {
-            derive_address(
-                &AccountPubKey::try_from(key).expect("a seeded wallet holds a transparent key"),
-                TransparentScope::External,
-                NonHardenedChildIndex::from_index(index)
-                    .expect("the tests name indexes below the hardened range"),
-            )
-            .expect("an account key derives its external receivers")
-        };
         let paired_with = |transparent| {
             UnifiedAddress::from_receivers(orchard, None, Some(transparent), None, None)
                 .expect("an address with an orchard receiver is valid")
@@ -322,12 +349,68 @@ mod tests {
         };
 
         assert!(
-            cast.ownership(&paired_with(transparent_at(INDEX)))
+            cast.ownership(&paired_with(cast.my_transparent_receiver_at(INDEX)))
                 .is_some()
         );
         assert_eq!(
             cast.ownership(&paired_with(cast.other_wallets.transparent)),
             None
         );
+    }
+
+    // zingolib 1.11.1 paired the nth valid sapling diversifier with the nth transparent child index
+    #[test]
+    fn my_transparent_receiver_is_mine_beside_the_sapling_receiver_of_its_ordinal() {
+        const ORDINAL: u32 = 30;
+        let cast = Cast::new();
+        let sapling = *cast
+            .my_shielded_receivers_at(ORDINAL, ReceiverSelection::sapling_only())
+            .sapling()
+            .expect("a sapling-only selection holds a sapling receiver");
+        let transparent = cast.my_transparent_receiver_at(ORDINAL);
+        let UnifiedAddressOwnership::Mine(OwnedReceivers {
+            sapling: Some((_account, diversifier_index)),
+            ..
+        }) = cast.ownership_of_receivers(None, Some(sapling), None)
+        else {
+            panic!("the wallet's viewing key decrypts the diversifier of its own receiver");
+        };
+        assert_ne!(diversifier_index, DiversifierIndex::from(ORDINAL));
+        assert_eq!(cast.watched_id(transparent), None);
+
+        assert!(matches!(
+            cast.ownership_of_receivers(None, Some(sapling), Some(transparent)),
+            UnifiedAddressOwnership::Mine(_)
+        ));
+        assert!(matches!(
+            cast.ownership_of_receivers(None, Some(sapling), Some(cast.other_wallets.transparent)),
+            UnifiedAddressOwnership::Mixed(_)
+        ));
+    }
+
+    #[test]
+    fn my_watched_transparent_receiver_is_mine_beside_my_shielded_receiver_of_another_index() {
+        const SHIELDED_INDEX: u32 = 500;
+        let cast = Cast::new();
+        let orchard = cast
+            .my_shielded_receivers_at(SHIELDED_INDEX, ReceiverSelection::orchard_only())
+            .orchard()
+            .copied();
+        let first_unreserved = cast
+            .wallet
+            .transparent_book
+            .reserved_count(AccountId::ZERO, TransparentScope::External)
+            .expect("the book holds every account of the wallet");
+        let transparent = cast.my_transparent_receiver_at(first_unreserved);
+        assert_eq!(
+            cast.watched_id(transparent)
+                .map(|id| id.address_index().index()),
+            Some(first_unreserved)
+        );
+
+        assert!(matches!(
+            cast.ownership_of_receivers(orchard, None, Some(transparent)),
+            UnifiedAddressOwnership::Mine(_)
+        ));
     }
 }
