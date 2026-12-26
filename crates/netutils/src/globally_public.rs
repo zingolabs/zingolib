@@ -13,7 +13,7 @@ use crate::lightwallet_protocol::{
     GetAddressUtxosReplyList, RawTransaction, TransparentAddressBlockFilter,
 };
 
-use super::{GrpcIndexer, Indexer, rpc, wire};
+use super::{GrpcIndexer, Indexer, IndexerError, IndexerStream, rpc, wire};
 
 /// Extension of [`Indexer`] for transparent address operations.
 ///
@@ -33,7 +33,7 @@ pub trait TransparentIndexer: Indexer {
         &mut self,
         filter: TransparentAddressBlockFilter,
         timeout: Duration,
-    ) -> impl Future<Output = Result<tonic::Streaming<RawTransaction>, tonic::Status>> + Send;
+    ) -> impl Future<Output = Result<IndexerStream<RawTransaction>, IndexerError>> + Send;
 
     /// Return a stream of transactions for a transparent address in a block range.
     ///
@@ -42,7 +42,7 @@ pub trait TransparentIndexer: Indexer {
         &mut self,
         filter: TransparentAddressBlockFilter,
         timeout: Duration,
-    ) -> impl Future<Output = Result<tonic::Streaming<RawTransaction>, tonic::Status>> + Send;
+    ) -> impl Future<Output = Result<IndexerStream<RawTransaction>, IndexerError>> + Send;
 
     /// Return the total confirmed balance for the given transparent addresses.
     ///
@@ -52,7 +52,7 @@ pub trait TransparentIndexer: Indexer {
         &mut self,
         addresses: AddressList,
         timeout: Duration,
-    ) -> impl Future<Output = Result<Balance, tonic::Status>> + Send;
+    ) -> impl Future<Output = Result<Balance, IndexerError>> + Send;
 
     /// Return the total confirmed balance by streaming addresses to the server.
     ///
@@ -63,7 +63,7 @@ pub trait TransparentIndexer: Indexer {
     fn get_taddress_balance_stream(
         &mut self,
         addresses: Vec<Address>,
-    ) -> impl Future<Output = Result<Balance, tonic::Status>> + Send;
+    ) -> impl Future<Output = Result<Balance, IndexerError>> + Send;
 
     /// Return UTXOs for the given addresses as a single response.
     ///
@@ -73,7 +73,7 @@ pub trait TransparentIndexer: Indexer {
         &mut self,
         arg: GetAddressUtxosArg,
         timeout: Duration,
-    ) -> impl Future<Output = Result<GetAddressUtxosReplyList, tonic::Status>> + Send;
+    ) -> impl Future<Output = Result<GetAddressUtxosReplyList, IndexerError>> + Send;
 
     /// Return a stream of UTXOs for the given addresses.
     ///
@@ -83,7 +83,7 @@ pub trait TransparentIndexer: Indexer {
         &mut self,
         arg: GetAddressUtxosArg,
         timeout: Duration,
-    ) -> impl Future<Output = Result<tonic::Streaming<GetAddressUtxosReply>, tonic::Status>> + Send;
+    ) -> impl Future<Output = Result<IndexerStream<GetAddressUtxosReply>, IndexerError>> + Send;
 }
 
 impl<V: wire::Vocabulary> TransparentIndexer for GrpcIndexer<V> {
@@ -92,9 +92,9 @@ impl<V: wire::Vocabulary> TransparentIndexer for GrpcIndexer<V> {
         &mut self,
         filter: TransparentAddressBlockFilter,
         timeout: Duration,
-    ) -> Result<tonic::Streaming<RawTransaction>, tonic::Status> {
-        rpc::call(filter, timeout, |request| {
-            self.nakednet_client.get_taddress_txids(request)
+    ) -> Result<IndexerStream<RawTransaction>, IndexerError> {
+        rpc::call_stream(filter, timeout, |request| {
+            self.client.get_taddress_txids(request)
         })
         .await
     }
@@ -103,9 +103,9 @@ impl<V: wire::Vocabulary> TransparentIndexer for GrpcIndexer<V> {
         &mut self,
         filter: TransparentAddressBlockFilter,
         timeout: Duration,
-    ) -> Result<tonic::Streaming<RawTransaction>, tonic::Status> {
-        rpc::call(filter, timeout, |request| {
-            self.nakednet_client.get_taddress_transactions(request)
+    ) -> Result<IndexerStream<RawTransaction>, IndexerError> {
+        rpc::call_stream(filter, timeout, |request| {
+            self.client.get_taddress_transactions(request)
         })
         .await
     }
@@ -114,9 +114,9 @@ impl<V: wire::Vocabulary> TransparentIndexer for GrpcIndexer<V> {
         &mut self,
         addresses: AddressList,
         timeout: Duration,
-    ) -> Result<Balance, tonic::Status> {
+    ) -> Result<Balance, IndexerError> {
         rpc::call(addresses, timeout, |request| {
-            self.nakednet_client.get_taddress_balance(request)
+            self.client.get_taddress_balance(request)
         })
         .await
     }
@@ -124,18 +124,18 @@ impl<V: wire::Vocabulary> TransparentIndexer for GrpcIndexer<V> {
     async fn get_taddress_balance_stream(
         &mut self,
         addresses: Vec<Address>,
-    ) -> Result<Balance, tonic::Status> {
+    ) -> Result<Balance, IndexerError> {
         let stream = tokio_stream::iter(addresses);
-        rpc::reply(self.nakednet_client.get_taddress_balance_stream(stream)).await
+        rpc::reply(self.client.get_taddress_balance_stream(stream)).await
     }
 
     async fn get_address_utxos(
         &mut self,
         arg: GetAddressUtxosArg,
         timeout: Duration,
-    ) -> Result<GetAddressUtxosReplyList, tonic::Status> {
+    ) -> Result<GetAddressUtxosReplyList, IndexerError> {
         rpc::call(arg, timeout, |request| {
-            self.nakednet_client.get_address_utxos(request)
+            self.client.get_address_utxos(request)
         })
         .await
     }
@@ -144,9 +144,9 @@ impl<V: wire::Vocabulary> TransparentIndexer for GrpcIndexer<V> {
         &mut self,
         arg: GetAddressUtxosArg,
         timeout: Duration,
-    ) -> Result<tonic::Streaming<GetAddressUtxosReply>, tonic::Status> {
-        rpc::call(arg, timeout, |request| {
-            self.nakednet_client.get_address_utxos_stream(request)
+    ) -> Result<IndexerStream<GetAddressUtxosReply>, IndexerError> {
+        rpc::call_stream(arg, timeout, |request| {
+            self.client.get_address_utxos_stream(request)
         })
         .await
     }

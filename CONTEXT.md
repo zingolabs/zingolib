@@ -15,22 +15,29 @@ recommendations, and the session's network posture.
 network in user-facing prose.
 _Avoid_: "mixnet" in an identifier; "proxy" or "tunnel" for the client
 
-**Uplink**:
-One online session's network connections, from go-online to go-offline.
-Sync reads the Session Indexer directly. With the mixnet on, sends and
-price fetches go through the Nym client and never fall back to the
-direct connection.
-_Avoid_: "transport", "route", "slot"
+**Network access** (`zl_netutils::NetworkAccess`):
+One online session's way out of the device, from go-online to go-offline.
+It owns the path watch and the Nym client, and opens channels to any
+server. Sync reads the Session Indexer over a nakednet channel.
+_Avoid_: "Uplink" (retired 2026-12-17), "transport", "slot"
+
+**Route**:
+The wire one Transmission or price fetch takes to its server: Mixnet
+through the Nym client with the mixnet on, Nakednet with it off. It is
+fixed by the setting the running Network access started with, so a
+pending mixnet change never reroutes. With the mixnet on, nothing falls
+back to nakednet.
 
 **Nym client**:
-The in-process, self-supervising client an Uplink owns while the mixnet
-is on. A failed start or a lost client is restarted with backoff until
-go-offline. Each stream takes a fresh exit.
+The in-process, self-supervising client a Network access owns while the
+mixnet is on. A failed start or a lost client is restarted with backoff
+until go-offline. Each stream takes a fresh exit.
 
 **Network status**:
-An online session's two network facts, never merged: the Session Indexer
-link state, and the Nym client state (Starting, Ready, Reconnecting,
-Stopped; absent with the mixnet off). Offline, there is none.
+An online session's network facts, never merged: the device path as the
+OS reports it (Unknown, Down, Up), each observed server's status, and the
+Nym client state (Starting, Ready, Reconnecting, Stopped; absent with the
+mixnet off). Offline, there is none.
 
 **Nym cache**:
 The consumer-supplied directory holding the Nym client's session

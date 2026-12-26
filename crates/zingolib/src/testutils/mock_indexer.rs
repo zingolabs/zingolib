@@ -19,8 +19,8 @@
 //! appends every output to its commitment trees and the wallet's scan
 //! of those blocks reconstructs the same tree.
 //!
-//! Available to zingolib's own unit tests and, via the `testutils`
-//! feature, to downstream test crates (e.g. libtonode-tests), the
+//! Available to zingolib's own unit tests and, via the
+//! `experimental` feature, to downstream test crates (e.g. libtonode-tests), the
 //! rescan-idempotence family's offline seam.
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -95,7 +95,7 @@ use crate::testutils::synthetic_wallet::SyntheticWalletBuilder;
 use crate::wallet::WalletSettings;
 #[cfg(test)]
 use crate::wallet::fees::REVISION_1_MARGINAL_FEE;
-use crate::wallet::fees::StandardFeeReport;
+use crate::wallet::fees::StandardFeeSummary;
 use crate::wallet::transparent::{MAX_OP_RETURN_BYTES, null_data_payload};
 
 type SaplingTree =
@@ -670,7 +670,7 @@ pub struct MockChain {
     /// standard marginal fee, estimator version 0, so every test prices by
     /// the standard rule unless it sets this to a backend the wallet must
     /// pay more than standard.
-    pub standard_fee: StandardFeeReport,
+    pub standard_fee: StandardFeeSummary,
     /// Bumped by [`MockChain::reorg_to`]. Folded into the hashes of
     /// blocks mined afterwards so a re-mined branch is distinguishable
     /// from the branch it replaced. A wallet detects the reorg by hash
@@ -1140,7 +1140,7 @@ impl MockChain {
             transaction_request_log: Vec::new(),
             serve_counters: ServeCounters::default(),
             lightwallet_protocol_version: "v0.5.0".to_string(),
-            standard_fee: StandardFeeReport::default(),
+            standard_fee: StandardFeeSummary::default(),
             branch_seed: 0,
         }
     }
@@ -2908,6 +2908,7 @@ impl MockNet {
         let builder = ClientConfig::builder()
             .set_chain_type(self.chain_type)
             .set_indexer_uri(self.indexer_uri.clone())
+            .send_over_nakednet_if_compiled()
             .set_wallet_dir(wallet_dir.path().to_path_buf());
         self.wallet_dirs.push(wallet_dir);
         builder
@@ -2967,6 +2968,7 @@ impl MockNet {
         let config = ClientConfig::builder()
             .set_chain_type(self.chain_type)
             .set_indexer_uri(self.indexer_uri.clone())
+            .send_over_nakednet_if_compiled()
             .set_wallet_dir(wallet_dir.path().to_path_buf())
             .set_wallet_config(WalletConfig::Read)
             .build()

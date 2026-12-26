@@ -11,3 +11,4 @@ test-logs/
 
 # Local corpus of real wallet files (live seed material — never commit)
 /data_wallets/
+mutants.out*
