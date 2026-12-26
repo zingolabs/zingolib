@@ -10,11 +10,10 @@ use log::info;
 use bip0039::Mnemonic;
 
 use zcash_encoding::{CompactSize, Optional, Vector};
+use zcash_keys::keys::transparent::NonHardenedChildIndex;
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::consensus::{self, BlockHeight};
-use zcash_transparent::keys::NonHardenedChildIndex;
 
-use zingo_common_components::protocol::ActivationHeights;
 use zl_common::price::PriceList;
 
 use crate::{
@@ -22,11 +21,11 @@ use crate::{
     strings,
 };
 use zl_common::{
-    chain::ChainType,
+    blockchain::ChainType,
     config::{PerformanceLevel, SyncConfig, TransparentAddressDiscovery},
     keys::{
         KeyError, ReceiverSelection, UnifiedAddressId, UnifiedKeyStore,
-        transparent::{self, TransparentAddressId, TransparentScope},
+        transparent::{TransparentAddressId, TransparentScope},
     },
     serialization::ReadableWriteable,
     sync::SyncState,
@@ -138,7 +137,7 @@ fn chain_type_from_tag(tag: u8) -> io::Result<ChainType> {
     match tag {
         0 => Ok(ChainType::Mainnet),
         1 => Ok(ChainType::Testnet),
-        2 => Ok(ChainType::Regtest(ActivationHeights::default())),
+        2 => Ok(ChainType::DEFAULT_REGTEST),
         other => Err(Error::new(
             ErrorKind::InvalidData,
             format!("invalid chain type index stored in wallet file: {}", other,),
@@ -389,7 +388,7 @@ pub fn read_chain(bytes: &[u8]) -> io::Result<ChainType> {
         ..32 => [
             ChainType::Mainnet,
             ChainType::Testnet,
-            ChainType::Regtest(ActivationHeights::default()),
+            ChainType::DEFAULT_REGTEST,
         ]
         .into_iter()
         .find(|chain| WalletFile::<RawMigration>::read(bytes, *chain).is_ok())
@@ -627,10 +626,7 @@ impl<M: MigrationSection> WalletFile<M> {
             transparent_address_id.scope(),
         ) {
             Ok(first_transparent_address) => {
-                transparent_addresses.insert(
-                    transparent_address_id,
-                    transparent::encode_address(&chain_type, first_transparent_address),
-                );
+                transparent_addresses.insert(transparent_address_id, first_transparent_address);
             }
             Err(KeyError::NoViewCapability) => (),
             Err(e) => {
@@ -784,20 +780,17 @@ impl<M: MigrationSection> WalletFile<M> {
 
             Ok((
                 TransparentAddressId::new(account_id, scope, address_index),
-                transparent::encode_address(
-                    &chain_type,
-                    unified_key_store
-                        .get(&account_id)
-                        .ok_or(Error::new(
-                            ErrorKind::InvalidData,
-                            format!(
-                                "unified addresses found for account {} but was account not found",
-                                u32::from(account_id)
-                            ),
-                        ))?
-                        .generate_transparent_address(address_index, scope)
-                        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?,
-                ),
+                unified_key_store
+                    .get(&account_id)
+                    .ok_or(Error::new(
+                        ErrorKind::InvalidData,
+                        format!(
+                            "unified addresses found for account {} but was account not found",
+                            u32::from(account_id)
+                        ),
+                    ))?
+                    .generate_transparent_address(address_index, scope)
+                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?,
             ))
         })?
         .into_iter()
@@ -836,10 +829,7 @@ impl<M: MigrationSection> WalletFile<M> {
                 transparent_address_id.scope(),
             ) {
                 Ok(first_transparent_address) => {
-                    transparent_addresses.insert(
-                        transparent_address_id,
-                        transparent::encode_address(&chain_type, first_transparent_address),
-                    );
+                    transparent_addresses.insert(transparent_address_id, first_transparent_address);
                 }
                 Err(KeyError::NoViewCapability) => (),
                 Err(e) => {
@@ -1096,7 +1086,7 @@ mod tests {
     use crate::ChainMismatch;
     use crate::{RawMigration, WalletFile};
     use std::{error::Error as _, io};
-    use zl_common::{chain::ChainType, price::PriceList};
+    use zl_common::{blockchain::ChainType, price::PriceList};
 
     const ALLOW_V6_TRANSACTIONS_FALSE: u8 = 0;
     const PRICE_LIST_VERSION: u8 = 0;
@@ -1309,7 +1299,7 @@ mod tests {
     #[cfg(not(feature = "legacy"))]
     #[test]
     fn a_legacy_file_without_the_legacy_feature_names_the_feature() {
-        use zl_common::chain::ChainType;
+        use zl_common::blockchain::ChainType;
 
         let legacy_version: u64 = 31;
         let bytes = legacy_version.to_le_bytes();

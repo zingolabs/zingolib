@@ -13,20 +13,17 @@ pub mod lightclient;
 pub mod netutils;
 #[cfg(feature = "perspective")]
 pub mod perspective;
-#[cfg(feature = "nym")]
 pub mod price;
 pub mod sync;
 pub mod utils;
 pub mod wallet;
 
-pub mod mixnet;
-
-#[cfg(any(test, feature = "testutils"))]
+#[cfg(any(test, feature = "experimental"))]
 pub mod mocks;
-#[cfg(any(test, feature = "testutils"))]
+#[cfg(any(test, feature = "experimental"))]
 pub mod testutils;
 
-pub use zingo_common_components::protocol::ActivationHeights;
+pub use zcash_protocol::local_consensus::LocalNetwork;
 pub use zl_netutils::default_indexer;
 pub use zl_netutils::ensure_default_crypto_provider;
 

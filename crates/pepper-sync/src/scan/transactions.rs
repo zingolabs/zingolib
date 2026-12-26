@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use futures::future;
 use tokio::sync::mpsc;
+use zcash_transparent::address::TransparentAddress;
 
 use incrementalmerkletree::Position;
 use orchard::{
@@ -24,10 +25,11 @@ use zcash_protocol::{
     ShieldedPool,
     consensus::{self, BlockHeight, NetworkConstants},
     memo::Memo,
+    value::Zatoshis,
 };
 
 use zcash_transparent::bundle::{
-    Authorization as TransparentAuthorization, Bundle as TransparentBundle, TxIn,
+    Authorization as TransparentAuthorization, Bundle as TransparentBundle,
 };
 use zip32::AccountId;
 use zl_common::memo::ParsedMemo;
@@ -36,16 +38,18 @@ use zl_common::wallet::parse_encoded_memos;
 
 use crate::engine::{
     KeyIdOps, OutgoingNoteOps, ScanTargetOps, TransactionRecordOps, TransactionRecordParts,
-    TransparentCoinOps, WalletNoteOps,
+    TransparentOutputOps, WalletNoteOps,
 };
 use crate::{
     client::{self, FetchRequest},
-    error::{ScanError, ServerError, status_is_network_weather},
+    error::{ScanError, ServerError, answer_is_passing},
     keys::{self, KeyId, transparent::TransparentAddressId},
+    protocol::IndexerError,
     wallet::{
         IronwoodNote, NullifierMap, OrchardNote, OutgoingIronwoodNote, OutgoingNote,
         OutgoingNoteInterface, OutgoingOrchardNote, OutgoingSaplingNote, OutputId, SaplingNote,
-        ScanTarget, ScanTargetOrigin, TransactionRecord, TransparentCoin, WalletBlock, WalletNote,
+        ScanTarget, ScanTargetOrigin, TransactionRecord, TransparentOutput, WalletBlock,
+        WalletNote,
     },
 };
 
@@ -126,7 +130,7 @@ pub(crate) async fn scan_transactions(
     decrypted_note_data: DecryptedNoteData,
     wallet_blocks: &BTreeMap<BlockHeight, WalletBlock>,
     outpoint_map: &mut BTreeMap<OutputId, ScanTarget>,
-    transparent_inuse_addresses: HashMap<String, TransparentAddressId>,
+    transparent_inuse_addresses: HashMap<TransparentAddress, TransparentAddressId>,
 ) -> Result<ScannedTransactions, ScanError> {
     let mut transactions = HashMap::with_capacity(scan_targets.len());
     let mut dropped_targets = BTreeSet::new();
@@ -152,7 +156,8 @@ pub(crate) async fn scan_transactions(
         match reply {
             Ok(_) => {}
             // the wallet has no use for a cover transaction, so one the server does not serve is passed over.
-            Err(ServerError::RequestFailed(status)) if !status_is_network_weather(&status) => {}
+            Err(ServerError::RequestFailed(IndexerError::Answered(status)))
+                if !answer_is_passing(&status) => {}
             Err(e) => {
                 return Err(e.into());
             }
@@ -179,9 +184,11 @@ pub(crate) async fn scan_transactions(
             // the server answered that it does not serve the transaction. a consumer's target may name a txid
             // that never existed, or one a re-org removed, and is dropped rather than failing every scan of its
             // range. a target the sync engine discovered came from the served data, so the same answer is an
-            // inconsistency in that data and is reported with the recommendation to change server. network
-            // weather is neither and is reported as the transient failure it is.
-            Err(ServerError::RequestFailed(status)) if !status_is_network_weather(&status) => {
+            // inconsistency in that data and is reported with the recommendation to change server. a failed
+            // connection or a passing answer is neither and is reported as the transient failure it is.
+            Err(ServerError::RequestFailed(IndexerError::Answered(status)))
+                if !answer_is_passing(&status) =>
+            {
                 match scan_target.origin() {
                     ScanTargetOrigin::External => {
                         tracing::warn!(
@@ -244,7 +251,7 @@ pub(crate) async fn scan_transactions(
 }
 
 /// Scans `transaction` with the given `status` and returns [`crate::wallet::TransactionRecord`], decrypting all
-/// incoming and outgoing notes with `ufvks` and adding any transparent coins matching `transparent_addresses`.
+/// incoming and outgoing notes with `ufvks` and adding any transparent outputs matching `transparent_addresses`.
 ///
 /// `decrypted_note_data` will be `None` for pending transactions. For confirmed transactions, it must contain the
 /// nullifiers and positions for each note to be decrypted. This will have been obtained during compact block scanning.
@@ -263,7 +270,7 @@ pub(crate) fn scan_transaction(
     decrypted_note_data: Option<&DecryptedNoteData>,
     nullifier_map: &mut NullifierMap,
     outpoint_map: &mut BTreeMap<OutputId, ScanTarget>,
-    transparent_inuse_addresses: &HashMap<String, TransparentAddressId>,
+    transparent_inuse_addresses: &HashMap<TransparentAddress, TransparentAddressId>,
     datetime: u32,
 ) -> Result<TransactionRecord, ScanError> {
     let block_height = status.get_height();
@@ -271,7 +278,7 @@ pub(crate) fn scan_transaction(
         consensus_parameters,
         block_height,
     );
-    let mut transparent_coins: Vec<TransparentCoin> = Vec::new();
+    let mut transparent_outputs: Vec<TransparentOutput> = Vec::new();
     let mut sapling_notes: Vec<SaplingNote> = Vec::new();
     let mut orchard_notes: Vec<OrchardNote> = Vec::new();
     let mut ironwood_notes: Vec<IronwoodNote> = Vec::new();
@@ -342,13 +349,12 @@ pub(crate) fn scan_transaction(
     }
 
     if let Some(bundle) = transaction.transparent_bundle() {
-        let transparent_outputs = &bundle.vout;
-        scan_incoming_coins(
-            consensus_parameters,
-            &mut transparent_coins,
+        // `vout()` = legacy outputs (`pq_outputs()` pay keys this wallet never derives)
+        scan_incoming_transparent_outputs(
+            &mut transparent_outputs,
             txid,
             transparent_inuse_addresses,
-            transparent_outputs,
+            bundle.vout(),
         );
 
         collect_outpoints(outpoint_map, txid, block_height, bundle);
@@ -478,7 +484,7 @@ pub(crate) fn scan_transaction(
         status,
         transaction,
         datetime,
-        transparent_coins,
+        transparent_outputs,
         sapling_notes,
         orchard_notes,
         ironwood_notes,
@@ -498,34 +504,28 @@ fn add_unified_ovk(
     orchard_ovks.push((key_id, ovk.into()));
 }
 
-fn scan_incoming_coins<P: consensus::Parameters>(
-    consensus_parameters: &P,
-    transparent_coins: &mut Vec<TransparentCoin>,
+fn scan_incoming_transparent_outputs(
+    transparent_outputs: &mut Vec<TransparentOutput>,
     txid: TxId,
-    transparent_inuse_addresses: &HashMap<String, TransparentAddressId>,
-    transparent_outputs: &[zcash_transparent::bundle::TxOut],
+    transparent_inuse_addresses: &HashMap<TransparentAddress, TransparentAddressId>,
+    txouts: &[zcash_transparent::bundle::TxOut<Zatoshis>],
 ) {
-    for (output_index, output) in transparent_outputs.iter().enumerate() {
-        if let Some(address) = output.recipient_address() {
-            let encoded_address = keys::transparent::encode_address(consensus_parameters, address);
-            if let Some((address, key_id)) =
-                transparent_inuse_addresses.get_key_value(&encoded_address)
-            {
-                let output_id = OutputId::new(
-                    txid,
-                    output_index
-                        .try_into()
-                        .expect("output indexes should be valid u32"),
-                );
+    for (output_index, output) in txouts.iter().enumerate() {
+        if let Some(address) = output.recipient_address()
+            && let Some(key_id) = transparent_inuse_addresses.get(&address)
+        {
+            let output_id = OutputId::new(
+                txid,
+                output_index
+                    .try_into()
+                    .expect("a transaction holds fewer than 2^32 outputs"),
+            );
 
-                transparent_coins.push(TransparentCoin::from_parts(
-                    output_id,
-                    *key_id,
-                    address.clone(),
-                    output.script_pubkey().clone(),
-                    output.value(),
-                ));
-            }
+            transparent_outputs.push(TransparentOutput::from_parts(
+                output_id,
+                *key_id,
+                output.clone(),
+            ));
         }
     }
 }
@@ -724,22 +724,18 @@ fn collect_nullifiers(
 }
 
 /// Adds the outpoints from a transparent bundle to the outpoint map.
-fn collect_outpoints<A: TransparentAuthorization>(
+fn collect_outpoints<A: TransparentAuthorization, V>(
     outpoint_map: &mut BTreeMap<OutputId, ScanTarget>,
     txid: TxId,
     block_height: BlockHeight,
-    transparent_bundle: &TransparentBundle<A>,
+    transparent_bundle: &TransparentBundle<A, V>,
 ) {
-    transparent_bundle
-        .vin
-        .iter()
-        .map(TxIn::prevout)
-        .for_each(|outpoint| {
-            outpoint_map.insert(
-                OutputId::from(outpoint),
-                ScanTarget::internal(block_height, txid),
-            );
-        });
+    transparent_bundle.prevouts().for_each(|outpoint| {
+        outpoint_map.insert(
+            OutputId::from(outpoint),
+            ScanTarget::internal(block_height, txid),
+        );
+    });
 }
 
 #[cfg(test)]
@@ -754,25 +750,25 @@ mod tests {
         wallet::TreeBounds,
     };
 
-    // A fetcher that answers every transaction request with `status`.
-    fn fetcher_answering(status: protocol::Status) -> mpsc::UnboundedSender<FetchRequest> {
-        mocks::spawn_transaction_fetcher(move |_txid| Some(Err(status.clone())))
+    // A fetcher that answers every transaction request with `failure`.
+    fn fetcher_answering(failure: IndexerError) -> mpsc::UnboundedSender<FetchRequest> {
+        mocks::spawn_transaction_fetcher(move |_txid| Some(Err(failure.clone())))
     }
 
     async fn scan(scan_target: ScanTarget) -> Result<ScannedTransactions, ScanError> {
         scan_against(
             scan_target,
-            protocol::Status::not_found("no such transaction"),
+            IndexerError::Answered(protocol::Status::not_found("no such transaction")),
         )
         .await
     }
 
     async fn scan_against(
         scan_target: ScanTarget,
-        status: protocol::Status,
+        failure: IndexerError,
     ) -> Result<ScannedTransactions, ScanError> {
         scan_among(
-            fetcher_answering(status),
+            fetcher_answering(failure),
             BTreeSet::from([scan_target]),
             &BTreeMap::new(),
         )
@@ -904,7 +900,9 @@ mod tests {
         let (requested_txid_sender, requested_txids) = std::sync::mpsc::channel();
         let fetch_request_sender = mocks::spawn_transaction_fetcher(move |txid| {
             let _ignore_error = requested_txid_sender.send(txid);
-            Some(Err(protocol::Status::not_found("no such transaction")))
+            Some(Err(IndexerError::Answered(protocol::Status::not_found(
+                "no such transaction",
+            ))))
         });
         let target = target_in_block(LOWER_TARGET_HEIGHT);
 
@@ -945,17 +943,31 @@ mod tests {
         ));
     }
 
-    // Network weather is not an answer about the transaction: the request failure is reported as the transient
-    // failure it is, and a consumer's target is not dropped for it.
-    #[tokio::test]
-    async fn network_weather_is_reported_and_drops_no_target() {
+    // A lost connection or a passing answer says nothing about the transaction: reported (after the request's
+    // retries) as the transient failure it is, and no target dropped for it.
+    #[tokio::test(start_paused = true)]
+    async fn a_transient_failure_is_reported_and_drops_no_target() {
         for scan_target in [
             ScanTarget::new(BlockHeight::from_u32(100), Some(TxId::from_bytes([1; 32]))),
             ScanTarget::internal(BlockHeight::from_u32(100), TxId::from_bytes([1; 32])),
         ] {
             assert!(matches!(
-                scan_against(scan_target, protocol::Status::unavailable("down")).await,
-                Err(ScanError::ServerError(ServerError::RequestFailed(status)))
+                scan_against(
+                    scan_target,
+                    IndexerError::Lost(protocol::Status::unknown("reset"))
+                )
+                .await,
+                Err(ScanError::ServerError(ServerError::RequestFailed(
+                    IndexerError::Lost(_)
+                )))
+            ));
+            assert!(matches!(
+                scan_against(
+                    scan_target,
+                    IndexerError::Answered(protocol::Status::unavailable("overloaded"))
+                )
+                .await,
+                Err(ScanError::ServerError(ServerError::RequestFailed(IndexerError::Answered(status))))
                     if status.code() == protocol::Code::Unavailable
             ));
         }

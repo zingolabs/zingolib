@@ -15,7 +15,7 @@
 //! unsettled proposal stops scanning and stops publishing status until one
 //! of those is called (issue #3104). A consumer that only wants to show a
 //! fee must not propose. The previews [`LightClient::preview_send`],
-//! [`LightClient::preview_send_all`] and [`LightClient::preview_shield`]
+//! [`LightClient::preview_send_all_shielded_funds`] and [`LightClient::preview_shield`]
 //! return the proposal without storing it, and [`LightClient::max_send_value`]
 //! its sendable amount: none of them pauses anything.
 
@@ -79,8 +79,8 @@ impl LightClient {
     /// `account_id` to `address`, under the same pause as
     /// [`Self::propose_send`], which the caller settles the same way. To
     /// show the fee and amount without proposing, use
-    /// [`Self::preview_send_all`].
-    pub async fn propose_send_all(
+    /// [`Self::preview_send_all_shielded_funds`].
+    pub async fn propose_send_all_shielded_funds(
         &mut self,
         address: ZcashAddress,
         memo: Option<zcash_protocol::memo::MemoBytes>,
@@ -90,7 +90,7 @@ impl LightClient {
         let result = {
             let mut wallet = self.wallet().write().await;
             wallet
-                .create_send_all_proposal(address, memo, account_id)
+                .create_sendall_shielded_proposal(address, memo, account_id)
                 .inspect(|proposal| {
                     wallet.store_proposal(ZingoProposal::Send {
                         proposal: proposal.clone(),
@@ -108,7 +108,7 @@ impl LightClient {
     /// under the same stored-proposal pause as [`Self::propose_send`],
     /// which the caller settles the same way. To show the shield fee
     /// without proposing, use [`Self::preview_shield`]. The shield path
-    /// previously read spendable coins without pausing the engine at all.
+    /// previously read spendable transparent outputs without pausing the engine at all.
     pub async fn propose_shield(
         &mut self,
         account_id: zip32::AccountId,
@@ -144,7 +144,7 @@ impl LightClient {
     /// describes and the fees it reports.
     pub async fn propose_send_with_op_return(
         &mut self,
-        recipient: &str,
+        recipient: ZcashAddress,
         amount: Zatoshis,
         data: OpReturnData,
         account_id: zip32::AccountId,
@@ -173,7 +173,7 @@ impl LightClient {
     /// the deshield proposal for `amount` plus that fee.
     pub(crate) async fn create_op_return_proposal(
         &mut self,
-        recipient: &str,
+        recipient: ZcashAddress,
         amount: Zatoshis,
         data: OpReturnData,
         account_id: zip32::AccountId,
@@ -183,8 +183,7 @@ impl LightClient {
         let mut wallet = self.wallet().write().await;
         let chain_type = wallet.chain_type();
 
-        let (recipient, tex_recipients) = match ZcashAddress::try_from_encoded(recipient)
-            .map_err(|e| SendError::OpReturn(WalletError::ParseError(e)))?
+        let (recipient, tex_recipients) = match recipient
             .convert_if_network::<zcash_keys::address::Address>(chain_type.network_type())
         {
             Ok(zcash_keys::address::Address::Transparent(address)) => (address, Vec::new()),
@@ -222,10 +221,8 @@ impl LightClient {
             ))
         })?;
 
-        let source_zcash_address = ZcashAddress::try_from_encoded(
-            &pepper_sync::keys::transparent::encode_address(&chain_type, source_address),
-        )
-        .map_err(|e| SendError::OpReturn(WalletError::ParseError(e)))?;
+        let source_zcash_address =
+            zcash_keys::address::Address::Transparent(source_address).to_zcash_address(&chain_type);
 
         let deshield_request = transaction_request_from_receivers(vec![Receiver::new(
             source_zcash_address,
@@ -270,16 +267,16 @@ impl LightClient {
             .await
     }
 
-    /// Creates the proposal [`Self::propose_send_all`] would store, without
+    /// Creates the proposal [`Self::propose_send_all_shielded_funds`] would store, without
     /// storing it or pausing sync, the preview of a send-all: its fee, the
     /// amount the recipient receives and its pools.
-    pub async fn preview_send_all(
+    pub async fn preview_send_all_shielded_funds(
         &self,
         address: ZcashAddress,
         memo: Option<zcash_protocol::memo::MemoBytes>,
         account_id: zip32::AccountId,
     ) -> Result<ProportionalFeeProposal, ProposeSendError> {
-        self.preview(|wallet| wallet.create_send_all_proposal(address, memo, account_id))
+        self.preview(|wallet| wallet.create_sendall_shielded_proposal(address, memo, account_id))
             .await
     }
 
@@ -308,16 +305,21 @@ impl LightClient {
     /// `address`: the shielded spendable balance less the fee. A wallet
     /// that cannot cover the fee reports zero. A wallet that still needs
     /// a scan returns the `ScanRequired` error. To send that amount, use
-    /// [`Self::propose_send_all`] rather than a `propose_send` request.
+    /// [`Self::propose_send_all_shielded_funds`] rather than a `propose_send` request.
     /// Stores nothing and pauses nothing.
     pub async fn max_send_value(
         &self,
         address: ZcashAddress,
         account_id: zip32::AccountId,
     ) -> Result<Zatoshis, ProposeSendError> {
-        match self.preview_send_all(address, None, account_id).await {
+        match self
+            .preview_send_all_shielded_funds(address, None, account_id)
+            .await
+        {
             Ok(proposal) => Ok(recipient_amount(&proposal)),
-            Err(ProposeSendError::Proposal(ProposalError::InsufficientFunds { .. })) => {
+            Err(ProposeSendError::Proposal(refusal))
+                if matches!(*refusal, ProposalError::InsufficientFunds { .. }) =>
+            {
                 Ok(Zatoshis::ZERO)
             }
             Err(e) => Err(e),
@@ -327,8 +329,7 @@ impl LightClient {
 
 #[cfg(test)]
 mod shielding {
-    use zcash_protocol::consensus::Parameters;
-    use zingo_test_vectors::seeds;
+    use crate::testutils::test_vectors::seeds;
 
     use crate::{
         config::{ClientConfig, WalletConfig},
@@ -359,32 +360,28 @@ mod shielding {
             .await
             .create_shield_proposal(zip32::AccountId::ZERO);
         match propose_shield_result {
-            Err(ProposeShieldError::Component(
-                zcash_client_backend::data_api::error::Error::ScanRequired,
-            )) => true,
+            Err(ProposeShieldError::Component(refusal))
+                if matches!(
+                    *refusal,
+                    zcash_client_backend::data_api::error::Error::ScanRequired
+                ) =>
+            {
+                true
+            }
             _ => panic!("Unexpected error state!"),
         };
     }
     #[tokio::test]
     async fn get_transparent_addresses() {
         let basic_client = create_basic_client().await;
-        let network = basic_client.chain_type();
-
-        // TODO: store t addrs as concrete types instead of encoded
-        let transparent_addresses = basic_client
+        let transparent_addresses: Vec<_> = basic_client
             .wallet()
             .read()
             .await
             .transparent_addresses()
             .values()
-            .map(|address| {
-                crate::wallet::keys::transparent_address_from_encoded(
-                    network.network_type(),
-                    address,
-                )
-            })
-            .collect::<Result<Vec<_>, zcash_address::ParseError>>()
-            .unwrap();
+            .copied()
+            .collect();
 
         assert_eq!(
             transparent_addresses,
@@ -407,41 +404,44 @@ mod send_all {
     use zcash_protocol::value::Zatoshis;
 
     use crate::lightclient::LightClient;
+    use crate::testutils::lightclient::from_inputs;
     use crate::testutils::synthetic_wallet::{self, SyntheticWalletBuilder};
-    use crate::utils::conversion::address_from_str;
     use crate::wallet::error::ProposeSendError;
     use crate::wallet::keys::unified::ReceiverSelection;
 
+    use zcash_address::ZcashAddress;
     /// Migrated from libtonode `send_all::ptfm_insufficient_funds`: a
     /// send-all whose only note cannot cover the fee of a cross-pool spend
     /// reports the fee plus one as the required amount.
     #[tokio::test]
     async fn ptfm_insufficient_funds() {
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .orchard_note(10_000)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .orchard_note(10_000)
+        .build();
         let mut client = LightClient::new_for_test(wallet).await;
 
         let proposal_error = client
-            .propose_send_all(
+            .propose_send_all_shielded_funds(
                 synthetic_wallet::external_zcash_address(PoolType::SAPLING),
                 None,
                 zip32::AccountId::ZERO,
             )
             .await;
 
-        match proposal_error {
-            Err(ProposeSendError::Proposal(
-                zcash_client_backend::data_api::error::Error::InsufficientFunds {
-                    available: a,
-                    required: r,
-                },
-            )) => {
-                assert_eq!(a, Zatoshis::const_from_u64(10_000));
-                assert_eq!(r, Zatoshis::const_from_u64(20_001));
-            }
-            _ => panic!("expected an InsufficientFunds error"),
-        }
+        let Err(ProposeSendError::Proposal(refusal)) = proposal_error else {
+            panic!("expected a refused proposal")
+        };
+        let zcash_client_backend::data_api::error::Error::InsufficientFunds {
+            available,
+            required,
+        } = *refusal
+        else {
+            panic!("expected an InsufficientFunds error")
+        };
+        assert_eq!(available, Zatoshis::const_from_u64(10_000));
+        assert_eq!(required, Zatoshis::const_from_u64(20_001));
     }
 
     /// Migrated from libtonode `send_all::ptfm_zero_value`: a send-all
@@ -451,31 +451,33 @@ mod send_all {
     /// actions each), leaving zero to send.
     #[tokio::test]
     async fn ptfm_zero_value() {
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .orchard_note(20_000)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .orchard_note(20_000)
+        .build();
         let mut client = LightClient::new_for_test(wallet).await;
 
         let proposal_error = client
-            .propose_send_all(
+            .propose_send_all_shielded_funds(
                 synthetic_wallet::external_zcash_address(PoolType::ORCHARD),
                 None,
                 zip32::AccountId::ZERO,
             )
             .await;
 
-        match proposal_error {
-            Err(ProposeSendError::Proposal(
-                zcash_client_backend::data_api::error::Error::InsufficientFunds {
-                    available: a,
-                    required: r,
-                },
-            )) => {
-                assert_eq!(a, Zatoshis::const_from_u64(20_000));
-                assert_eq!(r, Zatoshis::const_from_u64(20_001));
-            }
-            _ => panic!("expected an InsufficientFunds error"),
-        }
+        let Err(ProposeSendError::Proposal(refusal)) = proposal_error else {
+            panic!("expected a refused proposal")
+        };
+        let zcash_client_backend::data_api::error::Error::InsufficientFunds {
+            available,
+            required,
+        } = *refusal
+        else {
+            panic!("expected an InsufficientFunds error")
+        };
+        assert_eq!(available, Zatoshis::const_from_u64(20_000));
+        assert_eq!(required, Zatoshis::const_from_u64(20_001));
     }
 
     /// Migrated from libtonode `send_all::ptfm_general`: a send-all from a
@@ -493,8 +495,9 @@ mod send_all {
         let orchard_values = [100_000, 5_000, 4_000];
         let sapling_values = [50_000, 4_000];
 
-        let mut builder =
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED);
+        let mut builder = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        );
         for value in orchard_values {
             builder = builder.orchard_note(value);
         }
@@ -504,7 +507,7 @@ mod send_all {
         let mut client = LightClient::new_for_test(builder.build()).await;
 
         let proposal = client
-            .propose_send_all(
+            .propose_send_all_shielded_funds(
                 synthetic_wallet::external_zcash_address(PoolType::SAPLING),
                 None,
                 zip32::AccountId::ZERO,
@@ -554,18 +557,20 @@ mod send_all {
     #[tokio::test]
     async fn send_all_to_own_sapling_proposes() {
         let note_value = 100_000;
-        let mut wallet =
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-                .orchard_note(note_value)
-                .build();
+        let mut wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .orchard_note(note_value)
+        .build();
         let (_, own_sapling) = wallet
             .generate_unified_address(ReceiverSelection::sapling_only(), zip32::AccountId::ZERO)
             .unwrap();
-        let destination = address_from_str(&own_sapling.encode(&wallet.chain_type())).unwrap();
+        let destination =
+            ZcashAddress::try_from_encoded(&own_sapling.encode(&wallet.chain_type())).unwrap();
         let mut client = LightClient::new_for_test(wallet).await;
 
         let proposal = client
-            .propose_send_all(destination, None, zip32::AccountId::ZERO)
+            .propose_send_all_shielded_funds(destination, None, zip32::AccountId::ZERO)
             .await
             .unwrap();
 
@@ -584,15 +589,17 @@ mod send_all {
     #[tokio::test]
     async fn send_all_to_transparent_recipient() {
         let mut client = LightClient::new_for_test(
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-                .orchard_note(100_000)
-                .orchard_note(50_000)
-                .build(),
+            SyntheticWalletBuilder::new(
+                crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+            )
+            .orchard_note(100_000)
+            .orchard_note(50_000)
+            .build(),
         )
         .await;
 
         let proposal = client
-            .propose_send_all(
+            .propose_send_all_shielded_funds(
                 synthetic_wallet::external_zcash_address(PoolType::Transparent),
                 None,
                 zip32::AccountId::ZERO,
@@ -622,7 +629,10 @@ mod send_all {
     #[tokio::test]
     async fn max_send_value_is_zero_for_an_empty_wallet() {
         let client = LightClient::new_for_test(
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED).build(),
+            SyntheticWalletBuilder::new(
+                crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+            )
+            .build(),
         )
         .await;
 
@@ -644,7 +654,8 @@ mod send_all {
     async fn max_send_value_requires_a_scan_on_an_unsynced_wallet() {
         let config = crate::config::ClientConfig::builder()
             .set_wallet_config(crate::config::WalletConfig::MnemonicPhrase {
-                mnemonic_phrase: zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED.to_string(),
+                mnemonic_phrase: crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED
+                    .to_string(),
                 no_of_accounts: 1.try_into().unwrap(),
                 birthday: 419200,
                 wallet_settings: crate::testutils::default_test_wallet_settings(),
@@ -660,18 +671,18 @@ mod send_all {
                     zip32::AccountId::ZERO
                 )
                 .await,
-            Err(ProposeSendError::Proposal(
-                zcash_client_backend::data_api::error::Error::ScanRequired
-            ))
+            Err(ProposeSendError::Proposal(refusal)) if matches!(*refusal, zcash_client_backend::data_api::error::Error::ScanRequired)
         ));
     }
 
     #[tokio::test]
     async fn max_send_value_is_zero_when_fee_consumes_everything() {
         let client = LightClient::new_for_test(
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-                .orchard_note(20_000)
-                .build(),
+            SyntheticWalletBuilder::new(
+                crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+            )
+            .orchard_note(20_000)
+            .build(),
         )
         .await;
 
@@ -687,18 +698,78 @@ mod send_all {
         );
     }
 
+    const NOTES_BEYOND_ONE_TRANSACTION: u32 = 150;
+
+    async fn client_with_more_notes_than_one_transaction_spends() -> LightClient {
+        let mut client = LightClient::new_for_test(synthetic_wallet::fragmented_orchard_wallet(
+            NOTES_BEYOND_ONE_TRANSACTION,
+        ))
+        .await;
+        let one_note_payment = from_inputs::propose(
+            &mut client,
+            vec![(
+                synthetic_wallet::external_address(PoolType::IRONWOOD).as_str(),
+                synthetic_wallet::FRAGMENTED_NOTE_VALUE,
+                None,
+            )],
+        )
+        .await;
+        assert!(
+            one_note_payment.is_ok(),
+            "the wallet can send a small amount: {one_note_payment:?}"
+        );
+        client
+    }
+
+    #[tokio::test]
+    async fn send_all_proposes_for_a_wallet_with_more_notes_than_one_transaction_spends() {
+        let client = client_with_more_notes_than_one_transaction_spends().await;
+
+        let send_all = client
+            .wallet()
+            .write()
+            .await
+            .create_sendall_shielded_proposal(
+                synthetic_wallet::external_zcash_address(PoolType::IRONWOOD),
+                None,
+                zip32::AccountId::ZERO,
+            );
+
+        assert!(send_all.is_ok(), "{send_all:?}");
+    }
+
+    #[tokio::test]
+    async fn max_send_value_is_an_amount_for_a_wallet_with_more_notes_than_one_transaction_spends()
+    {
+        let client = client_with_more_notes_than_one_transaction_spends().await;
+
+        let max = client
+            .max_send_value(
+                synthetic_wallet::external_zcash_address(PoolType::IRONWOOD),
+                zip32::AccountId::ZERO,
+            )
+            .await;
+
+        assert!(
+            matches!(max, Ok(amount) if amount > Zatoshis::ZERO),
+            "{max:?}"
+        );
+    }
+
     #[tokio::test]
     async fn send_all_rejects_a_memo_to_a_transparent_recipient() {
         let mut client = LightClient::new_for_test(
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-                .orchard_note(100_000)
-                .build(),
+            SyntheticWalletBuilder::new(
+                crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+            )
+            .orchard_note(100_000)
+            .build(),
         )
         .await;
         let memo = zcash_protocol::memo::MemoBytes::from_bytes(b"memo").unwrap();
 
         let proposal_error = client
-            .propose_send_all(
+            .propose_send_all_shielded_funds(
                 synthetic_wallet::external_zcash_address(PoolType::Transparent),
                 Some(memo),
                 zip32::AccountId::ZERO,
@@ -706,11 +777,7 @@ mod send_all {
             .await;
         assert!(matches!(
             proposal_error,
-            Err(ProposeSendError::Proposal(
-                zcash_client_backend::data_api::error::Error::Payment(
-                    zcash_client_backend::zip321::PaymentError::TransparentMemo
-                )
-            ))
+            Err(ProposeSendError::Proposal(refusal)) if matches!(*refusal, zcash_client_backend::data_api::error::Error::Payment( zcash_client_backend::zip321::PaymentError::TransparentMemo ))
         ));
     }
 
@@ -718,7 +785,8 @@ mod send_all {
     async fn send_all_on_an_unsynced_wallet_requires_a_scan() {
         let config = crate::config::ClientConfig::builder()
             .set_wallet_config(crate::config::WalletConfig::MnemonicPhrase {
-                mnemonic_phrase: zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED.to_string(),
+                mnemonic_phrase: crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED
+                    .to_string(),
                 no_of_accounts: 1.try_into().unwrap(),
                 birthday: 419200,
                 wallet_settings: crate::testutils::default_test_wallet_settings(),
@@ -728,7 +796,7 @@ mod send_all {
         let mut client = LightClient::new(config, true).await.unwrap();
 
         let proposal_error = client
-            .propose_send_all(
+            .propose_send_all_shielded_funds(
                 synthetic_wallet::external_zcash_address(PoolType::ORCHARD),
                 None,
                 zip32::AccountId::ZERO,
@@ -736,9 +804,7 @@ mod send_all {
             .await;
         assert!(matches!(
             proposal_error,
-            Err(ProposeSendError::Proposal(
-                zcash_client_backend::data_api::error::Error::ScanRequired
-            ))
+            Err(ProposeSendError::Proposal(refusal)) if matches!(*refusal, zcash_client_backend::data_api::error::Error::ScanRequired)
         ));
     }
 
@@ -756,10 +822,12 @@ mod send_all {
     #[tokio::test]
     async fn max_send_value_to_tex_with_legacy_orchard_notes_is_sendable() {
         let mut client = LightClient::new_for_test(
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-                .orchard_note(100_000)
-                .orchard_note(50_000)
-                .build(),
+            SyntheticWalletBuilder::new(
+                crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+            )
+            .orchard_note(100_000)
+            .orchard_note(50_000)
+            .build(),
         )
         .await;
         let destination = external_tex_address();
@@ -791,9 +859,7 @@ mod send_all {
             client
                 .propose_send(past_request, zip32::AccountId::ZERO)
                 .await,
-            Err(ProposeSendError::Proposal(
-                zcash_client_backend::data_api::error::Error::InsufficientFunds { .. }
-            ))
+            Err(ProposeSendError::Proposal(refusal)) if matches!(*refusal, zcash_client_backend::data_api::error::Error::InsufficientFunds { .. })
         ));
     }
 
@@ -803,10 +869,12 @@ mod send_all {
     #[tokio::test]
     async fn max_send_value_to_shielded_with_legacy_orchard_notes_is_sendable() {
         let mut client = LightClient::new_for_test(
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-                .orchard_note(100_000)
-                .orchard_note(50_000)
-                .build(),
+            SyntheticWalletBuilder::new(
+                crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+            )
+            .orchard_note(100_000)
+            .orchard_note(50_000)
+            .build(),
         )
         .await;
         let destination = synthetic_wallet::external_zcash_address(PoolType::ORCHARD);
@@ -838,9 +906,7 @@ mod send_all {
             client
                 .propose_send(past_request, zip32::AccountId::ZERO)
                 .await,
-            Err(ProposeSendError::Proposal(
-                zcash_client_backend::data_api::error::Error::InsufficientFunds { .. }
-            ))
+            Err(ProposeSendError::Proposal(refusal)) if matches!(*refusal, zcash_client_backend::data_api::error::Error::InsufficientFunds { .. })
         ));
     }
 
@@ -848,16 +914,18 @@ mod send_all {
     #[tokio::test]
     async fn send_all_to_tex_falls_back_when_the_selector_refuses_the_sized_amount() {
         let mut client = LightClient::new_for_test(
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-                .ironwood_note(100_000)
-                .sapling_note(15_000)
-                .build(),
+            SyntheticWalletBuilder::new(
+                crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+            )
+            .ironwood_note(100_000)
+            .sapling_note(15_000)
+            .build(),
         )
         .await;
         let destination = external_tex_address();
 
         let proposal = client
-            .propose_send_all(destination.clone(), None, zip32::AccountId::ZERO)
+            .propose_send_all_shielded_funds(destination.clone(), None, zip32::AccountId::ZERO)
             .await
             .expect("the send-max proposal stands in for the refused request");
         let fee: u64 = proposal
@@ -901,7 +969,9 @@ mod simpool {
     async fn insufficient(source: ShieldedPool, underflow_amount: u64, pool: PoolType) {
         let expected_fee = fee_tables::one_to_one(Some(source), pool, true);
         let secondary_fund = 100_000 + expected_fee - underflow_amount;
-        let builder = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED);
+        let builder = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        );
         let wallet = match source {
             ShieldedPool::Ironwood => builder.ironwood_note(secondary_fund),
             ShieldedPool::Orchard => builder.orchard_note(secondary_fund),
@@ -934,8 +1004,10 @@ mod simpool {
     /// A wallet with no funds at all reports the full amount-plus-fee need.
     async fn unfunded_to(try_amount: u64, pool: PoolType) {
         let expected_fee = fee_tables::one_to_one(None, pool, true);
-        let wallet =
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED).build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .build();
         let mut client = LightClient::new_for_test(wallet).await;
 
         assert_eq!(
@@ -1048,7 +1120,9 @@ mod pool_matrix {
     async fn matrix_case(source: ShieldedPool, pool: PoolType, receiver_value: u64, change: u64) {
         let expected_fee = fee_tables::one_to_one(Some(source), pool, change > 0);
         let funding = receiver_value + change + expected_fee;
-        let builder = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED);
+        let builder = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        );
         let wallet = match source {
             ShieldedPool::Ironwood => builder.ironwood_note(funding),
             ShieldedPool::Orchard => builder.orchard_note(funding),
@@ -1288,10 +1362,12 @@ mod pool_matrix {
 mod proposal_shape {
     use zcash_protocol::{PoolType, ShieldedPool};
 
+    use crate::data::proposal::ProportionalFeeProposal;
     use crate::lightclient::LightClient;
     use crate::testutils::fee_tables;
     use crate::testutils::lightclient::from_inputs;
     use crate::testutils::synthetic_wallet::{self, SyntheticWalletBuilder};
+    use crate::wallet::LightWallet;
 
     /// A pool whose spendable list is exhausted mid-selection must still
     /// report the value it covered. The regression this pins: selecting the
@@ -1304,10 +1380,12 @@ mod proposal_shape {
     /// assertion is independent of that order's head.
     #[tokio::test]
     async fn exhausted_pool_does_not_over_select() {
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .orchard_note(50_000)
-            .sapling_note(100_000)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .orchard_note(50_000)
+        .sapling_note(100_000)
+        .build();
         let mut client = LightClient::new_for_test(wallet).await;
 
         let destination =
@@ -1332,15 +1410,7 @@ mod proposal_shape {
         );
     }
 
-    /// A note bound to a pending migration part is withheld from ordinary
-    /// input selection while a free note can satisfy the request (the
-    /// ZIP 318 soft reservation). This is the unit-level twin of the
-    /// libtonode `bound_note_reservation_and_external_spend_invalidation`
-    /// scenario, and it fails alongside the exhausted-pool regression
-    /// above: a stale remainder made the never-block fallback consume the
-    /// bound note although the free note had already covered the target.
-    #[tokio::test]
-    async fn reservation_withholds_bound_note_while_a_free_note_suffices() {
+    fn reserve_orchard_note(wallet: &mut LightWallet, value: u64) {
         use pepper_sync::wallet::{NoteInterface as _, OrchardNote, OutputInterface as _};
 
         use crate::wallet::migration::{
@@ -1348,17 +1418,11 @@ mod proposal_shape {
             PartRecord, SigningStrategy,
         };
 
-        let mut wallet =
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-                .orchard_note(100_000)
-                .orchard_note(50_000)
-                .build();
-
         let (output_id, nullifier) = wallet
             .wallet_transactions
             .values()
             .flat_map(OrchardNote::transaction_outputs)
-            .find(|note| note.value() == 100_000)
+            .find(|note| note.value() == value)
             .map(|note| {
                 (
                     note.output_id(),
@@ -1367,7 +1431,7 @@ mod proposal_shape {
                         .to_bytes(),
                 )
             })
-            .expect("the wallet holds the 100_000 note");
+            .expect("the caller names the value of a note the wallet holds");
 
         let params = MigrationParams::provisional(wallet.chain_type());
         wallet.migration = Some(MigrationState {
@@ -1383,7 +1447,7 @@ mod proposal_shape {
             phase: MigrationPhase::PartsScheduled,
             parts: vec![PartRecord::new(
                 PartId(0),
-                100_000,
+                value,
                 BoundNote {
                     output_id,
                     nullifier,
@@ -1391,6 +1455,37 @@ mod proposal_shape {
                 },
             )],
         });
+    }
+
+    pub(super) fn first_step_note_values(proposal: &ProportionalFeeProposal) -> Vec<u64> {
+        proposal
+            .steps()
+            .first()
+            .shielded_inputs()
+            .expect("a shielded send selects shielded inputs")
+            .notes()
+            .iter()
+            .map(|note| u64::from(note.note().value()))
+            .collect()
+    }
+
+    /// A note bound to a pending migration part is withheld from ordinary
+    /// input selection while a free note can satisfy the request (the
+    /// ZIP 318 soft reservation). This is the unit-level twin of the
+    /// libtonode `bound_note_reservation_and_external_spend_invalidation`
+    /// scenario, and it fails alongside the exhausted-pool regression
+    /// above: a stale remainder made the never-block fallback consume the
+    /// bound note although the free note had already covered the target.
+    #[tokio::test]
+    async fn reservation_withholds_bound_note_while_a_free_note_suffices() {
+        let mut wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .orchard_note(100_000)
+        .orchard_note(50_000)
+        .build();
+
+        reserve_orchard_note(&mut wallet, 100_000);
         let mut client = LightClient::new_for_test(wallet).await;
 
         let destination =
@@ -1424,9 +1519,11 @@ mod proposal_shape {
     async fn dust_sends_change_correctly() {
         let note_value = 100_000;
         let sent_value = 1_000;
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .ironwood_note(note_value)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .ironwood_note(note_value)
+        .build();
         let mut client = LightClient::new_for_test(wallet).await;
 
         let destination = synthetic_wallet::external_address(PoolType::IRONWOOD);
@@ -1461,10 +1558,12 @@ mod proposal_shape {
     async fn payment_no_single_note_covers_gathers_both_and_changes() {
         let note_value = 40_000;
         let sent_value = 50_000;
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .ironwood_note(note_value)
-            .ironwood_note(note_value)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .ironwood_note(note_value)
+        .ironwood_note(note_value)
+        .build();
         let mut client = LightClient::new_for_test(wallet).await;
 
         let destination = synthetic_wallet::external_address(PoolType::IRONWOOD);
@@ -1510,10 +1609,12 @@ mod proposal_shape {
         let ironwood_value = 100_000;
         let sapling_dust = 1_000;
         let sent_value = 50_000;
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .ironwood_note(ironwood_value)
-            .sapling_note(sapling_dust)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .ironwood_note(ironwood_value)
+        .sapling_note(sapling_dust)
+        .build();
         let mut client = LightClient::new_for_test(wallet).await;
 
         let destination = synthetic_wallet::external_address(PoolType::IRONWOOD);
@@ -1549,15 +1650,17 @@ mod proposal_shape {
 
     /// Migrated from libtonode `shield_transparent` (long `#[ignore]`d):
     /// shielding transparent funds proposes without error, consuming the
-    /// coin into shielded change minus the fee. The original asserted
+    /// transparent output into shielded change minus the fee. The original asserted
     /// nothing beyond the operations succeeding, so the offline proposal
     /// covers everything it protected.
     #[tokio::test]
     async fn shield_transparent() {
         let value = 100_000;
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .transparent_coin(value)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .transparent_output(value)
+        .build();
         let mut client = LightClient::new_for_test(wallet).await;
 
         let proposal = client.propose_shield(zip32::AccountId::ZERO).await.unwrap();
@@ -1575,24 +1678,26 @@ mod proposal_shape {
     }
 
     /// Migrated from libtonode `fast::mine_to_transparent_and_propose_shielding`:
-    /// a four-coin shield proposes as a single step spending all four
-    /// coins into one change output, with the zip317 fee for four
+    /// a four-transparent output shield proposes as a single step spending all four
+    /// transparent outputs into one change output, with the zip317 fee for four
     /// transparent inputs plus the orchard action pair. The original
-    /// mined the coins and waited out coinbase maturity. Propose logic
+    /// mined the transparent outputs and waited out coinbase maturity. Propose logic
     /// detects coinbase through the stored transaction's transparent
-    /// bundle (`spendable_transparent_coins` demands 100 extra
+    /// bundle (`spendable_transparent_outputs` demands 100 extra
     /// confirmations for it), and fabricated records carry no transparent
-    /// bundle, so these coins present as ordinary mature ones and the
+    /// bundle, so these transparent outputs present as ordinary mature ones and the
     /// proposal shape is identical.
     #[tokio::test]
-    async fn four_coin_shield_proposal_shape() {
-        let coin_value = 1_000_000;
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .transparent_coin(coin_value)
-            .transparent_coin(coin_value)
-            .transparent_coin(coin_value)
-            .transparent_coin(coin_value)
-            .build();
+    async fn four_transparent_output_shield_proposal_shape() {
+        let transparent_output_value = 1_000_000;
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .transparent_output(transparent_output_value)
+        .transparent_output(transparent_output_value)
+        .transparent_output(transparent_output_value)
+        .transparent_output(transparent_output_value)
+        .build();
         let mut client = LightClient::new_for_test(wallet).await;
 
         let proposal = client.propose_shield(zip32::AccountId::ZERO).await.unwrap();
@@ -1603,7 +1708,7 @@ mod proposal_shape {
         assert_eq!(step.balance().proposed_change().len(), 1);
         assert_eq!(
             u64::from(step.balance().proposed_change()[0].value()),
-            4 * coin_value - 30_000
+            4 * transparent_output_value - 30_000
         );
     }
 
@@ -1617,9 +1722,11 @@ mod proposal_shape {
     #[tokio::test]
     async fn zero_value_change() {
         let note_value = 100_000;
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .ironwood_note(note_value)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .ironwood_note(note_value)
+        .build();
         let mut client = LightClient::new_for_test(wallet).await;
 
         let fee = fee_tables::one_to_one(Some(ShieldedPool::Ironwood), PoolType::IRONWOOD, true);
@@ -1649,9 +1756,11 @@ mod proposal_shape {
     async fn zero_value_change_to_ironwood_created() {
         let note_value = 100_000;
         let sent_value = 80_000;
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .ironwood_note(note_value)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .ironwood_note(note_value)
+        .build();
         let mut client = LightClient::new_for_test(wallet).await;
 
         let destination = synthetic_wallet::external_address(PoolType::SAPLING);
@@ -1687,9 +1796,11 @@ mod proposal_shape {
     async fn orchard_send_change_stays_orchard_post_nu6_3() {
         let note_value = 200_000;
         let sent_value = 50_000;
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .orchard_note(note_value)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .orchard_note(note_value)
+        .build();
         let mut client = LightClient::new_for_test(wallet).await;
 
         // Post-NU6.3 the payment itself routes through Ironwood (ZIP 318), but
@@ -1729,9 +1840,11 @@ mod proposal_shape {
         use zcash_client_backend::zip321::{Payment, TransactionRequest};
         use zcash_protocol::value::Zatoshis;
 
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .ironwood_note(5_000_000)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .ironwood_note(5_000_000)
+        .build();
         let mut client = LightClient::new_for_test(wallet).await;
 
         // A TEX destination derived from an external wallet's first
@@ -1763,7 +1876,9 @@ mod proposal_shape {
     /// viable ironwood note and none of the dust.
     #[tokio::test]
     async fn dust_inputs_are_ignored() {
-        let builder = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED);
+        let builder = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        );
         let wallet = [1_000, 1_000, 1_000, 1_000, 50_000]
             .into_iter()
             .fold(builder, |builder, value| {
@@ -1805,7 +1920,9 @@ mod proposal_shape {
     /// least change, not more notes and not a higher-value covering set.
     #[tokio::test]
     async fn note_selection_covers_target_with_minimal_change() {
-        let builder = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED);
+        let builder = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        );
         let wallet = [10_000, 20_000, 30_000, 40_000]
             .into_iter()
             .fold(builder, |builder, value| builder.sapling_note(value))
@@ -1882,9 +1999,11 @@ mod sync_pause_contract {
     /// sync silently suspended with nothing pending.
     #[tokio::test]
     async fn failed_proposal_leaves_no_leaked_pause() {
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .orchard_note(10_000)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .orchard_note(10_000)
+        .build();
         let mut client = client_with_running_engine(wallet).await;
         let request = transaction_request_from_receivers(vec![Receiver::new(
             synthetic_wallet::external_zcash_address(PoolType::ORCHARD),
@@ -1904,14 +2023,16 @@ mod sync_pause_contract {
     }
 
     /// A shield proposal must not come into existence while the engine is
-    /// running: the proposal reads spendable coins the engine mutates.
+    /// running: the proposal reads spendable transparent outputs the engine mutates.
     /// `propose_send` pauses for exactly this reason. The shield path
     /// never did.
     #[tokio::test]
     async fn shield_proposal_is_never_created_under_a_running_engine() {
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .transparent_coin(100_000)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .transparent_output(100_000)
+        .build();
         let mut client = client_with_running_engine(wallet).await;
 
         let result = client.propose_shield(zip32::AccountId::ZERO).await;
@@ -1930,9 +2051,11 @@ mod sync_pause_contract {
     /// without pausing the engine first.
     #[tokio::test]
     async fn quick_shield_never_builds_under_a_running_engine() {
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .transparent_coin(100_000)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .transparent_output(100_000)
+        .build();
         let mut client = client_with_running_engine(wallet).await;
         let sync_mode = client.sync_mode.clone();
         let wallet_handle = client.wallet().clone();
@@ -1955,16 +2078,18 @@ mod sync_pause_contract {
         call.await.unwrap();
     }
 
-    /// The send-all proposal is `propose_send_all`'s first wallet read
+    /// The send-all proposal is `propose_send_all_shielded_funds`'s first wallet read
     /// and must already run under a pause. Simulate the engine mid-batch
     /// by holding the wallet write lock: the proposal blocks on that lock,
     /// so if the engine's mode still reads `Running` while the call is in
     /// flight, the call began its reads without pausing the engine first.
     #[tokio::test]
     async fn send_all_sizing_runs_under_pause() {
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .orchard_note(100_000)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .orchard_note(100_000)
+        .build();
         let mut client = client_with_running_engine(wallet).await;
         let sync_mode = client.sync_mode.clone();
         let wallet_handle = client.wallet().clone();
@@ -1973,7 +2098,7 @@ mod sync_pause_contract {
         let address = synthetic_wallet::external_zcash_address(PoolType::ORCHARD);
         let call = tokio::spawn(async move {
             client
-                .propose_send_all(address, None, zip32::AccountId::ZERO)
+                .propose_send_all_shielded_funds(address, None, zip32::AccountId::ZERO)
                 .await
         });
         // The current-thread runtime polls the spawned call until it
@@ -1993,9 +2118,11 @@ mod sync_pause_contract {
     /// A request against a running-engine client that a proposal succeeds
     /// for, shared by the stored-pause protocol tests below.
     async fn client_with_stored_proposal() -> LightClient {
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .orchard_note(100_000)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .orchard_note(100_000)
+        .build();
         let mut client = client_with_running_engine(wallet).await;
         let request = transaction_request_from_receivers(vec![Receiver::new(
             synthetic_wallet::external_zcash_address(PoolType::ORCHARD),
@@ -2062,6 +2189,7 @@ mod sync_pause_contract {
 #[cfg(test)]
 mod op_return {
     use pepper_sync::keys::transparent::TransparentScope;
+    use zcash_address::ZcashAddress;
     use zcash_protocol::TxId;
     use zcash_protocol::value::Zatoshis;
 
@@ -2077,9 +2205,11 @@ mod op_return {
     const PAYLOAD: &[u8] = b"zingolib op_return payload";
 
     async fn client() -> LightClient {
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .orchard_note(1_000_000)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .orchard_note(1_000_000)
+        .build();
         LightClient::new_for_test(wallet).await
     }
 
@@ -2096,7 +2226,13 @@ mod op_return {
         let amount = Zatoshis::const_from_u64(100_000);
 
         let proposal = client
-            .propose_send_with_op_return(zingo_test_vectors::EXT_TADDR, amount, data(), ACCOUNT)
+            .propose_send_with_op_return(
+                ZcashAddress::try_from_encoded(crate::testutils::test_vectors::EXT_TADDR)
+                    .expect("EXT_TADDR parses"),
+                amount,
+                data(),
+                ACCOUNT,
+            )
             .await
             .unwrap();
 
@@ -2136,7 +2272,13 @@ mod op_return {
         let mut client = client().await;
         let amount = Zatoshis::const_from_u64(100_000);
         let proposal = client
-            .propose_send_with_op_return(zingo_test_vectors::EXT_TADDR, amount, data(), ACCOUNT)
+            .propose_send_with_op_return(
+                ZcashAddress::try_from_encoded(crate::testutils::test_vectors::EXT_TADDR)
+                    .expect("EXT_TADDR parses"),
+                amount,
+                data(),
+                ACCOUNT,
+            )
             .await
             .expect("a funded wallet proposes to a transparent recipient");
         let deshield_txid = TxId::from_bytes([9; 32]);
@@ -2149,7 +2291,13 @@ mod op_return {
             ));
 
         let refused = client
-            .propose_send_with_op_return(zingo_test_vectors::EXT_TADDR, amount, data(), ACCOUNT)
+            .propose_send_with_op_return(
+                ZcashAddress::try_from_encoded(crate::testutils::test_vectors::EXT_TADDR)
+                    .expect("EXT_TADDR parses"),
+                amount,
+                data(),
+                ACCOUNT,
+            )
             .await;
 
         assert!(matches!(
@@ -2177,11 +2325,23 @@ mod op_return {
         let amount = Zatoshis::const_from_u64(100_000);
 
         let first = client
-            .propose_send_with_op_return(zingo_test_vectors::EXT_TADDR, amount, data(), ACCOUNT)
+            .propose_send_with_op_return(
+                ZcashAddress::try_from_encoded(crate::testutils::test_vectors::EXT_TADDR)
+                    .expect("EXT_TADDR parses"),
+                amount,
+                data(),
+                ACCOUNT,
+            )
             .await
             .unwrap();
         let second = client
-            .propose_send_with_op_return(zingo_test_vectors::EXT_TADDR, amount, data(), ACCOUNT)
+            .propose_send_with_op_return(
+                ZcashAddress::try_from_encoded(crate::testutils::test_vectors::EXT_TADDR)
+                    .expect("EXT_TADDR parses"),
+                amount,
+                data(),
+                ACCOUNT,
+            )
             .await
             .unwrap();
 
@@ -2235,7 +2395,12 @@ mod op_return {
         let tex = zcash_address::ZcashAddress::from_tex(network(&client).await, hash).encode();
 
         let proposal = client
-            .propose_send_with_op_return(&tex, Zatoshis::const_from_u64(100_000), data(), ACCOUNT)
+            .propose_send_with_op_return(
+                ZcashAddress::try_from_encoded(&tex).expect("tex address parses"),
+                Zatoshis::const_from_u64(100_000),
+                data(),
+                ACCOUNT,
+            )
             .await
             .unwrap();
 
@@ -2252,13 +2417,12 @@ mod op_return {
         use zcash_address::ToAddress as _;
         let mut client = client().await;
         let p2pkh =
-            zcash_address::ZcashAddress::from_transparent_p2pkh(network(&client).await, [4u8; 20])
-                .encode();
+            zcash_address::ZcashAddress::from_transparent_p2pkh(network(&client).await, [4u8; 20]);
 
         let proposal = client
-            .propose_send_with_op_return(&p2pkh, Zatoshis::const_from_u64(100_000), data(), ACCOUNT)
+            .propose_send_with_op_return(p2pkh, Zatoshis::const_from_u64(100_000), data(), ACCOUNT)
             .await
-            .unwrap();
+            .expect("a funded client proposes an OP_RETURN send to a P2PKH address");
 
         assert!(deshield_tex_recipients(&proposal).is_empty());
     }
@@ -2274,7 +2438,12 @@ mod op_return {
             .encode();
 
         let proposal = client
-            .propose_send_with_op_return(&p2sh, Zatoshis::const_from_u64(100_000), data(), ACCOUNT)
+            .propose_send_with_op_return(
+                ZcashAddress::try_from_encoded(&p2sh).expect("p2sh address parses"),
+                Zatoshis::const_from_u64(100_000),
+                data(),
+                ACCOUNT,
+            )
             .await
             .unwrap();
 
@@ -2295,7 +2464,7 @@ mod op_return {
 
         let result = client
             .propose_send_with_op_return(
-                &unified,
+                ZcashAddress::try_from_encoded(&unified).expect("unified address parses"),
                 Zatoshis::const_from_u64(100_000),
                 data(),
                 ACCOUNT,
@@ -2318,7 +2487,8 @@ mod op_return {
 
         let result = client
             .propose_send_with_op_return(
-                zingo_test_vectors::EXT_TADDR,
+                ZcashAddress::try_from_encoded(crate::testutils::test_vectors::EXT_TADDR)
+                    .expect("EXT_TADDR parses"),
                 Zatoshis::const_from_u64(5_000_000),
                 data(),
                 ACCOUNT,
@@ -2338,7 +2508,8 @@ mod op_return {
         let mut client = client().await;
         client
             .propose_send_with_op_return(
-                zingo_test_vectors::EXT_TADDR,
+                ZcashAddress::try_from_encoded(crate::testutils::test_vectors::EXT_TADDR)
+                    .expect("EXT_TADDR parses"),
                 Zatoshis::const_from_u64(100_000),
                 data(),
                 ACCOUNT,
@@ -2358,5 +2529,183 @@ mod op_return {
             client.wallet().write().await.take_proposal(),
             Some(ZingoProposal::OpReturn(_))
         ));
+    }
+}
+
+#[cfg(test)]
+mod sendall_shielded_within_the_transaction_limits {
+    use std::collections::BTreeSet;
+
+    use pepper_sync::wallet::{OutputId, OutputInterface as _};
+    use zcash_client_backend::data_api::error::Error as ProposalError;
+    use zcash_client_backend::proposal::MaxTransactionSize;
+    use zcash_primitives::transaction::TxId;
+    use zcash_protocol::PoolType;
+    use zcash_protocol::value::Zatoshis;
+
+    use super::proposal_shape::first_step_note_values;
+    use crate::data::proposal::ProportionalFeeProposal;
+    use crate::lightclient::LightClient;
+    use crate::testutils::mock_activation_heights;
+    use crate::testutils::synthetic_wallet::{
+        self, FRAGMENTED_NOTE_VALUE, SyntheticWalletBuilder, fragmented_orchard_wallet,
+    };
+    use crate::testutils::test_vectors::seeds;
+    use crate::wallet::LightWallet;
+    use crate::wallet::error::ProposeSendError;
+    use crate::wallet::propose::recipient_amount;
+
+    const ORCHARD_NOTES_BEYOND_THE_SIZE_LIMIT: u32 = 150;
+    const SAPLING_NOTES_BEYOND_THE_ACTION_LIMIT: u32 = 400;
+    const SPENDING_TXID: TxId = TxId::from_bytes([9; 32]);
+
+    fn sendall_shielded(
+        wallet: &mut LightWallet,
+    ) -> Result<ProportionalFeeProposal, ProposeSendError> {
+        wallet.create_sendall_shielded_proposal(
+            synthetic_wallet::external_zcash_address(PoolType::IRONWOOD),
+            None,
+            zip32::AccountId::ZERO,
+        )
+    }
+
+    fn assert_within_the_limits(proposal: &ProportionalFeeProposal, wallet: &LightWallet) {
+        let chain_type = wallet.chain_type();
+        let size =
+            proposal.check_transaction_size(&chain_type, MaxTransactionSize::ZIP_273_DEFAULT);
+        assert!(size.is_ok(), "{size:?}");
+        let actions = proposal.check_shielded_action_limits(&chain_type);
+        assert!(actions.is_ok(), "{actions:?}");
+    }
+
+    #[test]
+    fn a_sendall_shielded_of_many_orchard_notes_fits_the_relay_limit() {
+        let mut wallet = fragmented_orchard_wallet(ORCHARD_NOTES_BEYOND_THE_SIZE_LIMIT);
+
+        let proposal =
+            sendall_shielded(&mut wallet).expect("the largest notes that fit cover the fee");
+
+        assert_within_the_limits(&proposal, &wallet);
+    }
+
+    #[test]
+    fn a_sendall_shielded_of_many_sapling_notes_fits_the_action_limits() {
+        let mut wallet = (0..SAPLING_NOTES_BEYOND_THE_ACTION_LIMIT)
+            .fold(
+                SyntheticWalletBuilder::new(seeds::HOSPITAL_MUSEUM_SEED)
+                    .activation_heights(mock_activation_heights())
+                    .tip(SAPLING_NOTES_BEYOND_THE_ACTION_LIMIT + 2),
+                |builder, _| builder.sapling_note(FRAGMENTED_NOTE_VALUE),
+            )
+            .build();
+
+        let proposal =
+            sendall_shielded(&mut wallet).expect("the largest notes that fit cover the fee");
+
+        assert_within_the_limits(&proposal, &wallet);
+    }
+
+    fn estimated_size_of_a_sendall_shielded(note_count: u32) -> usize {
+        let mut wallet = fragmented_orchard_wallet(note_count);
+        sendall_shielded(&mut wallet)
+            .expect("a few notes fit one transaction")
+            .estimated_serialized_size(&wallet.chain_type())
+    }
+
+    #[test]
+    fn a_sendall_shielded_spends_the_largest_notes_until_one_more_would_not_fit() {
+        const FEW_NOTES: u32 = 20;
+        let ascending: Vec<u64> = (1..=u64::from(ORCHARD_NOTES_BEYOND_THE_SIZE_LIMIT))
+            .map(|rank| rank * FRAGMENTED_NOTE_VALUE)
+            .collect();
+        let mut wallet = ascending
+            .iter()
+            .fold(
+                SyntheticWalletBuilder::new(seeds::HOSPITAL_MUSEUM_SEED)
+                    .tip(ORCHARD_NOTES_BEYOND_THE_SIZE_LIMIT + 2),
+                |builder, value| builder.orchard_note(*value),
+            )
+            .build();
+
+        let proposal =
+            sendall_shielded(&mut wallet).expect("the largest notes that fit cover the fee");
+
+        let mut spent = first_step_note_values(&proposal);
+        spent.sort_unstable();
+        let largest: Vec<u64> = ascending[ascending.len() - spent.len()..].to_vec();
+        assert_eq!(spent, largest);
+
+        let one_more_note = estimated_size_of_a_sendall_shielded(FEW_NOTES + 1)
+            - estimated_size_of_a_sendall_shielded(FEW_NOTES);
+        let size = proposal.estimated_serialized_size(&wallet.chain_type());
+        assert!(
+            size + one_more_note > MaxTransactionSize::ZIP_273_DEFAULT.bytes(),
+            "{} notes take {size} bytes and leave room for {one_more_note} more",
+            spent.len()
+        );
+    }
+
+    #[tokio::test]
+    async fn the_max_send_value_is_the_amount_the_sendall_shielded_pays() {
+        let client = LightClient::new_for_test(fragmented_orchard_wallet(
+            ORCHARD_NOTES_BEYOND_THE_SIZE_LIMIT,
+        ))
+        .await;
+        let max = client
+            .max_send_value(
+                synthetic_wallet::external_zcash_address(PoolType::IRONWOOD),
+                zip32::AccountId::ZERO,
+            )
+            .await
+            .expect("the largest notes that fit cover the fee");
+
+        let proposal = sendall_shielded(&mut *client.wallet().write().await)
+            .expect("the largest notes that fit cover the fee");
+
+        assert!(max > Zatoshis::ZERO);
+        assert_eq!(max, recipient_amount(&proposal));
+    }
+
+    fn spend_the_inputs(wallet: &mut LightWallet, proposal: &ProportionalFeeProposal) -> usize {
+        let spent: BTreeSet<OutputId> = proposal
+            .steps()
+            .first()
+            .shielded_inputs()
+            .expect("sendall_shielded spends shielded notes")
+            .notes()
+            .iter()
+            .map(|note| note.internal_note_id().output_id())
+            .collect();
+        synthetic_wallet::mark_orchard_notes_spent(wallet, SPENDING_TXID, |note| {
+            spent.contains(&note.output_id())
+        });
+        spent.len()
+    }
+
+    #[test]
+    fn repeated_sendall_shielded_proposals_spend_every_note() {
+        let mut wallet = fragmented_orchard_wallet(ORCHARD_NOTES_BEYOND_THE_SIZE_LIMIT);
+        let mut notes_spent = 0;
+
+        for _ in 0..ORCHARD_NOTES_BEYOND_THE_SIZE_LIMIT {
+            match sendall_shielded(&mut wallet) {
+                Ok(proposal) => {
+                    assert_within_the_limits(&proposal, &wallet);
+                    notes_spent += spend_the_inputs(&mut wallet, &proposal);
+                }
+                Err(ProposeSendError::Proposal(refusal))
+                    if matches!(*refusal, ProposalError::InsufficientFunds { .. }) =>
+                {
+                    break;
+                }
+                Err(refusal) => panic!("{refusal:?} after {notes_spent} notes"),
+            }
+        }
+
+        assert_eq!(
+            notes_spent,
+            usize::try_from(ORCHARD_NOTES_BEYOND_THE_SIZE_LIMIT)
+                .expect("a test's note count fits usize")
+        );
     }
 }

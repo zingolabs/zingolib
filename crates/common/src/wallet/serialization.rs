@@ -15,24 +15,27 @@ use shardtree::{
 };
 use zcash_client_backend::serialization::shardtree::{read_shard, write_shard};
 use zcash_encoding::{Optional, Vector};
+use zcash_keys::address::UnifiedAddress;
+use zcash_keys::keys::transparent::NonHardenedChildIndex;
 use zcash_primitives::{
     block::BlockHash,
     merkle_tree::HashSer,
-    transaction::{Transaction, TxId},
+    transaction::{
+        Transaction, TxId,
+        components::transparent::{read_script, write_script},
+    },
 };
 use zcash_protocol::{
     consensus::{self, BlockHeight},
     memo::Memo,
     value::Zatoshis,
 };
-use zcash_transparent::address::Script;
-
-use zcash_transparent::keys::NonHardenedChildIndex;
+use zcash_transparent::bundle::TxOut;
 
 use crate::{
     engine::{KeyIdOps, ScanTargetOps, ScanTargetOrigin},
     keys::{
-        KeyId, decode_unified_address,
+        KeyId,
         transparent::{TransparentAddressId, TransparentScope},
     },
     serialization::read_version,
@@ -45,7 +48,7 @@ use super::{
     IronwoodNote, KeyIdInterface, NullifierMap, OrchardNote, OutgoingIronwoodNote, OutgoingNote,
     OutgoingNoteInterface, OutgoingOrchardNote, OutgoingSaplingNote, OutputId, OutputInterface,
     SHARDTREE_CHECKPOINT_ROLLING_WINDOW_SIZE, SaplingNote, ShardTrees, TransactionRecord,
-    TransparentCoin, TreeBounds, WalletBlock, WalletNote,
+    TransparentOutput, TreeBounds, WalletBlock, WalletNote,
 };
 
 const SAPLING_RSEED: &str = "Sapling random seed";
@@ -64,6 +67,14 @@ fn decoded<T>(value: Option<T>, what: &str) -> std::io::Result<T> {
     })
 }
 
+fn read_unified_address<R: Read>(
+    reader: R,
+    consensus_parameters: &impl consensus::Parameters,
+) -> std::io::Result<UnifiedAddress> {
+    let encoded_address = read_string(reader)?;
+    UnifiedAddress::decode(consensus_parameters, &encoded_address)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
 fn read_string<R: Read>(mut reader: R) -> std::io::Result<String> {
     let str_len = reader.read_u64::<LittleEndian>()?;
     let mut str_bytes = vec![0; str_len as usize];
@@ -349,7 +360,7 @@ impl TransactionRecord {
             consensus::BranchId::for_height(consensus_parameters, status.get_height()),
         )?;
         let datetime = reader.read_u32::<LittleEndian>()?;
-        let transparent_coins = Vector::read(&mut reader, |r| TransparentCoin::read(r))?;
+        let transparent_outputs = Vector::read(&mut reader, |r| TransparentOutput::read(r))?;
         let sapling_notes = Vector::read(&mut reader, |r| SaplingNote::read(r))?;
         let orchard_notes = Vector::read(&mut reader, |r| OrchardNote::read(r))?;
         let outgoing_sapling_notes = Vector::read(&mut reader, |r| {
@@ -374,7 +385,7 @@ impl TransactionRecord {
             status,
             transaction,
             datetime,
-            transparent_coins,
+            transparent_outputs,
             sapling_notes,
             orchard_notes,
             ironwood_notes,
@@ -395,7 +406,7 @@ impl TransactionRecord {
         self.status.write(&mut writer)?;
         self.transaction.write(&mut writer)?;
         writer.write_u32::<LittleEndian>(self.datetime)?;
-        Vector::write(&mut writer, self.transparent_coins(), |w, output| {
+        Vector::write(&mut writer, self.transparent_outputs(), |w, output| {
             output.write(w)
         })?;
         Vector::write(&mut writer, self.sapling_notes(), |w, output| {
@@ -419,14 +430,16 @@ impl TransactionRecord {
     }
 }
 
-impl TransparentCoin {
+impl TransparentOutput {
+    // < ADDRESS_FROM_SCRIPT_VERSION: encoded address stored beside script
+    const ADDRESS_FROM_SCRIPT_VERSION: u8 = 2;
     fn serialized_version() -> u8 {
-        1
+        Self::ADDRESS_FROM_SCRIPT_VERSION
     }
 
     /// Deserialize into `reader`
     pub fn read<R: Read>(mut reader: R) -> std::io::Result<Self> {
-        let version = read_version(&mut reader, "TransparentCoin", Self::serialized_version())?;
+        let version = read_version(&mut reader, "TransparentOutput", Self::serialized_version())?;
 
         let txid = TxId::read(&mut reader)?;
         let output_index = if version >= 1 {
@@ -440,8 +453,10 @@ impl TransparentCoin {
         let scope = TransparentScope::try_from(reader.read_u8()?)?;
         let address_index = reader.read_u32::<LittleEndian>()?;
 
-        let address = read_string(&mut reader)?;
-        let script = Script::read(&mut reader)?;
+        if version < Self::ADDRESS_FROM_SCRIPT_VERSION {
+            read_string(&mut reader)?;
+        }
+        let script = read_script(&mut reader)?;
         let value = Zatoshis::from_u64(reader.read_u64::<LittleEndian>()?)
             .expect("only valid values written");
         let spending_transaction = Optional::read(&mut reader, TxId::read)?;
@@ -454,9 +469,7 @@ impl TransparentCoin {
                 NonHardenedChildIndex::from_index(address_index)
                     .expect("only non-hardened child indexes should be written"),
             ),
-            address,
-            value,
-            script,
+            txout: TxOut::new(value, script),
             spending_transaction,
         })
     }
@@ -472,8 +485,7 @@ impl TransparentCoin {
         writer.write_u8(self.key_id.scope() as u8)?;
         writer.write_u32::<LittleEndian>(self.key_id.address_index().index())?;
 
-        write_string(&mut writer, &self.address)?;
-        self.script.write(&mut writer)?;
+        write_script(&mut writer, self.txout.script_pubkey())?;
         writer.write_u64::<LittleEndian>(self.value())?;
         Optional::write(&mut writer, self.spending_transaction, |w, txid| {
             txid.write(w)
@@ -875,9 +887,7 @@ impl OutgoingSaplingNote {
         })?;
 
         let recipient_unified_address = Optional::read(&mut reader, |r| {
-            let encoded_address = read_string(r)?;
-
-            decode_unified_address(consensus_parameters, &encoded_address)
+            read_unified_address(r, consensus_parameters)
         })?;
 
         Ok(Self {
@@ -995,9 +1005,7 @@ fn read_orchard_protocol_outgoing_note<R: Read, P>(
     })?;
 
     let recipient_unified_address = Optional::read(&mut reader, |r| {
-        let encoded_address = read_string(r)?;
-
-        decode_unified_address(consensus_parameters, &encoded_address)
+        read_unified_address(r, consensus_parameters)
     })?;
 
     Ok(OutgoingNote {
@@ -1575,7 +1583,7 @@ mod tests {
         let newer_nullifier_map = [NullifierMap::serialized_version() + 1];
         let newer_wallet_block = [WalletBlock::serialized_version() + 1];
         let newer_wallet_transaction = [TransactionRecord::serialized_version() + 1];
-        let newer_transparent_coin = [TransparentCoin::serialized_version() + 1];
+        let newer_transparent_output = [TransparentOutput::serialized_version() + 1];
         let newer_wallet_note = [SaplingNote::serialized_version() + 1];
         let newer_outgoing_note = [OutgoingSaplingNote::serialized_version() + 1];
         let newer_shard_trees = [ShardTrees::serialized_version() + 1];
@@ -1607,8 +1615,8 @@ mod tests {
                     .map(drop),
             ),
             (
-                "TransparentCoin",
-                TransparentCoin::read(newer_transparent_coin.as_slice()).map(drop),
+                "TransparentOutput",
+                TransparentOutput::read(newer_transparent_output.as_slice()).map(drop),
             ),
             (
                 "SaplingNote",
@@ -1976,6 +1984,86 @@ mod tests {
         assert!(
             matches!(recovered.as_deref(), Ok([scan_range]) if *scan_range == held_range),
             "the scan ranges read back are {recovered:?}"
+        );
+    }
+
+    const PREVIOUS_TRANSPARENT_OUTPUT_VERSION: u8 = 1;
+
+    fn written_transparent_output() -> Vec<u8> {
+        use zcash_transparent::address::TransparentAddress;
+
+        use crate::engine::TransparentOutputOps as _;
+
+        const VALUE: Zatoshis = Zatoshis::const_from_u64(10_000);
+        let output = TransparentOutput::from_parts(
+            OutputId::new(TxId::from_bytes([7; 32]), 3),
+            TransparentAddressId::new(
+                zip32::AccountId::ZERO,
+                TransparentScope::External,
+                NonHardenedChildIndex::ZERO,
+            ),
+            TxOut::new(
+                VALUE,
+                TransparentAddress::PublicKeyHash([9; 20]).script().into(),
+            ),
+        );
+        let mut bytes = Vec::new();
+        output
+            .write(&mut bytes)
+            .expect("writing to a vec cannot fail");
+        bytes
+    }
+
+    #[test]
+    fn a_version_1_transparent_output_is_rewritten_without_its_address() {
+        const VERSION_LEN: usize = 1;
+        const TXID_LEN: usize = 32;
+        const OUTPUT_INDEX_LEN: usize = size_of::<u32>();
+        const ACCOUNT_ID_LEN: usize = size_of::<u32>();
+        const SCOPE_LEN: usize = 1;
+        const ADDRESS_INDEX_LEN: usize = size_of::<u32>();
+        const ADDRESS_OFFSET: usize = VERSION_LEN
+            + TXID_LEN
+            + OUTPUT_INDEX_LEN
+            + ACCOUNT_ID_LEN
+            + SCOPE_LEN
+            + ADDRESS_INDEX_LEN;
+        const STRING_LEN_PREFIX_LEN: usize = size_of::<u64>();
+        const ENCODED_ADDRESS: &str = "the version 1 reader discards this string";
+        let current = written_transparent_output();
+        let mut version_1 = vec![PREVIOUS_TRANSPARENT_OUTPUT_VERSION];
+        version_1.extend_from_slice(&current[VERSION_LEN..ADDRESS_OFFSET]);
+        write_string(&mut version_1, ENCODED_ADDRESS).expect("writing to a vec cannot fail");
+        version_1.extend_from_slice(&current[ADDRESS_OFFSET..]);
+
+        let mut rewritten = Vec::new();
+        TransparentOutput::read(version_1.as_slice())
+            .expect("this build reads the version 1 layout")
+            .write(&mut rewritten)
+            .expect("writing to a vec cannot fail");
+
+        assert_eq!(rewritten, current);
+        assert_eq!(
+            rewritten.first(),
+            Some(&TransparentOutput::ADDRESS_FROM_SCRIPT_VERSION)
+        );
+        assert_eq!(
+            version_1.len() - rewritten.len(),
+            STRING_LEN_PREFIX_LEN + ENCODED_ADDRESS.len()
+        );
+    }
+
+    #[test]
+    fn the_previous_reader_refuses_a_transparent_output_this_build_writes() {
+        let refusal = read_version(
+            written_transparent_output().as_slice(),
+            "TransparentCoin",
+            PREVIOUS_TRANSPARENT_OUTPUT_VERSION,
+        );
+
+        assert_eq!(
+            refusal.map_err(|error| error.kind()),
+            Err(std::io::ErrorKind::InvalidData)
         );
     }
 }

@@ -15,12 +15,9 @@ maintenance = { status = "actively-developed" }
 default = ["serialization"]
 serialization = ["dep:jubjub", "dep:zcash_client_backend"]
 # exposes test constructors for wallet types
-test-features = []
+test-features = ["zcash_protocol/local-consensus"]
 
 [dependencies]
-# Zingo
-zingo_common_components.workspace = true
-
 # Zcash
 incrementalmerkletree.workspace = true
 orchard.workspace = true
@@ -57,6 +54,3 @@ memuse.workspace = true
 byteorder.workspace = true
 serde = { workspace = true, features = ["derive"] }
 hex.workspace = true
-
-[dev-dependencies]
-zcash_protocol = { workspace = true, features = ["local-consensus"] }

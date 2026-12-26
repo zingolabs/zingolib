@@ -4,7 +4,7 @@ use zcash_protocol::value::Zatoshis;
 
 use pepper_sync::wallet::{
     IronwoodNote, OrchardNote, OutgoingNoteInterface, OutputId, OutputInterface, SaplingNote,
-    TransactionRecord, TransparentCoin,
+    TransactionRecord, TransparentOutput,
 };
 
 use super::LightWallet;
@@ -15,7 +15,7 @@ use crate::wallet::error::WalletError;
 
 /// The wallet outputs spent in a single transaction, grouped by pool.
 pub(crate) struct SpendsByPool<'wallet> {
-    pub(crate) transparent: Vec<&'wallet TransparentCoin>,
+    pub(crate) transparent: Vec<&'wallet TransparentOutput>,
     pub(crate) sapling: Vec<&'wallet SaplingNote>,
     pub(crate) orchard: Vec<&'wallet OrchardNote>,
     pub(crate) ironwood: Vec<&'wallet IronwoodNote>,
@@ -104,7 +104,7 @@ impl LightWallet {
         transaction: &TransactionRecord,
     ) -> Result<SpendsByPool<'wallet>, SpendError> {
         Ok(SpendsByPool {
-            transparent: self.find_spends::<TransparentCoin>(transaction, false)?,
+            transparent: self.find_spends::<TransparentOutput>(transaction, false)?,
             sapling: self.find_spends::<SaplingNote>(transaction, false)?,
             orchard: self.find_spends::<OrchardNote>(transaction, false)?,
             ironwood: self.find_spends::<IronwoodNote>(transaction, false)?,
@@ -124,7 +124,7 @@ impl LightWallet {
             .fee_paid(|outpoint| -> Result<Option<Zatoshis>, FeeError> {
                 let outpoint = OutputId::from(outpoint);
                 let prevout = self
-                    .wallet_outputs::<TransparentCoin>()
+                    .wallet_outputs::<TransparentOutput>()
                     .into_iter()
                     .find(|&output| output.output_id() == outpoint)
                     .ok_or(FeeError::SpendNotFound {
@@ -188,12 +188,12 @@ impl LightWallet {
         } else if transaction
             .transaction()
             .transparent_bundle()
-            .is_none_or(|bundle| bundle.vout.len() == transaction.transparent_coins().len())
+            .is_none_or(|bundle| bundle.output_count() == transaction.transparent_outputs().len())
             && transaction
                 .outgoing_sapling_notes()
                 .iter()
                 .all(|outgoing_note| {
-                    self.is_sapling_address_in_unified_addresses(&outgoing_note.note().recipient())
+                    self.is_sapling_address_derived_from_fvks(&outgoing_note.note().recipient())
                         .is_some()
                         || outgoing_note.key_id().scope == zip32::Scope::Internal
                         || outgoing_note
@@ -204,7 +204,7 @@ impl LightWallet {
                 .outgoing_orchard_notes()
                 .iter()
                 .all(|outgoing_note| {
-                    self.is_orchard_address_in_unified_addresses(&outgoing_note.note().recipient())
+                    self.is_orchard_address_derived_from_fvks(&outgoing_note.note().recipient())
                         .is_some()
                         || outgoing_note.key_id().scope == zip32::Scope::Internal
                         || outgoing_note
@@ -215,7 +215,7 @@ impl LightWallet {
                 .outgoing_ironwood_notes()
                 .iter()
                 .all(|outgoing_note| {
-                    self.is_orchard_address_in_unified_addresses(&outgoing_note.note().recipient())
+                    self.is_orchard_address_derived_from_fvks(&outgoing_note.note().recipient())
                         .is_some()
                         || outgoing_note.key_id().scope == zip32::Scope::Internal
                         || outgoing_note
@@ -232,9 +232,9 @@ impl LightWallet {
 
 #[cfg(test)]
 mod tests {
+    use crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED;
     use pepper_sync::wallet::TransactionRecord;
     use zcash_primitives::transaction::TxId;
-    use zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED;
     use zl_common::status::ConfirmationStatus;
 
     use crate::{

@@ -4,8 +4,7 @@ use http::Uri;
 
 use zcash_protocol::{PoolType, ShieldedPool};
 
-use zingo_common_components::protocol::ActivationHeights;
-use zingo_test_vectors::seeds;
+use crate::testutils::test_vectors::seeds;
 use zl_netutils::default_indexer;
 
 use crate::config::{ChainType, ClientConfig, WalletConfig};
@@ -223,6 +222,7 @@ impl NetworkSeedVersion {
         let path = self.example_wallet_path();
         let config = ClientConfig::builder()
             .set_chain_type(self.chain_type())
+            .send_over_nakednet_if_compiled()
             .set_wallet_name(path.file_name().unwrap().to_string_lossy().to_string())
             .set_wallet_dir(path.parent().unwrap().to_path_buf())
             .set_wallet_config(WalletConfig::Read)
@@ -244,7 +244,7 @@ impl NetworkSeedVersion {
 
     fn chain_type(&self) -> ChainType {
         match self {
-            NetworkSeedVersion::Regtest(_) => ChainType::Regtest(ActivationHeights::default()),
+            NetworkSeedVersion::Regtest(_) => ChainType::DEFAULT_REGTEST,
             NetworkSeedVersion::Testnet(_) => ChainType::Testnet,
             NetworkSeedVersion::Mainnet(_) => ChainType::Mainnet,
         }

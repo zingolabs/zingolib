@@ -120,11 +120,11 @@ pub struct TransactionSummary {
     pub ironwood_notes: Vec<BasicNoteSummary>,
     pub orchard_notes: Vec<BasicNoteSummary>,
     pub sapling_notes: Vec<BasicNoteSummary>,
-    pub transparent_coins: Vec<BasicCoinSummary>,
+    pub transparent_outputs: Vec<BasicTransparentOutputSummary>,
     pub outgoing_ironwood_notes: Vec<OutgoingNoteSummary>,
     pub outgoing_orchard_notes: Vec<OutgoingNoteSummary>,
     pub outgoing_sapling_notes: Vec<OutgoingNoteSummary>,
-    pub outgoing_transparent_coins: Vec<OutgoingCoinSummary>,
+    pub outgoing_transparent_outputs: Vec<OutgoingTransparentOutputSummary>,
     pub op_return_data: Vec<String>,
 }
 
@@ -134,7 +134,7 @@ impl TransactionSummary {
     #[must_use]
     pub fn pools_received(&self) -> Vec<PoolType> {
         pools_present([
-            !self.transparent_coins.is_empty(),
+            !self.transparent_outputs.is_empty(),
             !self.sapling_notes.is_empty(),
             !self.orchard_notes.is_empty(),
             !self.ironwood_notes.is_empty(),
@@ -166,11 +166,11 @@ impl TransactionSummary {
         BasicNoteSummaries,
         BasicNoteSummaries,
         BasicNoteSummaries,
-        BasicCoinSummaries,
+        BasicTransparentOutputSummaries,
         OutgoingNoteSummaries,
         OutgoingNoteSummaries,
         OutgoingNoteSummaries,
-        OutgoingCoinSummaries,
+        OutgoingTransparentOutputSummaries,
     ) {
         let datetime = if let Some(dt) = DateTime::from_timestamp(i64::from(self.datetime), 0) {
             format!("{dt}")
@@ -190,12 +190,12 @@ impl TransactionSummary {
         let ironwood_notes = BasicNoteSummaries(self.ironwood_notes.clone());
         let orchard_notes = BasicNoteSummaries(self.orchard_notes.clone());
         let sapling_notes = BasicNoteSummaries(self.sapling_notes.clone());
-        let transparent_coins = BasicCoinSummaries(self.transparent_coins.clone());
+        let transparent_outputs = BasicTransparentOutputSummaries(self.transparent_outputs.clone());
         let outgoing_ironwood_notes = OutgoingNoteSummaries(self.outgoing_ironwood_notes.clone());
         let outgoing_orchard_notes = OutgoingNoteSummaries(self.outgoing_orchard_notes.clone());
         let outgoing_sapling_notes = OutgoingNoteSummaries(self.outgoing_sapling_notes.clone());
-        let outgoing_transparent_coins =
-            OutgoingCoinSummaries(self.outgoing_transparent_coins.clone());
+        let outgoing_transparent_outputs =
+            OutgoingTransparentOutputSummaries(self.outgoing_transparent_outputs.clone());
 
         (
             datetime,
@@ -204,11 +204,11 @@ impl TransactionSummary {
             ironwood_notes,
             orchard_notes,
             sapling_notes,
-            transparent_coins,
+            transparent_outputs,
             outgoing_ironwood_notes,
             outgoing_orchard_notes,
             outgoing_sapling_notes,
-            outgoing_transparent_coins,
+            outgoing_transparent_outputs,
         )
     }
 }
@@ -222,11 +222,11 @@ impl std::fmt::Display for TransactionSummary {
             ironwood_notes,
             orchard_notes,
             sapling_notes,
-            transparent_coins,
+            transparent_outputs,
             outgoing_ironwood_notes,
             outgoing_orchard_notes,
             outgoing_sapling_notes,
-            outgoing_transparent_coins,
+            outgoing_transparent_outputs,
         ) = self.prepare_for_display();
         write!(
             f,
@@ -243,11 +243,11 @@ impl std::fmt::Display for TransactionSummary {
     ironwood notes: {}
     orchard notes: {}
     sapling notes: {}
-    transparent coins: {}
+    transparent outputs: {}
     outgoing ironwood notes: {}
     outgoing orchard notes: {}
     outgoing sapling notes: {}
-    outgoing transparent coins: {}
+    outgoing transparent outputs: {}
     op return data: {:?}
 }}",
             self.txid,
@@ -262,11 +262,11 @@ impl std::fmt::Display for TransactionSummary {
             ironwood_notes,
             orchard_notes,
             sapling_notes,
-            transparent_coins,
+            transparent_outputs,
             outgoing_ironwood_notes,
             outgoing_orchard_notes,
             outgoing_sapling_notes,
-            outgoing_transparent_coins,
+            outgoing_transparent_outputs,
             self.op_return_data,
         )
     }
@@ -287,11 +287,11 @@ impl From<TransactionSummary> for JsonValue {
             "ironwood_notes" => JsonValue::from(transaction.ironwood_notes),
             "orchard_notes" => JsonValue::from(transaction.orchard_notes),
             "sapling_notes" => JsonValue::from(transaction.sapling_notes),
-            "transparent_coins" => JsonValue::from(transaction.transparent_coins),
+            "transparent_outputs" => JsonValue::from(transaction.transparent_outputs),
             "outgoing_ironwood_notes" => JsonValue::from(transaction.outgoing_ironwood_notes),
             "outgoing_orchard_notes" => JsonValue::from(transaction.outgoing_orchard_notes),
             "outgoing_sapling_notes" => JsonValue::from(transaction.outgoing_sapling_notes),
-            "outgoing_transparent_coins" => JsonValue::from(transaction.outgoing_transparent_coins),
+            "outgoing_transparent_outputs" => JsonValue::from(transaction.outgoing_transparent_outputs),
             "op_return_data" => transaction.op_return_data,
         }
     }
@@ -554,12 +554,12 @@ impl std::fmt::Display for BasicNoteSummaries {
     }
 }
 
-/// Coin summary.
+/// Transparent output summary.
 ///
-/// Intended for returning a standalone summary of all transparent coins to the user / consumer outside the context of
+/// Intended for returning a standalone summary of all transparent outputs to the user / consumer outside the context of
 /// transactions.
 #[allow(missing_docs)]
-pub struct CoinSummary {
+pub struct TransparentOutputSummary {
     pub value: u64,
     pub status: ConfirmationStatus,
     pub block_height: BlockHeight,
@@ -572,7 +572,7 @@ pub struct CoinSummary {
     pub address_index: u32,
 }
 
-impl std::fmt::Display for CoinSummary {
+impl std::fmt::Display for TransparentOutputSummary {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let time = if let Some(dt) = chrono::DateTime::from_timestamp(i64::from(self.time), 0) {
             format!("{dt}")
@@ -607,34 +607,34 @@ impl std::fmt::Display for CoinSummary {
     }
 }
 
-impl From<CoinSummary> for json::JsonValue {
-    fn from(coin: CoinSummary) -> Self {
+impl From<TransparentOutputSummary> for json::JsonValue {
+    fn from(transparent_output: TransparentOutputSummary) -> Self {
         json::object! {
-            "value" => coin.value,
-            "status" => format!("{} at block height {}", coin.status, coin.block_height),
-            "spend_status" => coin.spend_status.to_string(),
-            "time" => coin.time,
-            "txid" => coin.txid.to_string(),
-            "output_index" => coin.output_index,
-            "account_id" => u32::from(coin.account_id),
-            "scope" => coin.scope.to_string(),
-            "address_index" => coin.address_index
+            "value" => transparent_output.value,
+            "status" => format!("{} at block height {}", transparent_output.status, transparent_output.block_height),
+            "spend_status" => transparent_output.spend_status.to_string(),
+            "time" => transparent_output.time,
+            "txid" => transparent_output.txid.to_string(),
+            "output_index" => transparent_output.output_index,
+            "account_id" => u32::from(transparent_output.account_id),
+            "scope" => transparent_output.scope.to_string(),
+            "address_index" => transparent_output.address_index
         }
     }
 }
 
-/// Transparent coin summary.
+/// Transparent output summary.
 #[derive(Clone, PartialEq, Debug)]
-pub struct BasicCoinSummary {
+pub struct BasicTransparentOutputSummary {
     pub value: u64,
     pub spend_summary: SpendStatus,
     pub output_index: u32,
-    /// Identifier of the key the coin's address was derived from.
+    /// Identifier of the key the transparent output's address was derived from.
     pub key_id: TransparentAddressId,
 }
 
-impl BasicCoinSummary {
-    /// Creates a `BasicCoinSummary` from parts
+impl BasicTransparentOutputSummary {
+    /// Creates a `BasicTransparentOutputSummary` from parts
     #[must_use]
     pub fn from_parts(
         value: u64,
@@ -642,7 +642,7 @@ impl BasicCoinSummary {
         output_index: u32,
         key_id: TransparentAddressId,
     ) -> Self {
-        BasicCoinSummary {
+        BasicTransparentOutputSummary {
             value,
             spend_summary: spend_status,
             output_index,
@@ -651,7 +651,7 @@ impl BasicCoinSummary {
     }
 }
 
-impl std::fmt::Display for BasicCoinSummary {
+impl std::fmt::Display for BasicTransparentOutputSummary {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
@@ -672,8 +672,8 @@ impl std::fmt::Display for BasicCoinSummary {
         )
     }
 }
-impl From<BasicCoinSummary> for JsonValue {
-    fn from(note: BasicCoinSummary) -> Self {
+impl From<BasicTransparentOutputSummary> for JsonValue {
+    fn from(note: BasicTransparentOutputSummary) -> Self {
         json::object! {
             "value" => note.value,
             "spend_status" => note.spend_summary.to_string(),
@@ -685,13 +685,13 @@ impl From<BasicCoinSummary> for JsonValue {
     }
 }
 
-/// Wraps a vec of transparent coin summaries for the implementation of `std::fmt::Display`
-pub struct BasicCoinSummaries(Vec<BasicCoinSummary>);
+/// Wraps a vec of transparent output summaries for the implementation of `std::fmt::Display`
+pub struct BasicTransparentOutputSummaries(Vec<BasicTransparentOutputSummary>);
 
-impl std::fmt::Display for BasicCoinSummaries {
+impl std::fmt::Display for BasicTransparentOutputSummaries {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        for coin in &self.0 {
-            write!(f, "\n{coin}")?;
+        for transparent_output in &self.0 {
+            write!(f, "\n{transparent_output}")?;
         }
         Ok(())
     }
@@ -765,15 +765,15 @@ impl std::fmt::Display for OutgoingNoteSummaries {
     }
 }
 
-/// Outgoing coin summary.
+/// Outgoing transparent output summary.
 #[derive(Clone, PartialEq, Debug)]
-pub struct OutgoingCoinSummary {
+pub struct OutgoingTransparentOutputSummary {
     pub value: u64,
     pub recipient: String,
     pub output_index: u32,
 }
 
-impl std::fmt::Display for OutgoingCoinSummary {
+impl std::fmt::Display for OutgoingTransparentOutputSummary {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
@@ -787,8 +787,8 @@ impl std::fmt::Display for OutgoingCoinSummary {
     }
 }
 
-impl From<OutgoingCoinSummary> for JsonValue {
-    fn from(note: OutgoingCoinSummary) -> Self {
+impl From<OutgoingTransparentOutputSummary> for JsonValue {
+    fn from(note: OutgoingTransparentOutputSummary) -> Self {
         json::object! {
             "value" => note.value,
             "recipient" => note.recipient,
@@ -798,12 +798,12 @@ impl From<OutgoingCoinSummary> for JsonValue {
 }
 
 /// Wraps a vec of orchard note summaries for the implementation of `std::fmt::Display`
-pub struct OutgoingCoinSummaries(Vec<OutgoingCoinSummary>);
+pub struct OutgoingTransparentOutputSummaries(Vec<OutgoingTransparentOutputSummary>);
 
-impl std::fmt::Display for OutgoingCoinSummaries {
+impl std::fmt::Display for OutgoingTransparentOutputSummaries {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        for coin in &self.0 {
-            write!(f, "\n{coin}")?;
+        for transparent_output in &self.0 {
+            write!(f, "\n{transparent_output}")?;
         }
         Ok(())
     }
@@ -849,11 +849,11 @@ mod tests {
             ironwood_notes,
             orchard_notes,
             sapling_notes: vec![],
-            transparent_coins: vec![],
+            transparent_outputs: vec![],
             outgoing_ironwood_notes: vec![],
             outgoing_orchard_notes: vec![],
             outgoing_sapling_notes: vec![],
-            outgoing_transparent_coins: vec![],
+            outgoing_transparent_outputs: vec![],
             op_return_data: vec![],
         }
     }

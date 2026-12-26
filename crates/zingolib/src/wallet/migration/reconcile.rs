@@ -971,8 +971,10 @@ mod tests {
     fn unknown_txid_after_restore_is_not_classified_failed() {
         use crate::testutils::synthetic_wallet::SyntheticWalletBuilder;
 
-        let wallet =
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED).build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .build();
 
         let in_flight_txid = TxId::from_bytes([42; 32]);
         assert!(!wallet.wallet_transactions.contains_key(&in_flight_txid));

@@ -17,7 +17,9 @@
 //! age zero: the newest tree state, whose cohort is empty. See ADR 0018.
 
 use pepper_sync::wallet::PoolActivation;
-use zcash_protocol::consensus::{BlockHeight, NU7_POW_TARGET_SPACING_RATIO};
+use zcash_protocol::consensus::{
+    BlockHeight, NU7_POW_TARGET_SPACING_RATIO, NetworkUpgrade, Parameters as _,
+};
 use zcash_protocol::zip318::{AnchorGrid, BlockSpacing};
 
 use crate::config::ChainType;
@@ -84,6 +86,7 @@ pub struct BucketGrid {
     chain: ChainType,
     modulus: u32,
     spacing: BlockSpacing,
+    nu7_activation: Option<BlockHeight>,
 }
 
 impl BucketGrid {
@@ -99,6 +102,7 @@ impl BucketGrid {
             chain,
             modulus: bucket_modulus,
             spacing: BlockSpacing::for_network(&chain),
+            nu7_activation: chain.activation_height(NetworkUpgrade::Nu7),
         }
     }
 
@@ -142,7 +146,7 @@ impl BucketGrid {
     /// boundary at or above it (a multiple of `3·M`). `None` on a chain
     /// that never activates NU7.
     fn activation_split(&self) -> Option<(u64, u64)> {
-        let activation = u64::from(u32::from(self.spacing.nu7_activation()?));
+        let activation = u64::from(u32::from(self.nu7_activation?));
         let modulus = u64::from(self.modulus);
         let post_modulus = self.post_activation_modulus();
         Some((
@@ -258,7 +262,7 @@ impl BucketGrid {
 #[must_use]
 pub fn transmission_target(window: u64, now_height: BlockHeight, grid: &BucketGrid) -> BlockHeight {
     let target = grid.boundary_of(window) + 1;
-    match grid.spacing().nu7_activation() {
+    match grid.nu7_activation {
         Some(activation) if now_height >= activation && target < activation => activation,
         _ => target,
     }
@@ -649,7 +653,7 @@ pub fn upcoming_windows(
 /// windows. This reports every window the schedule touches, finished ones
 /// included.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WindowReport {
+pub struct WindowSummary {
     /// The bucket this window is.
     pub bucket_index: u64,
     /// The window's opening boundary (inclusive).
@@ -677,7 +681,7 @@ pub fn window_timeline(
     parts: &[PartRecord],
     now_height: BlockHeight,
     grid: &BucketGrid,
-) -> Vec<WindowReport> {
+) -> Vec<WindowSummary> {
     #[derive(Default)]
     struct Tally {
         parts_total: u32,
@@ -704,7 +708,7 @@ pub fn window_timeline(
 
     buckets
         .into_iter()
-        .map(|(bucket, tally)| WindowReport {
+        .map(|(bucket, tally)| WindowSummary {
             bucket_index: bucket,
             boundary: grid.boundary_of(bucket),
             close: grid.boundary_of(bucket + 1),
@@ -735,9 +739,7 @@ mod tests {
     /// height, one block per reference block, and the target spacing is 75
     /// seconds throughout.
     fn uniform_chain() -> ChainType {
-        ChainType::Regtest(crate::testutils::mock_activation_heights_with(|era| {
-            era.set_nu7(None)
-        }))
+        ChainType::DEFAULT_REGTEST
     }
 
     /// The uniform grid at the provisional bucket modulus, for tests whose
@@ -1308,9 +1310,17 @@ mod tests {
         use super::*;
 
         fn chain_activating_nu7_at(height: Option<u32>) -> ChainType {
-            ChainType::Regtest(crate::testutils::mock_activation_heights_with(|era| {
-                era.set_nu7(height)
-            }))
+            let Some(height) = height else {
+                return ChainType::DEFAULT_REGTEST;
+            };
+
+            ChainType::Regtest(
+                crate::LocalNetwork::new(&[
+                    (NetworkUpgrade::Nu6_3, BlockHeight::from_u32(1)),
+                    (NetworkUpgrade::Nu7, BlockHeight::from_u32(height)),
+                ])
+                .expect("NU7 activates at or above height 1"),
+            )
         }
 
         /// Walking the canonical grid boundary by boundary visits exactly the
@@ -1524,7 +1534,7 @@ mod tests {
         }
 
         /// The `zcash_pool_migration` release this workspace has adjudicated.
-        const ADJUDICATED_UPSTREAM_VERSION: &str = "0.2.0";
+        const ADJUDICATED_UPSTREAM_VERSION: &str = "0.3.0";
 
         /// Fails when the migration dependency moves (ADR 0020's movement
         /// tripwire). Reads the workspace lockfile rather than any crate
