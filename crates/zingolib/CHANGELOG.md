@@ -110,12 +110,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - BREAKING: `LightClient::request_sync_mode` takes a `SyncModeRequest`,
   `Pause` or `Resume`, in place of `pause_sync` and `resume_sync`, which
   were one transition written twice.
-- `LightClient::sync_mode` reads `NotRunning` exactly when no sync engine
-  runs. The engine's own guard resets the mode, so a session that returned,
-  failed or was aborted reads `NotRunning` without a call to `poll_sync` or
-  `await_sync`. `LightClient::wait_for_sync` returns when the task of the
-  session has ended, so `poll_sync` then answers with the result and never
-  with `NotReady`.
+- `LightClient::sync_mode` reads `NotRunning` exactly when the client holds
+  no sync task that still runs. A session that returned, failed or was
+  aborted reads `NotRunning` without a call to `poll_sync` or `await_sync`.
+  A pause, a resume or a stop request to such a session fails as it does
+  when no session exists.
+- BREAKING: `LightClient::wait_for_sync` takes `&mut self`, where it took
+  `&self`. It awaits the task of the session and keeps the result for
+  `poll_sync` or `await_sync`, so `poll_sync` then answers with the result
+  and never with `NotReady`.
 - `LightClient::shutdown_sync`, `rescan`, `go_offline` and
   `sync_to_tip_and_await` await the sync task where the client holds it. A
   caller that drops one of these futures leaves the task with the client,

@@ -8,10 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- `wallet::SyncModeHandle`, the sync mode shared between the engine and its
-  consumer: `get`, `set`, `apply` and `transition` read and write the one
-  mode from every clone, and `subscribe` returns a watch receiver that
-  sends a notification on each change.
+- `wallet::SyncModeHandle`, the sync mode that one session shares between
+  the engine and its consumer. A consumer makes a handle with `default`,
+  which holds `Running`, and gives a clone to `sync`. `get` reads the mode,
+  `pause`, `resume` and `stop` change it, and `subscribe` returns a watch
+  receiver that sends a notification on each change.
 
 ### Changed
 - **Breaking:** `ServerError::RequestFailed` carries `zl_netutils::IndexerError`.
@@ -24,16 +25,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a shutdown request are handled when they are made. The 50 ms tick, the
   one-second pause tick and the 50 ms shutdown polls of the session-start
   requests and of the mempool monitor are gone with it.
-- BREAKING: `sync` takes a `wallet::SyncSessionGuard` in place of the
-  `wallet::SyncModeHandle`. `SyncModeHandle::begin_session` moves the mode
-  from `NotRunning` to `Running` and returns the guard, and the guard moves
-  the mode to `NotRunning` when the engine returns, panics or is dropped. A
-  consumer no longer resets the mode after a session.
+- BREAKING: a handle belongs to one session. The engine never writes
+  `NotRunning`, and a consumer never resets the mode after a session. The
+  task that runs `sync` says when the session is over, so a consumer makes
+  a new handle for each call to `sync`.
 - BREAKING: a consumer changes the mode with `SyncModeHandle::pause`,
   `resume` and `stop` alone. `new`, `set`, `apply` and `transition` are no
   longer public, so no consumer can write `NotRunning`.
-- BREAKING: `SyncModeError::SyncStopping` is a new variant.
-  `begin_session` returns it while a session shuts down.
+- BREAKING: `SyncModeError::SyncStopping` is a new variant, for a consumer
+  to return while a session shuts down. The engine does not return it.
 - A shutdown request made before the mempool stream connects no longer
   holds the scan loop. The engine still reads scan results and mempool
   messages while it waits for the stream or for

@@ -1,6 +1,9 @@
 //! Sync implementations for [`crate::lightclient::LightClient`] and related types.
 
+use std::pin::Pin;
+
 use futures::FutureExt as _;
+use futures::future::{self, MaybeDone};
 use pepper_sync::config::SyncConfig;
 use pepper_sync::error::{SyncError, SyncModeError, SyncRecoveryObservables};
 use pepper_sync::wallet::{SyncMode, SyncModeHandle};
@@ -31,15 +34,32 @@ pub enum SyncSession {
     Finished,
 }
 
+type SyncJoinHandle = task::JoinHandle<Result<SyncReport, SyncError<WalletError>>>;
+
 pub(crate) struct SyncTask {
-    pub(crate) task: task::JoinHandle<Result<SyncReport, SyncError<WalletError>>>,
+    pub(crate) task: MaybeDone<SyncJoinHandle>,
     pub(crate) requests: SyncModeHandle,
     pub(crate) outcome_discarded: bool,
 }
 
 impl SyncTask {
+    pub(crate) fn new(task: SyncJoinHandle, requests: SyncModeHandle) -> Self {
+        Self {
+            task: future::maybe_done(task),
+            requests,
+            outcome_discarded: false,
+        }
+    }
+
+    fn has_ended(&self) -> bool {
+        match &self.task {
+            MaybeDone::Future(task) => task.is_finished(),
+            MaybeDone::Done(_) | MaybeDone::Gone => true,
+        }
+    }
+
     fn session(&self) -> SyncSession {
-        if self.task.is_finished() {
+        if self.has_ended() {
             return if self.outcome_discarded {
                 SyncSession::Idle
             } else {
@@ -54,11 +74,10 @@ impl SyncTask {
     }
 
     async fn join(&mut self) -> PollOutcome<SyncReport, SyncError<WalletError>> {
-        let joined = (&mut self.task).await;
-        if self.outcome_discarded {
-            PollOutcome::NoHandle
-        } else {
-            PollOutcome::from_join(joined)
+        (&mut self.task).await;
+        match Pin::new(&mut self.task).take_output() {
+            Some(joined) if !self.outcome_discarded => PollOutcome::from_join(joined),
+            Some(_) | None => PollOutcome::NoHandle,
         }
     }
 }
@@ -100,7 +119,7 @@ impl LightClient {
             .clone()
             .with_vocabulary::<pepper_sync::vocabulary::Zcash>();
         let requests = SyncModeHandle::default();
-        let session = requests.begin_session()?;
+        let sync_mode = requests.clone();
         let chain_type = self.chain_type();
         let wallet = self.wallet().clone();
         let (progress_sender, progress_receiver) = tokio::sync::watch::channel(None);
@@ -115,7 +134,7 @@ impl LightClient {
                 client,
                 &chain_type,
                 wallet,
-                session,
+                sync_mode,
                 progress_sender,
                 sync_config,
             )
@@ -127,11 +146,7 @@ impl LightClient {
             );
             outcome
         });
-        self.sync_task = Some(SyncTask {
-            task: sync_handle,
-            requests,
-            outcome_discarded: false,
-        });
+        self.sync_task = Some(SyncTask::new(sync_handle, requests));
 
         Ok(())
     }
@@ -158,7 +173,10 @@ impl LightClient {
     }
 
     fn sync_requests(&self) -> Option<&SyncModeHandle> {
-        self.sync_task.as_ref().map(|sync_task| &sync_task.requests)
+        self.sync_task
+            .as_ref()
+            .filter(|sync_task| !sync_task.has_ended())
+            .map(|sync_task| &sync_task.requests)
     }
 
     fn session_mode(&self, ask: fn(&SyncModeHandle) -> SyncMode) -> SyncMode {
@@ -251,16 +269,9 @@ impl LightClient {
         outcome
     }
 
-    pub async fn wait_for_sync(&self) {
-        let Some(sync_task) = self.sync_task.as_ref() else {
-            return;
-        };
-        let mut requests = sync_task.requests.subscribe();
-        let _engine_returned = requests
-            .wait_for(|mode| *mode == SyncMode::NotRunning)
-            .await;
-        while !sync_task.task.is_finished() {
-            task::yield_now().await;
+    pub async fn wait_for_sync(&mut self) {
+        if let Some(sync_task) = self.sync_task.as_mut() {
+            (&mut sync_task.task).await;
         }
     }
 
@@ -459,18 +470,15 @@ impl Drop for SyncPauseGuard {
 #[cfg(test)]
 mod tests {
     use futures::FutureExt as _;
-    use pepper_sync::error::{SyncError, SyncModeError};
+    use pepper_sync::error::SyncModeError;
     use pepper_sync::wallet::{SyncMode, SyncModeHandle};
     use zcash_protocol::consensus::H0;
 
-    use super::{SyncSession, SyncTask};
+    use super::{SyncJoinHandle, SyncSession, SyncTask};
     use crate::data::PollOutcome;
     use crate::lightclient::error::LightClientError;
     use crate::lightclient::{LightClient, SyncReport};
     use crate::testutils::synthetic_wallet::SyntheticWalletBuilder;
-    use crate::wallet::error::WalletError;
-
-    type SyncJoinHandle = tokio::task::JoinHandle<Result<SyncReport, SyncError<WalletError>>>;
 
     /// An offline client whose sync mode the tests drive directly.
     /// No engine runs, so every observed transition is the guard's own.
@@ -489,11 +497,7 @@ mod tests {
     fn sync_task(mode: SyncMode, task: SyncJoinHandle) -> SyncTask {
         let requests = SyncModeHandle::default();
         requests.set_for_test(mode);
-        SyncTask {
-            task,
-            requests,
-            outcome_discarded: false,
-        }
+        SyncTask::new(task, requests)
     }
 
     async fn returned_task() -> SyncJoinHandle {
@@ -683,36 +687,47 @@ mod tests {
     #[tokio::test]
     async fn wait_for_sync_returns_only_when_the_outcome_is_collectable() {
         let mut client = offline_client(SyncMode::NotRunning).await;
-        let requests = SyncModeHandle::default();
-        let session = requests
-            .begin_session()
-            .expect("a new handle holds NotRunning, so a session begins");
-        let (after_the_engine, engine_returned) = tokio::sync::oneshot::channel::<()>();
-        client.sync_task = Some(SyncTask {
-            task: tokio::spawn(async move {
-                drop(session);
-                let _sender_dropped = engine_returned.await;
+        let (end_the_task, task_may_end) = tokio::sync::oneshot::channel::<()>();
+        client.sync_task = Some(SyncTask::new(
+            tokio::spawn(async move {
+                let _sender_dropped = task_may_end.await;
                 Ok(session_without_scanning())
             }),
-            requests,
-            outcome_discarded: false,
-        });
-        tokio::task::yield_now().await;
-        assert_eq!(client.sync_mode(), SyncMode::NotRunning);
+            SyncModeHandle::default(),
+        ));
         assert!(
             client.wait_for_sync().now_or_never().is_none(),
-            "the engine returned and the task has not ended"
+            "the task has not ended"
         );
 
-        drop(after_the_engine);
+        drop(end_the_task);
         client.wait_for_sync().await;
 
+        assert_eq!(client.sync_session(), SyncSession::Finished);
+        assert_eq!(client.sync_mode(), SyncMode::NotRunning);
         assert!(matches!(client.poll_sync(), PollOutcome::Ready(Ok(_))));
+        assert!(client.sync_task.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_request_to_a_task_that_has_ended_is_refused_as_not_running() {
+        let mut client = offline_client(SyncMode::NotRunning).await;
+        client.sync_task = Some(sync_task(SyncMode::Running, returned_task().await));
+
+        assert_eq!(client.sync_mode(), SyncMode::NotRunning);
+        assert!(matches!(
+            client.stop_sync(),
+            Err(SyncModeError::SyncNotRunning)
+        ));
+        assert!(matches!(
+            client.request_sync_mode(super::SyncModeRequest::Pause),
+            Err(SyncModeError::SyncNotRunning)
+        ));
     }
 
     #[tokio::test]
     async fn wait_for_sync_resolves_at_once_without_an_engine() {
-        let client = offline_client(SyncMode::NotRunning).await;
+        let mut client = offline_client(SyncMode::NotRunning).await;
         assert!(
             client.wait_for_sync().now_or_never().is_some(),
             "no engine holds the status channel open"
@@ -722,23 +737,17 @@ mod tests {
     #[tokio::test]
     async fn the_wait_and_the_subscription_end_with_the_engine() {
         let mut client = offline_client(SyncMode::NotRunning).await;
-        let requests = SyncModeHandle::default();
-        let session = requests
-            .begin_session()
-            .expect("a new handle holds NotRunning, so a session begins");
         let (engine, status) = tokio::sync::watch::channel(None);
         client.sync_progress = status;
         let mut subscriber = client.subscribe_sync_status();
         let (stop_the_engine, engine_stopped) = tokio::sync::oneshot::channel::<()>();
-        client.sync_task = Some(SyncTask {
-            task: tokio::spawn(async move {
-                let _session = session;
+        client.sync_task = Some(SyncTask::new(
+            tokio::spawn(async move {
                 let _sender_dropped = engine_stopped.await;
                 Ok(session_without_scanning())
             }),
-            requests,
-            outcome_discarded: false,
-        });
+            SyncModeHandle::default(),
+        ));
 
         engine.send_replace(None);
         assert!(
@@ -767,13 +776,9 @@ mod tests {
         let mut client = offline_client(SyncMode::NotRunning).await;
         let requests = SyncModeHandle::default();
         let sync_mode = requests.clone();
-        let session = sync_mode
-            .begin_session()
-            .expect("a new handle holds NotRunning, so a session begins");
         let (shut_down, engine_shut_down) = tokio::sync::oneshot::channel();
-        client.sync_task = Some(SyncTask {
-            task: tokio::spawn(async move {
-                let _session = session;
+        client.sync_task = Some(SyncTask::new(
+            tokio::spawn(async move {
                 sync_mode
                     .subscribe()
                     .wait_for(|mode| *mode == SyncMode::Shutdown)
@@ -783,8 +788,7 @@ mod tests {
                 Ok(session_without_scanning())
             }),
             requests,
-            outcome_discarded: false,
-        });
+        ));
 
         client.go_offline().await;
 

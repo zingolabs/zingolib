@@ -48,7 +48,7 @@ use crate::wallet::traits::{
 };
 use crate::wallet::{
     KeyIdInterface, NoteInterface, NullifierMap, OutputId, OutputInterface, PoolActivation,
-    ScanTarget, SyncMode, SyncModeHandle, SyncSessionGuard, TransactionRecord, WalletBlock,
+    ScanTarget, SyncMode, SyncModeHandle, TransactionRecord, WalletBlock,
 };
 use crate::witness::{ANCHOR_RETENTION_INTERVALS, LocatedTreeData};
 
@@ -204,9 +204,7 @@ where
 
 /// Syncs a wallet to the latest state of the blockchain.
 ///
-/// `session` is the guard of [`SyncModeHandle::begin_session`], which set the mode to `Running`. The mode returns
-/// to `NotRunning` when this future ends, whether it returns, panics or is dropped.
-/// `sync_mode` may also be set to `Paused` externally to pause scanning so the wallet lock can be acquired multiple
+/// `sync_mode` may be set to `Paused` externally to pause scanning so the wallet lock can be acquired multiple
 /// times in quick sucession without the sync engine interrupting.
 /// Set `sync_mode` back to `Running` to resume scanning.
 /// Set `sync_mode` to `Shutdown` to stop the sync process.
@@ -218,7 +216,7 @@ pub async fn sync<C, P, W>(
     client: C,
     consensus_parameters: &P,
     wallet: Arc<RwLock<W>>,
-    session: SyncSessionGuard,
+    sync_mode: SyncModeHandle,
     progress: watch::Sender<Option<SyncStatus>>,
     config: SyncConfig,
 ) -> Result<SyncReport, SyncError<W::Error>>
@@ -238,8 +236,6 @@ where
         + SyncShardTrees
         + Send,
 {
-    let sync_mode = session.mode().clone();
-
     tracing::info!("Starting sync...");
 
     // transparent and ironwood data is required in compact blocks so the server must be checked before any tasks are

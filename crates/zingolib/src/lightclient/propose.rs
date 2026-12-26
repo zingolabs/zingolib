@@ -1987,11 +1987,10 @@ mod sync_pause_contract {
         let mut client = LightClient::new_for_test(wallet).await;
         let requests = SyncModeHandle::default();
         requests.set_for_test(SyncMode::Running);
-        client.sync_task = Some(SyncTask {
-            task: tokio::spawn(std::future::pending()),
+        client.sync_task = Some(SyncTask::new(
+            tokio::spawn(std::future::pending()),
             requests,
-            outcome_discarded: false,
-        });
+        ));
         client
     }
 
