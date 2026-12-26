@@ -39,7 +39,7 @@ use zingolib::config::{
     ChainType, ClientConfig, WalletConfig, construct_indexer_uri, lib_birthday,
 };
 use zingolib::data;
-use zingolib::data::PollReport;
+use zingolib::data::PollOutcome;
 use zingolib::data::parsed_address::parse_address_json;
 use zingolib::data::proposal::{ProportionalFeeProposal, ProportionalFeeShieldProposal, total_fee};
 use zingolib::data::receivers::Receivers;
@@ -75,6 +75,13 @@ use zcash_protocol::consensus::BlockHeight;
 use zcash_protocol::local_consensus::LocalNetwork;
 
 const INDEXER_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// `zec_price()`: sources raced until 90 s (a Nym fetch at the README's design floor takes 30–90 s)
+const PRICE_LIMITS: zingolib::netutils::HttpLimits = zingolib::netutils::HttpLimits {
+    timeout: Duration::from_secs(90),
+    max_headers: 1 << 14,
+    max_body: 1 << 20,
+};
 
 // Bounds the pending-URI redial in attach_pending_indexer.
 const PENDING_INDEXER_DIAL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -330,6 +337,10 @@ fn ffi_error(e: LightClientError) -> ZingolibError {
             | SendError::OpReturn(_)
             | SendError::OpReturnNotCalculable
             | SendError::OpReturnSourceAddressStale => FailureKind::Send.with(detail),
+            SendError::Unroutable(_) => ZingolibError::Transmission {
+                detail,
+                reject: None,
+            },
             SendError::TransmissionError(transmission) => match transmission {
                 TransmissionError::TransmissionFailed { reject, .. } => {
                     ZingolibError::Transmission {
@@ -355,7 +366,9 @@ fn ffi_error(e: LightClientError) -> ZingolibError {
         LightClientError::FileError(_) => FailureKind::Save.with(detail),
         LightClientError::WalletError(_) => FailureKind::Wallet.with(detail),
         LightClientError::Offline => ZingolibError::Offline,
-        LightClientError::PriceError(_) => FailureKind::Read.with(detail),
+        LightClientError::PriceError(_)
+        | LightClientError::HttpError(_)
+        | LightClientError::JsonCallError(_) => FailureKind::Read.with(detail),
         LightClientError::MigrationError(inner) => match inner {
             MigrationError::NoMigration => ZingolibError::MigrationNotInProgress,
             MigrationError::AlreadyInProgress => ZingolibError::MigrationAlreadyInProgress,
@@ -943,6 +956,7 @@ fn build_client_config(
     // Transmissions and price leave through Nym exits, never a fallback (ADR 0011)
     let nym = zingolib::netutils::NymConfig {
         cache: params.nym_cache_dir.clone(),
+        request_timing: zingolib::netutils::RequestTiming::Hidden,
     };
     let builder = ClientConfig::builder()
         .set_chain_type(params.chain_type)
@@ -2015,11 +2029,11 @@ enum Probe {
     },
 }
 
-fn timed_out(error: &impl std::error::Error) -> bool {
-    let mut link = error.source();
+/// Dial gave up at the connect timeout (connector's `Elapsed` / OS `TimedOut` in the chain)
+fn dial_timed_out(error: &netutils::GetClientError) -> bool {
+    let mut link = std::error::Error::source(error);
     while let Some(cause) = link {
         if cause.is::<tokio::time::error::Elapsed>()
-            || cause.is::<netutils::TimeoutExpired>()
             || cause
                 .downcast_ref::<std::io::Error>()
                 .is_some_and(|io| io.kind() == std::io::ErrorKind::TimedOut)
@@ -2081,7 +2095,7 @@ impl Probe {
         };
         let mut indexer = match dial_indexer(uri.clone()).await {
             Ok(indexer) => indexer,
-            Err(cause) if timed_out(&cause) => {
+            Err(cause) if dial_timed_out(&cause) => {
                 return Self::NoAnswer {
                     target,
                     after: PROBE_CONNECT_TIMEOUT,
@@ -2101,17 +2115,19 @@ impl Probe {
                 latency_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
                 info: Box::new(data::ServerInfo::from_lightd_info(info, uri)),
             },
-            Err(status) if timed_out(&status) => Self::NoAnswer {
+            Err(netutils::IndexerError::Deadline(_)) => Self::NoAnswer {
                 target,
                 after: PROBE_REQUEST_TIMEOUT,
             },
-            Err(status) if std::error::Error::source(&status).is_some() => Self::Unreachable {
+            Err(
+                failure @ (netutils::IndexerError::Unreached(_) | netutils::IndexerError::Lost(_)),
+            ) => Self::Unreachable {
                 target,
-                cause: chain_text(&status),
+                cause: chain_text(&failure),
             },
-            Err(status) => Self::Refused {
+            Err(failure @ netutils::IndexerError::Answered(_)) => Self::Refused {
                 target,
-                cause: chain_text(&status),
+                cause: chain_text(&failure),
             },
         }
     }
@@ -2391,11 +2407,11 @@ pub fn get_value_transfers() -> Result<String, ZingolibError> {
 #[uniffi::export]
 pub fn poll_sync() -> Result<String, ZingolibError> {
     with_initialized_lightclient(|lightclient| match lightclient.poll_sync() {
-        PollReport::NoHandle => Ok("Sync task has not been launched.".to_string()),
-        PollReport::NotReady => Ok("Sync task is not complete.".to_string()),
-        PollReport::Panicked(text) => Err(FailureKind::Panic.with(text)),
-        PollReport::Ready(result) => match result {
-            Ok(sync_result) => {
+        PollOutcome::NoHandle => Ok("Sync task has not been launched.".to_string()),
+        PollOutcome::NotReady => Ok("Sync task is not complete.".to_string()),
+        PollOutcome::Panicked(text) => Err(FailureKind::Panic.with(text)),
+        PollOutcome::Ready(result) => match result {
+            Ok(sync_report) => {
                 // A bucket boundary's tree state is witnessable only while its
                 // checkpoint is retained, so the witness has to be taken on the
                 // sync that crosses it. `await_sync` does this for its own
@@ -2404,7 +2420,7 @@ pub fn poll_sync() -> Result<String, ZingolibError> {
                 RT.block_on(lightclient.capture_migration_witnesses())
                     .map_err(ffi_error)?;
                 Ok(json::object! {
-                    "sync_complete" => json::JsonValue::from(sync_progress::SessionReport::from(sync_result))
+                    "sync_complete" => json::JsonValue::from(sync_progress::SessionReport::from(sync_report))
                 }
                 .pretty(2))
             }
@@ -2436,15 +2452,8 @@ fn attach_pending_indexer() {
         if !still_pending {
             return Ok(false);
         }
-        Ok(RT
-            .block_on(async {
-                tokio::time::timeout(
-                    PENDING_INDEXER_DIAL_TIMEOUT,
-                    lightclient.set_indexer_uri(uri),
-                )
-                .await
-            })
-            .is_ok_and(|result| result.is_ok()))
+        // no outer timeout: connect already bounded, a cancelled sync restart = sync left stopped
+        Ok(RT.block_on(lightclient.set_indexer_uri(uri)).is_ok())
     });
     if matches!(attached, Ok(true))
         && let Ok(mut pending) = PENDING_INDEXER_URI.write()
@@ -2867,13 +2876,15 @@ mod wallet_validation_tests {
     }
 }
 
+/// Switches the wallet to `choice`. On an error nothing changed.
+///
+/// A running or paused sync restarts, running, on the new indexer, and a stored proposal
+/// is dropped (propose again): do not call `stop_sync` before it, nor `run_sync` after it
+/// (that fails `SyncAlreadyRunning`).
 #[uniffi::export]
 pub fn change_server(choice: IndexerChoice) -> Result<String, ZingolibError> {
     with_initialized_lightclient(|lightclient| {
         let choice = indexer_choice(choice)?;
-        // A running engine keeps the indexer it was launched with, so end it;
-        // the app relaunches it against the new one.
-        let _ = lightclient.stop_sync();
         RT.block_on(async move {
             lightclient
                 .choose_indexer(choice)
@@ -2883,7 +2894,6 @@ pub fn change_server(choice: IndexerChoice) -> Result<String, ZingolibError> {
                         FailureKind::InvalidInput.with(no_default.to_string())
                     }
                     lightclient::ChooseIndexerError::Connect(connect) => ffi_error(connect.into()),
-                    lightclient::ChooseIndexerError::Resync(resync) => ffi_error(*resync),
                 })?;
             // An explicit server choice supersedes any URI left pending by the
             // init fallback.
@@ -3073,15 +3083,12 @@ pub fn get_total_spends_to_address() -> Result<String, ZingolibError> {
 
 #[uniffi::export]
 pub fn zec_price() -> Result<String, ZingolibError> {
-    let usd = with_initialized_lightclient_read(|lightclient| {
-        RT.block_on(async move {
-            lightclient
-                .update_current_price()
-                .await
-                .map(|fetch| fetch.usd)
-                .map_err(ffi_error)
-        })
+    let fetch = with_initialized_lightclient_read(|lightclient| {
+        Ok(lightclient.update_current_price(PRICE_LIMITS))
     })?;
+    // AssertUnwindSafe: future owns its state (no lock held, nothing shared left half-written)
+    let fetch = std::panic::AssertUnwindSafe(fetch);
+    let usd = with_panic_guard(|| RT.block_on(fetch).map(|fetch| fetch.usd).map_err(ffi_error))?;
     Ok(object! { "current_price" => usd }.pretty(2))
 }
 
@@ -3886,15 +3893,15 @@ pub fn drain_orchard_to_ironwood() -> Result<String, ZingolibError> {
             // quick_immediate_migration holds the pause internally: it plans,
             // builds, and transmits under one stable wallet state, then resumes
             // sync on return. resume_sync: true is the normal case.
-            let summary = lightclient
+            let report = lightclient
                 .quick_immediate_migration(AccountId::ZERO, true)
                 .await
                 .map_err(ffi_error)?;
             Ok(object! {
-                "txids" => summary.txids.iter().map(|txid| txid.to_string()).collect::<Vec<_>>(),
-                "migrated" => summary.migrated,
-                "fee" => summary.fee,
-                "residual" => summary.residual,
+                "txids" => report.txids.iter().map(|txid| txid.to_string()).collect::<Vec<_>>(),
+                "migrated" => report.migrated,
+                "fee" => report.fee,
+                "residual" => report.residual,
             }
             .pretty(2))
         });
@@ -4176,7 +4183,6 @@ pub enum UplinkStatus {
     Connected,
     Degraded,
     Slow,
-    Intermittent,
     ServerOverloaded,
     ServerOffline,
     NoConnection,
@@ -4190,22 +4196,21 @@ pub enum UplinkSeverity {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
-pub struct UplinkReport {
+pub struct UplinkSummary {
     pub status: UplinkStatus,
     pub label: String,
     pub severity: UplinkSeverity,
 }
 
-fn uplink_report(status: zingolib::netutils::UplinkStatus) -> UplinkReport {
+fn uplink_summary(status: zingolib::netutils::UplinkStatus) -> UplinkSummary {
     use zingolib::netutils::{Severity, UplinkStatus as Status};
-    UplinkReport {
+    UplinkSummary {
         status: match status {
             Status::Connecting => UplinkStatus::Connecting,
             Status::Fast => UplinkStatus::Fast,
             Status::Connected => UplinkStatus::Connected,
             Status::Degraded => UplinkStatus::Degraded,
             Status::Slow => UplinkStatus::Slow,
-            Status::Intermittent => UplinkStatus::Intermittent,
             Status::ServerOverloaded => UplinkStatus::ServerOverloaded,
             Status::ServerOffline => UplinkStatus::ServerOffline,
             Status::NoConnection => UplinkStatus::NoConnection,
@@ -4256,19 +4261,21 @@ fn nym_report(status: zingolib::netutils::NymStatus) -> NymStatus {
 /// price fetches go through, `None` with the mixnet off.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct NetworkStatus {
-    pub indexer: UplinkReport,
+    pub indexer: UplinkSummary,
     pub nym: Option<NymStatus>,
 }
 
 fn network_report(status: zingolib::netutils::NetworkStatus) -> NetworkStatus {
     NetworkStatus {
-        indexer: uplink_report(status.indexer),
+        indexer: uplink_summary(status.indexer),
         nym: status.nym.map(nym_report),
     }
 }
 
 /// The session's current network state, `None` while the client is offline.
-/// Read under the read lock, so it answers while a sync or a save runs.
+/// Read under the read lock, so it answers while a sync or a save runs. Read it
+/// again after `os_reported_change()` and on a timer. zingolib redials and
+/// restarts the Nym client by itself: do not retry on a bad status.
 #[uniffi::export]
 pub fn network_status() -> Result<Option<NetworkStatus>, ZingolibError> {
     with_initialized_lightclient_read(|lightclient| {
@@ -4280,8 +4287,11 @@ pub fn network_status() -> Result<Option<NetworkStatus>, ZingolibError> {
     })
 }
 
-/// Tells the uplink the host saw the network change (Android's
-/// `ConnectivityManager` callback; other platforms watch the route themselves).
+/// Tells zingolib the network changed. On Android, call it from every
+/// `ConnectivityManager` default-network callback (`onAvailable`, `onLost`,
+/// `onCapabilitiesChanged`, `onLinkPropertiesChanged`): Android has no route
+/// monitor, so without it a network move goes unnoticed. Other platforms need
+/// no call. Does nothing while offline.
 #[uniffi::export]
 pub fn os_reported_change() -> Result<(), ZingolibError> {
     with_initialized_lightclient_read(|lightclient| {
@@ -4290,8 +4300,510 @@ pub fn os_reported_change() -> Result<(), ZingolibError> {
     })
 }
 
+/// Bounds of one `nym_http_get` or `nym_http_post`, taken as given: `timeout_ms`
+/// covers the whole call and is never stretched on a slow link (a fetch at the
+/// design floor takes 30 to 90 s); a longer body than `max_body` bytes fails.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct HttpLimits {
+    pub timeout_ms: u64,
+    pub max_headers: u64,
+    pub max_body: u64,
+}
+
+/// The host's answer as sent: redirects are not followed.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct HttpResponse {
+    pub status: u16,
+    pub headers: Vec<HttpHeader>,
+    pub body: Vec<u8>,
+}
+
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct HttpHeader {
+    pub name: String,
+    pub value: String,
+}
+
+impl std::fmt::Debug for HttpHeader {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("HttpHeader")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum HeaderFault {
+    Name,
+    Value,
+    Count,
+}
+
+/// Why a request over Nym did not produce an answer. `Unreached` means nothing
+/// was sent; `Lost` means the request left and the host may have acted on it;
+/// `Deadline` means the caller's own bound ran out. Those three are worth a
+/// retry by the caller. `GrpcStatus` is the server's own gRPC status code.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, uniffi::Error)]
+pub enum NymRequestError {
+    #[error("no network session: connect to an indexer first")]
+    Offline,
+    #[error("mixnet off: the host would see this device's IP")]
+    MixnetOff,
+    #[error("only https URLs are fetched")]
+    NotHttps,
+    #[error("invalid request: {detail}")]
+    InvalidRequest { detail: String },
+    #[error("request header {index} is invalid: {fault:?}")]
+    InvalidHeader { index: u64, fault: HeaderFault },
+    #[error("content-length header says {declared:?} bytes, the body has {actual}")]
+    ContentLengthMismatch { declared: Option<u64>, actual: u64 },
+    #[error("unknown method: {method}")]
+    UnknownMethod { method: String },
+    #[error("host not reached: {detail}")]
+    Unreached { detail: String },
+    #[error("connection lost mid-request: {detail}")]
+    Lost { detail: String },
+    #[error("response headers over {limit} bytes, status {status}")]
+    HeadersTooLarge { limit: u64, status: u16 },
+    #[error("response body over {limit} bytes, status {status}")]
+    BodyTooLarge { limit: u64, status: u16 },
+    #[error("no answer within {after_ms} ms")]
+    Deadline { after_ms: u64 },
+    // no field named `message`: Kotlin's `Throwable.message` collides with it
+    #[error("server answered gRPC status {code}: {detail}")]
+    GrpcStatus { code: i32, detail: String },
+    #[error("internal: {detail}")]
+    Internal { detail: String },
+}
+
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+fn nym_request_error(error: LightClientError) -> NymRequestError {
+    use zingolib::netutils::{HttpError, JsonCallError};
+    let detail = chain_text(&error);
+    match error {
+        LightClientError::Offline => NymRequestError::Offline,
+        LightClientError::HttpError(http) => match http {
+            HttpError::NotHttps => NymRequestError::NotHttps,
+            HttpError::SenderExposed => NymRequestError::MixnetOff,
+            HttpError::ContentLengthMismatch { declared, actual } => {
+                NymRequestError::ContentLengthMismatch {
+                    declared,
+                    actual: u64::try_from(actual).unwrap_or(u64::MAX),
+                }
+            }
+            HttpError::Unreached(_) => NymRequestError::Unreached { detail },
+            HttpError::Lost(_) => NymRequestError::Lost { detail },
+            HttpError::HeadersTooLarge { limit, status } => NymRequestError::HeadersTooLarge {
+                limit: u64::try_from(limit).unwrap_or(u64::MAX),
+                status: status.as_u16(),
+            },
+            HttpError::BodyTooLarge { limit, status } => NymRequestError::BodyTooLarge {
+                limit: u64::try_from(limit).unwrap_or(u64::MAX),
+                status: status.as_u16(),
+            },
+            HttpError::Deadline(after) => NymRequestError::Deadline {
+                after_ms: millis(after),
+            },
+        },
+        LightClientError::JsonCallError(call) => match call {
+            JsonCallError::SenderExposed => NymRequestError::MixnetOff,
+            JsonCallError::UnknownMethod(method) => NymRequestError::UnknownMethod { method },
+            JsonCallError::Streaming(_) | JsonCallError::Request(_) | JsonCallError::Server(_) => {
+                NymRequestError::InvalidRequest { detail }
+            }
+            JsonCallError::Unreached(_) => NymRequestError::Unreached { detail },
+            JsonCallError::Lost(_) => NymRequestError::Lost { detail },
+            JsonCallError::Answered(status) => NymRequestError::GrpcStatus {
+                code: i32::from(status.code()),
+                detail: status.message().to_owned(),
+            },
+            JsonCallError::Deadline(after) => NymRequestError::Deadline {
+                after_ms: millis(after),
+            },
+            JsonCallError::Answer(_) => NymRequestError::Internal { detail },
+        },
+        _ => NymRequestError::Internal { detail },
+    }
+}
+
+/// Runs one request future taken from the session under the read lock, with the lock released
+/// before the wait
+fn nym_request<T, Request>(
+    start: impl FnOnce(&LightClient) -> Request + UnwindSafe,
+) -> Result<T, NymRequestError>
+where
+    Request: Future<Output = Result<T, LightClientError>>,
+{
+    let internal = |error: ZingolibError| NymRequestError::Internal {
+        detail: error.to_string(),
+    };
+    let request = with_initialized_lightclient_read(|lightclient| Ok(start(lightclient)))
+        .map_err(internal)?;
+    // AssertUnwindSafe: future owns its state (no lock held, nothing shared left half-written)
+    let request = std::panic::AssertUnwindSafe(request);
+    with_panic_guard(|| Ok(RT.block_on(request)))
+        .map_err(internal)?
+        .map_err(nym_request_error)
+}
+
+fn http_limits(limits: HttpLimits) -> Result<zingolib::netutils::HttpLimits, NymRequestError> {
+    let max_headers =
+        usize::try_from(limits.max_headers).map_err(|_| NymRequestError::InvalidRequest {
+            detail: format!(
+                "max_headers {} does not fit this device",
+                limits.max_headers
+            ),
+        })?;
+    let max_body =
+        usize::try_from(limits.max_body).map_err(|_| NymRequestError::InvalidRequest {
+            detail: format!("max_body {} does not fit this device", limits.max_body),
+        })?;
+    Ok(zingolib::netutils::HttpLimits {
+        timeout: Duration::from_millis(limits.timeout_ms),
+        max_headers,
+        max_body,
+    })
+}
+
+fn request_uri(uri: &str) -> Result<http::Uri, NymRequestError> {
+    uri.parse().map_err(
+        |invalid: http::uri::InvalidUri| NymRequestError::InvalidRequest {
+            detail: format!("{uri}: {invalid}"),
+        },
+    )
+}
+
+fn request_headers(headers: Vec<HttpHeader>) -> Result<http::HeaderMap, NymRequestError> {
+    headers.into_iter().enumerate().try_fold(
+        http::HeaderMap::new(),
+        |mut parsed, (index, header)| {
+            let invalid = |fault| NymRequestError::InvalidHeader {
+                index: u64::try_from(index).unwrap_or(u64::MAX),
+                fault,
+            };
+            let name = http::HeaderName::from_bytes(header.name.as_bytes())
+                .map_err(|_| invalid(HeaderFault::Name))?;
+            let value = http::HeaderValue::from_str(&header.value)
+                .map_err(|_| invalid(HeaderFault::Value))?;
+            parsed
+                .try_append(name, value)
+                .map_err(|_| invalid(HeaderFault::Count))?;
+            Ok(parsed)
+        },
+    )
+}
+
+fn response_headers(headers: &http::HeaderMap) -> Vec<HttpHeader> {
+    headers
+        .iter()
+        .map(|(name, value)| HttpHeader {
+            name: name.as_str().to_owned(),
+            value: String::from_utf8_lossy(value.as_bytes()).into_owned(),
+        })
+        .collect()
+}
+
+struct HttpCall {
+    url: http::Uri,
+    headers: http::HeaderMap,
+    limits: zingolib::netutils::HttpLimits,
+}
+
+fn http_call(
+    url: &str,
+    headers: Vec<HttpHeader>,
+    limits: HttpLimits,
+) -> Result<HttpCall, NymRequestError> {
+    Ok(HttpCall {
+        url: request_uri(url)?,
+        headers: request_headers(headers)?,
+        limits: http_limits(limits)?,
+    })
+}
+
+fn http_response(response: zingolib::netutils::HttpResponse) -> HttpResponse {
+    HttpResponse {
+        status: response.status.as_u16(),
+        headers: response_headers(&response.headers),
+        body: response.body.to_vec(),
+    }
+}
+
+/// `GET url` over Nym through a fresh exit, so the host never sees this
+/// device's IP. Waits by itself while the Nym client starts or restarts, within
+/// `limits.timeout_ms`; no need to check `network_status()` first. Blocks: call
+/// it off the UI thread. The caller owns retry.
+#[uniffi::export]
+pub fn nym_http_get(
+    url: String,
+    headers: Vec<HttpHeader>,
+    limits: HttpLimits,
+) -> Result<HttpResponse, NymRequestError> {
+    let call = http_call(&url, headers, limits)?;
+    nym_request(move |lightclient| lightclient.https_get(call.url, call.headers, call.limits))
+        .map(http_response)
+}
+
+/// `POST url` with `body` over Nym, like `nym_http_get`. A `Lost` or `Deadline`
+/// answer does not say whether the host acted on the request.
+#[uniffi::export]
+pub fn nym_http_post(
+    url: String,
+    headers: Vec<HttpHeader>,
+    body: Vec<u8>,
+    limits: HttpLimits,
+) -> Result<HttpResponse, NymRequestError> {
+    let call = http_call(&url, headers, limits)?;
+    let body = zingolib::netutils::Bytes::from(body);
+    nym_request(move |lightclient| {
+        lightclient.https_post(call.url, call.headers, body, call.limits)
+    })
+    .map(http_response)
+}
+
+/// One unary lightwallet-protocol call to `server_uri` over Nym through a fresh
+/// exit. `method` is the full gRPC path, for example
+/// `/cash.z.wallet.sdk.rpc.CompactTxStreamer/GetLightdInfo`; a streaming method
+/// is refused. `request_json` and the answer use the proto3 JSON mapping:
+/// camelCase names, 64-bit integers as strings, bytes as base64; the answer
+/// carries every field. `timeout_ms` covers the whole call and is taken as
+/// given. Blocks: call it off the UI thread. The caller owns retry.
+#[uniffi::export]
+pub fn nym_grpc_call(
+    server_uri: String,
+    method: String,
+    request_json: String,
+    timeout_ms: u64,
+) -> Result<String, NymRequestError> {
+    let server = request_uri(&server_uri)?;
+    let timeout = Duration::from_millis(timeout_ms);
+    nym_request(move |lightclient| lightclient.grpc_json(server, method, request_json, timeout))
+}
+
 #[cfg(test)]
-mod uplink_report_tests {
+mod nym_request_tests {
+    use super::*;
+    use zingolib::netutils::{HttpError, JsonCallError, Status};
+
+    fn header(name: &str, value: &str) -> HttpHeader {
+        HttpHeader {
+            name: name.to_string(),
+            value: value.to_string(),
+        }
+    }
+
+    #[test]
+    fn request_headers_keep_every_name_value_and_repeat() {
+        let parsed = request_headers(vec![
+            header("X-Api-Key", "key"),
+            header("accept", "application/json"),
+            header("accept", "image/png"),
+        ]);
+        let mut expected = http::HeaderMap::new();
+        expected.append("x-api-key", http::HeaderValue::from_static("key"));
+        expected.append("accept", http::HeaderValue::from_static("application/json"));
+        expected.append("accept", http::HeaderValue::from_static("image/png"));
+        assert_eq!(parsed, Ok(expected));
+    }
+
+    #[test]
+    fn an_invalid_header_is_reported_by_position_and_part() {
+        assert_eq!(
+            request_headers(vec![
+                header("accept", "text/plain"),
+                header("bad name", "v")
+            ]),
+            Err(NymRequestError::InvalidHeader {
+                index: 1,
+                fault: HeaderFault::Name,
+            })
+        );
+        assert_eq!(
+            request_headers(vec![header("x-api-key", "bad\nvalue")]),
+            Err(NymRequestError::InvalidHeader {
+                index: 0,
+                fault: HeaderFault::Value,
+            })
+        );
+    }
+
+    #[test]
+    fn an_invalid_header_error_does_not_depend_on_the_text_that_failed() {
+        let failure_of = |name: &str, value: &str| request_headers(vec![header(name, value)]);
+        assert_eq!(
+            failure_of("x-api-key", "first\nsecret"),
+            failure_of("x-api-key", "second\nsecret")
+        );
+        assert_eq!(
+            failure_of("first secret", "v"),
+            failure_of("second secret", "v")
+        );
+    }
+
+    #[test]
+    fn a_header_value_does_not_change_the_debug_output() {
+        let debug_of = |value: &str| format!("{:?}", header("x-api-key", value));
+        assert_eq!(debug_of("first-secret"), debug_of("second-secret"));
+    }
+
+    #[test]
+    fn response_headers_cross_the_ffi_grouped_by_name_when_a_repeat_is_not_adjacent() {
+        let mut answered = http::HeaderMap::new();
+        answered.append("set-cookie", http::HeaderValue::from_static("a=1"));
+        answered.append("retry-after", http::HeaderValue::from_static("30"));
+        answered.append("set-cookie", http::HeaderValue::from_static("b=2"));
+        assert_eq!(
+            response_headers(&answered),
+            vec![
+                header("set-cookie", "a=1"),
+                header("set-cookie", "b=2"),
+                header("retry-after", "30"),
+            ]
+        );
+    }
+
+    #[test]
+    fn response_headers_cross_the_ffi_in_order_with_repeats() {
+        let mut answered = http::HeaderMap::new();
+        answered.append("retry-after", http::HeaderValue::from_static("30"));
+        answered.append("set-cookie", http::HeaderValue::from_static("a=1"));
+        answered.append("set-cookie", http::HeaderValue::from_static("b=2"));
+        assert_eq!(
+            response_headers(&answered),
+            vec![
+                header("retry-after", "30"),
+                header("set-cookie", "a=1"),
+                header("set-cookie", "b=2"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_response_header_value_that_is_not_utf8_crosses_the_ffi_lossily() {
+        let latin1 = http::HeaderValue::from_bytes(b"caf\xe9")
+            .expect("bytes above 0x7f are legal in a header value");
+        let answered = http::HeaderMap::from_iter([(http::header::SERVER, latin1)]);
+        assert_eq!(
+            response_headers(&answered),
+            vec![header("server", "caf\u{fffd}")]
+        );
+    }
+
+    #[test]
+    fn a_nym_request_failure_keeps_its_kind_and_its_numbers_across_the_ffi() {
+        let cases: [(LightClientError, NymRequestError); 11] = [
+            (LightClientError::Offline, NymRequestError::Offline),
+            (HttpError::NotHttps.into(), NymRequestError::NotHttps),
+            (HttpError::SenderExposed.into(), NymRequestError::MixnetOff),
+            (
+                HttpError::ContentLengthMismatch {
+                    declared: Some(5),
+                    actual: 3,
+                }
+                .into(),
+                NymRequestError::ContentLengthMismatch {
+                    declared: Some(5),
+                    actual: 3,
+                },
+            ),
+            (
+                HttpError::HeadersTooLarge {
+                    limit: 4096,
+                    status: http::StatusCode::CREATED,
+                }
+                .into(),
+                NymRequestError::HeadersTooLarge {
+                    limit: 4096,
+                    status: 201,
+                },
+            ),
+            (
+                HttpError::BodyTooLarge {
+                    limit: 1024,
+                    status: http::StatusCode::TOO_MANY_REQUESTS,
+                }
+                .into(),
+                NymRequestError::BodyTooLarge {
+                    limit: 1024,
+                    status: 429,
+                },
+            ),
+            (
+                HttpError::Deadline(Duration::from_secs(90)).into(),
+                NymRequestError::Deadline { after_ms: 90_000 },
+            ),
+            (
+                JsonCallError::SenderExposed.into(),
+                NymRequestError::MixnetOff,
+            ),
+            (
+                JsonCallError::UnknownMethod("/a.B/C".to_string()).into(),
+                NymRequestError::UnknownMethod {
+                    method: "/a.B/C".to_string(),
+                },
+            ),
+            (
+                JsonCallError::Answered(Status::not_found("no such block")).into(),
+                NymRequestError::GrpcStatus {
+                    code: 5,
+                    detail: "no such block".to_string(),
+                },
+            ),
+            (
+                JsonCallError::Deadline(Duration::from_millis(1500)).into(),
+                NymRequestError::Deadline { after_ms: 1500 },
+            ),
+        ];
+        for (failure, expected) in cases {
+            assert_eq!(nym_request_error(failure), expected);
+        }
+
+        let streaming = JsonCallError::Streaming("/a.B/Stream".to_string());
+        assert!(matches!(
+            nym_request_error(streaming.into()),
+            NymRequestError::InvalidRequest { .. }
+        ));
+
+        // refused before the session is touched
+        let limits = HttpLimits {
+            timeout_ms: 1000,
+            max_headers: 4096,
+            max_body: 1024,
+        };
+        assert!(matches!(
+            nym_http_get("not a url".to_string(), vec![], limits),
+            Err(NymRequestError::InvalidRequest { .. })
+        ));
+        assert_eq!(
+            nym_http_post(
+                "https://example.com/".to_string(),
+                vec![header("content-type", "bad\ntype")],
+                vec![],
+                limits
+            ),
+            Err(NymRequestError::InvalidHeader {
+                index: 0,
+                fault: HeaderFault::Value,
+            })
+        );
+        assert!(matches!(
+            nym_grpc_call(
+                "not a url".to_string(),
+                "/a.B/C".to_string(),
+                "{}".to_string(),
+                1000
+            ),
+            Err(NymRequestError::InvalidRequest { .. })
+        ));
+    }
+}
+
+#[cfg(test)]
+mod uplink_summary_tests {
     use super::*;
 
     #[test]
@@ -4306,7 +4818,7 @@ mod uplink_report_tests {
         assert_eq!(
             network_report(reconnecting),
             NetworkStatus {
-                indexer: UplinkReport {
+                indexer: UplinkSummary {
                     status: UplinkStatus::Connected,
                     label: "Connected".to_string(),
                     severity: UplinkSeverity::Good,
@@ -4325,7 +4837,7 @@ mod uplink_report_tests {
         assert_eq!(
             network_report(mixnet_off),
             NetworkStatus {
-                indexer: UplinkReport {
+                indexer: UplinkSummary {
                     status: UplinkStatus::Slow,
                     label: "Slow".to_string(),
                     severity: UplinkSeverity::Warn,
@@ -4343,19 +4855,19 @@ mod uplink_report_tests {
                 zingolib::netutils::UplinkStatus::Slow,
                 zingolib::netutils::UplinkStatus::ServerOffline,
             ]
-            .map(uplink_report),
+            .map(uplink_summary),
             [
-                UplinkReport {
+                UplinkSummary {
                     status: UplinkStatus::Connected,
                     label: "Connected".to_string(),
                     severity: UplinkSeverity::Good,
                 },
-                UplinkReport {
+                UplinkSummary {
                     status: UplinkStatus::Slow,
                     label: "Slow".to_string(),
                     severity: UplinkSeverity::Warn,
                 },
-                UplinkReport {
+                UplinkSummary {
                     status: UplinkStatus::ServerOffline,
                     label: "Server Offline".to_string(),
                     severity: UplinkSeverity::Bad,

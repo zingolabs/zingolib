@@ -21,7 +21,7 @@ use zcash_transparent::address::TransparentAddress;
 use pepper_sync::{
     error::SyncError,
     keys::transparent::TransparentAddressId,
-    sync::{SyncResult, SyncStatus},
+    sync::{SyncReport, SyncStatus},
     wallet::SyncMode,
 };
 use zl_netutils::Indexer as _;
@@ -34,7 +34,7 @@ use crate::{
         LightWallet, RecoveryInfo, WalletSettings,
         balance::AccountBalance,
         error::{BalanceError, KeyError, SummaryError, WalletError},
-        fees::StandardFeeReport,
+        fees::StandardFeeSummary,
         keys::unified::{ReceiverSelection, UnifiedAddressId},
         summary::data::TransactionSummaries,
     },
@@ -118,15 +118,13 @@ pub enum ChooseIndexerError {
     NoDefaultIndexer(#[from] crate::config::NoDefaultIndexer),
     #[error(transparent)]
     Connect(#[from] zl_netutils::GetClientError),
-    #[error(transparent)]
-    Resync(#[from] Box<LightClientError>),
 }
 
 pub struct LightClient {
     network: session::Session,
     wallet: WalletMeta,
     sync_mode: Arc<AtomicU8>,
-    sync_handle: Option<JoinHandle<Result<SyncResult, SyncError<WalletError>>>>,
+    sync_handle: Option<JoinHandle<Result<SyncReport, SyncError<WalletError>>>>,
     /// The receiving end of the sync engine's progress channel, answering status queries without the wallet lock.
     sync_progress: tokio::sync::watch::Receiver<Option<SyncStatus>>,
     save_active: Arc<AtomicBool>,
@@ -196,10 +194,21 @@ impl LightClient {
             }
         };
 
+        Self::from_wallet(wallet, &config).await
+    }
+
+    /// - Installs the default rustls `CryptoProvider` when none is installed.
+    /// - Goes online on the current tokio runtime when `config` names an indexer.
+    /// - Fetches the standard fee from the indexer when the client is online.
+    #[allow(clippy::result_large_err)]
+    async fn from_wallet(
+        wallet: LightWallet,
+        config: &ClientConfig,
+    ) -> Result<Self, LightClientError> {
         // For https URIs GrpcIndexer::new pre-builds a TLS endpoint, which requires a rustls CryptoProvider.
         zl_netutils::ensure_default_crypto_provider();
 
-        let network = Self::network_access_from(&config).await?;
+        let network = Self::network_access_from(config).await?;
 
         let mut client = Self::assemble(config.get_wallet_path().to_path_buf(), wallet, network);
         // A config that names an indexer is online from construction, so the
@@ -210,6 +219,16 @@ impl LightClient {
         Ok(client)
     }
 
+    /// - Goes online on the current tokio runtime when `config` names an indexer.
+    #[cfg(any(test, feature = "experimental"))]
+    #[allow(clippy::result_large_err)]
+    pub async fn new_for_test_with(
+        wallet: LightWallet,
+        config: ClientConfig,
+    ) -> Result<Self, LightClientError> {
+        Self::from_wallet(wallet, &config).await
+    }
+
     /// Wraps an already-constructed wallet, typically from
     /// [`crate::testutils::synthetic_wallet::SyntheticWalletBuilder`], so
     /// client-level APIs that only read wallet state (proposing, balances,
@@ -217,17 +236,20 @@ impl LightClient {
     /// client is genuinely offline rather than pointed at a never-contacted
     /// placeholder. The wallet path lives under the OS temp directory and is
     /// never written unless a test saves explicitly.
-    #[cfg(any(test, feature = "testutils"))]
+    #[cfg(any(test, feature = "experimental"))]
     pub async fn new_for_test(wallet: crate::wallet::LightWallet) -> Self {
         zl_netutils::ensure_default_crypto_provider();
-        let chain_type = wallet.chain_type();
+        let config = ClientConfig::builder()
+            .set_chain_type(wallet.chain_type())
+            .set_wallet_dir(std::env::temp_dir())
+            .set_wallet_name("zingolib-synthetic-wallet".to_string())
+            .send_over_nakednet_if_compiled()
+            .build()
+            .expect("a config that names a wallet directory and no indexer reads nothing to build");
         Self::assemble(
-            std::env::temp_dir().join("zingolib-synthetic-wallet"),
+            config.get_wallet_path().to_path_buf(),
             wallet,
-            session::Session::offline(
-                crate::config::default_indexer_for(&chain_type),
-                zl_netutils::uplink::NymConfig::default(),
-            ),
+            Self::offline_session_from(&config),
         )
     }
 
@@ -286,19 +308,10 @@ impl LightClient {
         reader: R,
         config: ClientConfig,
     ) -> Result<Self, LightClientError> {
-        // For https URIs GrpcIndexer::new pre-builds a TLS endpoint, which requires a rustls CryptoProvider.
-        zl_netutils::ensure_default_crypto_provider();
-
         let wallet = LightWallet::read(BufReader::new(reader), config.chain_type())
             .map_err(LightClientError::FileError)?;
 
-        let network = Self::network_access_from(&config).await?;
-
-        let mut client = Self::assemble(config.get_wallet_path().to_path_buf(), wallet, network);
-        if client.is_online() {
-            client.fetch_standard_fee().await;
-        }
-        Ok(client)
+        Self::from_wallet(wallet, &config).await
     }
 
     /// Returns the chain type for lock-free access.
@@ -326,7 +339,7 @@ impl LightClient {
     /// which [`indexer_history::IndexerHistoryHandle::load`] reads for
     /// display or scoring.
     /// Sets the interval this client waits between transmit retries and queued-verdict probes.
-    #[cfg(feature = "testutils")]
+    #[cfg(feature = "experimental")]
     pub fn set_transmit_retry_interval(&mut self, interval: std::time::Duration) {
         self.transmit_retry_interval = interval;
     }
@@ -369,15 +382,15 @@ impl LightClient {
     ///
     /// // The one-call entry pauses any running sync itself, migrates against
     /// // that stable state, and resumes sync afterwards (the `true`).
-    /// // Completion is the returned summary (not a progress value), after
+    /// // Completion is the returned report (not a progress value), after
     /// // which the handle reads `None` again.
-    /// let summary = client.quick_immediate_migration(account, true).await?;
+    /// let report = client.quick_immediate_migration(account, true).await?;
     /// reporter.abort();
     ///
     /// println!(
     ///     "migrated {} zat across {} transactions",
-    ///     summary.migrated,
-    ///     summary.txids.len(),
+    ///     report.migrated,
+    ///     report.txids.len(),
     /// );
     /// # Ok(())
     /// # }
@@ -437,16 +450,20 @@ impl LightClient {
     async fn network_access_from(
         config: &ClientConfig,
     ) -> Result<session::Session, zl_netutils::GetClientError> {
-        let configured = config.indexer_uri();
-        let starts_online = configured.is_some();
-        let mut network = session::Session::offline(
-            configured.or_else(|| crate::config::default_indexer_for(&config.chain_type())),
-            config.nym().clone(),
-        );
-        if starts_online {
+        let mut network = Self::offline_session_from(config);
+        if config.indexer_uri().is_some() {
             network.go_online().await?;
         }
         Ok(network)
+    }
+
+    fn offline_session_from(config: &ClientConfig) -> session::Session {
+        session::Session::offline(
+            config
+                .indexer_uri()
+                .or_else(|| crate::config::default_indexer_for(&config.chain_type())),
+            config.send_route().clone(),
+        )
     }
 
     pub fn indexer_uri(&self) -> Option<http::Uri> {
@@ -469,22 +486,79 @@ impl LightClient {
         }
     }
 
-    pub fn nym(&self) -> &zl_netutils::uplink::NymConfig {
-        self.network.nym()
+    #[must_use]
+    pub fn sends_over_nakednet(&self) -> bool {
+        self.network.sends_over_nakednet()
     }
 
-    /// Applies from the next connect (an open uplink keeps the setting it started with)
-    pub fn set_nym(&mut self, nym: zl_netutils::uplink::NymConfig) {
-        self.network.set_nym(nym);
+    /// - Holds the session's network access until the call returns.
+    fn over_nym<Refusal, Call, Calling, Answer, Failure>(
+        &self,
+        sender_exposed: Refusal,
+        call: Call,
+    ) -> impl Future<Output = Result<Answer, LightClientError>>
+    + Send
+    + use<Refusal, Call, Calling, Answer, Failure>
+    where
+        Refusal: Send,
+        Call: FnOnce(zl_netutils::uplink::NymClient) -> Calling + Send,
+        Calling: Future<Output = Result<Answer, Failure>> + Send,
+        LightClientError: From<Refusal> + From<Failure>,
+    {
+        let access = self.network.access().cloned();
+        async move {
+            let access = access.ok_or(LightClientError::Offline)?;
+            let nym = access.nym().cloned().ok_or(sender_exposed)?;
+            let answer = call(nym).await?;
+            drop(access);
+            Ok(answer)
+        }
     }
 
-    pub fn transmitter_route(&self) -> zl_netutils::TransmitterRoute {
-        self.network.transmitter_route()
+    /// `GET url` through a fresh Nym exit ([`zl_netutils::uplink::NymClient::get`]), refused off
+    /// the mixnet; returned future borrows nothing (drop the client's lock before awaiting it)
+    pub fn https_get(
+        &self,
+        url: http::Uri,
+        headers: http::HeaderMap,
+        limits: zl_netutils::uplink::HttpLimits,
+    ) -> impl Future<Output = Result<zl_netutils::uplink::HttpResponse, LightClientError>> + Send + use<>
+    {
+        self.over_nym(
+            zl_netutils::uplink::HttpError::SenderExposed,
+            move |nym| async move { nym.get(url, headers, limits).await },
+        )
     }
 
-    #[cfg(feature = "nakednet")]
-    pub fn set_transmitter_route(&mut self, route: zl_netutils::TransmitterRoute) {
-        self.network.set_transmitter_route(route);
+    /// `POST url` like [`Self::https_get`] ([`zl_netutils::uplink::NymClient::post`])
+    pub fn https_post(
+        &self,
+        url: http::Uri,
+        headers: http::HeaderMap,
+        body: zl_netutils::uplink::Bytes,
+        limits: zl_netutils::uplink::HttpLimits,
+    ) -> impl Future<Output = Result<zl_netutils::uplink::HttpResponse, LightClientError>> + Send + use<>
+    {
+        self.over_nym(
+            zl_netutils::uplink::HttpError::SenderExposed,
+            move |nym| async move { nym.post(url, headers, body, limits).await },
+        )
+    }
+
+    /// One unary lightwallet-protocol call to `server` through a fresh Nym exit, request and answer
+    /// as proto3 JSON ([`zl_netutils::uplink::NymClient::unary_json`]), refused off the mixnet;
+    /// returned future borrows nothing (drop the client's lock before awaiting it)
+    pub fn grpc_json(
+        &self,
+        server: http::Uri,
+        method: String,
+        request: String,
+        timeout: std::time::Duration,
+    ) -> impl Future<Output = Result<String, LightClientError>> + Send + use<> {
+        self.over_nym(
+            zl_netutils::JsonCallError::SenderExposed,
+            move |nym| async move { nym.unary_json(server, &method, &request, timeout).await },
+        )
     }
 
     pub fn connected_indexer_uri(&self) -> Option<http::Uri> {
@@ -496,18 +570,28 @@ impl LightClient {
     /// serve the RPC (an old lightwalletd answers `Unimplemented`). Priced
     /// by the wallet's effective fee rule, which never pays below the ZIP 317
     /// standard marginal fee whatever the report says.
-    pub async fn standard_fee(&self) -> Option<StandardFeeReport> {
+    pub async fn standard_fee(&self) -> Option<StandardFeeSummary> {
         self.wallet().read().await.standard_fee()
     }
 
     /// Switches to `server` once it answers (unreachable = an error, nothing changed)
-    /// - running sync stopped after its batch, restarted on `server` (resumes past scanned ranges)
-    pub async fn set_indexer_uri(&mut self, server: http::Uri) -> Result<(), LightClientError> {
+    ///
+    /// - stored proposal dropped (built on the old indexer's chain)
+    /// - running or paused sync: stopped after its batch, fresh `Running` sync on `server` from the
+    ///   wallet's committed state
+    /// - stopping or stopped sync: untouched (its outcome kept for [`Self::poll_sync`])
+    pub async fn set_indexer_uri(
+        &mut self,
+        server: http::Uri,
+    ) -> Result<(), zl_netutils::GetClientError> {
         self.network.connect_to(server).await?;
+        self.clear_proposal().await;
         self.fetch_standard_fee().await;
-        if self.sync_mode() != SyncMode::NotRunning {
+        if matches!(self.sync_mode(), SyncMode::Running | SyncMode::Paused) {
             self.shutdown_sync().await;
-            self.sync().await?;
+            if let Err(error) = self.sync().await {
+                tracing::warn!(%error, "sync not restarted on the new indexer");
+            }
         }
         Ok(())
     }
@@ -535,11 +619,7 @@ impl LightClient {
                 self.go_offline().await;
                 Ok(())
             }
-            Some(uri) => match self.set_indexer_uri(uri).await {
-                Ok(()) => Ok(()),
-                Err(LightClientError::ClientError(connect)) => Err(connect.into()),
-                Err(resync) => Err(Box::new(resync).into()),
-            },
+            Some(uri) => Ok(self.set_indexer_uri(uri).await?),
         }
     }
 
@@ -566,19 +646,37 @@ impl LightClient {
             .network
             .go_online()
             .await
-            .map_err(|error| match error {
-                zl_netutils::GetClientError::NoIndexerUri => {
-                    ChooseIndexerError::NoDefaultIndexer(crate::config::NoDefaultIndexer {
-                        chain: self.chain_type(),
-                    })
-                }
-                connect => ChooseIndexerError::Connect(connect),
-            })?;
+            .map_err(|error| self.choose_indexer_error(error))?;
         self.fetch_standard_fee().await;
         Ok(uri)
     }
 
-    #[cfg(any(test, feature = "testutils"))]
+    #[cfg(any(test, feature = "experimental"))]
+    pub async fn go_online_over(
+        &mut self,
+        access: zl_netutils::NetworkAccess,
+    ) -> Result<http::Uri, ChooseIndexerError> {
+        let uri = self
+            .network
+            .go_online_over(access)
+            .await
+            .map_err(|error| self.choose_indexer_error(error))?;
+        self.fetch_standard_fee().await;
+        Ok(uri)
+    }
+
+    fn choose_indexer_error(&self, error: zl_netutils::GetClientError) -> ChooseIndexerError {
+        match error {
+            zl_netutils::GetClientError::NoIndexerUri => {
+                ChooseIndexerError::NoDefaultIndexer(crate::config::NoDefaultIndexer {
+                    chain: self.chain_type(),
+                })
+            }
+            connect => ChooseIndexerError::Connect(connect),
+        }
+    }
+
+    #[cfg(any(test, feature = "experimental"))]
     pub fn set_indexer_uri_lazy(
         &mut self,
         server: http::Uri,
@@ -596,21 +694,30 @@ impl LightClient {
         self.network.go_offline().await;
     }
 
-    /// Current ZEC price in USD from the first price source to answer
+    /// Current ZEC price in USD from the first price source to answer, sources raced again until
+    /// `limits.timeout` ([`crate::price::race`]); returned future borrows nothing
     ///
     /// - refused unless the uplink hides the sender (ADR 0011, amendment 2026-09-11: never over nakednet)
-    pub async fn update_current_price(&self) -> Result<PriceFetch, LightClientError> {
+    pub fn update_current_price(
+        &self,
+        limits: zl_netutils::uplink::HttpLimits,
+    ) -> impl Future<Output = Result<PriceFetch, LightClientError>> + Send + use<> {
         use crate::wallet::error::PriceError;
 
-        let dispatched = std::time::Instant::now();
-        let access = self.network.access().ok_or(LightClientError::Offline)?;
-        let nym = access.nym().ok_or(PriceError::SenderExposed)?;
-        let raced = crate::price::race(nym).await.map_err(PriceError::from)?;
-        Ok(PriceFetch {
-            usd: raced.price.price_usd,
-            source: raced.source,
-            round_trip: dispatched.elapsed(),
-        })
+        let access = self.network.access().cloned();
+        async move {
+            let dispatched = std::time::Instant::now();
+            let access = access.ok_or(LightClientError::Offline)?;
+            let nym = access.nym().ok_or(PriceError::SenderExposed)?;
+            let raced = crate::price::race(nym, limits)
+                .await
+                .map_err(PriceError::from)?;
+            Ok(PriceFetch {
+                usd: raced.price.price_usd,
+                source: raced.source,
+                round_trip: dispatched.elapsed(),
+            })
+        }
     }
 
     fn require_indexer(&self) -> Result<&zl_netutils::GrpcIndexer, LightClientError> {
@@ -979,6 +1086,44 @@ mod tests {
                 matches!(error, crate::lightclient::error::LightClientError::Offline),
                 "the failure must be typed, not prose: {error}"
             );
+        }
+
+        #[tokio::test]
+        async fn a_test_client_takes_its_send_route_from_its_config() {
+            let wallet = SyntheticWalletBuilder::new(
+                crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+            )
+            .build();
+            let config = crate::config::ClientConfig::builder()
+                .set_chain_type(wallet.chain_type())
+                .set_wallet_dir(std::env::temp_dir())
+                .send_over_nakednet_if_compiled()
+                .build()
+                .expect(
+                    "a config that names a wallet directory and no indexer reads nothing to build",
+                );
+            let wallet_path = config.get_wallet_path();
+
+            let client = LightClient::new_for_test_with(wallet, config)
+                .await
+                .expect("a config that names no indexer dials nothing");
+
+            assert!(!client.is_online());
+            assert_eq!(client.sends_over_nakednet(), cfg!(feature = "experimental"));
+            assert_eq!(client.wallet.wallet_path, wallet_path.to_path_buf());
+        }
+
+        #[tokio::test]
+        async fn a_default_test_client_sends_over_nakednet_where_it_is_compiled() {
+            let wallet = SyntheticWalletBuilder::new(
+                crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+            )
+            .build();
+
+            let client = LightClient::new_for_test(wallet).await;
+
+            assert!(!client.is_online());
+            assert_eq!(client.sends_over_nakednet(), cfg!(feature = "experimental"));
         }
     }
 }

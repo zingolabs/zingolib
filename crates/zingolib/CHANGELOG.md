@@ -8,15 +8,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `LightClient::grpc_json`: one unary lightwallet-protocol call to any server
+  over Nym, proto3 JSON in and out. `LightClientError::JsonCallError` and
+  `netutils::JsonCallError` carry its failure.
+- `ClientConfigBuilder::send_over_nakednet`, which exists only in a build with
+  the `experimental` feature. It opts the client in to nakednet
+  sends, and the choice is fixed when the client is built. A later
+  `ClientConfigBuilder::set_nym` leaves the opt-in in place.
+- `ClientConfig::send_route`, the `netutils::SendRoute` the client sends
+  over. It replaces `ClientConfig::nym`.
+- `LightClient::new_for_test_with`, which exists only in a build with the
+  `experimental` feature. It wraps a wallet that is already built
+  and takes the indexer, the send route and the wallet path from a
+  `ClientConfig`. `LightClient::new_for_test` keeps its signature and now
+  builds its session from a default `ClientConfig`.
+- `LightClient::sends_over_nakednet`, which is true only when the build
+  compiles `experimental` and the client opted in. While the session
+  is online, the answer is the route of its `NetworkAccess`.
+- **Breaking:** a build with `experimental` no longer sends over
+  nakednet by itself. A client that does not call
+  `ClientConfigBuilder::send_over_nakednet` starts a Nym client and sends
+  through the mixnet, as a default build does. A consumer that relied on the
+  feature alone must add the call.
 - `LightClient::network_status`, a watch on
   `netutils::NetworkStatus { indexer, nym }`, `None` while offline.
 - `LightClient::os_reported_change`, for a host-reported network change.
-- `LightClient::transmitter_route`, the route the session transmits over,
-  and the `netutils::TransmitterRoute` re-export. A build without `nakednet`
-  always answers `Mixnet`.
-- `LightClient::set_transmitter_route`, in a `nakednet` build only. Such a
-  build starts on `Nakednet` and starts no Nym client; `Mixnet` starts one at
-  the next connect.
+- The `netutils::SendRoute` re-export, the route a `NetworkAccess` is started
+  with. Its `Nakednet` variant exists only in a build with the
+  `experimental` feature.
+- `LightClient::go_online_over`, in an `experimental` build only. It
+  takes the session online over a `NetworkAccess` the caller built.
+- With the `experimental` feature, a client can opt in to nakednet sends. A
+  session of such a client starts no Nym client, and it sends, shields and
+  transmits migration parts over a direct connection. The price fetch takes a
+  `NymClient`, so such a session cannot fetch a price.
 - `data::parsed_address::ParsedAddress` implements `FromStr` and reads an
   encoded address into its chain and its `ParsedAddressKind`. A unified
   address carries its ZIP 316 revision, its receivers, the typecodes of its
@@ -24,37 +49,124 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   P2PKH, P2SH and post-quantum P2SH apart. A failure is a
   `ParseAddressError`. `parse_address_json` renders the answer of the
   `parse_address` commands.
+- `LightClient::https_get` and `https_post`: HTTPS through a fresh Nym exit,
+  bounded by the caller's `HttpLimits`. The returned future holds no borrow.
+- **Breaking:** `update_current_price(limits)` races every source again until
+  the caller's `limits.timeout`; its future holds no borrow. `REQUEST_TIMEOUT`
+  and `PriceError::TimedOut` are gone (a timeout is
+  `RequestFailed(HttpError::Deadline)`).
 
 ### Changed
-- The `nakednet` feature, off by default. With it, a session that runs no Nym
-  client sends, shields and transmits migration parts over a direct
-  connection. The price fetch takes a `NymClient`, so no build can
-  fetch a price without one. It serves a user who reaches an indexer of their own
-  over a tailnet, a VPN or a local network. A session that runs a Nym client
-  uses it for all of these, with or without the feature.
-- **Breaking:** in a default build, which has no `nakednet` feature, a session that runs no Nym
-  client refuses a send, a shield and a migration part with
-  `GetClientError::MixnetOff`, where it transmitted over nakednet. A send, a
-  shield and a stored-proposal confirm are refused before any transaction is
-  built and before the stored proposal is taken.
+- **Breaking:** `LightClient::https_get(url, headers, limits)` and
+  `https_post(url, headers, body, limits)` take the caller's request headers
+  as an `http::HeaderMap`, and the `content_type` argument of `https_post` is
+  gone. The `HttpResponse` they return carries every response header.
+  zingolib does not inspect the names of the request headers: the caller must
+  not pass one that names the device, `Host`, or a hop-by-hop header. The
+  `zl-netutils` changelog states what a request header reveals to the host.
+- **Breaking:** `netutils::HttpLimits` has a new field, `max_headers`, and
+  `netutils::HttpError` has a new variant, `HeadersTooLarge`. The price race
+  treats that variant as a fixed refusal and does not retry it.
+  `HeadersTooLarge` and `BodyTooLarge` are struct variants, `{ limit, status }`,
+  that carry the status of the response they refused.
+  `netutils::HttpError::ContentLengthMismatch` is a new variant: `https_get`
+  and `https_post` refuse a `Content-Length` header that is not the byte
+  count of the body, before anything is sent. The price race treats it as a
+  fixed refusal.
+- **Breaking:** `SendError::Unroutable` is a new variant. It carries the
+  `GetClientError` of a session that is online and cannot make a
+  `Transmitter` for its indexer, for example a mixnet route to an `http`
+  indexer. A send, a shield and a stored-proposal confirm return it before
+  any transaction is built, where they returned
+  `TransmissionError::TransmissionFailed`. A quick `OP_RETURN` send that is
+  refused this way releases the refund address it reserved.
+- **Breaking:** the `testutils` feature is renamed `experimental`.
+  It is off by default and is never part of a shipped build. It compiles the
+  test scaffolding and the nakednet send route. A consumer that enabled
+  `testutils` must enable `experimental`.
+- **Breaking:** in a default build, which has no `experimental`
+  feature, every online session runs a Nym client, and a send, a shield and a
+  migration part go through the mixnet, where they transmitted over nakednet.
+  Such a build cannot name the nakednet route, so it holds no code that
+  transmits over a direct connection.
 - **Breaking:** `price::race` and `price::get_source_price` take a
   `NymClient` in place of a `NetworkAccess`.
 - **Breaking:** `GrpcTransmissionClient::new` is no longer public.
 - **Breaking:** the `nym` feature builds the in-process nym-sdk 4.0 client in
   place of the SOCKS5 proxy. `update_current_price` refuses with
   `PriceError::SenderExposed` unless the uplink sends through Nym.
-- **Breaking:** `set_indexer_uri` returns `LightClientError` and restarts a
-  running sync on the new indexer once it answers.
+- **Breaking:** `set_indexer_uri` returns `GetClientError`; an error changes
+  nothing. It drops a stored proposal and restarts a running or paused sync,
+  running, on the new indexer. `ChooseIndexerError::Resync` is gone.
+- **Breaking:** `LightClientError::IndexerError` carries `netutils::IndexerError`.
+  `update_current_price` returns at once when every source is refused before
+  sending (e.g. mixnet off).
+- **Breaking:** the type a call returns is named with one of four suffixes,
+  and each suffix has one meaning. An `Outcome` is an enum of the ways a call
+  ended. A `Report` is a struct of facts about what a call did. A `Verdict`
+  is a judgement about existing state, where the call did nothing. A
+  `Summary` is a read-only view of state that already exists, so the types of
+  `wallet::summary` keep their names. The suffix `Result` is retired, because
+  it collided with `std::result::Result`, as in `Result<PrepareResult, E>`.
+  The two migration types named `Summary` describe what a call did, so they
+  become `Report`. Two types named `Report` are views of existing state, so
+  they become `Summary`. A field that holds such a value is named for it. The
+  renames change no behaviour and no variant.
+  - `pepper_sync::sync::SyncResult` is `SyncReport`.
+  - `wallet::migration::parts::PrepareResult` is `PrepareOutcome`.
+  - `lightclient::migrate::PartSendResult` is `PartSendOutcome`.
+  - `lightclient::migrate::MigrationSummary` is `MigrationReport`.
+  - `lightclient::migrate::ImmediateMigrationSummary` is
+    `ImmediateMigrationReport`.
+  - `data::PollReport` is `PollOutcome`, because it is an enum.
+  - `lightclient::migrate::PartOutcome` is `PartReport`, because it is a
+    struct. Its field `result` is `outcome`.
+  - `lightclient::migrate::BatchReport::outcomes` is `part_reports`.
+  - `wallet::migration::WindowReport` is `WindowSummary`.
+  - `wallet::fees::StandardFeeReport` is `StandardFeeSummary`.
+- **Breaking:** `price::PriceError` gains `StalePrice { age_seconds }`.
+  `price::get_source_price` refuses a price whose time is more than thirty
+  minutes before the device clock, so a quiet market cannot win the race
+  with an old trade.
+- A trades answer that holds more than eleven trades yields the median of its
+  first eleven. It yielded the sixth-lowest price of the whole answer.
 
 ### Deprecated
 
 ### Removed
-- **Breaking:** the optional Nym setting. `ClientConfigBuilder::set_nym` and
-  `LightClient::set_nym` take a `NymConfig`, and `ClientConfig::nym` and
-  `LightClient::nym` return one. The default is `NymConfig::default()`. A
-  build without `nakednet` therefore starts a Nym client in every online
-  session, and such a session can always transmit. A consumer that passed
-  `None` must drop the argument's `Option`.
+- **Breaking:** `price::PriceSource::Gemini` and `price::PriceSource::GateIo`.
+  The hosts `api.gemini.com` and `api.gateio.ws` negotiate TLS 1.2 only, and
+  TLS 1.2 has no post-quantum key exchange.
+- **Breaking:** `price::PriceSource::Kucoin`. Its endpoint takes no count of
+  trades and answers with a hundred, so each fetch pulled about nine times
+  the eleven trades that the median reads through the mixnet.
+- **Breaking:** `price::PriceSource::CoinGecko`. The host `api.coingecko.com`
+  refuses a request that carries no `User-Agent` header, and a `User-Agent`
+  names the software that asks. The price fetch sends no header beyond the
+  host.
+- **Breaking:** `price::RACED_SOURCES` still holds nine sources, but four of
+  them are new. `price::PriceSource` gains `Bitget` (ZEC/USDT), `Poloniex`
+  (ZEC/USDT), `Htx` (ZEC/USDT) and `BinanceUs` (ZEC/USD). The Bitget,
+  Poloniex and Binance.US endpoints are asked for eleven trades. The HTX
+  endpoint is asked for eleven batches, and a batch holds one trade or more,
+  so its answer can hold more than eleven trades. Every host of the nine completes a TLS 1.3
+  handshake that offers only the hybrid group `X25519MLKEM768`, and answers
+  a request that carries no header beyond the host.
+- **Breaking:** `LightClient::set_nym`. The Nym setting of a client is fixed
+  when the client is built, through `ClientConfigBuilder::set_nym`. A session
+  keeps the network access it started until it goes offline.
+- **Breaking:** `LightClient::nym`. A consumer that asked it whether the
+  mixnet is on calls `LightClient::sends_over_nakednet`.
+- **Breaking:** `ClientConfig::nym`. A consumer reads the Nym setting from
+  the `SendRoute::Mixnet` that `ClientConfig::send_route` returns.
+- **Breaking:** the optional Nym setting. `ClientConfigBuilder::set_nym` takes
+  a `NymConfig`. The default is `NymConfig::default()`. A build without
+  `experimental` therefore starts a Nym client in every online
+  session, and such a session can always transmit. A build with
+  `experimental` starts none, so it transmits only over a direct
+  connection and `LightClient::update_current_price` always answers
+  `PriceError::SenderExposed`. A consumer that passed `None` must drop the
+  argument's `Option`.
 - **Breaking:** the `nym` feature. Every build compiles the in-process Nym
   client. The `price` module, `PriceFetch`, `PriceError`,
   `LightClientError::PriceError`, `LightClient::update_current_price` and
@@ -62,7 +174,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no longer turns another feature on. A consumer that named the feature
   must drop it.
 - **Breaking:** the `mixnet` module and `LightClient::fetch_over_mixnet`.
-  `netutils::uplink::Uplink` replaces them.
+  `netutils::NetworkAccess` replaces them.
+- **Breaking:** `netutils::UplinkStatus::Intermittent` (the path is the OS's
+  report alone).
 
 ### Fixed
 - A send to a transparent-only unified address (`tu`) with a P2PKH or P2SH
@@ -71,7 +185,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A migration part and the price fetch take their route from the running
   session, as a send does. After `LightClient::set_nym(None)` on a session
   that ran the mixnet, a part went over nakednet while a send still used a
-  Nym exit.
+  Nym exit. A nakednet send dials its own channel.
 
 ## [9.0.0] - 2026-12-17
 

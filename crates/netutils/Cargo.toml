@@ -19,6 +19,7 @@ tokio-rustls.workspace = true
 tonic.workspace = true
 webpki-roots.workspace = true
 prost.workspace = true
+prost-reflect.workspace = true
 tonic-prost.workspace = true
 tokio-stream.workspace = true
 
@@ -33,6 +34,7 @@ tower = "0.5"
 netwatch = "0.20"
 n0-watcher = "1"
 hyper.workspace = true
+http-body.workspace = true
 http-body-util.workspace = true
 tokio = { workspace = true, features = [
     "sync",
@@ -57,6 +59,7 @@ nym-ordered-buffer = { version = "=4.0.0" }
 nym-http-api-client = { version = "=4.0.0", default-features = false, features = [
     "tls-aws-lc-rs",
     "tunneling",
+    "network-defaults",
 ] }
 nym-validator-client = { version = "=4.0.0", default-features = false }
 tokio-util = { version = "0.7" }
@@ -64,22 +67,19 @@ async-trait = { version = "0.1" }
 serde_json.workspace = true
 tracing.workspace = true
 
-# `TCP_USER_TIMEOUT` on the Nym gateway socket (no such option off Linux + Android)
-[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
-socket2 = { version = "0.6", features = ["all"] }
+# Nym gateway socket's delivered bytes (`TCP_INFO`, `TCP_CONNECTION_INFO`)
+[target.'cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))'.dependencies]
+libc = { version = "0.2" }
 
 [features]
 globally-public-transparent = []
-ping-very-insecure = []
 diag-serde = []
-# Exposes `time::test`, the temporal parameters owned by tests. Enabled by
-# downstream crates' dev-dependencies only, never by a production build.
-testutils = []
-# A session that runs no Nym client sends a transaction
-# over a direct connection: the wallet of a user who reaches an indexer of
-# their own over a tailnet, a VPN or a local network. Without this feature
-# such a session is refused.
-nakednet = []
+# Never part of a shipped build. Exposes `time::test`, the temporal parameters
+# owned by tests, the localhost certificate, and the server stubs for mock
+# indexers. Also lets an access that runs no Nym client send a transaction
+# over a direct connection. Without this feature such an access is refused.
+# Enabled by the dev-dependencies of downstream crates.
+experimental = []
 
 [build-dependencies]
 protox.workspace = true
