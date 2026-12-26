@@ -14,6 +14,7 @@ mod bound_note_reservation;
 mod faucet_recipient_default_in_one_chain;
 mod immediate_migration;
 mod mempool_spend_accounting;
+mod migration_part_across_nu8;
 mod moved_from_regtest;
 mod received_mempool_status;
 mod rescan_self_send;

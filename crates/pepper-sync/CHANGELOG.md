@@ -32,6 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `pending_spends` reports the wallet's outputs that its pending transactions
   spend, derived from each pending transaction's inputs every time it is
   called.
+- `last_mineable_height` returns the highest block that can mine a
+  transaction, from its expiry height and from the end of the consensus
+  branch it commits to.
 - `wallet::serialization::write_string`.
 - `vocabulary::Zcash`, the `zl_netutils::wire::Vocabulary` whose tree state
   is `zl_common::blockchain::TreeStateReply`.
@@ -146,6 +149,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   enables it through `zl-common/serialization`.
 
 ### Fixed
+- A pending transaction becomes `Failed`, and its notes spendable again, once
+  a network upgrade ends the consensus branch it commits to. It stayed
+  pending until its expiry height, though no block could mine it.
 - **Breaking:** `ServerError::UnrecognizedBundles` is a new variant. The sync
   ends with it when a transaction of the wallet holds a v7 bundle this build
   cannot read, where it ended with `ServerError::InvalidTransaction` and

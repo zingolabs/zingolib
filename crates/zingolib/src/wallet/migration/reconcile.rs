@@ -48,6 +48,10 @@ pub trait ChainView {
     /// The height a transaction confirmed at, if it did.
     fn transaction_confirmed_height(&self, txid: &TxId) -> Option<BlockHeight>;
 
+    /// The highest block that can mine a transaction the wallet holds, from
+    /// its expiry and from the end of the consensus branch it commits to.
+    fn transaction_last_mineable_height(&self, txid: &TxId) -> Option<BlockHeight>;
+
     /// Whether a transaction is recorded as failed (rejected or expired).
     fn transaction_failed(&self, txid: &TxId) -> bool;
 
@@ -77,7 +81,8 @@ pub enum PartClass {
         /// The expiry height being waited out.
         expiry: BlockHeight,
     },
-    /// Its transaction reached expiry unmined.
+    /// Its transaction reached its expiry, or the end of its consensus
+    /// branch, unmined.
     Expired,
     /// Its bound note was spent outside the migration.
     Invalidated,
@@ -373,17 +378,21 @@ fn classify(
     };
 
     // Expiry: a signed-or-broadcast transaction is condemned as dead only
-    // on complete evidence. The Spend-Evidence Ceiling must reach the
-    // expiry, so every block the transaction could have mined in has been
-    // scanned with its nullifiers mapped. Judging against the chain tip
+    // on complete evidence. The Spend-Evidence Ceiling must reach the last
+    // height that can mine it, so every block the transaction could have
+    // mined in has been scanned with its nullifiers mapped. Judging against the chain tip
     // here condemned parts whose exonerating spend sat in the unscanned
     // gap (issue #2493, finding 8).
     if matches!(part.state, PartState::Signed | PartState::Broadcast)
-        && part.expiry_height.is_some_and(|expiry_height| {
-            chain
-                .spend_evidence_ceiling()
-                .is_some_and(|evidence| evidence >= expiry_height)
-        })
+        && part
+            .txid
+            .and_then(|txid| chain.transaction_last_mineable_height(&txid))
+            .or(part.expiry_height)
+            .is_some_and(|last_mineable_height| {
+                chain
+                    .spend_evidence_ceiling()
+                    .is_some_and(|evidence| evidence >= last_mineable_height)
+            })
     {
         report
             .actions
@@ -462,6 +471,12 @@ impl ChainView for crate::wallet::LightWallet {
             .and_then(|transaction| transaction.status().get_confirmed_height())
     }
 
+    fn transaction_last_mineable_height(&self, txid: &TxId) -> Option<BlockHeight> {
+        self.wallet_transactions.get(txid).and_then(|transaction| {
+            pepper_sync::last_mineable_height(&self.chain_type, transaction.transaction())
+        })
+    }
+
     fn transaction_failed(&self, txid: &TxId) -> bool {
         // An absent record is *unknown*, not failed: after a restore from
         // backup an in-flight split transaction has no wallet record yet may
@@ -506,6 +521,7 @@ mod tests {
         spend_evidence: Option<BlockHeight>,
         note_spends: HashMap<OutputId, (TxId, Option<BlockHeight>)>,
         confirmed: HashMap<TxId, BlockHeight>,
+        last_mineable: HashMap<TxId, BlockHeight>,
         failed: Vec<TxId>,
         orchard_spendable: u64,
     }
@@ -519,6 +535,7 @@ mod tests {
                 spend_evidence: Some(BlockHeight::from_u32(10_000)),
                 note_spends: HashMap::new(),
                 confirmed: HashMap::new(),
+                last_mineable: HashMap::new(),
                 failed: Vec::new(),
                 orchard_spendable: 0,
             }
@@ -541,6 +558,9 @@ mod tests {
         }
         fn transaction_confirmed_height(&self, txid: &TxId) -> Option<BlockHeight> {
             self.confirmed.get(txid).copied()
+        }
+        fn transaction_last_mineable_height(&self, txid: &TxId) -> Option<BlockHeight> {
+            self.last_mineable.get(txid).copied()
         }
         fn transaction_failed(&self, txid: &TxId) -> bool {
             self.failed.contains(txid)
@@ -833,6 +853,28 @@ mod tests {
                 .actions
                 .contains(&RecommendedAction::Rebuild { part: PartId(0) })
         );
+    }
+
+    #[test]
+    fn a_part_is_rebuilt_once_no_block_can_mine_its_transaction() {
+        const LAST_MINEABLE: u32 = 9_500;
+        let txid = TxId::from_bytes([9; 32]);
+        let mut part = assigned_part(0, TIP_BUCKET);
+        part.mark_signed(txid, BlockHeight::from_u32(20_000), None)
+            .unwrap();
+        let state = scheduled_state(vec![part]);
+
+        for (evidence, class) in [
+            (LAST_MINEABLE - 1, PartClass::OnTrack),
+            (LAST_MINEABLE, PartClass::Expired),
+        ] {
+            let chain = MockChainView {
+                spend_evidence: Some(BlockHeight::from_u32(evidence)),
+                last_mineable: HashMap::from([(txid, BlockHeight::from_u32(LAST_MINEABLE))]),
+                ..Default::default()
+            };
+            assert_eq!(reconcile(&state, &chain).assessments[0].class, class);
+        }
     }
 
     #[test]
