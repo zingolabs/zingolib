@@ -10,11 +10,10 @@ use log::info;
 use bip0039::Mnemonic;
 
 use zcash_encoding::{CompactSize, Optional, Vector};
+use zcash_keys::keys::transparent::NonHardenedChildIndex;
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::consensus::{self, BlockHeight};
-use zcash_transparent::keys::NonHardenedChildIndex;
 
-use zingo_common_components::protocol::ActivationHeights;
 use zl_common::price::PriceList;
 
 use crate::{
@@ -22,11 +21,11 @@ use crate::{
     strings,
 };
 use zl_common::{
-    chain::ChainType,
+    blockchain::ChainType,
     config::{PerformanceLevel, SyncConfig, TransparentAddressDiscovery},
     keys::{
         KeyError, ReceiverSelection, UnifiedAddressId, UnifiedKeyStore,
-        transparent::{self, TransparentAddressId, TransparentScope},
+        transparent::{TransparentAddressId, TransparentScope},
     },
     serialization::ReadableWriteable,
     sync::SyncState,
@@ -38,8 +37,9 @@ use zl_common::{
 #[cfg(feature = "legacy")]
 use {
     crate::RawMigration,
-    crate::legacy::{BlockData, TxMap, WalletOptions, WalletZecPriceInfo, keys::WalletCapability},
-    lightwallet_protocol::TreeState,
+    crate::legacy::{
+        self, BlockData, TxMap, WalletOptions, WalletZecPriceInfo, keys::WalletCapability,
+    },
     zcash_keys::keys::UnifiedSpendingKey,
     zip32::AccountId,
 };
@@ -137,7 +137,7 @@ fn chain_type_from_tag(tag: u8) -> io::Result<ChainType> {
     match tag {
         0 => Ok(ChainType::Mainnet),
         1 => Ok(ChainType::Testnet),
-        2 => Ok(ChainType::Regtest(ActivationHeights::default())),
+        2 => Ok(ChainType::DEFAULT_REGTEST),
         other => Err(Error::new(
             ErrorKind::InvalidData,
             format!("invalid chain type index stored in wallet file: {}", other,),
@@ -388,7 +388,7 @@ pub fn read_chain(bytes: &[u8]) -> io::Result<ChainType> {
         ..32 => [
             ChainType::Mainnet,
             ChainType::Testnet,
-            ChainType::Regtest(ActivationHeights::default()),
+            ChainType::DEFAULT_REGTEST,
         ]
         .into_iter()
         .find(|chain| WalletFile::<RawMigration>::read(bytes, *chain).is_ok())
@@ -525,17 +525,13 @@ impl<M: MigrationSection> WalletFile<M> {
                 reader.read_u8()? == 1
             };
         }
-        let _verified_tree = if version <= 21 {
-            None
-        } else {
-            Optional::read(&mut reader, |r| {
-                use prost::Message;
-
-                let buf = Vector::read(r, byteorder::ReadBytesExt::read_u8)?;
-                TreeState::decode(&buf[..])
-                    .map_err(|e| io::Error::new(ErrorKind::InvalidData, e.to_string()))
-            })?
-        };
+        match legacy::tree_state_field(version) {
+            legacy::OpaqueField::Absent => {}
+            legacy::OpaqueField::Present => {
+                let _tree_state: Option<legacy::Discarded> =
+                    Optional::read(&mut reader, legacy::discard_bytes)?;
+            }
+        }
 
         let _price = if version <= 13 {
             WalletZecPriceInfo::default()
@@ -630,10 +626,7 @@ impl<M: MigrationSection> WalletFile<M> {
             transparent_address_id.scope(),
         ) {
             Ok(first_transparent_address) => {
-                transparent_addresses.insert(
-                    transparent_address_id,
-                    transparent::encode_address(&chain_type, first_transparent_address),
-                );
+                transparent_addresses.insert(transparent_address_id, first_transparent_address);
             }
             Err(KeyError::NoViewCapability) => (),
             Err(e) => {
@@ -787,20 +780,17 @@ impl<M: MigrationSection> WalletFile<M> {
 
             Ok((
                 TransparentAddressId::new(account_id, scope, address_index),
-                transparent::encode_address(
-                    &chain_type,
-                    unified_key_store
-                        .get(&account_id)
-                        .ok_or(Error::new(
-                            ErrorKind::InvalidData,
-                            format!(
-                                "unified addresses found for account {} but was account not found",
-                                u32::from(account_id)
-                            ),
-                        ))?
-                        .generate_transparent_address(address_index, scope)
-                        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?,
-                ),
+                unified_key_store
+                    .get(&account_id)
+                    .ok_or(Error::new(
+                        ErrorKind::InvalidData,
+                        format!(
+                            "unified addresses found for account {} but was account not found",
+                            u32::from(account_id)
+                        ),
+                    ))?
+                    .generate_transparent_address(address_index, scope)
+                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?,
             ))
         })?
         .into_iter()
@@ -839,10 +829,7 @@ impl<M: MigrationSection> WalletFile<M> {
                 transparent_address_id.scope(),
             ) {
                 Ok(first_transparent_address) => {
-                    transparent_addresses.insert(
-                        transparent_address_id,
-                        transparent::encode_address(&chain_type, first_transparent_address),
-                    );
+                    transparent_addresses.insert(transparent_address_id, first_transparent_address);
                 }
                 Err(KeyError::NoViewCapability) => (),
                 Err(e) => {
@@ -1098,7 +1085,8 @@ mod tests {
     use super::{AmbiguousV42Tail, UnreadableV42Tail, V42Layout, V42Tail, chain_mismatch};
     use crate::ChainMismatch;
     use crate::{RawMigration, WalletFile};
-    use zl_common::{chain::ChainType, price::PriceList};
+    use std::{error::Error as _, io};
+    use zl_common::{blockchain::ChainType, price::PriceList};
 
     const ALLOW_V6_TRANSACTIONS_FALSE: u8 = 0;
     const PRICE_LIST_VERSION: u8 = 0;
@@ -1233,16 +1221,21 @@ mod tests {
         ));
     }
 
+    const PRE_RELEASE_FAILURE: &str = "tail did not parse";
+
+    fn refusal_of_both_readings(canonical: io::Error) -> io::Error {
+        let pre_release = io::Error::other(PRE_RELEASE_FAILURE);
+        V42Tail::<RawMigration>::from_readings(Err(canonical), Err(pre_release))
+            .into_tail()
+            .expect_err("a tail that parses in neither layout is refused")
+    }
+
     #[test]
     fn an_unreadable_version_42_tail_keeps_the_error_of_each_reading() {
-        const PRE_RELEASE_FAILURE: &str = "tail did not parse";
         let canonical = chain_mismatch("mainnet", &ChainType::Testnet);
         let canonical_kind = canonical.kind();
-        let pre_release = std::io::Error::other(PRE_RELEASE_FAILURE);
 
-        let refusal = V42Tail::<RawMigration>::from_readings(Err(canonical), Err(pre_release))
-            .into_tail()
-            .expect_err("a tail that parses in neither layout is refused");
+        let refusal = refusal_of_both_readings(canonical);
 
         assert_eq!(refusal.kind(), canonical_kind);
         let unreadable = refusal
@@ -1260,19 +1253,28 @@ mod tests {
 
     #[test]
     fn the_source_of_an_unreadable_version_42_tail_is_the_canonical_error() {
-        let canonical = chain_mismatch("mainnet", &ChainType::Testnet);
-        let pre_release = std::io::Error::other("tail did not parse");
+        let refusal = refusal_of_both_readings(chain_mismatch("mainnet", &ChainType::Testnet));
 
-        let refusal = V42Tail::<RawMigration>::from_readings(Err(canonical), Err(pre_release))
-            .into_tail()
-            .expect_err("a tail that parses in neither layout is refused");
-
-        let canonical_cause = std::error::Error::source(&refusal)
-            .and_then(|source| source.downcast_ref::<std::io::Error>())
-            .and_then(std::io::Error::get_ref);
+        let canonical_cause = refusal
+            .source()
+            .and_then(|source| source.downcast_ref::<io::Error>())
+            .and_then(io::Error::get_ref);
         assert!(
             canonical_cause.is_some_and(|inner| inner.is::<ChainMismatch>()),
             "a walk of the source chain must reach the cause of the canonical reading"
+        );
+    }
+
+    #[test]
+    fn the_text_of_an_unreadable_version_42_tail_begins_with_its_source() {
+        let canonical = chain_mismatch("mainnet", &ChainType::Testnet);
+        let canonical_text = canonical.to_string();
+
+        let refusal = refusal_of_both_readings(canonical);
+
+        assert!(
+            refusal.to_string().starts_with(&canonical_text),
+            "the canonical cause leads the text, and a walker skips a source the text holds: {refusal}"
         );
     }
 
@@ -1297,7 +1299,7 @@ mod tests {
     #[cfg(not(feature = "legacy"))]
     #[test]
     fn a_legacy_file_without_the_legacy_feature_names_the_feature() {
-        use zl_common::chain::ChainType;
+        use zl_common::blockchain::ChainType;
 
         let legacy_version: u64 = 31;
         let bytes = legacy_version.to_le_bytes();

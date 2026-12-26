@@ -23,12 +23,31 @@
 // GetClientError joins the set deliberately: zingolib-cli's `network on`
 // consent act connects mid-session via `set_indexer_uri` and models the
 // failure as a typed variant rather than a rendered string.
-pub use zl_netutils::{GetClientError, GrpcIndexer, Indexer, ensure_default_crypto_provider};
+pub use zl_netutils::{
+    GetClientError, GrpcIndexer, Indexer, ensure_default_crypto_provider, indexer_channel,
+};
 
 pub use zl_netutils::time;
+
+pub use zl_netutils::dns;
 
 // Status joins on the same terms, and for the same reason: an RPC rejection
 // is the indexer's own verdict, so a consumer carries that verdict rather
 // than a rendering of it. A consumer holding a typed rejection cannot reach
 // it without this, because the funnel is a consumer's only path to the crate.
-pub use zl_netutils::{Status, TimeoutExpired};
+pub use zl_netutils::{IndexerError, IndexerStream, SendRejection, SendTransactionError, Status};
+
+// Session network: mixnet setting + the indexer label apps show
+pub use crate::lightclient::NetworkStatus;
+pub use zl_netutils::uplink::{
+    NymConfig, NymStatus, RequestTiming, SendRoute, Severity, UplinkStatus,
+};
+
+// HTTPS over Nym (`LightClient::https_get`/`https_post`, `update_current_price`)
+pub use zl_netutils::uplink::{Bytes, HttpError, HttpLimits, HttpResponse};
+
+// Any unary lightwallet-protocol method over Nym, JSON in and out (`LightClient::grpc_json`)
+pub use zl_netutils::JsonCallError;
+
+// In-process Nym client
+pub use zl_netutils::nym;

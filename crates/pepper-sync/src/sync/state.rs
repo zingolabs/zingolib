@@ -2,8 +2,9 @@
 
 use std::{
     cmp,
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet},
     ops::Range,
+    sync::Arc,
 };
 
 use tokio::sync::mpsc;
@@ -17,7 +18,6 @@ use crate::engine::{InitialSyncStateOps, InitialSyncStateParts, SyncStateOps};
 use crate::{
     client::{self, FetchRequest},
     error::{ServerError, SyncError},
-    keys::transparent::TransparentAddressId,
     scan::task::{ScanTask, TaskId},
     sync::ScanRange,
     wallet::{
@@ -31,7 +31,7 @@ use super::{ScanPriority, held_at, overlaps};
 
 pub(crate) use zl_common::engine::VerifyEnd;
 
-use zl_netutils::lightwallet_protocol::SubtreeRoot;
+use crate::protocol;
 
 /// Prioritize scan ranges for scanning.
 pub(super) fn prioritize_scan_ranges<W>(
@@ -136,7 +136,6 @@ pub(crate) fn create_scan_task<W>(
     consensus_parameters: &impl consensus::Parameters,
     wallet: &mut W,
     nullifier_map_limit_exceeded: bool,
-    transparent_gap_addresses: HashMap<String, TransparentAddressId>,
     task_id: TaskId,
 ) -> Result<Option<ScanTask>, W::Error>
 where
@@ -146,6 +145,14 @@ where
         .get_sync_state_mut()?
         .select_scan_range(consensus_parameters, nullifier_map_limit_exceeded)
     {
+        if selected_range.is_empty() {
+            wallet
+                .get_sync_state_mut()?
+                .set_scan_priority(selected_range.block_range(), ScanPriority::Scanned);
+
+            return Ok(None);
+        }
+
         let transparent_scan_floor = wallet
             .get_sync_state()?
             .transparent_scan_floor()
@@ -158,6 +165,7 @@ where
             .get_sync_state()?
             .last_known_chain_height()
             .expect("the chain height is known before a range is selected");
+        let transparent_book = Arc::new(wallet.get_transparent_address_book()?.clone());
         if selected_range.priority() == ScanPriority::ScannedWithoutMapping {
             // all continuity checks and scanning is already complete, the scan worker will only re-fetch the nullifiers
             // for final spend detection.
@@ -167,8 +175,7 @@ where
                 None,
                 None,
                 BTreeSet::new(),
-                HashMap::new(),
-                HashMap::new(),
+                transparent_book,
                 transparent_scan_floor,
                 chain_height,
                 highest_scanned_height,
@@ -204,21 +211,13 @@ where
                 .get_sync_state()?
                 .find_scan_targets(selected_range.block_range());
 
-            // convert transparent addreses to hash map with address as the key for efficient scanning.
-            let transparent_inuse_addresses: HashMap<String, TransparentAddressId> = wallet
-                .get_transparent_addresses()?
-                .iter()
-                .map(|(id, address)| (address.clone(), *id))
-                .collect();
-
             Ok(Some(ScanTask::from_parts(
                 task_id,
                 selected_range,
                 start_seam_block,
                 end_seam_block,
                 scan_targets,
-                transparent_inuse_addresses,
-                transparent_gap_addresses,
+                transparent_book,
                 transparent_scan_floor,
                 chain_height,
                 highest_scanned_height,
@@ -540,7 +539,7 @@ pub(super) fn add_shard_ranges(
     shielded_protocol: ShieldedPool,
     sync_state: &mut SyncState,
     start_index: u32,
-    subtree_roots: &[SubtreeRoot],
+    subtree_roots: &[protocol::SubtreeRoot],
 ) {
     let subtree_completing_heights = subtree_roots
         .iter()
@@ -564,6 +563,48 @@ pub(super) fn add_shard_ranges(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod create_scan_task {
+        use zcash_protocol::consensus::MAIN_NETWORK;
+
+        use crate::mocks;
+
+        use super::*;
+
+        const NULLIFIER_MAP_LIMIT_EXCEEDED: bool = false;
+
+        #[test]
+        fn a_selected_range_that_holds_no_block_is_scanned_and_gives_no_task() {
+            let mut wallet = mocks::MockWalletBuilder::new()
+                .sync_state(SyncState::new_for_test(vec![ScanRange::from_parts(
+                    mocks::empty_block_range(),
+                    ScanPriority::FoundNote,
+                )]))
+                .create_mock_wallet();
+
+            let scan_task = create_scan_task(
+                &MAIN_NETWORK,
+                &mut wallet,
+                NULLIFIER_MAP_LIMIT_EXCEEDED,
+                TaskId::first(),
+            );
+
+            assert!(
+                matches!(scan_task, Ok(None)),
+                "a range that holds no block gave a scan task"
+            );
+            let scan_ranges = wallet
+                .get_sync_state()
+                .map(|sync_state| sync_state.scan_ranges().to_vec());
+            assert!(
+                matches!(
+                    scan_ranges.as_deref(),
+                    Ok([scan_range]) if scan_range.priority() == ScanPriority::Scanned
+                ),
+                "a range that holds no block was left unscanned"
+            );
+        }
+    }
 
     /// Where a load's scan results stand once they return, decided from the wallet's scan ranges, the tasks selected
     /// after the load's task, the load's task, and the load's own blocks.

@@ -26,69 +26,99 @@ pub enum GetClientError {
 
     #[error(transparent)]
     Transport(#[from] tonic::transport::Error),
+
+    #[error("indexer probe (GetLightdInfo) failed")]
+    ProbeFailed(#[from] IndexerError),
 }
 
-/// Error from [`NymProxy`](crate::NymProxy) lifecycle operations. Gated on
-/// the `nym` feature, whose dependencies resolve only in this crate's own
-/// lockfile (ADR 0011).
-#[cfg(feature = "nym")]
+/// One indexer call's failure, classified once by the channel that carried it
+///
+/// - `Unreached`: nothing sent (no exit, dial or TLS failed)
+/// - `Lost`: sent, connection gone before the server's final `grpc-status` (server may have acted)
+/// - `Answered`: the server's own `grpc-status`, or a proxy's HTTP status in front of it
+/// - `source()` = the status's own cause (transport / hyper error), never the status again
+#[derive(Clone, Debug)]
+pub enum IndexerError {
+    Unreached(tonic::Status),
+    Lost(tonic::Status),
+    Deadline(tonic::Status),
+    Answered(tonic::Status),
+}
+
+impl std::fmt::Display for IndexerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let what = match self {
+            Self::Unreached(_) => "indexer not reached",
+            Self::Lost(_) => "connection lost mid-call",
+            Self::Deadline(_) => "no answer within the call's deadline",
+            Self::Answered(_) => "indexer answered",
+        };
+        let status = self.status();
+        write!(f, "{what}: {:?}: {}", status.code(), status.message())
+    }
+}
+
+impl std::error::Error for IndexerError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        std::error::Error::source(self.status())
+    }
+}
+
+impl IndexerError {
+    /// From the typed causes tonic keeps in `status`'s source chain (never its code or message)
+    ///
+    /// - [`tonic::ConnectError`] = connector failed
+    /// - [`hyper::Error::is_canceled`] = request handed back unsent (connection closed / not ready)
+    /// - [`tonic::TimeoutExpired`] = the call's own `grpc-timeout` ran out client-side
+    /// - other transport / hyper error or [`StreamCut`] = connection failed after the request left
+    /// - no such cause = decoded from the server's trailers or HTTP status
+    pub(crate) fn of(status: tonic::Status) -> Self {
+        if cause::<tonic::ConnectError>(&status).is_some() {
+            return Self::Unreached(status);
+        }
+        if cause::<hyper::Error>(&status).is_some_and(hyper::Error::is_canceled) {
+            return Self::Unreached(status);
+        }
+        if cause::<tonic::TimeoutExpired>(&status).is_some() {
+            return Self::Deadline(status);
+        }
+        if cause::<tonic::transport::Error>(&status).is_some() {
+            return Self::Lost(status);
+        }
+        if cause::<hyper::Error>(&status).is_some() {
+            return Self::Lost(status);
+        }
+        if cause::<StreamCut>(&status).is_some() {
+            return Self::Lost(status);
+        }
+        Self::Answered(status)
+    }
+
+    pub fn status(&self) -> &tonic::Status {
+        match self {
+            Self::Unreached(status)
+            | Self::Lost(status)
+            | Self::Deadline(status)
+            | Self::Answered(status) => status,
+        }
+    }
+}
+
+/// Response body ended with no `grpc-status` from the server (exit or proxy cut it): never a clean
+/// end of stream
 #[derive(Debug, thiserror::Error)]
-pub enum NymProxyError {
-    /// Failed to build the Nym mixnet client. The cause rides in
-    /// `source()`, not the message, so a chain walk
-    /// ([`crate::diag::chain_texts`]) sees one text per layer.
-    #[error("failed to build Nym client")]
-    Build(#[source] Box<nym_sdk::Error>),
+#[error("response ended before the server's grpc-status")]
+pub(crate) struct StreamCut;
 
-    /// Failed to connect to the Nym mixnet. The cause rides in `source()`,
-    /// as on [`Self::Build`].
-    #[error("failed to connect to Nym mixnet")]
-    Connect(#[source] Box<nym_sdk::Error>),
-
-    /// Failed to query the Nym API for Exit Nodes.
-    #[error("Nym API query failed: {0}")]
-    DiscoveryApi(String),
-
-    /// No public Exit Node could be discovered.
-    #[error("no public Nym exit gateway found")]
-    NoExitNode,
-
-    /// End-to-end connectivity check through the SOCKS5 tunnel failed.
-    #[error("connectivity check failed: {0}")]
-    ConnectivityCheck(String),
-
-    /// A single Exit Node connect attempt exceeded its per-attempt timeout.
-    #[error("exit node connect attempt timed out after {0}s")]
-    AttemptTimeout(u64),
-
-    /// Every raced connect attempt failed. Each attempt is a typed
-    /// [`crate::diag::NetOpFailure`] — the stage, the shortened Exit Node
-    /// name as the target, and the cause chain as a vector — so a consumer
-    /// dispatches on fields (every Exit Node timed out, versus one refused
-    /// and the rest were never launched) instead of parsing prose. The
-    /// joined-prose rendering below is `Display` only, never the storage
-    /// form (`docs/agents/net-diag-design.md`, issue #2562).
-    #[error(
-        "no exit node connected after contacting {attempts} exit nodes: {}",
-        join_failures(failures)
-    )]
-    AttemptsExhausted {
-        /// The number of distinct Exit Nodes contacted.
-        attempts: usize,
-        /// Every attempt's failure, in completion order.
-        failures: Vec<crate::diag::NetOpFailure>,
-    },
-}
-
-/// The `Display` joining of the typed attempt records, semicolon-separated
-/// in completion order. Rendering only; consumers dispatch on the records.
-#[cfg(feature = "nym")]
-fn join_failures(failures: &[crate::diag::NetOpFailure]) -> String {
-    failures
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join("; ")
+fn cause<E: std::error::Error + 'static>(status: &tonic::Status) -> Option<&E> {
+    let mut link: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(status);
+    while let Some(cause) = link {
+        if let Some(typed) = cause.downcast_ref::<E>() {
+            return Some(typed);
+        }
+        link = cause.source();
+    }
+    None
 }
 
 #[cfg(test)]
@@ -99,33 +129,5 @@ mod tests {
     fn transport_from_conversion() {
         // Verify the From impl exists at compile time.
         let _: fn(tonic::transport::Error) -> GetClientError = GetClientError::from;
-    }
-
-    /// The prose account of an exhausted race is a rendering of the typed
-    /// records, pinned here. The records are the storage form; a consumer
-    /// dispatches on their fields, never on this sentence.
-    #[cfg(feature = "nym")]
-    #[test]
-    fn attempts_exhausted_renders_each_typed_attempt() {
-        use crate::diag::{NetOpFailure, NetOpStage};
-
-        let error = NymProxyError::AttemptsExhausted {
-            attempts: 2,
-            failures: vec![
-                NetOpFailure::message(NetOpStage::RemoteConnect, "Emq7Gc3PLdp…", "gateway refused"),
-                NetOpFailure::message(
-                    NetOpStage::TimedOut { after_ms: 20_000 },
-                    "9f2kQvR8sWx…",
-                    "exit node connect attempt timed out after 20s",
-                ),
-            ],
-        };
-        assert_eq!(
-            error.to_string(),
-            "no exit node connected after contacting 2 exit nodes: \
-             failed at remote-connect to Emq7Gc3PLdp…: gateway refused; \
-             failed at timed-out(20000ms) to 9f2kQvR8sWx…: \
-             exit node connect attempt timed out after 20s"
-        );
     }
 }

@@ -2,7 +2,7 @@ use std::{
     borrow::BorrowMut,
     collections::{BTreeMap, BTreeSet, HashMap},
     ops::Range,
-    time::Duration,
+    sync::Arc,
 };
 
 use futures::FutureExt;
@@ -15,14 +15,14 @@ use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_protocol::ShieldedPool;
 use zcash_protocol::consensus::{self, BlockHeight};
 use zip32::AccountId;
-use zl_netutils::lightwallet_protocol::CompactBlock;
+use zl_common::address_book::TransparentAddressBook;
 
 use crate::engine::{SyncStateOps, TransactionRecordOps};
 use crate::{
     client::{self, FetchRequest},
     config::PerformanceLevel,
     error::{ScanError, ServerError, SyncError},
-    keys::transparent::TransparentAddressId,
+    protocol,
     sync::{self, ScanPriority, ScanRange},
     utils::block,
     wallet::{
@@ -36,7 +36,7 @@ use super::{ScanResults, scan};
 const MAX_WORKER_POOLSIZE: usize = 2;
 const MAX_LOAD_NULLIFIERS: usize = 2usize.pow(14);
 
-use zl_netutils::time::{SCANNER_SHUTDOWN_TIMEOUT, STREAM_MSG_TIMEOUT};
+use zl_netutils::time::SCANNER_SHUTDOWN_TIMEOUT;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ScanTaskRunnerActivity {
@@ -134,8 +134,6 @@ pub(crate) struct Scanner<P> {
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
     consensus_parameters: P,
     ufvks: HashMap<AccountId, UnifiedFullViewingKey>,
-    transparent_gap_limit: u32,
-    pub(crate) transparent_gap_addresses: HashMap<String, TransparentAddressId>,
 }
 
 impl<P> Scanner<P>
@@ -147,7 +145,6 @@ where
         scan_results_sender: mpsc::UnboundedSender<(ScanLoad, Result<ScanResults, ScanError>)>,
         fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
         ufvks: HashMap<AccountId, UnifiedFullViewingKey>,
-        transparent_gap_limit: u32,
     ) -> Self {
         let workers: Vec<ScanWorker<P>> = Vec::with_capacity(MAX_WORKER_POOLSIZE);
 
@@ -163,8 +160,6 @@ where
             fetch_request_sender,
             consensus_parameters,
             ufvks,
-            transparent_gap_limit,
-            transparent_gap_addresses: HashMap::new(),
         }
     }
 
@@ -194,19 +189,6 @@ where
             worker.results_arrived(&arrived);
         }
         self.load_order.admit(load, scan_results)
-    }
-
-    /// Applies the changes to the transparent gap addresses found by a scan.
-    ///
-    /// The gap addresses found in use are removed and the gap addresses derived to replace them are added.
-    pub(crate) fn update_transparent_gap_addresses(
-        &mut self,
-        new_inuse_addresses: &HashMap<String, TransparentAddressId>,
-        new_gap_addresses: HashMap<String, TransparentAddressId>,
-    ) {
-        self.transparent_gap_addresses
-            .retain(|address, _| !new_inuse_addresses.contains_key(address));
-        self.transparent_gap_addresses.extend(new_gap_addresses);
     }
 
     pub(crate) fn launch(&mut self, performance_level: PerformanceLevel) {
@@ -268,7 +250,6 @@ where
             self.scan_results_sender.clone(),
             self.fetch_request_sender.clone(),
             self.ufvks.clone(),
-            self.transparent_gap_limit,
         );
         worker.run(max_outputs);
         self.workers.push(worker);
@@ -403,7 +384,6 @@ where
                     &self.consensus_parameters,
                     wallet,
                     nullifier_map_limit_exceeded,
-                    self.transparent_gap_addresses.clone(),
                     self.next_task_id,
                 )? {
                     self.in_flight_tasks
@@ -493,11 +473,16 @@ where
                 let mut current_block_ironwood_nullifier_count = 0;
                 let mut awaiting_first_block = true;
 
+                let block_range = scan_task.scan_range.block_range();
+                let Some(block_span) = protocol::BlockSpan::of(block_range) else {
+                    continue;
+                };
+
                 let mut block_stream = match open_block_stream(
                     fetch_request_sender.clone(),
-                    scan_task.scan_range.block_range().clone(),
+                    block_span,
                     fetch_nullifiers_only,
-                    scan_task.transparent_scan_floor,
+                    includes_blocks_above_floor(block_range, scan_task.transparent_scan_floor),
                 )
                 .await
                 {
@@ -512,29 +497,38 @@ where
                     }
                 };
 
+                // reset per block received (a stream cut after progress = a fresh failure)
+                let mut retry_count = 0;
                 loop {
-                    let msg_res: Result<Option<CompactBlock>, tonic::Status> =
-                        match tokio::time::timeout(STREAM_MSG_TIMEOUT, block_stream.message()).await
-                        {
-                            Ok(res) => res,
-                            Err(_) => {
-                                Err(tonic::Status::deadline_exceeded("stream message timeout"))
+                    let next =
+                        client::next_stream_item(&mut block_stream, "CompactBlockRange").await;
+                    let maybe_block = match next {
+                        Ok(maybe_block) => maybe_block,
+                        Err(failure) => {
+                            if let Err(failure) =
+                                client::retry_or_fail(failure, &mut retry_count).await
+                            {
+                                return Err(fetch_failure(
+                                    fetch_request_sender.clone(),
+                                    scan_task.scan_range.block_range(),
+                                    failure,
+                                )
+                                .await);
                             }
-                        };
-
-                    let maybe_block = match msg_res {
-                        Ok(b) => b,
-                        Err(e)
-                            if e.code() == tonic::Code::DeadlineExceeded
-                                || e.message().contains("Unexpected EOF decoding stream.") =>
-                        {
-                            tokio::time::sleep(Duration::from_secs(3)).await;
-
+                            let unfetched_blocks =
+                                retry_height..scan_task.scan_range.block_range().end;
+                            let Some(unfetched_span) = protocol::BlockSpan::of(&unfetched_blocks)
+                            else {
+                                break;
+                            };
                             block_stream = match open_block_stream(
                                 fetch_request_sender.clone(),
-                                retry_height..scan_task.scan_range.block_range().end,
+                                unfetched_span,
                                 fetch_nullifiers_only,
-                                scan_task.transparent_scan_floor,
+                                includes_blocks_above_floor(
+                                    &unfetched_blocks,
+                                    scan_task.transparent_scan_floor,
+                                ),
                             )
                             .await
                             {
@@ -548,45 +542,13 @@ where
                                     .await);
                                 }
                             };
-
-                            let first_msg_res: Result<Option<CompactBlock>, tonic::Status> =
-                                match tokio::time::timeout(
-                                    STREAM_MSG_TIMEOUT,
-                                    block_stream.message(),
-                                )
-                                .await
-                                {
-                                    Ok(res) => res,
-                                    Err(_) => Err(tonic::Status::deadline_exceeded(
-                                        "stream message timeout after retry",
-                                    )),
-                                };
-
-                            match first_msg_res {
-                                Ok(b) => b,
-                                Err(e) => {
-                                    return Err(fetch_failure(
-                                        fetch_request_sender.clone(),
-                                        scan_task.scan_range.block_range(),
-                                        e.into(),
-                                    )
-                                    .await);
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            return Err(fetch_failure(
-                                fetch_request_sender.clone(),
-                                scan_task.scan_range.block_range(),
-                                e.into(),
-                            )
-                            .await);
+                            continue;
                         }
                     };
-
                     let Some(compact_block) = maybe_block else {
                         break;
                     };
+                    retry_count = 0;
 
                     if fetch_nullifiers_only {
                         current_block_sapling_nullifier_count =
@@ -796,22 +758,16 @@ fn splittable_at(scan_range: &ScanRange, block_height: BlockHeight) -> bool {
     scan_range.block_range().start != block_height
 }
 
-/// Opens a stream of compact blocks for `block_range` (end exclusive), or of nullifiers only if `fetch_nullifiers_only`
-/// is true.
-///
-/// Compact block transparent data is only fetched if `block_range` contains blocks above the `transparent_scan_floor`.
 async fn open_block_stream(
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
-    block_range: Range<BlockHeight>,
+    block_span: protocol::BlockSpan,
     fetch_nullifiers_only: bool,
-    transparent_scan_floor: BlockHeight,
-) -> Result<tonic::Streaming<CompactBlock>, ServerError> {
+    include_transparent: bool,
+) -> Result<protocol::CompactBlocks, ServerError> {
     if fetch_nullifiers_only {
-        client::get_nullifier_range(fetch_request_sender, block_range).await
+        client::get_nullifier_range(fetch_request_sender, block_span).await
     } else {
-        let include_transparent = includes_blocks_above_floor(&block_range, transparent_scan_floor);
-        client::get_compact_block_range(fetch_request_sender, block_range, include_transparent)
-            .await
+        client::get_compact_block_range(fetch_request_sender, block_span, include_transparent).await
     }
 }
 
@@ -837,7 +793,6 @@ pub(crate) struct ScanWorker<P> {
     scan_results_sender: mpsc::UnboundedSender<(ScanLoad, Result<ScanResults, ScanError>)>,
     fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
     ufvks: HashMap<AccountId, UnifiedFullViewingKey>,
-    transparent_gap_limit: u32,
 }
 
 impl<P> ScanWorker<P>
@@ -850,7 +805,6 @@ where
         scan_results_sender: mpsc::UnboundedSender<(ScanLoad, Result<ScanResults, ScanError>)>,
         fetch_request_sender: mpsc::UnboundedSender<FetchRequest>,
         ufvks: HashMap<AccountId, UnifiedFullViewingKey>,
-        transparent_gap_limit: u32,
     ) -> Self {
         Self {
             id,
@@ -859,7 +813,6 @@ where
             scan_results_sender,
             fetch_request_sender,
             ufvks,
-            transparent_gap_limit,
         }
     }
 
@@ -878,7 +831,6 @@ where
         let fetch_request_sender = self.fetch_request_sender.clone();
         let consensus_parameters = self.consensus_parameters.clone();
         let ufvks = self.ufvks.clone();
-        let transparent_gap_limit = self.transparent_gap_limit;
 
         let handle = tokio::spawn(async move {
             while let Some(scan_task) = scan_task_receiver.recv().await {
@@ -894,7 +846,6 @@ where
                     &ufvks,
                     scan_task,
                     max_outputs,
-                    transparent_gap_limit,
                 )
                 .await;
                 let _ignore_error = scan_results_sender.send((load, scan_results));
@@ -1040,13 +991,13 @@ impl LoadOrder {
 #[derive(Debug, Clone)]
 pub(crate) struct ScanTask {
     pub(crate) task_id: TaskId,
-    pub(crate) compact_blocks: Vec<CompactBlock>,
+    pub(crate) compact_blocks: Vec<protocol::CompactBlock>,
     pub(crate) scan_range: ScanRange,
     pub(crate) start_seam_block: Option<WalletBlock>,
     pub(crate) end_seam_block: Option<WalletBlock>,
     pub(crate) scan_targets: BTreeSet<ScanTarget>,
-    pub(crate) transparent_inuse_addresses: HashMap<String, TransparentAddressId>,
-    pub(crate) transparent_gap_addresses: HashMap<String, TransparentAddressId>,
+    // wallet's book when the task was selected (shared by the loads the task splits into)
+    pub(crate) transparent_book: Arc<TransparentAddressBook>,
     pub(crate) transparent_scan_floor: BlockHeight,
     // the session's chain height when the task was selected, which the rolling checkpoint window hangs from,
     // and the wallet's highest scanned block then, which places the anchor boundaries of each load with the
@@ -1063,8 +1014,7 @@ impl ScanTask {
         start_seam_block: Option<WalletBlock>,
         end_seam_block: Option<WalletBlock>,
         scan_targets: BTreeSet<ScanTarget>,
-        transparent_inuse_addresses: HashMap<String, TransparentAddressId>,
-        transparent_gap_addresses: HashMap<String, TransparentAddressId>,
+        transparent_book: Arc<TransparentAddressBook>,
         transparent_scan_floor: BlockHeight,
         chain_height: BlockHeight,
         highest_scanned_height: BlockHeight,
@@ -1076,8 +1026,7 @@ impl ScanTask {
             start_seam_block,
             end_seam_block,
             scan_targets,
-            transparent_inuse_addresses,
-            transparent_gap_addresses,
+            transparent_book,
             transparent_scan_floor,
             chain_height,
             highest_scanned_height,
@@ -1149,8 +1098,7 @@ impl ScanTask {
                 start_seam_block: self.start_seam_block,
                 end_seam_block: upper_task_first_block,
                 scan_targets: lower_task_scan_targets,
-                transparent_inuse_addresses: self.transparent_inuse_addresses.clone(),
-                transparent_gap_addresses: self.transparent_gap_addresses.clone(),
+                transparent_book: Arc::clone(&self.transparent_book),
                 transparent_scan_floor: self.transparent_scan_floor,
                 chain_height: self.chain_height,
                 highest_scanned_height: self.highest_scanned_height,
@@ -1165,8 +1113,7 @@ impl ScanTask {
                 start_seam_block: lower_task_last_block,
                 end_seam_block: self.end_seam_block,
                 scan_targets: upper_task_scan_targets,
-                transparent_inuse_addresses: self.transparent_inuse_addresses,
-                transparent_gap_addresses: self.transparent_gap_addresses,
+                transparent_book: self.transparent_book,
                 transparent_scan_floor: self.transparent_scan_floor,
                 chain_height: self.chain_height,
                 highest_scanned_height: self.highest_scanned_height,

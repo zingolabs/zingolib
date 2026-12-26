@@ -32,10 +32,7 @@ pub enum FaultDomain {
 pub(crate) fn fault_domain(stage: &zl_netutils::diag::NetOpStage) -> FaultDomain {
     use zl_netutils::diag::NetOpStage;
     match stage {
-        NetOpStage::RouteResolution
-        | NetOpStage::LocalProxyConnect
-        | NetOpStage::SocksHandshake
-        | NetOpStage::TunnelTransport => FaultDomain::Tunnel,
+        NetOpStage::RouteResolution | NetOpStage::TunnelTransport => FaultDomain::Tunnel,
         NetOpStage::RemoteTls | NetOpStage::RemoteHttp | NetOpStage::PayloadDecode => {
             FaultDomain::Destination
         }
@@ -48,7 +45,7 @@ pub(crate) fn fault_domain(stage: &zl_netutils::diag::NetOpStage) -> FaultDomain
 pub enum AttemptRoute {
     /// A direct nakednet connection.
     Nakednet,
-    /// Through the mixnet's SOCKS5 proxy.
+    /// Through a Nym exit.
     Mixnet,
 }
 
@@ -68,7 +65,7 @@ pub enum AttemptKind {
 pub enum FailureKind {
     /// The attempt ran out of time (connect or request deadline).
     Timeout,
-    /// The host could not be reached: connect, proxy, socks, or DNS failure.
+    /// The host could not be reached: connect or DNS failure.
     Unreachable,
     /// Delivered but unverified when patience ran out ("queued for download").
     Queued,
@@ -80,8 +77,7 @@ pub enum FailureKind {
 
 impl FailureKind {
     /// Classify a failure message into its category. Substring matches,
-    /// like [`classify_rejection`], because the servers surface failures
-    /// untyped (zingolabs/zaino#1392). The message itself is then discarded.
+    /// like [`classify_rejection`]. The message itself is then discarded.
     ///
     /// [`classify_rejection`]: crate::lightclient::transmit
     pub(crate) fn classify(detail: &str) -> Self {
@@ -100,8 +96,6 @@ impl FailureKind {
         if lowered.contains("connect")
             || lowered.contains("refused")
             || lowered.contains("unreachable")
-            || lowered.contains("proxy")
-            || lowered.contains("socks")
             || lowered.contains("dns")
         {
             return FailureKind::Unreachable;
@@ -281,10 +275,6 @@ mod tests {
         assert_eq!(
             FailureKind::classify("status: DeadlineExceeded"),
             FailureKind::Timeout
-        );
-        assert_eq!(
-            FailureKind::classify("SOCKS5 handshake failed"),
-            FailureKind::Unreachable
         );
         assert_eq!(
             FailureKind::classify("connection refused"),

@@ -15,14 +15,14 @@ use crate::testutils::timed;
 use crate::testutils::timestamped_test_log;
 
 const DESHIELD_PAYMENTS: [u64; 2] = [100_000, 4_000];
-const SHIELDABLE_COINS: usize = 1;
+const SHIELDABLE_TRANSPARENT_OUTPUTS: usize = 1;
 
 fn zatoshis(value: u64) -> Zatoshis {
     Zatoshis::from_u64(value).expect("fee-table values stay within the money range")
 }
 
 /// Fixture for testing various vt transactions
-pub async fn create_various_value_transfers<CC>()
+pub async fn create_various_value_transfers<CC>(memo_to_self_pool: ShieldedPool)
 where
     CC: ConductChain,
 {
@@ -30,8 +30,7 @@ where
     let mut sender = environment.fund_client_orchard(250_000).await;
     let sender_orchard_addr =
         get_base_address(&sender, PoolType::Shielded(ShieldedPool::Orchard)).await;
-    let sender_sapling_addr =
-        get_base_address(&sender, PoolType::Shielded(ShieldedPool::Sapling)).await;
+    let memo_to_self_addr = get_base_address(&sender, PoolType::Shielded(memo_to_self_pool)).await;
     let sender_taddr = get_base_address(&sender, PoolType::Transparent).await;
     let send_value_for_recipient = 23_000;
     let send_value_self = 17_000;
@@ -50,7 +49,7 @@ where
                 Some("Orchard sender to recipient"),
             ),
             (
-                &sender_sapling_addr,
+                &memo_to_self_addr,
                 send_value_self,
                 Some("Orchard sender to self"),
             ),
@@ -196,7 +195,7 @@ where
                 assert_eq!(
                     (recorded_fee, recorded_value),
                     (
-                        zatoshis(fee_tables::shield(SHIELDABLE_COINS)),
+                        zatoshis(fee_tables::shield(SHIELDABLE_TRANSPARENT_OUTPUTS)),
                         Option::unwrap(Zatoshis::from_u64(100_000).unwrap() - recorded_fee)
                     )
                 );

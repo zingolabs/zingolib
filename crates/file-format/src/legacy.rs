@@ -5,10 +5,8 @@ use std::{
 
 use byteorder::{LittleEndian, ReadBytesExt};
 use orchard::tree::MerkleHashOrchard;
-use prost::Message;
 
 use incrementalmerkletree::{Address, Hashable, Level, Position, witness::IncrementalWitness};
-use lightwallet_protocol::CompactBlock;
 use shardtree::{
     LocatedPrunableTree, ShardTree,
     store::{Checkpoint, ShardStore as _, memory::MemoryShardStore},
@@ -145,34 +143,16 @@ fn read_witness_cache<H: HashSer + Hashable + Clone, R: Read>(
 #[derive(Clone, PartialEq)]
 pub struct BlockData {
     /// TODO: Add Doc Comment Here!
-    pub(crate) ecb: Vec<u8>,
-    /// TODO: Add Doc Comment Here!
     pub height: u64,
 }
 
 impl BlockData {
-    pub(crate) fn new_with(height: u64, hash: &[u8]) -> Self {
-        let hash = hash.iter().copied().rev().collect::<Vec<_>>();
-
-        let cb = CompactBlock {
-            hash,
-            ..Default::default()
-        };
-
-        let mut ecb = vec![];
-        cb.encode(&mut ecb)
-            .expect("a Vec<u8> grows to fit any encoded message");
-
-        Self { ecb, height }
-    }
-
     /// TODO: Add Doc Comment Here!
     pub fn read<R: Read>(mut reader: R) -> io::Result<Self> {
         let height = reader.read_i32::<LittleEndian>()? as u64;
 
         let mut hash_bytes = [0; 32];
         reader.read_exact(&mut hash_bytes)?;
-        hash_bytes.reverse();
 
         // We don't need this, but because of a quirk, the version is stored later, so we can't actually
         // detect the version here. So we write an empty tree and read it back here
@@ -181,18 +161,47 @@ impl BlockData {
 
         let version = reader.read_u64::<LittleEndian>()?;
 
-        let ecb = if version <= 11 {
-            vec![]
-        } else {
-            Vector::read(&mut reader, byteorder::ReadBytesExt::read_u8)?
-        };
-
-        if ecb.is_empty() {
-            Ok(BlockData::new_with(height, &hash_bytes))
-        } else {
-            Ok(BlockData { ecb, height })
+        match compact_block_field(version) {
+            OpaqueField::Absent => {}
+            OpaqueField::Present => {
+                discard_bytes(&mut reader)?;
+            }
         }
+
+        Ok(BlockData { height })
     }
+}
+
+const LAST_BLOCK_VERSION_WITHOUT_COMPACT_BLOCK: u64 = 11;
+const LAST_WALLET_VERSION_WITHOUT_TREE_STATE: u64 = 21;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Discarded;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OpaqueField {
+    Absent,
+    Present,
+}
+
+const fn opaque_field_after(version: u64, last_version_without_field: u64) -> OpaqueField {
+    if version <= last_version_without_field {
+        OpaqueField::Absent
+    } else {
+        OpaqueField::Present
+    }
+}
+
+pub(crate) const fn compact_block_field(block_version: u64) -> OpaqueField {
+    opaque_field_after(block_version, LAST_BLOCK_VERSION_WITHOUT_COMPACT_BLOCK)
+}
+
+pub(crate) const fn tree_state_field(wallet_version: u64) -> OpaqueField {
+    opaque_field_after(wallet_version, LAST_WALLET_VERSION_WITHOUT_TREE_STATE)
+}
+
+pub(crate) fn discard_bytes<R: Read>(reader: R) -> io::Result<Discarded> {
+    Vector::read(reader, byteorder::ReadBytesExt::read_u8).map(|_bytes: Vec<u8>| Discarded)
 }
 
 /// `HashMap` of all transactions in a wallet, keyed by txid.
@@ -1249,6 +1258,61 @@ impl WalletZecPriceInfo {
 mod tests {
     use super::*;
 
+    const FOLLOWING_BYTE: u8 = 0xcc;
+    const NOT_A_PROTOBUF_MESSAGE: [u8; 2] = [0x08, 0x01];
+    const VECTOR_OF_TWO_BYTES_THEN_ONE_MORE: [u8; 4] = [0x02, 0x08, 0x01, FOLLOWING_BYTE];
+    const VECTOR_THAT_DECLARES_TWO_BYTES_AND_HOLDS_ONE: [u8; 2] = [0x02, 0x08];
+
+    #[test]
+    fn discard_bytes_consumes_the_vector_and_nothing_after_it() {
+        let mut reader = VECTOR_OF_TWO_BYTES_THEN_ONE_MORE.as_slice();
+        assert_eq!(discard_bytes(&mut reader).ok(), Some(Discarded));
+        assert_eq!(reader, [FOLLOWING_BYTE]);
+    }
+
+    #[test]
+    fn discard_bytes_accepts_bytes_that_are_not_a_protobuf_message() {
+        assert_eq!(
+            VECTOR_OF_TWO_BYTES_THEN_ONE_MORE[1..3],
+            NOT_A_PROTOBUF_MESSAGE
+        );
+        let mut reader = VECTOR_OF_TWO_BYTES_THEN_ONE_MORE.as_slice();
+        assert!(discard_bytes(&mut reader).is_ok());
+    }
+
+    #[test]
+    fn discard_bytes_refuses_a_vector_shorter_than_its_length() {
+        let mut reader = VECTOR_THAT_DECLARES_TWO_BYTES_AND_HOLDS_ONE.as_slice();
+        assert_eq!(
+            discard_bytes(&mut reader).map_err(|error| error.kind()),
+            Err(io::ErrorKind::UnexpectedEof)
+        );
+    }
+
+    #[test]
+    fn the_tree_state_field_begins_after_its_last_absent_version() {
+        assert_eq!(
+            tree_state_field(LAST_WALLET_VERSION_WITHOUT_TREE_STATE),
+            OpaqueField::Absent
+        );
+        assert_eq!(
+            tree_state_field(LAST_WALLET_VERSION_WITHOUT_TREE_STATE + 1),
+            OpaqueField::Present
+        );
+    }
+
+    #[test]
+    fn the_compact_block_field_begins_after_its_last_absent_version() {
+        assert_eq!(
+            compact_block_field(LAST_BLOCK_VERSION_WITHOUT_COMPACT_BLOCK),
+            OpaqueField::Absent
+        );
+        assert_eq!(
+            compact_block_field(LAST_BLOCK_VERSION_WITHOUT_COMPACT_BLOCK + 1),
+            OpaqueField::Present
+        );
+    }
+
     const RSEED_BEFORE_ZIP212: u8 = 1;
     const RSEED_UNKNOWN: u8 = 3;
     const CONFIRMED_STATUS: u8 = 3;
@@ -1350,7 +1414,7 @@ mod corrupt_input {
     use zcash_primitives::merkle_tree::write_incremental_witness;
 
     use super::*;
-    use zl_common::{chain::ChainType, keys::UnifiedKeyStore};
+    use zl_common::{blockchain::ChainType, keys::UnifiedKeyStore};
 
     const TRANSPARENT_OUTPUT_VERSION: u64 = 5;
     const NOTE_WITH_DISCARDED_PREFIX: u8 = 1;

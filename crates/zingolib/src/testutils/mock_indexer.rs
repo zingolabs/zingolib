@@ -1,6 +1,6 @@
 //! In-process stateful mock of the `CompactTxStreamer` service, a
 //! fabricated chain the real sync pipeline can scan, with no zebrad or
-//! zainod involved.
+//! zingod involved.
 //!
 //! [`MockChain`] holds compact blocks (with correct `prev_hash` linkage
 //! and cumulative `chain_metadata` tree sizes), full transaction bytes
@@ -19,20 +19,21 @@
 //! appends every output to its commitment trees and the wallet's scan
 //! of those blocks reconstructs the same tree.
 //!
-//! Available to zingolib's own unit tests and, via the `testutils`
-//! feature, to downstream test crates (e.g. libtonode-tests), the
+//! Available to zingolib's own unit tests and, via the
+//! `experimental` feature, to downstream test crates (e.g. libtonode-tests), the
 //! rescan-idempotence family's offline seam.
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::pin::Pin;
+use std::sync::atomic;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use tokio::sync::{RwLock, mpsc};
 use tokio_stream::Stream;
 
-use zaino_proto::tonic::{self, Code, Request, Response, Status};
+use tonic::{Code, Request, Response, Status};
 use zl_netutils::lightwallet_protocol::{
     Address, AddressList, Balance, BlockId, BlockRange, ChainMetadata, ChainSpec, CompactBlock,
     CompactOrchardAction, CompactSaplingOutput, CompactSaplingSpend, CompactTx, CompactTxIn,
@@ -49,22 +50,23 @@ use orchard::circuit::{OrchardCircuitVersion, VerifyingKey as OrchardVerifyingKe
 use orchard::tree::MerkleHashOrchard;
 use sapling_crypto::circuit::{OutputVerifyingKey, SpendVerifyingKey};
 use zcash_primitives::merkle_tree::{HashSer, read_commitment_tree, write_commitment_tree};
-#[cfg(test)]
-use zcash_primitives::transaction::fees::zip317::MARGINAL_FEE;
+use zcash_primitives::transaction::components::transparent::read_script;
 use zcash_primitives::transaction::sighash::{PrecomputedSighashData, SignableInput};
-use zcash_primitives::transaction::{Authorized, Transaction, TransactionData, TxId, TxVersion};
+use zcash_primitives::transaction::{
+    Authorized, Transaction, TransactionData, TxId, TxVersion, coinbase,
+};
 use zcash_protocol::consensus::{
     BlockHeight, BranchId, COINBASE_MATURITY_BLOCKS, NetworkUpgrade, Parameters,
 };
+use zcash_protocol::local_consensus::LocalNetwork;
 use zcash_protocol::value::{ZatBalance, Zatoshis};
 use zcash_protocol::{PoolType, ShieldedPool};
 use zcash_transparent::address::Script;
 use zcash_transparent::bundle::{
     Authorization as TransparentAuthorization, Authorized as TransparentAuthorized,
-    Bundle as TransparentBundle, MapAuth as TransparentMapAuth, OutPoint, TxIn, TxOut,
+    MapAuth as TransparentMapAuth, OutPoint, TxIn,
 };
 use zcash_transparent::sighash::TransparentAuthorizingContext;
-use zingo_common_components::protocol::ActivationHeights;
 
 use crate::config::{ChainType, ClientConfig, ClientConfigBuilder, WalletConfig};
 use crate::lightclient::LightClient;
@@ -74,19 +76,25 @@ use crate::testutils::fee_tables;
 use crate::testutils::lightclient::{from_inputs, get_base_address};
 use crate::testutils::synthetic_wallet::SyntheticWalletBuilder;
 use crate::wallet::WalletSettings;
-use crate::wallet::fees::StandardFeeReport;
+#[cfg(test)]
+use crate::wallet::fees::REVISION_1_MARGINAL_FEE;
+use crate::wallet::fees::StandardFeeSummary;
 use crate::wallet::transparent::{MAX_OP_RETURN_BYTES, null_data_payload};
 
 type SaplingTree =
     CommitmentTree<sapling_crypto::Node, { sapling_crypto::NOTE_COMMITMENT_TREE_DEPTH }>;
 type OrchardTree = CommitmentTree<MerkleHashOrchard, 32>;
+type TxOut = zcash_transparent::bundle::TxOut<Zatoshis>;
+type TransparentBundle<A> = zcash_transparent::bundle::Bundle<A, Zatoshis>;
 
 const MIN_MEMPOOL_FEE_RATE_ZAT_PER_KB: u64 = 100;
 const BYTES_PER_KB: u64 = 1000;
 const BLOCK_UNPAID_ACTION_LIMIT: usize = 50;
-const ZAINO_SEND_ERROR_PREFIX: &str = "unhandled rpc-specific zaino_fetch::jsonrpsee::response::SendTransactionError error: RPC Error";
-const ZAINO_DUPLICATE_CODE: i32 = -1;
-const ZAINO_REJECTION_CODE: i32 = -26;
+pub(crate) const VALIDATOR_MISC_CODE: i32 = -1;
+const VALIDATOR_DESERIALIZATION_CODE: i32 = -22;
+pub(crate) const VALIDATOR_VERIFY_CODE: i32 = -25;
+#[cfg(test)]
+pub(crate) const VALIDATOR_REJECTED_CODE: i32 = -26;
 const STREAM_EOF_MESSAGE: &str = "Unexpected EOF decoding stream.";
 const MEMPOOL_RAW_TRANSACTION_HEIGHT: u64 = 0;
 const BLOCK_TIME_BASE: u32 = 1_700_000_000;
@@ -312,13 +320,13 @@ impl fmt::Display for Rejection {
             Self::UnknownInput(outpoint) => write!(
                 f,
                 "transparent input {}:{} does not exist",
-                outpoint.txid(),
+                TxId::from_bytes(*outpoint.hash()),
                 outpoint.n()
             ),
             Self::SpentInput(outpoint) => write!(
                 f,
                 "transparent input {}:{} was already spent",
-                outpoint.txid(),
+                TxId::from_bytes(*outpoint.hash()),
                 outpoint.n()
             ),
             Self::ImmatureCoinbase {
@@ -361,14 +369,23 @@ impl fmt::Display for Rejection {
 }
 
 impl Rejection {
-    /// Returns the rejection as the gRPC status zaino would return.
-    pub fn status(&self) -> Status {
-        zaino_send_error(ZAINO_REJECTION_CODE, &self.to_string())
+    pub fn code(&self) -> i32 {
+        match self {
+            Self::Unparseable(_) => VALIDATOR_DESERIALIZATION_CODE,
+            _ => VALIDATOR_VERIFY_CODE,
+        }
+    }
+
+    pub fn reply(&self) -> SendResponse {
+        refusal(self.code(), &self.to_string())
     }
 }
 
-fn zaino_send_error(code: i32, text: &str) -> Status {
-    Status::internal(format!("{ZAINO_SEND_ERROR_PREFIX} (code: {code}): {text}"))
+fn refusal(code: i32, text: &str) -> SendResponse {
+    SendResponse {
+        error_code: code,
+        error_message: text.to_string(),
+    }
 }
 
 /// Applies zebra's ZIP 317 mempool checks: minimum fee rate and unpaid action limit.
@@ -509,9 +526,38 @@ struct MempoolState {
     outputs: HashMap<OutPoint, TxOut>,
 }
 
+#[derive(Debug, Default)]
+struct ServeCounters {
+    transparent_blocks: atomic::AtomicUsize,
+    reply_bytes: atomic::AtomicUsize,
+}
+
+impl ServeCounters {
+    /// - Adds the encoded length of `message` to the reply byte count.
+    fn reply<T: prost::Message>(&self, message: T) -> Response<T> {
+        self.reply_bytes
+            .fetch_add(message.encoded_len(), atomic::Ordering::Relaxed);
+        Response::new(message)
+    }
+
+    /// - Adds the encoded length of every item to the reply byte count.
+    fn stream<T: prost::Message>(&self, items: &[T]) {
+        let stream_bytes = items.iter().map(|item| item.encoded_len()).sum();
+        self.reply_bytes
+            .fetch_add(stream_bytes, atomic::Ordering::Relaxed);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServeCounts {
+    pub transaction_requests: usize,
+    pub transparent_blocks: usize,
+    pub reply_bytes: usize,
+}
+
 /// The fabricated chain: blocks, transactions, tree states, mempool.
 pub struct MockChain {
-    activation_heights: ActivationHeights,
+    activation_heights: LocalNetwork,
     /// `blocks[i]` is the block at height `i + 1`.
     blocks: Vec<CompactBlock>,
     transactions: HashMap<TxId, Mined>,
@@ -561,6 +607,8 @@ pub struct MockChain {
     /// requested range, and how many transactions were streamed back.
     /// Diagnostic surface for transparent-detection failures.
     taddr_request_log: Vec<String>,
+    transaction_request_log: Vec<TxId>,
+    serve_counters: ServeCounters,
     /// The `lightwalletProtocolVersion` reported by `GetLightdInfo`. Defaults to v0.5.0, the minimum version sync
     /// accepts. Set it lower, or empty for a server pre-dating the field, to exercise the rejection of old servers.
     pub lightwallet_protocol_version: String,
@@ -568,7 +616,7 @@ pub struct MockChain {
     /// standard marginal fee, estimator version 0, so every test prices by
     /// the standard rule unless it sets this to a backend the wallet must
     /// pay more than standard.
-    pub standard_fee: StandardFeeReport,
+    pub standard_fee: StandardFeeSummary,
     /// Bumped by [`MockChain::reorg_to`]. Folded into the hashes of
     /// blocks mined afterwards so a re-mined branch is distinguishable
     /// from the branch it replaced. A wallet detects the reorg by hash
@@ -608,6 +656,12 @@ impl RequestedPools {
                 Ok(ProtoPoolType::Sapling) => pools.sapling = true,
                 Ok(ProtoPoolType::Orchard) => pools.orchard = true,
                 Ok(ProtoPoolType::Ironwood) => pools.ironwood = true,
+                // `LightdInfo.pq_compact_support` = false (protocol: such a server answers UNIMPLEMENTED)
+                Ok(ProtoPoolType::PqTransparent) => {
+                    return Err(Status::unimplemented(
+                        "this indexer serves no post-quantum transparent compact data",
+                    ));
+                }
                 Ok(ProtoPoolType::Invalid) | Err(_) => {
                     return Err(Status::invalid_argument(format!(
                         "invalid pool type {pool_type}"
@@ -801,17 +855,18 @@ fn anchors_of(transaction: &Transaction) -> Vec<PoolAnchor> {
 fn spent_outpoints_of(transaction: &Transaction) -> Vec<OutPoint> {
     transaction
         .transparent_bundle()
-        .filter(|bundle| !bundle.is_coinbase())
+        .filter(|_| !coinbase::is_coinbase(transaction))
         .into_iter()
-        .flat_map(|bundle| bundle.vin.iter())
-        .map(|txin| txin.prevout().clone())
+        .flat_map(|bundle| bundle.prevouts())
+        .cloned()
         .collect()
 }
 
 fn logical_actions(transaction: &Transaction) -> usize {
-    let (transparent_inputs, transparent_outputs) = transaction
-        .transparent_bundle()
-        .map_or((0, 0), |bundle| (bundle.vin.len(), bundle.vout.len()));
+    let (transparent_inputs, transparent_outputs) =
+        transaction.transparent_bundle().map_or((0, 0), |bundle| {
+            (bundle.input_count(), bundle.output_count())
+        });
     let (sapling_spends, sapling_outputs) = transaction.sapling_bundle().map_or((0, 0), |bundle| {
         (
             bundle.shielded_spends().len(),
@@ -845,8 +900,8 @@ fn transparent_output_total(transaction: &Transaction) -> Zatoshis {
     transaction
         .transparent_bundle()
         .into_iter()
-        .flat_map(|bundle| bundle.vout.iter())
-        .try_fold(Zatoshis::ZERO, |total, txout| total + txout.value())
+        .flat_map(|bundle| bundle.output_values())
+        .try_fold(Zatoshis::ZERO, |total, value| total + value)
         .expect("chain values stay within the money range")
 }
 
@@ -871,7 +926,7 @@ fn coinbase_script_sig(height: BlockHeight) -> Script {
     };
     let mut encoded = vec![push.len() as u8];
     encoded.extend(push);
-    Script::read(encoded.as_slice()).expect("a height push is a valid script")
+    read_script(encoded.as_slice()).expect("a height push is a valid script")
 }
 
 /// Serializes an unsigned transparent-only transaction for the branch at `height`.
@@ -893,11 +948,7 @@ pub fn transparent_only_transaction_expiring(
     inputs: Vec<TxIn<TransparentAuthorized>>,
     outputs: Vec<TxOut>,
 ) -> Vec<u8> {
-    let bundle = TransparentBundle {
-        vin: inputs,
-        vout: outputs,
-        authorization: TransparentAuthorized,
-    };
+    let bundle = TransparentBundle::from_legacy_parts(inputs, outputs, TransparentAuthorized);
     transaction_bytes_for_branch(
         BranchId::for_height(chain_type, height),
         expiry,
@@ -945,6 +996,7 @@ fn transaction_bytes_for_branch(
                 sapling,
                 orchard,
             )
+            .expect("the suggested version of a released branch precedes V7")
         }
     };
     let mut bytes = vec![];
@@ -971,7 +1023,7 @@ impl MockChain {
     }
 
     /// Creates an empty regtest chain with the given activation schedule.
-    pub fn with_activation_heights(activation_heights: ActivationHeights) -> Self {
+    pub fn with_activation_heights(activation_heights: LocalNetwork) -> Self {
         let sapling_tree = SaplingTree::empty();
         let orchard_tree = OrchardTree::empty();
         let ironwood_tree = OrchardTree::empty();
@@ -999,8 +1051,10 @@ impl MockChain {
             answer_sends_with_error_code: None,
             rejected_sends: 0,
             taddr_request_log: Vec::new(),
+            transaction_request_log: Vec::new(),
+            serve_counters: ServeCounters::default(),
             lightwallet_protocol_version: "v0.5.0".to_string(),
-            standard_fee: StandardFeeReport::default(),
+            standard_fee: StandardFeeSummary::default(),
             branch_seed: 0,
         }
     }
@@ -1011,7 +1065,7 @@ impl MockChain {
     }
 
     /// Returns the activation schedule.
-    pub fn activation_heights(&self) -> ActivationHeights {
+    pub fn activation_heights(&self) -> LocalNetwork {
         self.activation_heights
     }
 
@@ -1019,6 +1073,24 @@ impl MockChain {
     /// transparent-detection failures in tests.
     pub fn taddr_request_log(&self) -> &[String] {
         &self.taddr_request_log
+    }
+
+    pub fn transaction_request_log(&self) -> &[TxId] {
+        &self.transaction_request_log
+    }
+
+    pub fn serve_counts(&self) -> ServeCounts {
+        ServeCounts {
+            transaction_requests: self.transaction_request_log.len(),
+            transparent_blocks: self
+                .serve_counters
+                .transparent_blocks
+                .load(atomic::Ordering::Relaxed),
+            reply_bytes: self
+                .serve_counters
+                .reply_bytes
+                .load(atomic::Ordering::Relaxed),
+        }
     }
 
     /// The height of the chain tip (0 on an empty chain).
@@ -1156,17 +1228,19 @@ impl MockChain {
         transaction: &Transaction,
         next_height: BlockHeight,
         mempool: &MempoolState,
-    ) -> Result<Vec<TxOut>, Rejection> {
+    ) -> Result<Vec<(OutPoint, TxOut)>, Rejection> {
         let Some(bundle) = transaction.transparent_bundle() else {
             return Ok(Vec::new());
         };
         bundle
-            .vin
+            .vin()
             .iter()
             .map(|txin| {
                 let outpoint = txin.prevout();
-                self.previous_output(outpoint, next_height, mempool)?
-                    .ok_or_else(|| Rejection::UnknownInput(outpoint.clone()))
+                let output = self
+                    .previous_output(outpoint, next_height, mempool)?
+                    .ok_or_else(|| Rejection::UnknownInput(outpoint.clone()))?;
+                Ok((outpoint.clone(), output))
             })
             .collect()
     }
@@ -1181,7 +1255,7 @@ impl MockChain {
             for (n, output) in transaction
                 .transparent_bundle()
                 .into_iter()
-                .flat_map(|bundle| bundle.vout.iter().enumerate())
+                .flat_map(|bundle| bundle.vout().iter().enumerate())
             {
                 state
                     .outputs
@@ -1200,12 +1274,12 @@ impl MockChain {
         let Some(bundle) = transaction.transparent_bundle() else {
             return Ok(Some(Zatoshis::ZERO));
         };
-        if bundle.is_coinbase() {
+        if coinbase::is_coinbase(transaction) {
             return Ok(Some(Zatoshis::ZERO));
         }
         let mut total = Zatoshis::ZERO;
         let mut all_known = true;
-        for txin in &bundle.vin {
+        for txin in bundle.vin() {
             let outpoint = txin.prevout();
             let Some(previous_output) = self.previous_output(outpoint, next_height, mempool)?
             else {
@@ -1232,7 +1306,7 @@ impl MockChain {
         next_height: BlockHeight,
         mempool: &MempoolState,
     ) -> Result<Option<TxOut>, Rejection> {
-        let Some(mined) = self.transactions.get(outpoint.txid()) else {
+        let Some(mined) = self.transactions.get(&TxId::from_bytes(*outpoint.hash())) else {
             return Ok(mempool.outputs.get(outpoint).cloned());
         };
         let previous = self.parse_transaction(&mined.bytes, mined.height);
@@ -1240,7 +1314,7 @@ impl MockChain {
             return Ok(None);
         };
         if self.rules.coinbase_maturity
-            && previous_bundle.is_coinbase()
+            && coinbase::is_coinbase(&previous)
             && next_height - mined.height < COINBASE_MATURITY_BLOCKS
         {
             return Err(Rejection::ImmatureCoinbase {
@@ -1248,7 +1322,7 @@ impl MockChain {
                 next_height,
             });
         }
-        Ok(previous_bundle.vout.get(outpoint.n() as usize).cloned())
+        Ok(previous_bundle.vout().get(outpoint.n() as usize).cloned())
     }
 
     /// The validator finishing verification: queued transactions enter
@@ -1541,7 +1615,7 @@ impl MockChain {
             let Some(bundle) = transaction.transparent_bundle() else {
                 continue;
             };
-            for (index, txout) in bundle.vout.iter().enumerate() {
+            for (index, txout) in bundle.vout().iter().enumerate() {
                 let outpoint = OutPoint::new(*txid.as_ref(), index as u32);
                 if *txout.script_pubkey() != target_script
                     || self.spent_outpoints.contains(&outpoint)
@@ -1555,6 +1629,7 @@ impl MockChain {
                     script: target_script.0.0.clone(),
                     value_zat: i64::from(ZatBalance::from(txout.value())),
                     height: u64::from(u32::from(mined.height)),
+                    pq: None,
                 });
             }
         }
@@ -1632,23 +1707,21 @@ fn check_fee(
 
 #[derive(Debug)]
 struct SighashInputs {
-    inputs: Vec<TxOut>,
+    inputs: Vec<(OutPoint, TxOut)>,
 }
 
 impl TransparentAuthorization for SighashInputs {
     type ScriptSig = ();
 }
 
-impl TransparentAuthorizingContext for SighashInputs {
-    fn input_amounts(&self) -> Vec<Zatoshis> {
-        self.inputs.iter().map(TxOut::value).collect()
-    }
-
-    fn input_scriptpubkeys(&self) -> Vec<Script> {
+impl TransparentAuthorizingContext<Zatoshis> for SighashInputs {
+    fn spent_outputs<'a>(&'a self) -> impl ExactSizeIterator<Item = (&'a OutPoint, &'a TxOut)>
+    where
+        Zatoshis: 'a,
+    {
         self.inputs
             .iter()
-            .map(|input| input.script_pubkey().clone())
-            .collect()
+            .map(|(outpoint, output)| (outpoint, output))
     }
 }
 
@@ -1661,7 +1734,7 @@ impl zcash_primitives::transaction::Authorization for SighashAuthorization {
     type OrchardAuth = orchard::bundle::Authorized;
 }
 
-struct ToSighashInputs(Vec<TxOut>);
+struct ToSighashInputs(Vec<(OutPoint, TxOut)>);
 
 impl TransparentMapAuth<TransparentAuthorized, SighashInputs> for ToSighashInputs {
     fn map_script_sig(&self, _: Script) {}
@@ -1673,13 +1746,16 @@ impl TransparentMapAuth<TransparentAuthorized, SighashInputs> for ToSighashInput
     }
 }
 
-fn shielded_sighash(transaction: Transaction, inputs: Vec<TxOut>) -> [u8; 32] {
+/// - Panics on V7 transaction (mock chain mines none)
+fn shielded_sighash(transaction: Transaction, inputs: Vec<(OutPoint, TxOut)>) -> [u8; 32] {
     let data: TransactionData<SighashAuthorization> =
         transaction
             .into_data()
             .map_authorization(ToSighashInputs(inputs), (), ());
-    *PrecomputedSighashData::new(data)
+    *PrecomputedSighashData::new(data, &())
+        .expect("the mock chain mines pre-V7 transactions and holds every output they spend")
         .signature_hash(&SignableInput::Shielded)
+        .expect("the mock chain mines transactions from Overwinter on")
         .as_ref()
 }
 
@@ -1687,11 +1763,10 @@ fn shielded_sighash(transaction: Transaction, inputs: Vec<TxOut>) -> [u8; 32] {
 fn sapling_verifying_keys() -> &'static (SpendVerifyingKey, OutputVerifyingKey) {
     static KEYS: OnceLock<(SpendVerifyingKey, OutputVerifyingKey)> = OnceLock::new();
     KEYS.get_or_init(|| {
-        zcash_proofs::prover::LocalTxProver::from_bytes(
-            crate::SaplingParams::SPEND,
-            crate::SaplingParams::OUTPUT,
-        )
-        .verifying_keys()
+        let params = crate::wallet::sapling_params::load()
+            .expect("the mock indexer runs where the Sapling parameters load");
+        zcash_proofs::prover::LocalTxProver::from_bytes(&params.spend, &params.output)
+            .verifying_keys()
     })
 }
 
@@ -1770,7 +1845,7 @@ fn check_standard_scripts(transaction: &Transaction) -> Result<(), Rejection> {
         return Ok(());
     };
     let mut null_data_outputs = 0;
-    for (index, output) in bundle.vout.iter().enumerate() {
+    for (index, output) in bundle.vout().iter().enumerate() {
         let script = output.script_pubkey().0.0.as_slice();
         if is_p2pkh(script) || is_p2sh(script) {
             continue;
@@ -1845,16 +1920,16 @@ fn compact_transaction(index: u64, transaction: &Transaction) -> CompactTx {
     let vin = transaction
         .transparent_bundle()
         .iter()
-        .flat_map(|bundle| bundle.vin.iter())
+        .flat_map(|bundle| bundle.vin())
         .map(|txin| CompactTxIn {
-            prevout_txid: txin.prevout().txid().as_ref().to_vec(),
+            prevout_txid: txin.prevout().hash().to_vec(),
             prevout_index: txin.prevout().n(),
         })
         .collect();
     let vout = transaction
         .transparent_bundle()
         .iter()
-        .flat_map(|bundle| bundle.vout.iter())
+        .flat_map(|bundle| bundle.vout())
         .map(|txout| CompactTxOut {
             value: u64::from(txout.value()),
             script_pub_key: txout.script_pubkey().0.0.clone(),
@@ -1870,6 +1945,8 @@ fn compact_transaction(index: u64, transaction: &Transaction) -> CompactTx {
         ironwood_actions,
         vin,
         vout,
+        pq_vin: vec![],
+        pq_vout: vec![],
     }
 }
 
@@ -1943,6 +2020,13 @@ impl MockIndexerService {
                 reduce_to_nullifiers(block);
             }
         }
+        if pools.transparent {
+            chain
+                .serve_counters
+                .transparent_blocks
+                .fetch_add(blocks.len(), atomic::Ordering::Relaxed);
+        }
+        chain.serve_counters.stream(&blocks);
         Ok(Response::new(stream_with_fault(blocks, fault)))
     }
 
@@ -1977,7 +2061,7 @@ impl CompactTxStreamer for MockIndexerService {
     ) -> Result<Response<BlockId>, Status> {
         self.fault_for(Rpc::LatestBlock).await?;
         let chain = self.chain.read().await;
-        Ok(Response::new(BlockId {
+        Ok(chain.serve_counters.reply(BlockId {
             height: u64::from(chain.tip()),
             hash: chain.tip_hash(),
         }))
@@ -1988,13 +2072,13 @@ impl CompactTxStreamer for MockIndexerService {
         let height = request.into_inner().height;
         let chain = self.chain.read().await;
         if height == u64::from(u32::from(GENESIS_HEIGHT)) {
-            return Ok(Response::new(chain.genesis_compact_block()));
+            return Ok(chain.serve_counters.reply(chain.genesis_compact_block()));
         }
         chain
             .blocks
             .get(height as usize - 1)
             .cloned()
-            .map(Response::new)
+            .map(|block| chain.serve_counters.reply(block))
             .ok_or_else(|| Status::not_found(format!("no block at height {height}")))
     }
 
@@ -2033,7 +2117,7 @@ impl CompactTxStreamer for MockIndexerService {
         let chain = self.chain.read().await;
         chain
             .tree_state_at(height)
-            .map(Response::new)
+            .map(|tree_state| chain.serve_counters.reply(tree_state))
             .ok_or_else(|| Status::not_found(format!("no tree state at height {height}")))
     }
 
@@ -2046,7 +2130,7 @@ impl CompactTxStreamer for MockIndexerService {
         let tip = chain.tip();
         chain
             .tree_state_at(tip)
-            .map(Response::new)
+            .map(|tree_state| chain.serve_counters.reply(tree_state))
             .ok_or_else(|| Status::internal("tip tree state always exists"))
     }
 
@@ -2057,7 +2141,7 @@ impl CompactTxStreamer for MockIndexerService {
     ) -> Result<Response<Self::GetSubtreeRootsStream>, Status> {
         let fault = self.fault_for(Rpc::SubtreeRoots).await?;
         // A short regtest chain has no completed shards; an empty stream
-        // is exactly what zainod serves in the live suites.
+        // is exactly what zingod serves in the live suites.
         Ok(Response::new(stream_with_fault(Vec::new(), fault)))
     }
 
@@ -2065,18 +2149,20 @@ impl CompactTxStreamer for MockIndexerService {
         &self,
         request: Request<TxFilter>,
     ) -> Result<Response<RawTransaction>, Status> {
-        self.fault_for(Rpc::Transaction).await?;
         let txid: [u8; 32] = request
             .into_inner()
             .hash
             .try_into()
             .map_err(|_| Status::invalid_argument("txid must be 32 bytes"))?;
+        let txid = TxId::from_bytes(txid);
+        self.chain.write().await.transaction_request_log.push(txid);
+        self.fault_for(Rpc::Transaction).await?;
         let chain = self.chain.read().await;
         chain
             .transactions
-            .get(&TxId::from_bytes(txid))
+            .get(&txid)
             .map(|mined| {
-                Response::new(RawTransaction {
+                chain.serve_counters.reply(RawTransaction {
                     data: mined.bytes.clone(),
                     height: u64::from(u32::from(mined.height)),
                 })
@@ -2105,15 +2191,12 @@ impl CompactTxStreamer for MockIndexerService {
             }));
         }
         // The validator rejects resubmitted bytes rather than
-        // re-accepting them, with a phase-specific message; reproduce
-        // both rejections verbatim as zainod 0.6.0-rc.1 surfaces them
-        // (zingolabs/zaino#1392), so client handling is exercised
-        // against the messages it really receives.
+        // re-accepting them, with a phase-specific message.
         if chain.mempool.contains(&bytes) {
-            return Err(zaino_send_error(
-                ZAINO_DUPLICATE_CODE,
+            return Ok(Response::new(refusal(
+                VALIDATOR_MISC_CODE,
                 "transaction already exists in mempool",
-            ));
+            )));
         }
         if chain.download_queue.contains(&bytes) {
             if chain.queued_rejections_before_promotion == 0 {
@@ -2121,46 +2204,42 @@ impl CompactTxStreamer for MockIndexerService {
                 // promotes and this probe already sees the
                 // mempool-phase rejection.
                 chain.promote_download_queue();
-                return Err(zaino_send_error(
-                    ZAINO_DUPLICATE_CODE,
+                return Ok(Response::new(refusal(
+                    VALIDATOR_MISC_CODE,
                     "transaction already exists in mempool",
-                ));
+                )));
             }
             chain.queued_rejections_before_promotion -= 1;
-            return Err(zaino_send_error(
-                ZAINO_DUPLICATE_CODE,
+            return Ok(Response::new(refusal(
+                VALIDATOR_MISC_CODE,
                 "transaction dropped because it is already queued for download",
-            ));
+            )));
         }
         // The fault of issue #2450: delivery happened, the caller
         // never learns.
         match chain.lose_next_send_response.take() {
-            Some(LostSendDestination::Mempool) => {
-                chain
-                    .submit_transaction(bytes)
-                    .map_err(|rejection| rejection.status())?;
-                Err(Status::deadline_exceeded(
+            Some(LostSendDestination::Mempool) => match chain.submit_transaction(bytes) {
+                Ok(_) => Err(Status::deadline_exceeded(
                     "mock fault: response lost after mempool acceptance",
-                ))
-            }
-            Some(LostSendDestination::DownloadQueue) => {
-                chain
-                    .validate(&bytes)
-                    .map_err(|rejection| rejection.status())?;
-                chain.download_queue.push(bytes);
-                Err(Status::deadline_exceeded(
-                    "mock fault: response lost while queued for download",
-                ))
-            }
-            None => {
-                let txid = chain
-                    .submit_transaction(bytes)
-                    .map_err(|rejection| rejection.status())?;
-                Ok(Response::new(SendResponse {
+                )),
+                Err(rejection) => Ok(Response::new(rejection.reply())),
+            },
+            Some(LostSendDestination::DownloadQueue) => match chain.validate(&bytes) {
+                Ok(_) => {
+                    chain.download_queue.push(bytes);
+                    Err(Status::deadline_exceeded(
+                        "mock fault: response lost while queued for download",
+                    ))
+                }
+                Err(rejection) => Ok(Response::new(rejection.reply())),
+            },
+            None => Ok(Response::new(match chain.submit_transaction(bytes) {
+                Ok(txid) => SendResponse {
                     error_code: 0,
                     error_message: txid.to_string(),
-                }))
-            }
+                },
+                Err(rejection) => rejection.reply(),
+            })),
         }
     }
 
@@ -2191,18 +2270,18 @@ impl CompactTxStreamer for MockIndexerService {
                 continue;
             };
             let pays = bundle
-                .vout
+                .vout()
                 .iter()
                 .any(|txout| *txout.script_pubkey() == target_script);
-            let spends = bundle.vin.iter().any(|txin| {
+            let spends = bundle.vin().iter().any(|txin| {
                 chain
                     .transactions
-                    .get(txin.prevout().txid())
+                    .get(&TxId::from_bytes(*txin.prevout().hash()))
                     .and_then(|previous| {
                         let prev = chain.parse_transaction(&previous.bytes, previous.height);
                         prev.transparent_bundle().and_then(|prev_bundle| {
                             prev_bundle
-                                .vout
+                                .vout()
                                 .get(txin.prevout().n() as usize)
                                 .map(|prev_out| *prev_out.script_pubkey() == target_script)
                         })
@@ -2228,6 +2307,7 @@ impl CompactTxStreamer for MockIndexerService {
             })
             .collect();
         let served = raw.len();
+        chain.serve_counters.stream(&raw);
         drop(chain);
         self.chain.write().await.taddr_request_log.push(format!(
             "address={} range=[{start},{end}] served={served}",
@@ -2260,6 +2340,7 @@ impl CompactTxStreamer for MockIndexerService {
                 compact_transaction(i as u64 + 1, &chain.parse_transaction(bytes, height))
             })
             .collect();
+        chain.serve_counters.stream(&compact);
         Ok(Response::new(stream_with_fault(compact, fault)))
     }
 
@@ -2296,7 +2377,7 @@ impl CompactTxStreamer for MockIndexerService {
             .chain_type()
             .activation_height(NetworkUpgrade::Sapling)
             .map_or(0, |height| u64::from(u32::from(height)));
-        Ok(Response::new(LightdInfo {
+        Ok(chain.serve_counters.reply(LightdInfo {
             version: "mock-indexer".to_string(),
             vendor: "zingolib test".to_string(),
             taddr_support: true,
@@ -2316,7 +2397,7 @@ impl CompactTxStreamer for MockIndexerService {
     ) -> Result<Response<StandardFee>, Status> {
         self.fault_for(Rpc::StandardFee).await?;
         let chain = self.chain.read().await;
-        Ok(Response::new(StandardFee {
+        Ok(chain.serve_counters.reply(StandardFee {
             fee_zat: chain.standard_fee.fee_zat,
             estimator_version: chain.standard_fee.estimator_version,
         }))
@@ -2337,7 +2418,7 @@ impl CompactTxStreamer for MockIndexerService {
                 .map(|utxo| utxo.value_zat)
                 .sum::<i64>();
         }
-        Ok(Response::new(Balance { value_zat }))
+        Ok(chain.serve_counters.reply(Balance { value_zat }))
     }
 
     async fn get_taddress_balance_stream(
@@ -2356,7 +2437,7 @@ impl CompactTxStreamer for MockIndexerService {
                 .map(|utxo| utxo.value_zat)
                 .sum::<i64>();
         }
-        Ok(Response::new(Balance { value_zat }))
+        Ok(chain.serve_counters.reply(Balance { value_zat }))
     }
 
     async fn get_address_utxos(
@@ -2404,14 +2485,12 @@ fn unix_micros() -> i64 {
 }
 
 fn taddr_script(address: &str, chain_type: &ChainType) -> Result<Script, String> {
-    use pepper_sync::keys::decode_address;
-    use zcash_client_backend::address::Address as DecodedAddress;
+    use zcash_keys::encoding::AddressCodec;
+    use zcash_transparent::address::TransparentAddress;
 
-    match decode_address(chain_type, address) {
-        Ok(DecodedAddress::Transparent(taddr)) => Ok(taddr.script().into()),
-        Ok(_) => Err(format!("{address} is not a transparent address")),
-        Err(e) => Err(format!("undecodable address {address}: {e:?}")),
-    }
+    TransparentAddress::decode(chain_type, address)
+        .map(|taddr| taddr.script().into())
+        .map_err(|e| format!("{address} is not a transparent address: {e:?}"))
 }
 
 /// A launched mock network: the chain handle, the serving task, and a
@@ -2541,6 +2620,7 @@ impl MockNet {
         let builder = ClientConfig::builder()
             .set_chain_type(self.chain_type)
             .set_indexer_uri(self.indexer_uri.clone())
+            .send_over_nakednet_if_compiled()
             .set_wallet_dir(wallet_dir.path().to_path_buf());
         self.wallet_dirs.push(wallet_dir);
         builder
@@ -2588,7 +2668,6 @@ impl MockNet {
             )
             .await
             .expect("sapling-only address generation succeeds");
-        attach_mock_mixnet(&mut lightclient).await;
         lightclient
     }
 
@@ -2601,32 +2680,15 @@ impl MockNet {
         let config = ClientConfig::builder()
             .set_chain_type(self.chain_type)
             .set_indexer_uri(self.indexer_uri.clone())
+            .send_over_nakednet_if_compiled()
             .set_wallet_dir(wallet_dir.path().to_path_buf())
             .set_wallet_config(WalletConfig::Read)
             .build()
             .unwrap();
-        let mut lightclient = LightClient::new(config, true)
+        LightClient::new(config, true)
             .await
-            .expect("mock-net client construction succeeds");
-        attach_mock_mixnet(&mut lightclient).await;
-        lightclient
+            .expect("mock-net client construction succeeds")
     }
-}
-
-// Mock-net clients run with Mixnet Mode switched on, so every
-// chain-mock send walks the fail-closed route resolver and the
-// escalation orchestration instead of quietly consenting to nakednet.
-// The address is never dialed: the transmit path pairs this slot
-// state with arms that submit over the mock indexer's channel.
-// Without the nym feature there is no mixnet and sends stay
-// nakednet, so the same tests cover both routes across the
-// feature matrix.
-#[allow(unused_variables)]
-async fn attach_mock_mixnet(lightclient: &mut LightClient) {
-    #[cfg(feature = "nym")]
-    lightclient
-        .switch_on_mixnet_for_tests(crate::mocks::transmission::MOCK_SOCKS5_ADDR)
-        .await;
 }
 
 impl ConductChain for MockNet {
@@ -2672,7 +2734,7 @@ impl ConductChain for MockNet {
     }
 }
 
-fn ironwood_era(activation_heights: ActivationHeights, height: BlockHeight) -> bool {
+fn ironwood_era(activation_heights: LocalNetwork, height: BlockHeight) -> bool {
     let branch_id = BranchId::for_height(&ChainType::Regtest(activation_heights), height);
     matches!(TxVersion::suggested_for_branch(branch_id), TxVersion::V6)
 }
@@ -2685,7 +2747,7 @@ fn faucet_tip(height: BlockHeight) -> u32 {
 /// - Panics when an activation in `activation_heights` falls between `height` and the faucet's
 ///   proposal height, one above its clamped tip.
 pub async fn faucet_funding_transaction_on(
-    activation_heights: ActivationHeights,
+    activation_heights: LocalNetwork,
     height: BlockHeight,
     receivers: Vec<(&str, u64, Option<&str>)>,
 ) -> Vec<u8> {
@@ -2699,9 +2761,10 @@ pub async fn faucet_funding_transaction_on(
         tip + 1
     );
     let total: u64 = receivers.iter().map(|(_, value, _)| value).sum();
-    let builder = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::ABANDON_ART_SEED)
-        .activation_heights(activation_heights)
-        .tip(tip);
+    let builder =
+        SyntheticWalletBuilder::new(crate::testutils::test_vectors::seeds::ABANDON_ART_SEED)
+            .activation_heights(activation_heights)
+            .tip(tip);
     let wallet = if ironwood {
         builder.ironwood_note(total + FAUCET_HEADROOM)
     } else {
@@ -2748,7 +2811,7 @@ async fn next_shielded_coinbase(chain: &MockChain, miner: &str, reward: Zatoshis
 /// - Panics when an activation in `activation_heights` falls between `height` and the faucet's
 ///   proposal height, one above its clamped tip.
 pub async fn shielded_coinbase_transaction(
-    activation_heights: ActivationHeights,
+    activation_heights: LocalNetwork,
     height: BlockHeight,
     miner: &str,
     reward: Zatoshis,
@@ -2763,11 +2826,8 @@ pub async fn shielded_coinbase_transaction(
     let built = Transaction::read(built_bytes.as_slice(), branch_id)
         .expect("the faucet's own transaction parses on the branch it was aimed at");
     let input = TxIn::from_parts(OutPoint::NULL, coinbase_script_sig(height), u32::MAX);
-    let transparent = TransparentBundle {
-        vin: vec![input],
-        vout: vec![],
-        authorization: TransparentAuthorized,
-    };
+    let transparent =
+        TransparentBundle::from_legacy_parts(vec![input], vec![], TransparentAuthorized);
     transaction_bytes_for_branch(
         branch_id,
         height,
@@ -2808,7 +2868,7 @@ mod tests {
         chain
     }
 
-    fn pre_ironwood_activation_heights() -> ActivationHeights {
+    fn pre_ironwood_activation_heights() -> LocalNetwork {
         crate::testutils::mock_activation_heights_deferring_nu6_3(1_000)
     }
 
@@ -2818,7 +2878,7 @@ mod tests {
         value: Zatoshis,
         recipient: &str,
     ) -> Vec<u8> {
-        let empty_script = Script::read([0u8].as_slice()).unwrap();
+        let empty_script = read_script([0u8].as_slice()).expect("an empty script reads");
         let input = TxIn::from_parts(outpoint, empty_script, u32::MAX);
         let output = TxOut::new(value, taddr_script(recipient, &chain.chain_type()).unwrap());
         transparent_only_transaction(
@@ -2856,14 +2916,22 @@ mod tests {
     #[test]
     fn zip317_check_rejects_unpaid_actions_above_block_limit() {
         assert_eq!(
-            check_zip317_mempool_policy(BLOCK_UNPAID_ACTION_LIMIT + 2, MARGINAL_FEE, 100),
+            check_zip317_mempool_policy(
+                BLOCK_UNPAID_ACTION_LIMIT + 2,
+                REVISION_1_MARGINAL_FEE,
+                100
+            ),
             Err(Rejection::UnpaidActions {
                 unpaid: BLOCK_UNPAID_ACTION_LIMIT + 1,
                 limit: BLOCK_UNPAID_ACTION_LIMIT
             })
         );
         assert_eq!(
-            check_zip317_mempool_policy(BLOCK_UNPAID_ACTION_LIMIT + 1, MARGINAL_FEE, 100),
+            check_zip317_mempool_policy(
+                BLOCK_UNPAID_ACTION_LIMIT + 1,
+                REVISION_1_MARGINAL_FEE,
+                100
+            ),
             Ok(())
         );
     }
@@ -2964,13 +3032,9 @@ mod tests {
         let miner = synthetic_wallet::external_address(PoolType::Transparent);
         let coinbase = chain.mine_block_rewarding(&miner, REWARD, vec![]);
         let coinbase_outpoint = first_output(txid_of(&chain, &coinbase));
-        assert!(
-            chain
-                .parse_transaction(&coinbase, HEIGHT_ONE)
-                .transparent_bundle()
-                .unwrap()
-                .is_coinbase()
-        );
+        assert!(coinbase::is_coinbase(
+            &chain.parse_transaction(&coinbase, HEIGHT_ONE)
+        ));
 
         let spend = transparent_spend(&chain, coinbase_outpoint.clone(), SPEND_VALUE, &miner);
         assert_eq!(
@@ -3275,22 +3339,77 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn send_transaction_returns_rejection_in_zaino_error_format() {
+    async fn serve_counts_record_requests_blocks_and_bytes() -> Result<(), Status> {
+        const MINED_BLOCKS: u32 = 3;
+        const UNMINED_TXID_BYTE: u8 = 7;
+        let chain = Arc::new(RwLock::new(MockChain::new()));
+        chain.write().await.mine_empty_blocks(MINED_BLOCKS);
+        let service = MockIndexerService::new(chain.clone());
+        let unmined = TxId::from_bytes([UNMINED_TXID_BYTE; 32]);
+        let range = |pool_types| BlockRange {
+            start: Some(BlockId {
+                height: 1,
+                hash: Vec::new(),
+            }),
+            end: Some(BlockId {
+                height: u64::from(MINED_BLOCKS),
+                hash: Vec::new(),
+            }),
+            pool_types,
+        };
+
+        let refusal = service
+            .get_transaction(Request::new(TxFilter {
+                hash: unmined.as_ref().to_vec(),
+                ..Default::default()
+            }))
+            .await;
+        let _shielded_stream = service
+            .get_block_range(Request::new(range(Vec::new())))
+            .await?;
+        let shielded_only = chain.read().await.serve_counts();
+        let _transparent_stream = service
+            .get_block_range(Request::new(range(vec![ProtoPoolType::Transparent as i32])))
+            .await?;
+        let with_transparent = chain.read().await.serve_counts();
+
+        assert!(refusal.is_err());
+        assert_eq!(chain.read().await.transaction_request_log(), [unmined]);
+        assert_eq!(shielded_only.transaction_requests, 1);
+        assert_eq!(shielded_only.transparent_blocks, 0);
+        assert!(shielded_only.reply_bytes > 0);
+        assert_eq!(
+            u32::try_from(with_transparent.transparent_blocks),
+            Ok(MINED_BLOCKS)
+        );
+        assert!(with_transparent.reply_bytes > shielded_only.reply_bytes);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn send_transaction_answers_a_rejection_with_a_reply_as_zingod_does() {
         let chain = Arc::new(RwLock::new(MockChain::new()));
         let service = MockIndexerService::new(chain.clone());
         let bytes = funding_bytes(&*chain.read().await).await;
-        let status = service
+        let rejection = chain
+            .read()
+            .await
+            .validate(&bytes)
+            .expect_err("a fresh mock chain holds no anchor the funding transaction can name");
+        assert!(matches!(rejection, Rejection::UnknownAnchor(_)));
+        let reply = service
             .send_transaction(Request::new(RawTransaction {
                 data: bytes,
                 height: 0,
             }))
             .await
-            .unwrap_err();
-        assert_eq!(status.code(), Code::Internal);
-        assert!(status.message().starts_with(ZAINO_SEND_ERROR_PREFIX));
-        assert!(status.message().contains("anchor"));
+            .expect("the mock answers a rejection with a reply, never a status")
+            .into_inner();
+        assert_eq!(reply.error_code, VALIDATOR_VERIFY_CODE);
+        assert_eq!(reply, rejection.reply());
         assert_eq!(
-            crate::lightclient::transmit::classify_rejection(status.message()),
+            crate::lightclient::transmit::classify_rejection(&reply.error_message),
             crate::lightclient::transmit::RejectionClass::Transient
         );
         assert_eq!(chain.read().await.mempool_len(), 0);
@@ -3316,14 +3435,9 @@ mod tests {
         let data = chain
             .parse_transaction(bytes, chain.next_height())
             .into_data();
-        let transparent = data
-            .transparent_bundle()
-            .cloned()
-            .unwrap_or(TransparentBundle {
-                vin: vec![],
-                vout: vec![],
-                authorization: TransparentAuthorized,
-            });
+        let transparent = data.transparent_bundle().cloned().unwrap_or_else(|| {
+            TransparentBundle::from_legacy_parts(vec![], vec![], TransparentAuthorized)
+        });
         transaction_bytes_for_branch(
             data.consensus_branch_id(),
             expiry,
@@ -3354,14 +3468,14 @@ mod tests {
                 serialized.extend(&script);
                 TxOut::new(
                     Zatoshis::ZERO,
-                    Script::read(serialized.as_slice())
+                    read_script(serialized.as_slice())
                         .expect("a length-prefixed byte vector reads as a script"),
                 )
             })
             .collect();
         let input = TxIn::from_parts(
             OutPoint::new([0; 32], 0),
-            Script::read([0u8].as_slice()).expect("an empty script reads"),
+            read_script([0u8].as_slice()).expect("an empty script reads"),
             u32::MAX,
         );
         transparent_only_transaction(
@@ -3510,7 +3624,7 @@ mod tests {
         );
         let input = TxIn::from_parts(
             OutPoint::new([0; 32], 0),
-            Script::read([0u8].as_slice()).expect("an empty script reads"),
+            read_script([0u8].as_slice()).expect("an empty script reads"),
             u32::MAX,
         );
         let bytes = transparent_only_transaction(

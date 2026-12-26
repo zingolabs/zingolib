@@ -364,7 +364,7 @@ impl ProveOnce {
 
 /// Outcome of `crate::wallet::LightWallet::prepare_part`: either a ready
 /// proving closure or the reason the part must be skipped.
-pub enum PrepareResult {
+pub enum PrepareOutcome {
     /// All wallet data was extracted. The proving work does the
     /// CPU-intensive part on a background thread.
     Ready {
@@ -665,7 +665,7 @@ impl crate::wallet::LightWallet {
 
     /// Extracts all wallet data needed to prove one [`PartState::Assigned`]
     /// part and returns it as an owned proving closure. Returns
-    /// [`PrepareResult::Skip`] when the part cannot be materialized in this
+    /// [`PrepareOutcome::Skip`] when the part cannot be materialized in this
     /// pass (the tree state is unavailable, the boundary predates the
     /// NU6.3 activation, or the bound note is spent or has diverged from
     /// the part record), so one part's condition never aborts the whole
@@ -680,7 +680,7 @@ impl crate::wallet::LightWallet {
         account: zip32::AccountId,
         part: &mut PartRecord,
         params: &super::MigrationParams,
-    ) -> Result<PrepareResult, WalletError> {
+    ) -> Result<PrepareOutcome, WalletError> {
         use pepper_sync::wallet::{NoteInterface as _, OutputInterface as _};
 
         if part.state != PartState::Assigned {
@@ -696,7 +696,7 @@ impl crate::wallet::LightWallet {
         // and what its target height (and so its consensus branch) comes
         // from. They are different buckets, the anchor always the lower.
         let Some(anchor_bucket) = part.anchor_bucket else {
-            return Ok(PrepareResult::Skip(SkipReason::AnchorNotDrawn));
+            return Ok(PrepareOutcome::Skip(SkipReason::AnchorNotDrawn));
         };
         let grid = params.grid(self.chain_type);
         let boundary = grid.boundary_of(anchor_bucket);
@@ -708,7 +708,7 @@ impl crate::wallet::LightWallet {
         .ok_or_else(|| WalletError::MigrationBuild("NU6.3 has no activation height".to_string()))?
         .height();
         if boundary < activation {
-            return Ok(PrepareResult::Skip(SkipReason::BoundaryBeforeActivation {
+            return Ok(PrepareOutcome::Skip(SkipReason::BoundaryBeforeActivation {
                 boundary,
                 activation,
             }));
@@ -720,7 +720,7 @@ impl crate::wallet::LightWallet {
         // the boundary's tree state is known all the same.
         let scanned_to = self.sync_state.fully_scanned_height();
         if scanned_to.is_none_or(|scanned| scanned < boundary) {
-            return Ok(PrepareResult::Skip(SkipReason::StaleTreeState {
+            return Ok(PrepareOutcome::Skip(SkipReason::StaleTreeState {
                 scanned_to,
                 boundary,
             }));
@@ -730,7 +730,9 @@ impl crate::wallet::LightWallet {
             part.anchor_witness = self.capture_boundary_witness(part, boundary)?;
         }
         let Some(boundary_witness) = part.anchor_witness.clone() else {
-            return Ok(PrepareResult::Skip(SkipReason::MissedBoundary { boundary }));
+            return Ok(PrepareOutcome::Skip(SkipReason::MissedBoundary {
+                boundary,
+            }));
         };
 
         // Revalidate the bound note.
@@ -746,7 +748,7 @@ impl crate::wallet::LightWallet {
                 .nullifier()
                 .is_none_or(|nullifier| nullifier.to_bytes() != bound.nullifier)
             {
-                return Ok(PrepareResult::Skip(SkipReason::BoundNoteMismatch {
+                return Ok(PrepareOutcome::Skip(SkipReason::BoundNoteMismatch {
                     bound: bound.output_id,
                 }));
             }
@@ -754,7 +756,7 @@ impl crate::wallet::LightWallet {
                 || pepper_sync::pending_spends(&self.wallet_transactions)
                     .contains_key(&bound.output_id)
             {
-                return Ok(PrepareResult::Skip(SkipReason::BoundNoteSpent {
+                return Ok(PrepareOutcome::Skip(SkipReason::BoundNoteSpent {
                     bound: bound.output_id,
                 }));
             }
@@ -831,7 +833,7 @@ impl crate::wallet::LightWallet {
             params: params_clone,
         });
 
-        Ok(PrepareResult::Ready {
+        Ok(PrepareOutcome::Ready {
             prove,
             target_height,
             expiry_height,
@@ -888,8 +890,8 @@ impl crate::wallet::LightWallet {
         params: &super::MigrationParams,
     ) -> Result<MaterializeOutcome, WalletError> {
         match self.prepare_part(account, part, params)? {
-            PrepareResult::Skip(reason) => Ok(MaterializeOutcome::Skip(reason)),
-            PrepareResult::Ready {
+            PrepareOutcome::Skip(reason) => Ok(MaterializeOutcome::Skip(reason)),
+            PrepareOutcome::Ready {
                 prove,
                 target_height,
                 expiry_height,
@@ -930,7 +932,10 @@ impl ProveOnce {
         use zcash_protocol::memo::MemoBytes;
         use zcash_protocol::value::Zatoshis;
 
-        let orchard_fvk = orchard::keys::FullViewingKey::from(usk.orchard());
+        let no_spend_capability = || crate::wallet::error::KeyError::NoSpendCapability;
+        let orchard_sk = usk.orchard().ok_or_else(no_spend_capability)?;
+        let sapling_extsk = usk.sapling().ok_or_else(no_spend_capability)?;
+        let orchard_fvk = orchard::keys::FullViewingKey::from(orchard_sk);
         let recipient = orchard_fvk.address_at(0u32, zip32::Scope::Internal);
         let internal_ovk = orchard_fvk.to_ovk(zip32::Scope::Internal);
 
@@ -962,8 +967,9 @@ impl ProveOnce {
         let build_result = builder
             .build(
                 &zcash_transparent::builder::TransparentSigningSet::new(),
-                &[usk.sapling().clone()],
-                &[usk.orchard().into()],
+                &zcash_transparent::builder::NoPqKeys,
+                std::slice::from_ref(sapling_extsk),
+                &[orchard_sk.into()],
                 crate::utils::system_rng(),
                 &sapling_prover,
                 &sapling_prover,
@@ -1277,21 +1283,13 @@ mod tests {
     /// shape whose ambient post-sync refresh must not block synchronization
     /// (branch `fix/refresh_part_witnesses`).
     fn no_nu6_3_wallet() -> crate::wallet::LightWallet {
-        let heights = zingo_common_components::protocol::ActivationHeights::builder()
-            .set_overwinter(Some(1))
-            .set_sapling(Some(1))
-            .set_blossom(Some(1))
-            .set_heartwood(Some(1))
-            .set_canopy(Some(1))
-            .set_nu5(Some(1))
-            .set_nu6(Some(1))
-            .set_nu6_1(Some(1))
-            .set_nu6_2(Some(1))
-            .set_nu6_3(None)
-            .set_nu7(None)
-            .build();
+        let heights = crate::LocalNetwork::new(&[(
+            zcash_protocol::consensus::NetworkUpgrade::Nu6_2,
+            zcash_protocol::consensus::BlockHeight::from_u32(1),
+        )])
+        .expect("one activation step is in order");
         crate::testutils::synthetic_wallet::SyntheticWalletBuilder::new(
-            zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
         )
         .activation_heights(heights)
         .build()

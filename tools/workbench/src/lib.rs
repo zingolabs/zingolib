@@ -23,6 +23,7 @@ pub mod binding_manifest;
 pub mod binding_publish;
 pub mod cache_families;
 pub mod closed_pr_runs;
+pub mod complexity_gate;
 #[cfg(test)]
 mod crate_move;
 pub mod dupes_gate;
@@ -388,6 +389,8 @@ pub fn warn(message: &str) {
 }
 
 const LOCKFILE: &str = "Cargo.lock";
+const PACKAGE_KEY: &str = "package";
+const NAME_KEY: &str = "name";
 pub const MANIFEST_PATH_FLAG: &str = "--manifest-path";
 const LOCKED_FLAG: &str = "--locked";
 
@@ -890,8 +893,6 @@ mod tests {
     }
 
     const VERIFIER_SHIM: &str = "rustls-platform-verifier";
-    const PACKAGE_KEY: &str = "package";
-    const NAME_KEY: &str = "name";
     const SOURCE_KEY: &str = "source";
 
     #[test]

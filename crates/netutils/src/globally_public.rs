@@ -8,13 +8,12 @@
 
 use std::{future::Future, time::Duration};
 
-use lightwallet_protocol::{
+use crate::lightwallet_protocol::{
     Address, AddressList, Balance, GetAddressUtxosArg, GetAddressUtxosReply,
     GetAddressUtxosReplyList, RawTransaction, TransparentAddressBlockFilter,
 };
-use tonic::Request;
 
-use super::{GrpcIndexer, Indexer};
+use super::{GrpcIndexer, Indexer, IndexerError, IndexerStream, rpc, wire};
 
 /// Extension of [`Indexer`] for transparent address operations.
 ///
@@ -34,7 +33,7 @@ pub trait TransparentIndexer: Indexer {
         &mut self,
         filter: TransparentAddressBlockFilter,
         timeout: Duration,
-    ) -> impl Future<Output = Result<tonic::Streaming<RawTransaction>, tonic::Status>> + Send;
+    ) -> impl Future<Output = Result<IndexerStream<RawTransaction>, IndexerError>> + Send;
 
     /// Return a stream of transactions for a transparent address in a block range.
     ///
@@ -43,7 +42,7 @@ pub trait TransparentIndexer: Indexer {
         &mut self,
         filter: TransparentAddressBlockFilter,
         timeout: Duration,
-    ) -> impl Future<Output = Result<tonic::Streaming<RawTransaction>, tonic::Status>> + Send;
+    ) -> impl Future<Output = Result<IndexerStream<RawTransaction>, IndexerError>> + Send;
 
     /// Return the total confirmed balance for the given transparent addresses.
     ///
@@ -53,7 +52,7 @@ pub trait TransparentIndexer: Indexer {
         &mut self,
         addresses: AddressList,
         timeout: Duration,
-    ) -> impl Future<Output = Result<Balance, tonic::Status>> + Send;
+    ) -> impl Future<Output = Result<Balance, IndexerError>> + Send;
 
     /// Return the total confirmed balance by streaming addresses to the server.
     ///
@@ -64,7 +63,7 @@ pub trait TransparentIndexer: Indexer {
     fn get_taddress_balance_stream(
         &mut self,
         addresses: Vec<Address>,
-    ) -> impl Future<Output = Result<Balance, tonic::Status>> + Send;
+    ) -> impl Future<Output = Result<Balance, IndexerError>> + Send;
 
     /// Return UTXOs for the given addresses as a single response.
     ///
@@ -74,7 +73,7 @@ pub trait TransparentIndexer: Indexer {
         &mut self,
         arg: GetAddressUtxosArg,
         timeout: Duration,
-    ) -> impl Future<Output = Result<GetAddressUtxosReplyList, tonic::Status>> + Send;
+    ) -> impl Future<Output = Result<GetAddressUtxosReplyList, IndexerError>> + Send;
 
     /// Return a stream of UTXOs for the given addresses.
     ///
@@ -84,90 +83,71 @@ pub trait TransparentIndexer: Indexer {
         &mut self,
         arg: GetAddressUtxosArg,
         timeout: Duration,
-    ) -> impl Future<Output = Result<tonic::Streaming<GetAddressUtxosReply>, tonic::Status>> + Send;
+    ) -> impl Future<Output = Result<IndexerStream<GetAddressUtxosReply>, IndexerError>> + Send;
 }
 
-impl TransparentIndexer for GrpcIndexer {
+impl<V: wire::Vocabulary> TransparentIndexer for GrpcIndexer<V> {
     #[allow(deprecated)]
     async fn get_taddress_txids(
         &mut self,
         filter: TransparentAddressBlockFilter,
         timeout: Duration,
-    ) -> Result<tonic::Streaming<RawTransaction>, tonic::Status> {
-        let mut request = Request::new(filter);
-        request.set_timeout(timeout);
-        Ok(self
-            .clear_net_client
-            .get_taddress_txids(request)
-            .await?
-            .into_inner())
+    ) -> Result<IndexerStream<RawTransaction>, IndexerError> {
+        rpc::call_stream(filter, timeout, |request| {
+            self.client.get_taddress_txids(request)
+        })
+        .await
     }
 
     async fn get_taddress_transactions(
         &mut self,
         filter: TransparentAddressBlockFilter,
         timeout: Duration,
-    ) -> Result<tonic::Streaming<RawTransaction>, tonic::Status> {
-        let mut request = Request::new(filter);
-        request.set_timeout(timeout);
-        Ok(self
-            .clear_net_client
-            .get_taddress_transactions(request)
-            .await?
-            .into_inner())
+    ) -> Result<IndexerStream<RawTransaction>, IndexerError> {
+        rpc::call_stream(filter, timeout, |request| {
+            self.client.get_taddress_transactions(request)
+        })
+        .await
     }
 
     async fn get_taddress_balance(
         &mut self,
         addresses: AddressList,
         timeout: Duration,
-    ) -> Result<Balance, tonic::Status> {
-        let mut request = Request::new(addresses);
-        request.set_timeout(timeout);
-        Ok(self
-            .clear_net_client
-            .get_taddress_balance(request)
-            .await?
-            .into_inner())
+    ) -> Result<Balance, IndexerError> {
+        rpc::call(addresses, timeout, |request| {
+            self.client.get_taddress_balance(request)
+        })
+        .await
     }
 
     async fn get_taddress_balance_stream(
         &mut self,
         addresses: Vec<Address>,
-    ) -> Result<Balance, tonic::Status> {
+    ) -> Result<Balance, IndexerError> {
         let stream = tokio_stream::iter(addresses);
-        Ok(self
-            .clear_net_client
-            .get_taddress_balance_stream(stream)
-            .await?
-            .into_inner())
+        rpc::reply(self.client.get_taddress_balance_stream(stream)).await
     }
 
     async fn get_address_utxos(
         &mut self,
         arg: GetAddressUtxosArg,
         timeout: Duration,
-    ) -> Result<GetAddressUtxosReplyList, tonic::Status> {
-        let mut request = Request::new(arg);
-        request.set_timeout(timeout);
-        Ok(self
-            .clear_net_client
-            .get_address_utxos(request)
-            .await?
-            .into_inner())
+    ) -> Result<GetAddressUtxosReplyList, IndexerError> {
+        rpc::call(arg, timeout, |request| {
+            self.client.get_address_utxos(request)
+        })
+        .await
     }
 
     async fn get_address_utxos_stream(
         &mut self,
         arg: GetAddressUtxosArg,
         timeout: Duration,
-    ) -> Result<tonic::Streaming<GetAddressUtxosReply>, tonic::Status> {
-        let mut request = Request::new(arg);
-        request.set_timeout(timeout);
-        Ok(self
-            .clear_net_client
-            .get_address_utxos_stream(request)
-            .await?
-            .into_inner())
+    ) -> Result<IndexerStream<GetAddressUtxosReply>, IndexerError> {
+        rpc::call_stream(arg, timeout, |request| {
+            self.client.get_address_utxos_stream(request)
+        })
+        .await
     }
 }

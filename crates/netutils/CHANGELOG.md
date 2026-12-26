@@ -7,7 +7,196 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+- **Breaking:** the `ping-very-insecure` feature and the `Indexer::ping`
+  method it compiled. No crate in the workspace enabled the feature, and the
+  mobile app does not use it. A consumer that called `Indexer::ping` has no
+  replacement.
+
 ### Added
+- `NymClient::unary_json(server, method, request, timeout)`: any unary
+  lightwallet-protocol method over a fresh Nym exit, proto3 JSON in and out,
+  failing with `JsonCallError`. `timeout` bounds the whole call as given.
+- **Breaking:** the `experimental` feature, which replaces
+  `testutils`. It is never part of a shipped build. It exposes what
+  `testutils` exposed. A consumer that enabled `testutils` must enable
+  `experimental`.
+- With the `experimental` feature, `SendRoute::Nakednet` exists, and an
+  access started with that route runs no Nym client and sends a transaction
+  over a direct connection. An access started with `SendRoute::Mixnet` runs a
+  Nym client, as it does without the feature. Without the feature, every
+  access runs a Nym client. A `GET` exists only on a `NymClient`, in every
+  build.
+- `Route<N>`, a send route that carries `N` on the mixnet: `Mixnet(N)`, or
+  `Nakednet` in an `experimental` build. `Route::map` changes the
+  carried value and keeps the route, `Route::mixnet` lends the value, and
+  `Route::sends_over_nakednet` reports the route. The default is `Mixnet`
+  with the default `N`.
+- `SendRoute`, an alias of `Route<NymConfig>`: the route a caller chooses
+  when it starts a `NetworkAccess`. `SendRoute::with_nym` returns the route
+  with a new Nym configuration, and it returns a nakednet route unchanged.
+  `NetworkAccess::sends_over_nakednet` reports the route of the access.
+- `Transmitter`, the one value that sends a transaction, and
+  `TransmitterRoute`, the route it sends over. `NetworkAccess::transmitter`
+  makes one over the route the access was started with: through a Nym exit
+  for `SendRoute::Mixnet`, direct for `SendRoute::Nakednet`. A
+  `Transmitter` also asks the indexer for a transaction by id.
+  `TransmitterRoute::Nakednet` exists only in a build with
+  `experimental`, as `SendRoute::Nakednet` does.
+  `TransmitterRoute::is_mixnet` reads the route in every build, so a
+  dependent crate needs no feature gate to tell the two routes apart.
+- `NetworkAccess::nym`, the Nym client that the access started, or `None`.
+- `NymClient::transmitter`, `NymClient::get(url, limits)` and
+  `NymClient::post(url, body, content_type, limits)`, which always use a Nym
+  exit.
+- `parse_send_response` is public.
+- `NetworkAccess`: `start(route)`, `grpc(uri)`, `transmitter(uri)`, `nym()`,
+  `status()`, `os_reported_change()`, `shutdown()`. One per session, any
+  number of servers, one Nym client.
+- `uplink::HttpLimits { timeout, max_headers, max_body }`: the caller's bounds on a
+  `get`/`post`, taken as given. `uplink::HttpError` names each failure
+  (`BodyTooLarge`, `Deadline`, `SenderExposed`, ...).
+- Attributed status: `PathStatus` on `NetworkAccess::status`, `ServerStatus`
+  on `IndexerChannel::status`; `UplinkStatus::of` joins them into one label.
+- `nym::NymClient` (`nym` feature), an in-process nym-sdk 4.0 client that
+  restarts itself and publishes a `NymStatus`. `Ready` means a self-ping
+  crossed the mixnet and returned. No key is written to disk.
+
+### Changed
+- **Breaking:** `NymClient::get(url, headers, limits)` and
+  `NymClient::post(url, headers, body, limits)` take the caller's request
+  headers as an `http::HeaderMap`. The `content_type` argument of `post` is
+  gone: a caller that sends a body passes `content-type` in `headers`.
+- **Breaking:** `uplink::HttpResponse` carries `headers`, every response
+  header as the host sent it.
+- **Breaking:** `HttpLimits` has a new field, `max_headers`: the caller's bound
+  on the bytes of the response header names and values. A response over it
+  fails with the new `HttpError::HeadersTooLarge { limit, status }` before the
+  body is read. The HTTP library refuses a larger header block first, as
+  `HttpError::Lost`: over about 400 kB on HTTP/1.1 and over 16 kB on HTTP/2.
+- A response that declares a `Content-Length` over `HttpLimits::max_body`
+  fails with `HttpError::BodyTooLarge` before the body is read. The count of
+  the bytes that arrive still applies. A response that has ended when its
+  headers arrive, such as a `304 Not Modified`, is returned whatever length
+  it declares.
+- **Breaking:** `HttpError::HeadersTooLarge` and `HttpError::BodyTooLarge`
+  are struct variants, `{ limit, status }`. `status` is the status of the
+  response that was refused. Both arrive after the host has answered, and
+  `Lost` and `Deadline` can arrive after the host has acted, so a caller
+  repeats only an idempotent request after any of the four. Only `NotHttps`,
+  `SenderExposed` and `Unreached` mean that nothing was sent.
+- **Breaking:** `HttpError::Request` is gone. A request is built from parts
+  that are already valid, so that failure cannot occur.
+- **Breaking:** `HttpError::ContentLengthMismatch { declared, actual }` is a
+  new variant. A request whose `Content-Length` header is not the byte count
+  of its body is refused before anything is sent. `declared` is `None` when
+  the header is not a plain number. A request with no `Content-Length`, or
+  with the true count, is sent as the caller wrote it.
+- zingolib inspects no other request header and refuses none by name. The
+  caller owns three duties. A header that names the device, such as
+  `Forwarded`, `Via`, `X-Forwarded-For` or `X-Real-IP`, reaches the host and
+  tells it the address the mixnet hides: never pass one. A `Host` header can
+  contradict the URL: never pass one. A `Connection`, `Transfer-Encoding` or
+  other hop-by-hop header can contradict the framing of the request: never
+  pass one.
+- Privacy of request headers. zingolib adds no header, stores no header
+  between calls, and follows no redirect, so a header reaches only the host of
+  the URL. The exit sees the request's encrypted length, which grows with the
+  headers. A header whose value is the same on every call lets the host link
+  those calls across fresh exits: a key shared by every user of an app narrows
+  the caller to that app, and a value unique to an install or a user is a
+  lasting pseudonym. A `Cookie` or an `If-None-Match` that the caller sends
+  back links calls the same way. zingolib reads no header name, so a caller
+  must not put the device's address in any header.
+- Request and response header values are marked sensitive, so the `Debug`
+  output of a header map shows no value.
+- The `nym` feature builds on Nym 4.0.0 with aws-lc-rs and no longer links
+  `ring`.
+- Indexer sockets set TCP keepalive and `TCP_USER_TIMEOUT`, so the kernel
+  drops a half-open connection within about 30 seconds.
+- BREAKING: `PathStatus` is the OS's report only: `Unknown`, `Down`, `Up`.
+  `Down` = no address; an address with no default route read = `Unknown`.
+- BREAKING: speed is each server's median answer time,
+  `ServerStatus::Answering { answer }`; `Overloaded` only when the server
+  says so. `ServerRecorder::new` is now `default()`.
+- Nym is `Ready` after two self-pings in a row back within 10 s; a later one
+  shows `Stalled`. Only two not back within 30 s replace the client, so a slow
+  link no longer restarts it.
+- Each Nym start that times out gives the next one 60 s more, up to 180 s.
+- Nym client tuning: loop cover 1/s (default 5/s), ack wait 6 s (default
+  1.5 s), at most 10 resends per packet (default: forever).
+- BREAKING: `Indexer` and `TransparentIndexer` return `IndexerError`
+  (`Unreached`, `Lost`, `Deadline`, `Answered`), and streams come back as
+  `IndexerStream`. A stream cut before the server's `grpc-status` is `Lost`
+  (it never ends cleanly). `Streaming` and `TimeoutExpired` are no longer
+  re-exported.
+- BREAKING: `SendTransactionError::Rpc` is `Failed(IndexerError)`;
+  `GetClientError::Unreachable` is `ProbeFailed(IndexerError)`;
+  `HttpError::Fetch`/`Body` are `Unreached` (nothing sent) / `Lost`.
+- BREAKING: `NymConfig.request_timing`: `RequestTiming::Hidden` (default,
+  constant-rate sending hides when the wallet talks) or `Immediate`. A link
+  whose gateway acknowledges under 60% of the stream for a minute (not on
+  Windows) restarts `Hidden` at the rate it carries (20, 80 or 160 ms per
+  packet), shown as `Starting`; faster is tried again after 10 min, doubled
+  per slowdown. It never falls back to `Immediate`.
+- Routed waits follow the client's round trip (4 × median self-ping, 10–30 s):
+  an exit's first reply, dial attempts, the whole connect, and each RPC (a
+  caller's shorter deadline raised to 3 round trips). BREAKING:
+  `time::EXIT_FIRST_REPLY_DEADLINE` removed.
+- A mixnet stream keeps its one exit: an exit that refuses, stays silent, or
+  leaves a reply gap fails the stream (`ExitError::Exit(ExitFailure)`), and the
+  indexer dial or the caller tries again on a fresh exit.
+- Every Nym start uses the cached directory while its rotation is valid, even
+  after a failed start (the client refreshes its topology from nym-api).
+- The Nym client routes only through gateways at 95% performance or more (nym
+  default 50% admitted lossy gateways that stalled a fresh client).
+- An OS path change redials `grpc` channels and restarts the Nym client at
+  once; with no network the client waits for one instead of retrying.
+
+### Deprecated
+
+### Removed
+- BREAKING: the `nym` feature. Every build compiles the in-process Nym
+  client and its `nym-sdk` dependencies. The `nym` module, `NymClient`,
+  `NymConfig` and `NymStatus` exist in every build. The uninhabited
+  `NymConfig`, `NymClient` and `NymStatus` of a build without the feature
+  are gone. A consumer that named the feature must drop it.
+- BREAKING: `Indexer::send_transaction`. Send with a `Transmitter`.
+- BREAKING: `NetworkAccess::nym_grpc`. Use `NetworkAccess::transmitter`.
+- BREAKING: `NetworkAccess::get` and `HttpGetError::SenderExposed`. Call
+  `NymClient::get` on `NetworkAccess::nym`, so no `GET` can be written
+  without a Nym client.
+- BREAKING: `GrpcIndexer::get_nakednet_client`. `IndexerChannel` is no longer
+  a `tower::Service`, so no generated client can be built over one.
+- BREAKING: `GrpcIndexer::{new, new_with_resolver, new_lazy,
+  new_lazy_with_resolver, over_nym}`. Use `GrpcIndexer::over_channel` with
+  a channel from `NetworkAccess` or `indexer_channel`.
+- BREAKING: the Nym proxy stack: the `nym-proxy` binary, `NymProxy`,
+  `Socks5Indexer`, `ConduitDial`, `ProxyHosting`, the `exit`, `provider` and
+  `arm_race` modules, the `socks5-transmit` and `socks5-fetch` features, and
+  the `zingolib-nym-proxy-ffi` crate.
+- BREAKING: `diag::NetOpStage::{ProxyLaunch, LocalProxyConnect, SocksHandshake}`.
+- BREAKING: the reference dials to 1.1.1.1 and 8.8.8.8, with `PathRecorder`,
+  `PathChange`, `PathObservations`, `UplinkStatus::Intermittent` and
+  `NymClient::{start, network_changed}` (`NetworkAccess` starts the client).
+
+### Fixed
+- A Nym start after a network change no longer hangs about 30 s on a nym-api
+  socket from the old network: each start gets its own nym-api client and
+  DNS resolver, used by the mixnet client too, with 3 retries.
+- `grpc` channels resolve names on the current network: `NetworkAccess`
+  rebuilds its encrypted resolver on each OS-reported change.
+
+## [8.0.0] - 2026-12-17
+
+### Added
+- The `wire` module. The trait `wire::Vocabulary` names the type a consumer
+  receives for a reply, and one total function maps the generated reply to
+  that type. Its first reply is the tree state. `wire::Generated` is the
+  vocabulary that returns each generated type unchanged. `GrpcIndexer` takes
+  a vocabulary as a type parameter, which defaults to `wire::Generated`.
+  `GrpcIndexer::with_vocabulary` returns the same connection with another
+  vocabulary.
 - `ConduitDial::fetch_response`, under the `socks5-fetch` feature, GETs a
   URL through the conduit and returns `socks5_fetch::HttpResponse`: the HTTP
   status code and the body as text. Every status is a response. A body over
@@ -40,24 +229,135 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with the fee-estimator version. Backends predating the RPC answer
   `Unimplemented`. The trait method is new and required, so out-of-tree
   `Indexer` implementors must add it.
+- The `dns` module. `dns::lookup(host)` resolves a host name over
+  DNS-over-HTTPS and DNS-over-TLS alone, against Cloudflare and Quad9 dialed
+  by IP address, with one answer cache shared by the process. It never asks
+  the system resolver and has no plaintext fallback. IP literals, `localhost`
+  and hosts-file names answer without a query. `dns::hyper_resolver(resolver)`
+  is the lookup as a hyper resolver. `dns::EncryptedResolver`, under the
+  `socks5-fetch` feature, is the encrypted lookup as a reqwest resolver.
+- `dns::Resolver`, with the variants `Encrypted` and `System`. `Encrypted` is
+  the default. `System` is an opt-in that sends a lookup to the operating
+  system's resolver, as plaintext DNS, so that a host name only the local
+  network can answer resolves. `dns::lookup_through(resolver, host)` looks a
+  name up through either. `GrpcIndexer::new_with_resolver` and
+  `GrpcIndexer::new_lazy_with_resolver` take the resolver for one indexer
+  connection; `GrpcIndexer::new` and `GrpcIndexer::new_lazy` keep `Encrypted`.
+- `request` module: `block_id`, `block_range` and `tx_filter` build the
+  three requests that a caller made as struct literals.
+- `NymProxy::bind(exit_node)` connects a proxy to one Exit Node, bounded
+  by `time::PER_ATTEMPT_CONNECT_TIMEOUT`. A bind that fails returns
+  `NymProxyError::ExitNodeBind`, which carries one `diag::NetOpFailure`:
+  the stage, the shortened Exit Node name and the cause chain. An identity
+  that is not a Nym address returns the new
+  `NymProxyError::MalformedExitNode` before any network use.
 
 ### Changed
+- **Breaking:** `lightwallet_protocol` is a module of this crate, generated
+  at build time from the `.proto` files of `zcash/lightwallet-protocol`
+  in `proto/walletrpc`, taken at commit `04ebce12`: `main` after v0.6.0,
+  with the post-quantum transparent messages (`CompactPqTxOut`,
+  `CompactTx.pq_vin` and `pq_vout`, `PoolType::PqTransparent`,
+  `LightdInfo.pq_transparent_support` and `pq_compact_support`,
+  `PqOutputData`, `GetAddressUtxosReply.pq`). It was a re-export of the
+  `lightwallet-protocol` crate, which this crate no longer depends on. The
+  same files produced that crate's code, so every message, the client and
+  their paths are unchanged, except that the nested path
+  `lightwallet_protocol::cash::z::wallet::sdk::rpc` is gone. The server
+  items `CompactTxStreamer` and `CompactTxStreamerServer` exist only under
+  the `testutils` feature. The build needs no `protoc`.
+- The `nym` feature builds on the Nym 3.0.1 release. `nym-sdk` and its
+  thirteen pinned sibling crates move from 1.21.6 to 3.0.1. No public
+  item of this crate changes.
+- `time::SENTINEL_BUDGET` falls from 3500 milliseconds to 2555. The
+  `birth-trial` workbench tool measured 130 births against mainnet on
+  2026-12-02, in four runs. The 123 Sentinel round trips averaged 1043
+  milliseconds with a standard deviation of 378, and the slowest took
+  2455. The budget is the mean plus four deviations, with no rounding.
+  The new constants `time::OBSERVED_SENTINEL_MEAN`,
+  `time::OBSERVED_SENTINEL_DEVIATION` and `time::SENTINEL_DEVIATIONS`
+  record the measurement.
+- `time::OBSERVED_ANNOUNCEMENT_MEAN` is 5142 milliseconds, and
+  `time::OBSERVED_ANNOUNCEMENT_DEVIATION` is 516, from the same births
+  over 128 announcements. `time::EXIT_ANNOUNCEMENT_GRACE` rises from 7000
+  milliseconds to 7206, which is the mean plus four deviations, with no
+  rounding. The slowest announcement took 6805 milliseconds.
+- `time::SPEED_ACQUISITION_DEADLINE` falls from 105 seconds to 72.06. It
+  counts ten births, each one grace long, and no longer adds a Sentinel
+  budget to each.
+- BREAKING: `Indexer::send_transaction` gives the new
+  `SendTransactionError`, where it gave `tonic::Status`. The variant
+  `Rejected` holds a `SendRejection`. Its fields `code` and `message`
+  carry the `error_code` and the `error_message` of a reply that refuses
+  the transaction. The variant `Rpc` holds the `tonic::Status` of a call
+  that ended in a gRPC status. A refusal that an indexer sends as a gRPC
+  status is an `Rpc`. `tonic::Status::from` gives the status that the
+  method gave before.
+- BREAKING: `Indexer` has the associated type `TreeState`.
+  `get_tree_state` and `get_latest_tree_state` return it in place of
+  `lightwallet_protocol::TreeState`. An out-of-tree `Indexer` implementor
+  must name the type.
+- Every host name netutils dials directly resolves through `dns`: the
+  `GrpcIndexer` connection and the untunneled `socks5_fetch` request.
+  Neither sends a plaintext DNS query, where both asked the operating
+  system's resolver before. Requests through the SOCKS5 conduit still
+  resolve at the exit. The crate depends on `hickory-resolver`.
+- BREAKING: a host name that only the local network can answer no longer
+  resolves. A LAN name, an mDNS `.local` name, a Tailscale MagicDNS name and
+  a Docker Compose service name all went to the operating system's resolver
+  before; each now goes to Cloudflare and Quad9, which answer that the name
+  is absent. Dial such an indexer by IP address, give the name an entry in
+  the hosts file, or build its `GrpcIndexer` with `dns::Resolver::System`.
 - BREAKING: the package is `zl-netutils` and its library
   `zl_netutils`, renamed from `zingo-netutils` and `zingo_netutils`.
+- BREAKING: `GrpcIndexer::get_clear_net_client` is renamed
+  `GrpcIndexer::get_nakednet_client`.
 - BREAKING: `default_indexer` returns `http::Uri` in place of
   `Option<http::Uri>`, since every `IndexerChain` now has a Default Indexer.
 - BREAKING: `GrpcIndexer` no longer carries the URI it was dialed from, so
   `GrpcIndexer::uri` is removed. The value is connected by construction and
   holds the live client alone; the URI lives in the `NetworkAccess` beside
   it.
-- `MAINNET_DEFAULT_INDEXER` moved from `mainnet.zainod.zingolabs.dev` to `zec.global`.
 - `GrpcIndexer` now connects to IPv6 literal hosts (`https://[::1]:9067`).
-
-### Deprecated
+- BREAKING: `NymProxy::discover_exit_nodes` returns `Vec<exit::ExitNodeId>`
+  in place of `Vec<String>`, and `NymProxy::exit_node` returns
+  `&exit::ExitNodeId` in place of `&str`. Each identity renders as the
+  address the string held.
+- BREAKING: `exit::NodeHealthIndex` holds convictions only. `convict` and
+  `convicted` replace `remember`, `epoch_proven`, `epoch_failed` and
+  `proven_until`, on `exit::ExitPool` too. A conviction lasts one
+  `time::NYM_EPOCH`.
+- `exit::ExitPool::draw_exit` draws uniformly from the Exit Nodes that are
+  neither issued nor convicted, where it preferred proven nodes. It draws
+  a convicted node only when no other unissued node is left.
+- BREAKING: `provider::ProxyHosting::start_transport` and
+  `provider::HostedProvider::start_transport` take one `&ExitNodeId` in
+  place of a slice. A host binds the one Exit Node it is given.
+- BREAKING: the `nym-proxy` binary takes exactly one `--exit <identity>`.
+  It refuses a spawn that names no exit, where it drew its own, and a
+  spawn that names two, where it raced them. `--discover` is unchanged. Its
+  status narration is the one line `binding the drawn exit`.
 
 ### Removed
+- BREAKING: every `NymProxy` constructor but `NymProxy::bind`:
+  `start`, `start_observed`, `start_over`, `start_over_observed`,
+  `start_with_exit_node` and `start_with_config`. A proxy binds one Exit
+  Node that its caller names, and it races nothing. Pass `NymProxy::bind`
+  an identity that `NymProxy::discover_exit_nodes` returned.
+- BREAKING: `NymProxy::reconnect` and `NymProxy::reconnect_observed`. A
+  caller that wants another Exit Node disconnects and binds a new proxy.
+- BREAKING: `BootstrapEvent`, the `arm_race` module, `time::HEDGE_INTERVAL`
+  and `time::test::PLANNER_HEDGE`, which served the race.
+- BREAKING: `NymProxyError::AttemptsExhausted`.
+  `NymProxyError::ExitNodeBind` replaces it.
+- BREAKING: `exit::ExitNodeHealthVerdict` and `exit::Observation`. No
+  record says that an Exit Node is proven.
 
 ### Fixed
+- Exit Node discovery admits only nodes that declare the exit role with a
+  network requester. Every node publishes a network requester address, so
+  discovery formerly admitted nodes that declare only mixing or entry, and
+  those nodes carry no exit traffic.
 - `GrpcIndexer` no longer resumes TLS sessions to prevent server from
   fingerprinting across a wifi->cellular ip switch
 
@@ -67,7 +367,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `default_indexer`, the Default Indexer per chain: `default_indexer(chain)`
   answers the zingolabs endpoint a session attaches to when the consumer
   goes online without naming one, `MAINNET_DEFAULT_INDEXER`
-  (`https://mainnet.zainod.zingolabs.dev:443`) for mainnet and nothing for
+  (`https://zec.global:443`) for mainnet and nothing for
   testnet until a zingolabs testnet host exists (zingo-adrs zingolib/0063).
 
 ### Changed

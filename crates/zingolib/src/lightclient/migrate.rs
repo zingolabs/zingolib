@@ -35,10 +35,9 @@
 //! schedule, accepting that the transfers are correlated and the amounts are
 //! the wallet's own.
 //!
-//! Part transmissions obey the Mixnet Mode policy (ADR 0011, amendment
-//! 2026-07-23): while the mode is on they travel only over the mixnet, fail
-//! closed while it is not ready, and never target the synchronization
-//! endpoint's host. See [`transmission_route`].
+//! Part transmissions → uplink's sending route (ADR 0011), see [`transmission_grpc`]
+//!
+//! - one Nym exit each where the transport has one, never a fallback, never the sync channel
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -55,13 +54,12 @@ use crate::wallet::LightWallet;
 use crate::wallet::error::WalletError;
 use crate::wallet::migration::{
     ChainView, ConsentBinding, ImmediateMigrationPlan, MigrationMode, MigrationParams,
-    MigrationPhase, MigrationPlan, MigrationState, PartId, PartState, PrepareResult, ProvedPart,
+    MigrationPhase, MigrationPlan, MigrationState, PartId, PartState, PrepareOutcome, ProvedPart,
     RecommendedAction, ReconcileReport, SigningStrategy, TransmissionClient, TransmissionWindow,
-    WindowReport, due_now_parts, plan_hash, plan_migration, plan_schedule, reconcile, schedule,
+    WindowSummary, due_now_parts, plan_hash, plan_migration, plan_schedule, reconcile, schedule,
 };
 
 pub mod transmission_grpc;
-pub mod transmission_route;
 
 use zl_netutils::time::CONFIRMATION_POLL_INTERVAL;
 /// Give up waiting for a note-splitting round after this many polls.
@@ -76,7 +74,7 @@ const WAKE_HORIZON_BUCKETS: u64 = 32;
 /// The transactions of a completed immediate migration
 /// ([`LightClient::migrate_immediately`]).
 #[derive(Debug, Clone)]
-pub struct ImmediateMigrationSummary {
+pub struct ImmediateMigrationReport {
     /// The immediate migration transactions, in transmission order. More than one only when the
     /// account held more notes than fit in a single transaction.
     pub txids: Vec<TxId>,
@@ -458,20 +456,20 @@ pub enum BatchPhase {
     Spacing,
 }
 
-/// One part's result from an [`LightClient::execute_due_parts`] batch.
+/// One part's report from an [`LightClient::execute_due_parts`] batch.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PartOutcome {
+pub struct PartReport {
     /// The part.
     pub part: PartId,
     /// Its denomination, in zatoshis.
     pub denomination: u64,
     /// What happened to it.
-    pub result: PartSendResult,
+    pub outcome: PartSendOutcome,
 }
 
 /// What one execute batch did with one part.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PartSendResult {
+pub enum PartSendOutcome {
     /// Accepted by the transmission endpoint.
     Sent(TxId),
     /// Not sendable this session: its window boundary is no longer
@@ -490,13 +488,13 @@ pub enum PartSendResult {
     },
 }
 
-/// The outcome of one [`LightClient::execute_due_parts`] batch.
+/// The report of one [`LightClient::execute_due_parts`] batch.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BatchReport {
-    /// Per-part outcomes, in send order.
-    pub outcomes: Vec<PartOutcome>,
+    /// One report per part, in send order.
+    pub part_reports: Vec<PartReport>,
     /// Set when a submission error halted the batch early. Parts without
-    /// an outcome entry were not attempted and remain due.
+    /// a report were not attempted and remain due.
     pub halted: Option<String>,
 }
 
@@ -529,7 +527,7 @@ impl Transmission {
 
 /// The transactions of a completed migration.
 #[derive(Debug, Clone)]
-pub struct MigrationSummary {
+pub struct MigrationReport {
     /// Note-splitting (Orchard→Orchard) transactions, in transmission order.
     pub split_txids: Vec<TxId>,
     /// Parts (Orchard→Ironwood), one per denomination.
@@ -843,6 +841,7 @@ impl LightClient {
             .into_iter()
             .next()
             .expect("unsplit plan has at least one round");
+        let target = self.preflight_transmit()?;
         let txids = self
             .build_transactions(&round, &(), |wallet, planned| {
                 wallet.build_note_split_transaction(account, planned)
@@ -868,6 +867,7 @@ impl LightClient {
 
         let transmitted = self
             .transmit_transactions(
+                target,
                 NonEmpty::from_vec(txids.clone()).expect("planned rounds are never empty"),
             )
             .await;
@@ -950,29 +950,19 @@ impl LightClient {
             .ok_or(MigrationError::NoMigration)?
     }
 
+    /// Parts ride the uplink's sending route, as a send does (an Indexerless session refuses both).
     fn migration_transmission_client(
         &self,
-    ) -> Result<transmission_route::RoutedTransmissionClient, LightClientError> {
-        use transmission_route::MigrationWire;
-
-        // The same resolution the send path runs, so an Indexerless session
-        // and a not-ready mixnet refuse a part exactly as they refuse a send.
-        #[cfg(feature = "nym")]
-        let wire = {
-            use crate::lightclient::send;
-            match send::resolve_transmit_route(self.is_online(), self.send_route())? {
-                // The guard travels into the client, which dials on every
-                // submission long after this function returns.
-                Some(dial) => MigrationWire::Mixnet(dial),
-                None => MigrationWire::Nakednet,
-            }
-        };
-        #[cfg(not(feature = "nym"))]
-        let wire = MigrationWire::Nakednet;
-        let indexer = self
-            .connected_indexer_uri()
+    ) -> Result<transmission_grpc::GrpcTransmissionClient, LightClientError> {
+        let (uri, access) = self
+            .network
+            .indexer_uri()
+            .zip(self.network.access())
             .ok_or(LightClientError::Offline)?;
-        Ok(transmission_route::RoutedTransmissionClient { wire, indexer })
+        Ok(transmission_grpc::GrpcTransmissionClient::new(
+            access.clone(),
+            uri.clone(),
+        )?)
     }
 
     /// Materializes and transmits every part whose bucket window is open.
@@ -1047,12 +1037,12 @@ impl LightClient {
                             let account = state.account;
                             let params = state.params.clone();
                             match wallet.prepare_part(account, &mut state.parts[index], &params)? {
-                                PrepareResult::Ready { prove, .. } => {
+                                PrepareOutcome::Ready { prove, .. } => {
                                     prove_handles.push(tokio::task::spawn_blocking(move || {
                                         prove.prove().map(|proved| (index, proved))
                                     }));
                                 }
-                                PrepareResult::Skip(reason) => {
+                                PrepareOutcome::Skip(reason) => {
                                     log::info!(
                                         "skipping part {index}: {reason:?}; it falls to reconciliation"
                                     );
@@ -1369,7 +1359,7 @@ impl LightClient {
     /// one call sends the whole batch. Every part of the open window is sent.
     /// The random target height is advisory (the reminder hint), not a gate.
     /// Parts whose window boundary is no longer witnessable report
-    /// [`PartSendResult::Slid`] and fall to reconciliation for a coming
+    /// [`PartSendOutcome::Slid`] and fall to reconciliation for a coming
     /// window.
     ///
     /// Disclosure (ZIP 318): user-present sends correlate the transmissions
@@ -1433,10 +1423,10 @@ impl LightClient {
                     ..
                 }) => {
                     let error = error.to_string();
-                    report.outcomes.push(PartOutcome {
+                    report.part_reports.push(PartReport {
                         part: failed_part,
                         denomination: *denomination,
-                        result: PartSendResult::Failed {
+                        outcome: PartSendOutcome::Failed {
                             error: error.clone(),
                         },
                     });
@@ -1445,13 +1435,13 @@ impl LightClient {
                 }
                 Ok(Transmission::Complete(txids)) if !txids.is_empty() => {
                     sent += 1;
-                    report.outcomes.push(PartOutcome {
+                    report.part_reports.push(PartReport {
                         part: *part,
                         denomination: *denomination,
-                        result: PartSendResult::Sent(txids[0]),
+                        outcome: PartSendOutcome::Sent(txids[0]),
                     });
                     self.batch_progress
-                        .resolve(report.outcomes.len() as u32, sent);
+                        .resolve(report.part_reports.len() as u32, sent);
                     if index + 1 < owed.len() {
                         self.batch_progress.set_phase(BatchPhase::Spacing);
                         tokio::time::sleep(spacing).await;
@@ -1459,20 +1449,20 @@ impl LightClient {
                     }
                 }
                 Ok(_) => {
-                    report.outcomes.push(PartOutcome {
+                    report.part_reports.push(PartReport {
                         part: *part,
                         denomination: *denomination,
-                        result: PartSendResult::Slid,
+                        outcome: PartSendOutcome::Slid,
                     });
                     self.batch_progress
-                        .resolve(report.outcomes.len() as u32, sent);
+                        .resolve(report.part_reports.len() as u32, sent);
                 }
                 Err(e) => {
                     let error = render_cause_chain(&e);
-                    report.outcomes.push(PartOutcome {
+                    report.part_reports.push(PartReport {
                         part: *part,
                         denomination: *denomination,
-                        result: PartSendResult::Failed {
+                        outcome: PartSendOutcome::Failed {
                             error: error.clone(),
                         },
                     });
@@ -1642,7 +1632,7 @@ impl LightClient {
     /// parameters, so a client can render the ZIP 318 calendar before the
     /// user has consented to anything. `None` only when the wallet has no
     /// chain height yet.
-    pub async fn window_timeline(&self) -> Result<Option<Vec<WindowReport>>, LightClientError> {
+    pub async fn window_timeline(&self) -> Result<Option<Vec<WindowSummary>>, LightClientError> {
         let wallet = self.wallet().read().await;
         let Some(now_height) = wallet.sync_state.last_known_chain_height() else {
             return Ok(None);
@@ -1684,7 +1674,7 @@ impl LightClient {
     ///
     /// Notes worth at most [`MigrationParams::sweep_min`] are left behind.
     /// Spending one costs more than it carries, and their total is reported as
-    /// [`ImmediateMigrationSummary::residual`].
+    /// [`ImmediateMigrationReport::residual`].
     ///
     /// This function is idempotent over wallet state: a call that fails partway leaves the notes
     /// of every unsent transaction spendable. Calling it again re-plans and
@@ -1700,7 +1690,7 @@ impl LightClient {
     pub async fn migrate_immediately(
         &mut self,
         account: zip32::AccountId,
-    ) -> Result<ImmediateMigrationSummary, LightClientError> {
+    ) -> Result<ImmediateMigrationReport, LightClientError> {
         // A scheduled migration rejects the immediate migration regardless of chain state,
         // so check before paying for a sync. The presynced body re-checks
         // after the sync lands.
@@ -1746,7 +1736,7 @@ impl LightClient {
         &mut self,
         account: zip32::AccountId,
         sync: &SyncPauseGuard,
-    ) -> Result<ImmediateMigrationSummary, LightClientError> {
+    ) -> Result<ImmediateMigrationReport, LightClientError> {
         // A scheduled migration soft-reserves the notes its parts are bound to.
         // Migrating them immediately would invalidate those parts behind its back.
         if self.wallet().read().await.migration.is_some() {
@@ -1773,7 +1763,7 @@ impl LightClient {
             })
             .await?;
 
-        Ok(ImmediateMigrationSummary {
+        Ok(ImmediateMigrationReport {
             txids,
             migrated: plan.migrated,
             fee: plan.fee,
@@ -1809,7 +1799,7 @@ impl LightClient {
         &mut self,
         account: zip32::AccountId,
         resume_sync: bool,
-    ) -> Result<ImmediateMigrationSummary, LightClientError> {
+    ) -> Result<ImmediateMigrationReport, LightClientError> {
         // Establish the stable-state pause ourselves (quick_send's idiom)
         // rather than demanding it as a `SyncPauseGuard` parameter the FFI
         // boundary cannot express. The guard owns an `Arc` clone of the
@@ -1949,6 +1939,7 @@ impl LightClient {
         progress: &impl BuildProgressSink,
         build: impl Fn(&mut LightWallet, &T) -> Result<TxId, WalletError>,
     ) -> Result<Vec<TxId>, LightClientError> {
+        let target = self.preflight_transmit()?;
         let txids = self.build_transactions(planned, progress, build).await?;
 
         // Build is done; the transmit loop below publishes "sent i/N". No-op
@@ -1958,6 +1949,7 @@ impl LightClient {
 
         let transmitted = self
             .transmit_transactions(
+                target,
                 NonEmpty::from_vec(txids.clone()).expect("planned batches are never empty"),
             )
             .await;
@@ -2053,7 +2045,7 @@ impl LightClient {
     pub async fn migrate_to_ironwood(
         &mut self,
         account: zip32::AccountId,
-    ) -> Result<MigrationSummary, LightClientError> {
+    ) -> Result<MigrationReport, LightClientError> {
         {
             let mut wallet = self.wallet().write().await;
             // Plan before gating: a failed precondition must not erase the
@@ -2208,7 +2200,7 @@ impl LightClient {
                 };
                 if !pending {
                     let _ = self.reconcile_migration().await?;
-                    return Ok(MigrationSummary {
+                    return Ok(MigrationReport {
                         split_txids,
                         part_txids,
                         residual,
@@ -2562,23 +2554,22 @@ mod tests {
     /// tests' bucket arithmetic assumes. The grid's NU7 scaling has its own
     /// tests in `wallet::migration::schedule` and on the mock chain.
     fn wallet_with_migration_note(tip: u32) -> (LightWallet, BoundNote) {
-        wallet_with_migration_note_on(
-            tip,
-            crate::testutils::mock_activation_heights_with(|era| era.set_nu7(None)),
-        )
+        wallet_with_migration_note_on(tip, crate::config::ChainType::DEFAULT_REGTEST_NETWORK)
     }
 
     /// [`wallet_with_migration_note`] on a chain with the given activation
     /// schedule.
     fn wallet_with_migration_note_on(
         tip: u32,
-        heights: zingo_common_components::protocol::ActivationHeights,
+        heights: crate::LocalNetwork,
     ) -> (LightWallet, BoundNote) {
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .activation_heights(heights)
-            .orchard_note(NOTE_VALUE)
-            .tip(tip)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .activation_heights(heights)
+        .orchard_note(NOTE_VALUE)
+        .tip(tip)
+        .build();
         let bound_note = wallet
             .wallet_transactions
             .values()
@@ -2917,7 +2908,7 @@ mod tests {
 
         use super::*;
         use crate::wallet::migration::parts::SkipReason;
-        use crate::wallet::migration::{BoundaryWitness, PrepareResult};
+        use crate::wallet::migration::{BoundaryWitness, PrepareOutcome};
 
         /// Past the provisional first bucket boundary, as in
         /// [`super::boundary_tree_state_unavailable_skips_the_part`].
@@ -2954,12 +2945,16 @@ mod tests {
         #[test]
         fn a_straddling_window_builds_against_the_activation_once_crossed() {
             use shardtree::store::ShardStore as _;
-            use zcash_protocol::consensus::BlockHeight;
+            use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
             const ACTIVATION: u32 = 1_000;
             // Boundary 864 opens the last bucket below the activation, and the
             // grid's next boundary is 1_296.
             let heights = || {
-                crate::testutils::mock_activation_heights_with(|era| era.set_nu7(Some(ACTIVATION)))
+                crate::LocalNetwork::new(&[
+                    (NetworkUpgrade::Nu6_3, BlockHeight::from_u32(1)),
+                    (NetworkUpgrade::Nu7, BlockHeight::from_u32(ACTIVATION)),
+                ])
+                .expect("activation steps ascend")
             };
             for (tip, expected_target) in
                 [(999u32, 865u32), (1_000, ACTIVATION), (1_200, ACTIVATION)]
@@ -2997,12 +2992,12 @@ mod tests {
                     .prepare_part(AccountId::ZERO, &mut part, &params)
                     .expect("the part prepares")
                 {
-                    PrepareResult::Ready { prove, .. } => assert_eq!(
+                    PrepareOutcome::Ready { prove, .. } => assert_eq!(
                         prove.target_height(),
                         BlockHeight::from_u32(expected_target),
                         "tip {tip}"
                     ),
-                    PrepareResult::Skip(reason) => {
+                    PrepareOutcome::Skip(reason) => {
                         panic!("tip {tip}: expected a ready part, got a skip: {reason:?}")
                     }
                 }
@@ -3017,14 +3012,11 @@ mod tests {
                 .grid(wallet.chain_type())
                 .index_of(wallet.sync_state.last_known_chain_height().unwrap());
             // The user insistently spends the reserved note.
-            wallet
-                .wallet_transactions
-                .values_mut()
-                .flat_map(|tx| tx.orchard_notes_mut())
-                .filter(|note| note.output_id() == bound_note.output_id)
-                .for_each(|note| {
-                    note.set_spending_transaction(Some(TxId::from_bytes([9; 32])));
-                });
+            crate::testutils::synthetic_wallet::mark_orchard_notes_spent(
+                &mut wallet,
+                TxId::from_bytes([9; 32]),
+                |note| note.output_id() == bound_note.output_id,
+            );
 
             let mut part = assigned_part_with_witness(bound_note, bucket, bucket - 1);
             let result = wallet
@@ -3033,7 +3025,7 @@ mod tests {
             assert!(
                 matches!(
                     result,
-                    PrepareResult::Skip(SkipReason::BoundNoteSpent { bound })
+                    PrepareOutcome::Skip(SkipReason::BoundNoteSpent { bound })
                         if bound == bound_note.output_id
                 ),
                 "expected a spent-note skip, got a different outcome"
@@ -3058,7 +3050,7 @@ mod tests {
                 .expect("a diverged bound note is a skip, not an error");
             assert!(matches!(
                 result,
-                PrepareResult::Skip(SkipReason::BoundNoteMismatch { bound })
+                PrepareOutcome::Skip(SkipReason::BoundNoteMismatch { bound })
                     if bound == bound_note.output_id
             ));
         }
@@ -3078,7 +3070,7 @@ mod tests {
                 .expect("a pre-activation anchor is a skip, not an error");
             assert!(matches!(
                 result,
-                PrepareResult::Skip(SkipReason::BoundaryBeforeActivation { .. })
+                PrepareOutcome::Skip(SkipReason::BoundaryBeforeActivation { .. })
             ));
         }
 
@@ -3101,7 +3093,7 @@ mod tests {
                 .expect("a missing anchor is a skip, not an error");
             assert!(matches!(
                 result,
-                PrepareResult::Skip(SkipReason::AnchorNotDrawn)
+                PrepareOutcome::Skip(SkipReason::AnchorNotDrawn)
             ));
 
             // The capture pass draws it, at a legal age, and the skip clears.
@@ -3234,11 +3226,13 @@ mod tests {
 
         // The wallet holds the migration's bound orchard note AND an
         // ironwood note from an ordinary receive, unrelated to migration.
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .orchard_note(NOTE_VALUE)
-            .ironwood_note(77_777)
-            .tip(360)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .orchard_note(NOTE_VALUE)
+        .ironwood_note(77_777)
+        .tip(360)
+        .build();
         let bound_note = wallet
             .wallet_transactions
             .values()
@@ -3280,10 +3274,12 @@ mod tests {
         use crate::wallet::migration::plan_hash;
 
         // A single messy-valued note guarantees splitting is required.
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .orchard_note(1_234_567_890)
-            .tip(360)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .orchard_note(1_234_567_890)
+        .tip(360)
+        .build();
         let mut client = LightClient::new_for_test(wallet).await;
 
         let plan = client
@@ -3326,10 +3322,12 @@ mod tests {
     async fn planned_phase_status_projects_the_plan() {
         use crate::wallet::migration::plan_hash;
 
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .orchard_note(1_234_567_890)
-            .tip(360)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .orchard_note(1_234_567_890)
+        .tip(360)
+        .build();
         let mut client = LightClient::new_for_test(wallet).await;
 
         let plan = client
@@ -3380,10 +3378,11 @@ mod tests {
 
         // Every confirmed note is gone (spent into the round); the round's
         // outputs live only in a transmitted, unconfirmed transaction.
-        let mut wallet =
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-                .tip(360)
-                .build();
+        let mut wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .tip(360)
+        .build();
         let round_txid = TxId::from_bytes([7; 32]);
         let outputs = [600_000_000u64, 600_000_000]
             .iter()
@@ -3576,7 +3575,7 @@ mod tests {
         use zcash_primitives::transaction::TxId;
         use zcash_protocol::consensus::BlockHeight;
 
-        use super::super::{BatchReport, PartOutcome, PartSendResult};
+        use super::super::{BatchReport, PartReport, PartSendOutcome};
         use super::*;
         use crate::lightclient::error::{LightClientError, MigrationError};
 
@@ -3626,17 +3625,17 @@ mod tests {
                 .unwrap();
 
             assert!(
-                !report
-                    .outcomes
-                    .iter()
-                    .any(|outcome| matches!(outcome.result, PartSendResult::NotDue { .. })),
+                !report.part_reports.iter().any(|part_report| matches!(
+                    part_report.outcome,
+                    PartSendOutcome::NotDue { .. }
+                )),
                 "the target no longer defers a send; got {:?}",
-                report.outcomes,
+                report.part_reports,
             );
             assert!(matches!(
-                report.outcomes[..],
-                [PartOutcome {
-                    result: PartSendResult::Slid,
+                report.part_reports[..],
+                [PartReport {
+                    outcome: PartSendOutcome::Slid,
                     ..
                 }]
             ));
@@ -3674,10 +3673,10 @@ mod tests {
             assert_eq!(
                 report,
                 BatchReport {
-                    outcomes: vec![PartOutcome {
+                    part_reports: vec![PartReport {
                         part: PartId(0),
                         denomination: NOTE_VALUE,
-                        result: PartSendResult::Sent(own_txid),
+                        outcome: PartSendOutcome::Sent(own_txid),
                     }],
                     halted: None,
                 }
@@ -3734,11 +3733,11 @@ mod tests {
                 "the halt carries the submission error, got {halted:?}"
             );
             assert_eq!(
-                report.outcomes,
-                vec![PartOutcome {
+                report.part_reports,
+                vec![PartReport {
                     part: PartId(0),
                     denomination: NOTE_VALUE,
-                    result: PartSendResult::Failed {
+                    outcome: PartSendOutcome::Failed {
                         error: halted.to_string(),
                     },
                 }]
@@ -3766,11 +3765,11 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(
-                retry.outcomes,
-                vec![PartOutcome {
+                retry.part_reports,
+                vec![PartReport {
                     part: PartId(0),
                     denomination: NOTE_VALUE,
-                    result: PartSendResult::Sent(own_txid),
+                    outcome: PartSendOutcome::Sent(own_txid),
                 }]
             );
             assert!(retry.halted.is_none());
@@ -3906,17 +3905,17 @@ mod tests {
                 .as_deref()
                 .expect("the refusal halts the batch");
             assert_eq!(
-                report.outcomes,
+                report.part_reports,
                 vec![
-                    PartOutcome {
+                    PartReport {
                         part: PartId(0),
                         denomination: NOTE_VALUE,
-                        result: PartSendResult::Sent(txids[0]),
+                        outcome: PartSendOutcome::Sent(txids[0]),
                     },
-                    PartOutcome {
+                    PartReport {
                         part: PartId(1),
                         denomination: NOTE_VALUE,
-                        result: PartSendResult::Failed {
+                        outcome: PartSendOutcome::Failed {
                             error: halted.to_string(),
                         },
                     },
@@ -4033,15 +4032,15 @@ mod tests {
             // cannot witness the boundary, so it slides rather than sends.
             assert!(
                 matches!(
-                    batch.outcomes[..],
-                    [PartOutcome {
+                    batch.part_reports[..],
+                    [PartReport {
                         part: PartId(1),
-                        result: PartSendResult::Slid,
+                        outcome: PartSendOutcome::Slid,
                         ..
                     }]
                 ),
                 "only the blocked part is in the batch: {:?}",
-                batch.outcomes
+                batch.part_reports
             );
             assert!(batch.halted.is_none());
             assert!(
@@ -4158,15 +4157,15 @@ mod tests {
                 "the report must carry the whole cause chain, got {halted:?}"
             );
             let [
-                PartOutcome {
-                    result: PartSendResult::Failed { error },
+                PartReport {
+                    outcome: PartSendOutcome::Failed { error },
                     ..
                 },
-            ] = &report.outcomes[..]
+            ] = &report.part_reports[..]
             else {
                 panic!(
                     "the one part must be reported failed, got {:?}",
-                    report.outcomes
+                    report.part_reports
                 );
             };
             assert_eq!(
@@ -4198,9 +4197,9 @@ mod tests {
                 .unwrap();
 
             assert!(matches!(
-                report.outcomes[..],
-                [PartOutcome {
-                    result: PartSendResult::Slid,
+                report.part_reports[..],
+                [PartReport {
+                    outcome: PartSendOutcome::Slid,
                     ..
                 }]
             ));
@@ -4231,10 +4230,10 @@ mod tests {
             // attempted; the synthetic wallet cannot witness the current
             // boundary either, so it slides rather than sends.
             assert!(matches!(
-                report.outcomes[..],
-                [PartOutcome {
+                report.part_reports[..],
+                [PartReport {
                     part: PartId(0),
-                    result: PartSendResult::Slid,
+                    outcome: PartSendOutcome::Slid,
                     ..
                 }]
             ));
@@ -4381,7 +4380,7 @@ mod tests {
         use crate::lightclient::error::{LightClientError, MigrationError};
         use crate::wallet::migration::split::CANONICAL_PART_FEE;
 
-        const SEED: &str = zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED;
+        const SEED: &str = crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED;
 
         /// A scheduled migration drives its own splitting and reserves notes
         /// for its parts, so the fused path must refuse rather than race it.
@@ -4522,7 +4521,7 @@ mod tests {
         use super::*;
         use crate::wallet::error::WalletError;
 
-        const SEED: &str = zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED;
+        const SEED: &str = crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED;
 
         /// Headers reach 600, scanning stopped at the old tip 360.
         fn stall_past_scanned_tip(wallet: &mut LightWallet) {
@@ -4701,12 +4700,13 @@ mod tests {
         /// from unconfirmed transactions.
         #[tokio::test]
         async fn confirmed_round_above_the_anchor_defers() {
-            let mut wallet =
-                SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-                    .orchard_note(NOTE_VALUE)
-                    .orchard_note(2 * NOTE_VALUE)
-                    .tip(360)
-                    .build();
+            let mut wallet = SyntheticWalletBuilder::new(
+                crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+            )
+            .orchard_note(NOTE_VALUE)
+            .orchard_note(2 * NOTE_VALUE)
+            .tip(360)
+            .build();
             // Anchor below the second note's confirmation height.
             wallet.wallet_settings.min_confirmations =
                 NonZeroU32::new(360).expect("non-zero literal");
@@ -4764,11 +4764,12 @@ mod tests {
         #[tokio::test]
         async fn confirmed_split_binds_and_schedules() {
             const PART_READY: u64 = NOTE_VALUE + CANONICAL_PART_FEE;
-            let mut wallet =
-                SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-                    .orchard_note(PART_READY)
-                    .tip(360)
-                    .build();
+            let mut wallet = SyntheticWalletBuilder::new(
+                crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+            )
+            .orchard_note(PART_READY)
+            .tip(360)
+            .build();
             let confirmed = creating_txid(&wallet, PART_READY);
             let params = MigrationParams::provisional(wallet.chain_type());
             wallet.migration = Some(splitting_state(
@@ -4809,7 +4810,7 @@ mod tests {
         use zcash_primitives::transaction::TxId;
         use zcash_protocol::consensus::BlockHeight;
 
-        use super::super::{PartOutcome, PartSendResult};
+        use super::super::{PartReport, PartSendOutcome};
         use super::*;
 
         /// The relaxed gate (Phase 2 privacy change): a current-window part
@@ -4932,11 +4933,11 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(
-                report.outcomes,
-                vec![PartOutcome {
+                report.part_reports,
+                vec![PartReport {
                     part: PartId(0),
                     denomination: NOTE_VALUE,
-                    result: PartSendResult::Sent(own_txid),
+                    outcome: PartSendOutcome::Sent(own_txid),
                 }],
             );
         }
@@ -4990,10 +4991,12 @@ mod tests {
                 .await
                 .unwrap();
             let attempted: std::collections::BTreeSet<u32> = report
-                .outcomes
+                .part_reports
                 .iter()
-                .filter(|outcome| !matches!(outcome.result, PartSendResult::NotDue { .. }))
-                .map(|outcome| outcome.part.0)
+                .filter(|part_report| {
+                    !matches!(part_report.outcome, PartSendOutcome::NotDue { .. })
+                })
+                .map(|part_report| part_report.part.0)
                 .collect();
 
             assert_eq!(
@@ -5051,53 +5054,6 @@ mod tests {
         use crate::wallet::migration::TransmissionRoute;
         use zcash_primitives::transaction::TxId;
 
-        /// A client whose Mixnet Mode is Ready at the mock tunnel endpoint, with a
-        /// remote sync indexer that is never dialed.
-        #[cfg(feature = "nym")]
-        async fn ready_client(tip: u32) -> (LightClient, BoundNote) {
-            let (wallet, bound_note) = wallet_with_migration_note(tip);
-            let mut client = LightClient::new_for_test(wallet).await;
-            client
-                .set_indexer_uri_lazy("https://indexer.example:443".parse().expect("a static uri"))
-                .expect("a lazy indexer needs no connection");
-            client
-                .switch_on_mixnet_for_tests(crate::mocks::transmission::MOCK_SOCKS5_ADDR)
-                .await;
-            (client, bound_note)
-        }
-
-        /// HYPOTHESIS: the resolved transmission client is the mixnet
-        /// variant whenever Mixnet Mode is ready, so no migration part can
-        /// reach a nakednet wire without the deliberate opt-out. Falsified
-        /// if a ready session resolves anything else.
-        #[cfg(feature = "nym")]
-        #[tokio::test]
-        async fn a_ready_session_resolves_the_mixnet_wire() {
-            let (client, _) = ready_client(400).await;
-            let resolved = client
-                .migration_transmission_client()
-                .expect("a ready session resolves a wire");
-            assert!(
-                resolved.is_mixnet(),
-                "a ready session must resolve the mixnet wire"
-            );
-        }
-
-        /// HYPOTHESIS: while the mixnet is unavailable and the user has not
-        /// consented to nakednet, the seam refuses instead of resolving any
-        /// wire, so no part is emitted. Falsified if an unattached session
-        /// resolves a client at all.
-        #[cfg(feature = "nym")]
-        #[tokio::test]
-        async fn an_unattached_session_refuses_rather_than_resolving_nakednet() {
-            let (wallet, _) = wallet_with_migration_note(400);
-            let client = LightClient::new_for_test(wallet).await;
-            assert!(
-                client.migration_transmission_client().is_err(),
-                "absence of a mixnet is never consent to nakednet"
-            );
-        }
-
         /// HYPOTHESIS: every part the lifecycle transmits carries a mixnet
         /// route receipt, and the count of receipts equals the count of
         /// parts the schedule sent — no part reaches a wire outside the
@@ -5150,7 +5106,6 @@ mod tests {
         fn the_detector_can_see_a_nakednet_leak() {
             let mixnet = TransmissionRoute::Mixnet {
                 destination: "destination.example".to_string(),
-                via_socks5: "127.0.0.1:1".to_string(),
             };
             let nakednet = TransmissionRoute::Nakednet {
                 endpoint: "nakednet.example".to_string(),

@@ -108,3 +108,57 @@ commit = "bb149ecae37607151c6c51ef186880dcb884a0b9"
 audited = ["zingolib-ffi (ffi/lib)", "pepper-sync (crates/pepper-sync)", "zingolib (crates/zingolib)", "zingolib-nym-proxy-ffi (crates/netutils/nym-proxy-ffi)", "zl-netutils (crates/netutils)"]
 android = "sha256:92dbf7943563588c2a137efd35b8cdd1a661eae6ed677ce70a505bced15015d2"
 ios = "sha256:4e8df861e6a31fa2bdd859db38cbf8998c4a3aa7360f48f309f28e63d5123628"
+
+[[entry]]
+commit = "846ae80a36629b04dbc2e0a04d2867779d249693"
+audited = ["zingolib-ffi (ffi/lib)", "zingolib (crates/zingolib)", "zingolib-nym-proxy-ffi (crates/netutils/nym-proxy-ffi)", "zl-netutils (crates/netutils)"]
+android = "sha256:12777b1ba3913d44b9c172d1c9430941646b6cf8c00b8622bfd494e30e7a1f6e"
+ios = "sha256:3ef254eccb06a75c18683c3e9c2de12028f8e9e89b2ae1949c085e69831d2168"
+
+[[entry]]
+commit = "2e639c63f853059febf88cd0afe0c4b2877d98aa"
+audited = ["zingolib-ffi (ffi/lib)", "zingolib (crates/zingolib)", "zingolib-nym-proxy-ffi (crates/netutils/nym-proxy-ffi)", "zl-netutils (crates/netutils)"]
+android = "sha256:6781678e4c6ee1ee664ee5c0580bf45674f6f2749d832a248d4320b0c3e3b36a"
+ios = "sha256:ade61060f6ad5dd7759dfb2ef7c9d15c9409eb5c4f3cea7f06e63c7fa3c95798"
+
+[[entry]]
+commit = "0d1c32abfb7055814a7fe30e151b4e1d82ca3081"
+audited = ["zingolib-ffi (ffi/lib)", "zingolib (crates/zingolib)", "zingolib-nym-proxy-ffi (crates/netutils/nym-proxy-ffi)", "zl-netutils (crates/netutils)"]
+android = "sha256:6a126d05d2295824b136fbeec4d2d90af1c2577180f073f2a144247ccd73e15c"
+ios = "sha256:52348a4601f9a0d17d5ad435d516f1c8fa99e3c7addf6fff9d6086f6bf369b5c"
+
+[[entry]]
+commit = "1b088d2c63fb798e92799186a2061bcae17260d1"
+audited = ["zingolib-ffi (ffi/lib)", "zingolib (crates/zingolib)", "zingolib-nym-proxy-ffi (crates/netutils/nym-proxy-ffi)", "zl-netutils (crates/netutils)"]
+android = "sha256:7f36cebc90b43b2e738408ebf42bcdf335a0a2874b32e78bb36c62401e9cba74"
+ios = "sha256:6ed98f00b9ff2a7b244e0af06dfe169bd6494679a75fb5500ded0a8776b4d11f"
+
+[[entry]]
+commit = "c50a0bdf1c393eca7a7b9431d723c273582206e2"
+audited = ["zingolib-ffi (ffi/lib)", "zingolib (crates/zingolib)"]
+android = "sha256:c815ff8fc7ae31f256a31eb7d3196bac273f8df83bc830c471a8aec6820c4f4b"
+ios = "sha256:a23a65be9ccd38bbf0b7ab32825f24a3b51b563bdbb7da82d07da4d6dccec969"
+
+[[entry]]
+commit = "a71bd053d4d5d177d787066d9abaf2552ec1753d"
+audited = ["zingolib-ffi (ffi/lib)", "zingolib (crates/zingolib)"]
+android = "sha256:069e85daf745c0f37eb2a222be4888bcd41e1ef942547853e59014cd03135033"
+ios = "sha256:d17b4280fe2dbc01d1191977d8b49a332bb74d7b9773e49845e99a84103c6a9e"
+
+[[entry]]
+commit = "994eb73c1605cdaf30fd166cbe04117dc9cc656a"
+audited = ["zingolib-ffi (ffi/lib)", "zingolib (crates/zingolib)"]
+android = "sha256:3615c8004bd8f7d0148c01adf0d73d86b3e3374c707b3c196eb80e5bbdc4cd7e"
+ios = "sha256:2b664f59af2db1872e01aab11475908ad92529cde835ed47610aaca8f6e69b4f"
+
+[[entry]]
+commit = "c75d5c0c3073a929ac3b6a2cee57f2e6c78d1aff"
+audited = ["zingolib-ffi (ffi/lib)", "zingolib (crates/zingolib)"]
+android = "sha256:d7f372ba8d5e9281bcb3b26e997ca691400bd105e5eca903d7eea533f21ae69f"
+ios = "sha256:00efb91d2324f95049e02004893f6b6ef6317b8d92d6415b2e622c977dc6fcb1"
+
+[[entry]]
+commit = "113b4aab8def24c452ccfea3e3aab47bc20bb812"
+audited = ["zingolib-ffi (ffi/lib)", "zingolib (crates/zingolib)"]
+android = "sha256:8f9dc7fb9f8c890e57252a5032b9e277b7f7ae4575a336b52afe407eda58396b"
+ios = "sha256:61f7efd976cbb7a1a2b5b763d2da0faf53df23624c2ad5adfcc0bb31ca9a1148"

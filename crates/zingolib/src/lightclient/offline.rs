@@ -2,7 +2,7 @@
 
 #[cfg(test)]
 mod test {
-    use zingo_test_vectors::seeds;
+    use crate::testutils::test_vectors::seeds;
 
     use crate::{
         config::{ClientConfig, IndexerChoice, WalletConfig},
@@ -17,6 +17,7 @@ mod test {
     async fn create_offline_client_for(chain: crate::config::ChainType) -> LightClient {
         let config = ClientConfig::builder()
             .set_chain_type(chain)
+            .send_over_nakednet_if_compiled()
             .set_wallet_config(WalletConfig::MnemonicPhrase {
                 mnemonic_phrase: seeds::HOSPITAL_MUSEUM_SEED.to_string(),
                 no_of_accounts: 1.try_into().expect("one is a non-zero account count"),
@@ -68,6 +69,37 @@ mod test {
             .expect("choosing Offline resolves on every chain and dials nothing");
         assert!(!lc.is_online());
         assert_eq!(lc.indexer_uri(), Some(named));
+    }
+
+    const CLOSE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+
+    async fn access_closes(
+        mut status: tokio::sync::watch::Receiver<zl_netutils::uplink::NetworkStatus>,
+    ) -> bool {
+        tokio::time::timeout(CLOSE_DEADLINE, async {
+            while status.changed().await.is_ok() {}
+        })
+        .await
+        .is_ok()
+    }
+
+    #[tokio::test]
+    async fn a_dropped_client_without_a_request_closes_its_access() {
+        let named: http::Uri = "https://indexer.test:443"
+            .parse()
+            .expect("the literal is a well-formed https URI");
+        let mut lc = create_offline_client().await;
+        lc.set_indexer_uri_lazy(named)
+            .expect("a lazy connect to an https URI dials nothing");
+        let status = lc
+            .network
+            .access()
+            .expect("a lazy connect puts the session online")
+            .status();
+
+        drop(lc);
+
+        assert!(access_closes(status).await);
     }
 
     #[tokio::test]
@@ -178,15 +210,17 @@ mod test {
         use crate::testutils::synthetic_wallet::SyntheticWalletBuilder;
         use zl_common::status::ConfirmationStatus;
 
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .orchard_note(100_000)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .orchard_note(100_000)
+        .build();
         let mut client = LightClient::new_for_test(wallet).await;
 
         // Proposing stores the proposal in the wallet, as it always has.
         from_inputs::propose(
             &mut client,
-            vec![(zingo_test_vectors::EXT_TADDR, 10_000, None)],
+            vec![(crate::testutils::test_vectors::EXT_TADDR, 10_000, None)],
         )
         .await
         .unwrap();

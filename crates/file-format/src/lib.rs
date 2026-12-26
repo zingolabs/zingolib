@@ -8,10 +8,11 @@ use bip0039::Mnemonic;
 use zcash_keys::address::UnifiedAddress;
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::consensus::BlockHeight;
+use zcash_transparent::address::TransparentAddress;
 
 use zl_common::price::PriceList;
 use zl_common::{
-    chain::ChainType,
+    blockchain::ChainType,
     config::SyncConfig,
     keys::{UnifiedAddressId, UnifiedKeyStore, transparent::TransparentAddressId},
     sync::SyncState,
@@ -78,55 +79,6 @@ impl std::fmt::Display for RecoveryInfo {
 pub struct WalletFile<M>(WalletFileParts<M>);
 
 impl<M> WalletFile<M> {
-    pub fn read_version(&self) -> u64 {
-        self.0.read_version
-    }
-    pub fn chain_type(&self) -> ChainType {
-        self.0.chain_type
-    }
-    pub fn mnemonic(&self) -> Option<&Mnemonic> {
-        self.0.mnemonic.as_ref()
-    }
-    pub fn birthday(&self) -> BlockHeight {
-        self.0.birthday
-    }
-    pub fn unified_key_store(&self) -> &BTreeMap<zip32::AccountId, UnifiedKeyStore> {
-        &self.0.unified_key_store
-    }
-    pub fn unified_addresses(&self) -> &BTreeMap<UnifiedAddressId, UnifiedAddress> {
-        &self.0.unified_addresses
-    }
-    pub fn transparent_addresses(&self) -> &BTreeMap<TransparentAddressId, String> {
-        &self.0.transparent_addresses
-    }
-    pub fn wallet_blocks(&self) -> &BTreeMap<BlockHeight, WalletBlock> {
-        &self.0.wallet_blocks
-    }
-    pub fn wallet_transactions(&self) -> &HashMap<TxId, TransactionRecord> {
-        &self.0.wallet_transactions
-    }
-    pub fn nullifier_map(&self) -> &NullifierMap {
-        &self.0.nullifier_map
-    }
-    pub fn outpoint_map(&self) -> &BTreeMap<OutputId, ScanTarget> {
-        &self.0.outpoint_map
-    }
-    pub fn shard_trees(&self) -> &ShardTrees {
-        &self.0.shard_trees
-    }
-    pub fn sync_state(&self) -> &SyncState {
-        &self.0.sync_state
-    }
-    pub fn wallet_settings(&self) -> &WalletSettings {
-        &self.0.wallet_settings
-    }
-    pub fn price_list(&self) -> &PriceList {
-        &self.0.price_list
-    }
-    pub fn migration(&self) -> Option<&M> {
-        self.0.migration.as_ref()
-    }
-
     pub fn into_parts(self) -> WalletFileParts<M> {
         self.0
     }
@@ -140,7 +92,7 @@ pub struct WalletFileParts<M> {
     pub birthday: BlockHeight,
     pub unified_key_store: BTreeMap<zip32::AccountId, UnifiedKeyStore>,
     pub unified_addresses: BTreeMap<UnifiedAddressId, UnifiedAddress>,
-    pub transparent_addresses: BTreeMap<TransparentAddressId, String>,
+    pub transparent_addresses: BTreeMap<TransparentAddressId, TransparentAddress>,
     pub wallet_blocks: BTreeMap<BlockHeight, WalletBlock>,
     pub wallet_transactions: HashMap<TxId, TransactionRecord>,
     pub nullifier_map: NullifierMap,
@@ -159,7 +111,7 @@ pub struct WalletFileRef<'a, M> {
     pub birthday: BlockHeight,
     pub unified_key_store: &'a BTreeMap<zip32::AccountId, UnifiedKeyStore>,
     pub unified_addresses: &'a BTreeMap<UnifiedAddressId, UnifiedAddress>,
-    pub transparent_addresses: &'a BTreeMap<TransparentAddressId, String>,
+    pub transparent_addresses: BTreeMap<TransparentAddressId, TransparentAddress>,
     pub wallet_blocks: &'a BTreeMap<BlockHeight, WalletBlock>,
     pub wallet_transactions: &'a HashMap<TxId, TransactionRecord>,
     pub nullifier_map: &'a NullifierMap,
@@ -198,14 +150,14 @@ mod tests {
 
     use super::{MigrationSection, RawMigration, WalletFile, WalletFileRef, WalletSettings};
     use zcash_protocol::consensus::BlockHeight;
-    use zl_common::chain::ChainType;
+    use zl_common::blockchain::ChainType;
     use zl_common::price::PriceList;
     use zl_common::shardtree_ext::{DOWNSTREAM_BOUNDARY_PATH, assert_raw_boolean_calls_confined};
     use zl_common::sync::SyncState;
     use zl_common::wallet::{NullifierMap, ShardTrees};
 
     #[test]
-    fn accessors_read_what_into_parts_returns() {
+    fn into_parts_returns_what_the_writer_wrote() {
         const BIRTHDAY: u32 = 1_000_000;
         const SECTION: [u8; 3] = [7, 8, 9];
         let chain_type = ChainType::Mainnet;
@@ -217,7 +169,7 @@ mod tests {
             birthday: BlockHeight::from_u32(BIRTHDAY),
             unified_key_store: &BTreeMap::new(),
             unified_addresses: &BTreeMap::new(),
-            transparent_addresses: &BTreeMap::new(),
+            transparent_addresses: BTreeMap::new(),
             wallet_blocks: &BTreeMap::new(),
             wallet_transactions: &HashMap::new(),
             nullifier_map: &NullifierMap::new(),
@@ -230,20 +182,16 @@ mod tests {
         }
         .write(&mut bytes, &chain_type)
         .expect("writing into an in-memory Vec<u8> never returns an io::Error");
-        let read = || {
-            WalletFile::<RawMigration>::read(bytes.as_slice(), chain_type)
-                .expect("the bytes were written by the writer of this crate")
-        };
 
-        let file = read();
-        let parts = read().into_parts();
+        let parts = WalletFile::<RawMigration>::read(bytes.as_slice(), chain_type)
+            .expect("the bytes were written by the writer of this crate")
+            .into_parts();
 
-        assert_eq!(file.read_version(), parts.read_version);
-        assert_eq!(file.chain_type(), parts.chain_type);
-        assert_eq!(file.mnemonic(), parts.mnemonic.as_ref());
-        assert_eq!(file.birthday(), parts.birthday);
-        assert_eq!(file.wallet_settings(), &parts.wallet_settings);
-        assert_eq!(file.migration(), parts.migration.as_ref());
+        assert_eq!(parts.read_version, crate::serialized_version());
+        assert_eq!(parts.chain_type, chain_type);
+        assert!(parts.mnemonic.is_none());
+        assert_eq!(parts.birthday, BlockHeight::from_u32(BIRTHDAY));
+        assert_eq!(parts.wallet_settings, WalletSettings::default());
         assert_eq!(parts.migration, Some(RawMigration(SECTION.to_vec())));
     }
 

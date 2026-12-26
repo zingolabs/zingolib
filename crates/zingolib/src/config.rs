@@ -12,6 +12,7 @@ use http::uri::InvalidUri;
 use zcash_protocol::consensus::{BlockHeight, Parameters};
 
 use pepper_sync::config::{SyncConfig, TransparentAddressDiscovery};
+use zl_netutils::uplink;
 
 use crate::wallet::{
     WalletBase, WalletSettings,
@@ -58,7 +59,7 @@ pub fn lib_birthday(chain: ChainType) -> u32 {
     }
 }
 
-pub use zl_common::chain::{ChainType, InvalidChainType};
+pub use zl_common::blockchain::{ChainType, InvalidChainType};
 
 /// Configuration data for the construction of a [`crate::wallet::LightWallet`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -251,14 +252,13 @@ pub struct NoDefaultIndexer {
 
 impl IndexerChoice {
     /// ```
-    /// use zingo_common_components::protocol::ActivationHeights;
     /// use zingolib::config::{ChainType, IndexerChoice};
     ///
     /// let mainnet = IndexerChoice::Default.resolve(&ChainType::Mainnet).expect("mainnet has a Default Indexer");
     /// assert_eq!(mainnet.and_then(|uri| uri.port_u16()), Some(443));
     /// let testnet = IndexerChoice::Default.resolve(&ChainType::Testnet).expect("testnet has a Default Indexer");
     /// assert_eq!(testnet.and_then(|uri| uri.host().map(str::to_owned)), Some("testnet.zec.rocks".to_owned()));
-    /// let regtest = ChainType::Regtest(ActivationHeights::default());
+    /// let regtest = ChainType::DEFAULT_REGTEST;
     /// assert!(IndexerChoice::Default.resolve(&regtest).is_err());
     /// assert_eq!(IndexerChoice::Offline.resolve(&ChainType::Testnet).expect("Offline needs no Default Indexer"), None);
     /// ```
@@ -290,6 +290,7 @@ pub struct ClientConfig {
     /// URI of the indexer the lightclient is connected to. `None` means the
     /// client is Indexerless (no Indexer connection).
     indexer_uri: Option<http::Uri>,
+    send_route: uplink::SendRoute,
     /// Chain type of the blockchain the lightclient is connected to.
     chain_type: ChainType,
     /// Directory where the wallet file will be created. By default, this is the user's data directory:
@@ -317,7 +318,12 @@ impl ClientConfig {
         self.indexer_uri.clone()
     }
 
-    /// Returns wallet directory.
+    #[must_use]
+    pub fn send_route(&self) -> &uplink::SendRoute {
+        &self.send_route
+    }
+
+    /// Returns chain type.
     #[must_use]
     pub fn chain_type(&self) -> ChainType {
         self.chain_type
@@ -362,6 +368,7 @@ impl ClientConfig {
 #[derive(Clone, Debug)]
 pub struct ClientConfigBuilder {
     indexer_choice: IndexerChoice,
+    send_route: uplink::SendRoute,
     chain_type: ChainType,
     wallet_dir: Option<PathBuf>,
     wallet_name: Option<String>,
@@ -382,7 +389,6 @@ impl ClientConfigBuilder {
     }
 
     /// ```
-    /// use zingo_common_components::protocol::ActivationHeights;
     /// use zingolib::config::{ChainType, ClientConfig, ClientConfigError, IndexerChoice};
     ///
     /// let mainnet = ClientConfig::builder()
@@ -403,7 +409,7 @@ impl ClientConfigBuilder {
     /// );
     ///
     /// let regtest = ClientConfig::builder()
-    ///     .set_chain_type(ChainType::Regtest(ActivationHeights::default()))
+    ///     .set_chain_type(ChainType::DEFAULT_REGTEST)
     ///     .set_indexer_choice(IndexerChoice::Default)
     ///     .build();
     /// assert!(matches!(regtest, Err(ClientConfigError::NoDefaultIndexer(_))));
@@ -437,6 +443,28 @@ impl ClientConfigBuilder {
         self
     }
 
+    pub fn set_nym(mut self, nym: uplink::NymConfig) -> Self {
+        self.send_route = self.send_route.with_nym(nym);
+        self
+    }
+
+    #[cfg(feature = "experimental")]
+    #[must_use]
+    pub fn send_over_nakednet(mut self) -> Self {
+        self.send_route = uplink::SendRoute::Nakednet;
+        self
+    }
+
+    #[cfg(feature = "experimental")]
+    pub(crate) fn send_over_nakednet_if_compiled(self) -> Self {
+        self.send_over_nakednet()
+    }
+
+    #[cfg(all(test, not(feature = "experimental")))]
+    pub(crate) fn send_over_nakednet_if_compiled(self) -> Self {
+        self
+    }
+
     /// Build a [`ClientConfig`] from the builder.
     ///
     /// The default indexer is `None`, so the resulting [`crate::lightclient::LightClient`] starts
@@ -462,6 +490,7 @@ impl ClientConfigBuilder {
 
         Ok(ClientConfig {
             indexer_uri,
+            send_route: self.send_route,
             chain_type: self.chain_type,
             wallet_dir,
             wallet_name,
@@ -475,6 +504,7 @@ impl Default for ClientConfigBuilder {
     fn default() -> Self {
         Self {
             indexer_choice: IndexerChoice::Offline,
+            send_route: uplink::SendRoute::default(),
             wallet_dir: None,
             wallet_name: None,
             chain_type: ChainType::Mainnet,

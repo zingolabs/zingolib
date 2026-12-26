@@ -8,21 +8,112 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- The `--nakednet-sends` session flag, which exists only in a build with the
+  `experimental` feature. It opts the session in to nakednet sends
+  and is never stored. A default build refuses the flag.
+- `network on` prints the nakednet warning when it takes a `--nakednet-sends`
+  session online. The warning formerly printed only for a session that was
+  online at launch.
+- **Breaking:** a build with `experimental` no longer sends over
+  nakednet by itself. Without `--nakednet-sends` it starts a Nym client and
+  sends through the mixnet. `makers run-cli --nakednet` passes the flag.
+- `parse_address` prints `can_receive_memo` for every address and
+  `transparent_receiver` (`p2pkh`, `p2sh` or `pq_p2sh`) for a transparent
+  address, a TEX address and a unified address that holds one. A unified
+  address also prints `revision` (`r0` or `r2`), `unknown_receivers`,
+  `expiry_height` and `expiry_time`.
 
 ### Changed
+- **Breaking:** the `nakednet-test-mode` feature is renamed
+  `experimental`. It stays off by default and is never part of a
+  shipped build. It now turns on zingolib's `experimental` feature, which
+  compiles the nakednet send route and the test scaffolding of zingolib.
+- `nym` build: sends and price fetches go through Nym exits, chain reads go
+  to the indexer directly.
+- `nym` build: Nym client state is kept under `<data-dir>/nym`, and
+  `network status` prints `Indexer: <state>, Nym: <state>`.
+- **Breaking:** `parse_address` prints the Orchard-only address of a unified
+  address as `shielded_only_ua`, where it printed `only_orchard_ua`.
+- **Breaking:** the `execute` subcommand of the migration command prints new
+  JSON keys. The list `outcomes` is `part_reports`, and the key `result` of
+  each entry is `outcome`. Zingolib now names an enum of the ways a call ended
+  an `Outcome` and a struct of facts about what a call did a `Report`, and
+  retires the suffix `Result`. The keys follow the renamed
+  `BatchReport::part_reports` and `PartReport::outcome`. The values under each
+  key are unchanged.
+- **Breaking:** `clear`, `decline` and `delete` no longer print the key
+  `result` with the value `success`. The key restated that the command
+  succeeded, which a command already shows by not failing. `clear` prints
+  `Wallet sync data cleared.` and `decline` prints
+  `The wallet holds no stored proposal.` `delete` prints a JSON object with
+  `wallet_path` alone. A path that is not valid UTF-8 prints with replacement
+  characters, where it formerly made the command panic.
+
+### Deprecated
+
+### Removed
+- **Breaking:** the `nym` feature, and with it the default feature set.
+  Every build compiles the mixnet transport, so no build is limited to
+  Offline Mode. The `experimental` feature alone selects the route: a
+  build with it starts no Nym client and connects directly, and a build without it
+  starts one at the go-online moment. A build with `nakednet-test-mode` formerly
+  started a Nym client unless it also passed `--no-default-features`.
+  `NetworkCommandError::NoMixnet` and the refusals that told the user to
+  rebuild are gone.
+- **Breaking:** `--nym-proxy`, `ZINGO_NYM_PROXY`, the proxy path argument of
+  `network on`, and `network probe`.
+- The `Mixnet Mode:` line of `network status`.
+
+### Fixed
+
+## [0.6.0] - 2026-12-17
+
+### Added
+- `transactions` prints the account id and scope of each wallet-received
+  note, and the account id, scope and address index of each wallet-received
+  transparent output.
+
+### Changed
+- `send_all_shielded_funds` and `max_send_value` work for a wallet with more
+  notes than one transaction holds. They cover the most valuable notes that fit,
+  and the other notes stay in the wallet. Such a wallet needs more than one
+  `send_all_shielded_funds` to send everything. The help of both commands says so.
+- **Breaking.** The `send_all` command is `send_all_shielded_funds`. It sends
+  the shielded funds and leaves the transparent funds in the wallet, as
+  `send_all` did.
+- **Breaking.** The `coins` command is `transparent_outputs`, and its JSON
+  key `transparent_coins` is `transparent_outputs`. `transactions` prints
+  `transparent_outputs` and `outgoing_transparent_outputs`, where it printed
+  `transparent_coins` and `outgoing_transparent_coins`.
+- BREAKING: moves to the librustzcash release cohort zingolib requires, which
+  sets the NU8 mainnet activation height, 3,685,000.
+- **Breaking.** `CommandError::Migration` and `CommandError::Network` hold
+  their error in a `Box`. `From<MigrationCommandError>` and
+  `From<NetworkCommandError>` still convert into `CommandError`.
 - **Breaking.** The package and its binary are `zingolib-cli`, renamed from
   `zingo-cli`, and the library is `zingolib_cli`, renamed from `zingo_cli`.
 - `--online --chain testnet`, and `network on` in a testnet session, bind
   `https://testnet.zec.rocks:443`, testnet's Default Indexer, when no
   `--server` or `change_server` named one. Before, testnet consent without
   a named server refused.
-- The mainnet Default Indexer moved from `mainnet.zainod.zingolabs.dev` to `zec.global`.
-
-### Deprecated
+- **Breaking.** `check_address` prints `is_wallet_address` as the JSON
+  boolean `true` or `false`, where 0.5.0 printed the string `"true"` or
+  `"false"`. Every other field is unchanged.
 
 ### Removed
+- The `network status` line `Mixnet Mode: previously proven this epoch`. A
+  session whose mixnet client is ready reads `Mixnet Mode: ready`.
 
 ### Fixed
+- `value_transfers` lists a memo-to-self with the value of the notes that
+  carry a memo. Its value added the shielded change.
+- `value_transfers` lists a send-to-self without a memo with a value that
+  leaves out internal-scope notes, which are change.
+- `value_transfers` lists step one of a send to a TEX address or of an
+  OP_RETURN send with kind
+  `tex-deshield` and the amount paid to the wallet's ephemeral address as its
+  value. It listed `send-to-self` with a value that added the shielded
+  change.
 - `network on` binds the Session Indexer before it bootstraps the mixnet,
   where 0.5.0 consented without binding one, so the session stayed
   Indexerless. It rebinds the indexer the session was given, by `--server`
@@ -153,7 +244,7 @@ contract and the server binding replaced what 0.4.0 shipped.
   zingolib/0056, amended). Below the activation nothing changes.
 - BREAKING: `--server` names the Session Indexer, the one indexer a session
   holds, and has no default. An online session without it attaches to the
-  chain's Default Indexer (`https://mainnet.zainod.zingolabs.dev:443` on
+  chain's Default Indexer (`https://zec.global:443` on
   mainnet), and a chain without a Default Indexer refuses the launch with a
   typed error naming the chain (zingo-adrs zingolib/0063). A value without
   a scheme completes to `https://`, and a value without a port to its
@@ -165,7 +256,7 @@ contract and the server binding replaced what 0.4.0 shipped.
 - BREAKING: `change_server` takes `offline`, `default`, or a URI; the
   bare and empty forms, which bound an invalid URI, are refused at the
   parse (zingo-adrs zingolib/0063). Its example in the command help names
-  `https://mainnet.zainod.zingolabs.dev:443` instead of `https://zec.rocks:443`.
+  `https://zec.global:443` instead of `https://zec.rocks:443`.
 - `servers`, an interactive-only command, prints the configured Session
   Indexer and probes nothing, where it printed the launch probe's ranking of
   the curated servers.

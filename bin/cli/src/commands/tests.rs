@@ -84,10 +84,10 @@ mod table_invariants {
         for (command, expected) in [
             (CliCommand::Quit, "quit"),
             (
-                CliCommand::SendAll {
+                CliCommand::SendAllShieldedFunds {
                     args: vec!["a-secret-memo".to_string()],
                 },
-                "send_all",
+                "send_all_shielded_funds",
             ),
             (CliCommand::NewTaddressAllowGap, "new_taddress_allow_gap"),
         ] {
@@ -417,7 +417,7 @@ mod typed_argument_parsing {
         }
     }
 
-    /// HYPOTHESIS: `notes` and `coins` take `all` and nothing else.
+    /// HYPOTHESIS: `notes` and `transparent outputs` take `all` and nothing else.
     #[test]
     fn the_spent_output_scope_is_all_or_nothing() {
         assert!(matches!(
@@ -427,11 +427,11 @@ mod typed_argument_parsing {
             }
         ));
         assert!(matches!(
-            parse(&["coins"]).expect("bare coins parses"),
-            CliCommand::Coins { scope: None }
+            parse(&["transparent_outputs"]).expect("bare transparent_outputs parses"),
+            CliCommand::TransparentOutputs { scope: None }
         ));
         assert!(parse(&["notes", "spent"]).is_err());
-        assert!(parse(&["coins", "all", "extra"]).is_err());
+        assert!(parse(&["transparent_outputs", "all", "extra"]).is_err());
     }
 
     /// HYPOTHESIS: `new_address` takes the receivers as a type, so a
@@ -525,7 +525,12 @@ mod typed_argument_parsing {
     /// at the parse instead of becoming the transaction's memo.
     #[test]
     fn a_flag_after_send_arguments_refuses_at_the_parse() {
-        for family in ["send", "send_all", "quicksend", "max_send_value"] {
+        for family in [
+            "send",
+            "send_all_shielded_funds",
+            "quicksend",
+            "max_send_value",
+        ] {
             assert!(
                 parse(&[family, "zs1exampleaddress", "50000", "--nosync"]).is_err(),
                 "`{family}` must refuse a flag-shaped trailing token"
@@ -572,7 +577,6 @@ mod typed_argument_parsing {
     /// HYPOTHESIS: the `network` command exists only with the mixnet
     /// capability compiled in, so its subcommands parse there and nowhere
     /// else.
-    #[cfg(feature = "nym")]
     #[test]
     fn network_subcommands_parse_with_the_capability() {
         assert_eq!(
@@ -582,24 +586,15 @@ mod typed_argument_parsing {
             }
         );
     }
-
-    /// HYPOTHESIS: the opt-out build's grammar has no `network` command,
-    /// so no command exists that could change the session's posture.
-    #[cfg(not(feature = "nym"))]
-    #[test]
-    fn network_is_absent_from_the_opt_out_grammar() {
-        assert!(parse(&["network", "status"]).is_err());
-    }
 }
 
-#[cfg(all(test, feature = "nym"))]
+#[cfg(test)]
 mod network_command_parsing {
     //! Pins the clap derive grammar of the `network` family and the pure
     //! renderers whose strings every frontend shares.
 
     use super::super::*;
 
-    #[cfg(feature = "nym")]
     fn parse(args: &[&str]) -> Result<Option<NetworkSubCommand>, clap::Error> {
         use clap::Parser as _;
         let line = std::iter::once("network").chain(args.iter().copied());
@@ -609,7 +604,6 @@ mod network_command_parsing {
         })
     }
 
-    #[cfg(feature = "nym")]
     #[test]
     fn bare_parses_to_no_subcommand_and_status_to_status() {
         assert_eq!(parse(&[]).expect("a bare nym parses"), None);
@@ -619,103 +613,23 @@ mod network_command_parsing {
         );
     }
 
-    #[cfg(feature = "nym")]
     #[test]
-    fn on_captures_the_optional_path() {
+    fn on_takes_no_argument() {
         assert_eq!(
-            parse(&["on"]).expect("bare network on parses"),
-            Some(NetworkSubCommand::On { path: None })
+            parse(&["on"]).expect("network on parses"),
+            Some(NetworkSubCommand::On)
         );
-        assert_eq!(
-            parse(&["on", "/opt/nym-proxy"]).expect("network on with a path parses"),
-            Some(NetworkSubCommand::On {
-                path: Some("/opt/nym-proxy".to_string()),
-            })
-        );
+        assert!(parse(&["on", "extra"]).is_err());
     }
 
-    #[cfg(feature = "nym")]
     #[test]
     fn unknown_subcommands_are_refused_at_parse() {
         assert!(parse(&["bogus"]).is_err());
     }
 
-    #[cfg(feature = "nym")]
-    #[test]
-    fn probe_parses_its_optional_target_and_rejects_junk() {
-        assert_eq!(
-            parse(&["probe"]).expect("bare probe parses"),
-            Some(NetworkSubCommand::Probe { target: None })
-        );
-        assert_eq!(
-            parse(&["probe", "https://zec.rocks:443"]).expect("probe with a uri parses"),
-            Some(NetworkSubCommand::Probe {
-                target: Some("https://zec.rocks:443".parse().expect("static uri")),
-            })
-        );
-        assert!(parse(&["probe", "not a uri"]).is_err());
-        assert!(
-            parse(&["probe", "http://zec.rocks:9067"]).is_err(),
-            "a plaintext http target is refused: mixnet transmission is https-only"
-        );
-        assert!(
-            parse(&["probe", "https://zec.rocks:9067"]).is_err(),
-            "an https target off port 443 is refused: the exit policy carries only 443"
-        );
-        assert_eq!(
-            parse(&["history"]).expect("history parses"),
-            Some(NetworkSubCommand::History)
-        );
-    }
-
-    /// HYPOTHESIS: the mixnet-probe rendering carries the outcome, its
-    /// timing, and the typed failure's full text. Falsified if any of the
-    /// three is dropped.
-    #[cfg(feature = "nym")]
-    #[test]
-    fn mixnet_probe_rendering_carries_outcome_timing_and_failure() {
-        use zingolib::mixnet::probe::{MixnetProbe, ProbeLeg, ProbeSuccess};
-        use zl_netutils::diag::{NetOpFailure, NetOpStage};
-
-        let live = MixnetProbe {
-            host: zingolib::destination::Host::of_host_str("zec.rocks"),
-            leg: ProbeLeg {
-                outcome: Ok(ProbeSuccess {
-                    chain: "main".to_string(),
-                    height: 3_420_400,
-                }),
-                millis: 180,
-            },
-        };
-        assert_eq!(
-            render_mixnet_probe(&live),
-            "zec.rocks\n  mixnet:   ok in 180ms: height 3420400"
-        );
-
-        let dead = MixnetProbe {
-            host: zingolib::destination::Host::of_host_str("carover0.xyz"),
-            leg: ProbeLeg {
-                outcome: Err(NetOpFailure {
-                    stage: NetOpStage::SocksHandshake,
-                    target: "carover0.xyz".to_string(),
-                    cause_chain: vec![
-                        "the mixnet exit could not reach carover0.xyz:9067 (timed out after 20.0s)"
-                            .to_string(),
-                    ],
-                }),
-                millis: 20_000,
-            },
-        };
-        assert_eq!(
-            render_mixnet_probe(&dead),
-            "carover0.xyz\n  mixnet:   FAILED after 20000ms: failed at socks-handshake to carover0.xyz: the mixnet exit could not reach carover0.xyz:9067 (timed out after 20.0s)"
-        );
-    }
-
     /// HYPOTHESIS: the history rendering aggregates per host and route with
     /// the most recent outcome and its age. Falsified if counts mix routes
     /// or the last outcome reflects insertion order rather than timestamps.
-    #[cfg(feature = "nym")]
     #[test]
     fn history_aggregates_per_host_and_route() {
         use zingolib::lightclient::indexer_history::{
@@ -748,233 +662,62 @@ mod network_command_parsing {
         assert_eq!(render_history(&[], 0), "No indexer history recorded yet.");
     }
 
-    /// Pins the `network status` mode strings via the pure renderer.
-    #[cfg(feature = "nym")]
     #[test]
-    fn status_lines_render_byte_identically_to_the_replaced_strings() {
-        use zingolib::mixnet::Indicator;
+    fn status_names_the_network_state_and_the_route_transmissions_take() {
+        use zingolib::netutils::{NetworkStatus, UplinkStatus};
 
         assert_eq!(
-            render_status(Indicator::Unattached, None, None),
-            "Mixnet Mode: unattached. The mixnet has not been enabled: price-fetch refuses, \
-             and send refuses under the mixnet transmit policy. Run `network on` to enable \
-             the mixnet.",
-            "absence is not consent: unattached names refusal, never nakednet"
+            render_status(None, false),
+            "Network: offline. Run `network on` to connect (nakednet only: transmissions show \
+             the indexer this machine's IP)."
         );
         assert_eq!(
-            render_status(Indicator::SwitchedOff, None, None),
-            "Mixnet Mode: switched off (price-fetch refuses; send follows the transmit policy)"
+            render_status(
+                Some(&NetworkStatus {
+                    indexer: UplinkStatus::ServerOffline,
+                    nym: None,
+                }),
+                false,
+            ),
+            "Indexer: Server Offline (nakednet only: transmissions show the indexer this \
+             machine's IP)"
         );
-        assert_eq!(
-            render_status(Indicator::Bootstrapping, None, None),
-            "Mixnet Mode: bootstrapping (send and price-fetch are unavailable until ready)"
-        );
-        assert_eq!(
-            render_status(Indicator::Ready, Some("127.0.0.1:43210"), None),
-            "Mixnet Mode: ready (SOCKS5 127.0.0.1:43210)"
-        );
-        assert_eq!(
-            render_status(Indicator::Ready, None, None),
-            "Mixnet Mode: ready",
-            "ready with no address yet still renders (the route resolver, \
-             not the renderer, refuses that state)"
-        );
-        assert_eq!(
-            render_status(Indicator::Died, None, None),
-            "Mixnet Mode: died. The proxy exited unexpectedly. Send and price-fetch \
-             refuse and will not fall back to nakednet. Run `network on` to restart the proxy.",
-            "a died proxy is reported distinctly from switched off, and tells the user how to \
-             recover"
-        );
-    }
-
-    /// HYPOTHESIS: live bootstrap progress reaches the `network status` line, so
-    /// the connect race is narrated rather than an opaque wait. Falsified if
-    /// the detail is dropped by the renderer. The detail is shown only while
-    /// bootstrapping: a ready proxy has no bootstrap left to narrate.
-    #[cfg(feature = "nym")]
-    #[test]
-    fn bootstrap_detail_reaches_the_status_line_only_while_bootstrapping() {
-        use zingolib::mixnet::Indicator;
 
         assert_eq!(
             render_status(
-                Indicator::Bootstrapping,
-                None,
-                Some("attempt 2/10: 2 in flight, 0 failed")
+                Some(&NetworkStatus {
+                    indexer: UplinkStatus::Connected,
+                    nym: Some(zingolib::netutils::NymStatus::Reconnecting {
+                        attempt: 2,
+                        cause: "exit client stopped".to_string(),
+                    }),
+                }),
+                true,
             ),
-            "Mixnet Mode: bootstrapping, attempt 2/10: 2 in flight, 0 failed \
-             (send and price-fetch are unavailable until ready)"
-        );
-        assert_eq!(
-            render_status(Indicator::Ready, Some("127.0.0.1:1"), Some("stale")),
-            "Mixnet Mode: ready (SOCKS5 127.0.0.1:1)",
-            "a stale detail must not leak into the ready line"
+            "Indexer: Connected, Nym: reconnecting, failure 2: exit client stopped \
+             (transmissions and price-fetch travel the Nym mixnet)"
         );
     }
 
-    /// HYPOTHESIS: `network status` always carries the IP-correlation disclaimer in
-    /// every mode, so a "ready" mixnet is never mistaken for end-to-end IP
-    /// protection while synchronization stays on nakednet (ZIP-0318). The mode
-    /// line is preserved verbatim as the first line. Falsified if the
-    /// disclaimer is dropped in any mode, no longer leads with the mode line,
-    /// or omits the sync/IP/indexer/balance risk it must name.
-    #[cfg(feature = "nym")]
     #[test]
-    fn status_always_carries_the_ip_correlation_disclaimer() {
-        use zingolib::mixnet::Indicator;
+    fn a_nym_client_decides_the_route_online_and_the_build_decides_it_offline() {
+        use zingolib::netutils::{NetworkStatus, NymStatus, UplinkStatus};
 
-        for mode in [
-            Indicator::Unattached,
-            Indicator::SwitchedOff,
-            Indicator::Bootstrapping,
-            Indicator::Ready,
-            Indicator::Died,
-        ] {
-            let addr = Some("127.0.0.1:43210");
-            let out = render_status_with_disclaimer(mode, addr, None);
-            assert!(
-                out.starts_with(&render_status(mode, addr, None)),
-                "the mode line must lead the status output: {out}"
-            );
-            for phrase in [
-                "IP-correlation risk",
-                "synchronization",
-                "sync indexer",
-                "total balance",
-                "ZIP-0318",
-            ] {
-                assert!(
-                    out.contains(phrase),
-                    "the disclaimer must name {phrase:?} in mode {mode:?}: {out}"
-                );
-            }
-        }
-    }
-}
-
-#[cfg(all(test, feature = "nym"))]
-mod bootstrap_wait {
-    //! Falsifiers for the `network on` bootstrap wait's outcome reader over
-    //! the status subscription; the narration itself is the dispatch seam's
-    //! progress heartbeat, pinned in `progress_heartbeat`.
-    //!
-    //! Seam justification (ADR 0030): the `block_on` here is the one
-    //! `#[tokio::test]` generates to drive each async test body; a test
-    //! driver is a sync frontend, so it is an audited crossing.
-    #![allow(clippy::disallowed_methods)]
-
-    use zingolib::mixnet::{Indicator, MixnetStatus};
-
-    use super::super::{BootstrapOutcome, await_bootstrap_outcome};
-
-    fn status(mode: Indicator) -> MixnetStatus {
-        MixnetStatus {
-            mode,
-            socks5_addr: None,
-            exits: Vec::new(),
-            bootstrap_detail: None,
-            death: None,
-        }
-    }
-
-    /// HYPOTHESIS: the wait resolves `Ready` when the subscription reaches
-    /// the ready mode, carrying the bound Exit Nodes, even from an initial
-    /// unattached snapshot.
-    #[tokio::test]
-    async fn ready_resolves_the_wait_carrying_the_exits() {
-        let (tx, rx) = tokio::sync::watch::channel(status(Indicator::Unattached));
-        let waiter = tokio::spawn(await_bootstrap_outcome(rx));
-        tokio::task::yield_now().await;
-        tx.send(status(Indicator::Bootstrapping))
-            .expect("the waiter holds the receiver");
-        tokio::task::yield_now().await;
-        let mut ready = status(Indicator::Ready);
-        let exit_alpha =
-            zingolib::mixnet::ExitNodeId::parse("exit-alpha").expect("the test identity parses");
-        ready.exits = vec![exit_alpha.clone()];
-        tx.send(ready).expect("the waiter holds the receiver");
-        assert_eq!(
-            waiter.await.expect("the waiter must not panic"),
-            BootstrapOutcome::Ready {
-                exits: vec![exit_alpha]
-            }
-        );
-    }
-
-    /// HYPOTHESIS: the success report names each bound Exit Node, shortened
-    /// for the terminal, and stays silent when none was announced.
-    #[test]
-    fn exit_nodes_render_shortened_by_count() {
-        assert_eq!(super::super::render_exit_nodes(&[]), "");
-        let parsed = |identity: &str| {
-            zingolib::mixnet::ExitNodeId::parse(identity).expect("the test identity parses")
+        let with_nym = NetworkStatus {
+            indexer: UplinkStatus::Connected,
+            nym: Some(NymStatus::Ready),
         };
-        assert_eq!(
-            super::super::render_exit_nodes(&[parsed("short-exit")]),
-            " Exit Node bound: short-exit."
-        );
-        assert_eq!(
-            super::super::render_exit_nodes(&[
-                parsed("AlphaBetaGammaDeltaEpsilon.ZetaEtaTheta"),
-                parsed("short-exit"),
-            ]),
-            " Exit Nodes bound: AlphaBetaGam…, short-exit."
-        );
-    }
+        let without_nym = NetworkStatus {
+            indexer: UplinkStatus::Connected,
+            nym: None,
+        };
 
-    /// HYPOTHESIS: a death during the wait resolves `Failed` with the died
-    /// report rather than hanging until a timeout.
-    #[tokio::test]
-    async fn death_resolves_the_wait_as_failed() {
-        let (tx, rx) = tokio::sync::watch::channel(status(Indicator::Bootstrapping));
-        let waiter = tokio::spawn(await_bootstrap_outcome(rx));
-        tokio::task::yield_now().await;
-        tx.send(status(Indicator::Died))
-            .expect("the waiter holds the receiver");
-        let outcome = waiter.await.expect("the waiter must not panic");
-        assert_eq!(
-            outcome,
-            BootstrapOutcome::Failed {
-                report: "the mixnet transport died".to_string()
-            }
-        );
-    }
-
-    /// HYPOTHESIS: a fall back to unattached after bootstrapping began is a
-    /// failure, but the initial unattached snapshot is not — the wait must
-    /// survive subscribing before the driver flips to bootstrapping.
-    #[tokio::test]
-    async fn unattached_fails_only_after_bootstrapping_began() {
-        let (tx, rx) = tokio::sync::watch::channel(status(Indicator::Bootstrapping));
-        let waiter = tokio::spawn(await_bootstrap_outcome(rx));
-        tokio::task::yield_now().await;
-        tx.send(status(Indicator::Unattached))
-            .expect("the waiter holds the receiver");
-        let outcome = waiter.await.expect("the waiter must not panic");
-        assert_eq!(
-            outcome,
-            BootstrapOutcome::Failed {
-                report: "the bootstrap ended in mode unattached".to_string()
-            }
-        );
-    }
-
-    /// HYPOTHESIS: a closed status channel resolves `Failed` instead of
-    /// waiting forever on a sender that will never speak again.
-    #[tokio::test]
-    async fn a_closed_channel_resolves_the_wait_as_failed() {
-        let (tx, rx) = tokio::sync::watch::channel(status(Indicator::Bootstrapping));
-        let waiter = tokio::spawn(await_bootstrap_outcome(rx));
-        tokio::task::yield_now().await;
-        drop(tx);
-        let outcome = waiter.await.expect("the waiter must not panic");
-        assert_eq!(
-            outcome,
-            BootstrapOutcome::Failed {
-                report: "the mixnet status channel closed".to_string()
-            }
-        );
+        assert!(travels_the_mixnet(Some(&with_nym), false));
+        assert!(travels_the_mixnet(Some(&with_nym), true));
+        assert!(!travels_the_mixnet(Some(&without_nym), false));
+        assert!(!travels_the_mixnet(Some(&without_nym), true));
+        assert!(travels_the_mixnet(None, false));
+        assert!(!travels_the_mixnet(None, true));
     }
 }
 
@@ -1001,12 +744,11 @@ mod offline_contract {
     //! `split now`, and `migration catchup` refuse at the transmit stage,
     //! whose pre-flight `transmit` and `quicksend` pin below (each extra
     //! case would buy another proving run, not another guarantee).
-    //! `network probe` refuses offline and is pinned below. `network on`
-    //! is deliberately untested here: it is the consent act that switches
-    //! an offline session to Online Mode (ADR 0026), and both its Indexer
-    //! bind and the proxy bootstrap emit real traffic; only its typed
-    //! refusal on a chain without a Default Indexer is pinned, in
-    //! `posture_surface`, because that refusal lands before any traffic. The REPL-owned
+    //! `network on` is deliberately untested here: it is the consent act
+    //! that switches an offline session to Online Mode (ADR 0026), and its
+    //! Indexer bind emits real traffic; only its typed refusal on a chain
+    //! without a Default Indexer is pinned, in `posture_surface`, because
+    //! that refusal lands before any traffic. The REPL-owned
     //! `servers` command still probes the network unguarded; that gap
     //! remains open.
 
@@ -1028,19 +770,24 @@ mod offline_contract {
     /// An Indexerless client over an empty synthetic wallet.
     fn offline_client() -> LightClient {
         RT.block_on(LightClient::new_for_test(
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED).build(),
+            SyntheticWalletBuilder::new(
+                zingolib::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+            )
+            .build(),
         ))
     }
 
     /// An Indexerless client whose wallet holds a spendable orchard note
-    /// and a transparent coin, so proposing, planning, and shielding have
+    /// and a transparent output, so proposing, planning, and shielding have
     /// material to work with.
     fn funded_offline_client() -> LightClient {
         RT.block_on(LightClient::new_for_test(
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-                .orchard_note(100_000_000)
-                .transparent_coin(50_000_000)
-                .build(),
+            SyntheticWalletBuilder::new(
+                zingolib::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+            )
+            .orchard_note(100_000_000)
+            .transparent_output(50_000_000)
+            .build(),
         ))
     }
 
@@ -1103,16 +850,6 @@ mod offline_contract {
             rendered.contains(OFFLINE_REFUSAL),
             "`{command}` must refuse with the typed Offline error: {rendered}"
         );
-    }
-
-    /// A build without the nym feature has no `network` command at all,
-    /// so the grammar itself refuses before any body could run.
-    #[cfg(not(feature = "nym"))]
-    #[test]
-    fn network_is_unknown_to_the_opt_out_build() {
-        let tokens: Vec<String> = ["network", "status"].map(String::from).into();
-        let error = parse_command_tokens(&tokens).expect_err("network status must refuse");
-        assert!(error.contains("unrecognized subcommand"), "{error}");
     }
 
     /// A fresh unified address from the wallet itself, so send-family tests
@@ -1236,8 +973,8 @@ mod offline_contract {
         }
 
         #[test]
-        fn coins() {
-            assert_works_offline(&mut funded_offline_client(), "coins", &[]);
+        fn transparent_outputs() {
+            assert_works_offline(&mut funded_offline_client(), "transparent_outputs", &[]);
         }
 
         #[test]
@@ -1298,13 +1035,12 @@ mod offline_contract {
             let mut client = offline_client();
             let address = own_unified_address(&mut client);
             let output = assert_works_offline(&mut client, "check_address", &[&address]);
-            assert!(output.contains("is_wallet_address"), "{output}");
+            assert!(output.contains(r#""is_wallet_address": true"#), "{output}");
         }
 
         #[test]
         fn clear() {
-            let output = assert_works_offline(&mut offline_client(), "clear", &[]);
-            assert!(output.contains("success"), "{output}");
+            assert_works_offline(&mut offline_client(), "clear", &[]);
         }
 
         /// `sync status` reads wallet state only; on a synthetic wallet it
@@ -1338,10 +1074,10 @@ mod offline_contract {
         }
 
         #[test]
-        fn send_all_proposes_offline() {
+        fn send_all_shielded_funds_proposes_offline() {
             let mut client = funded_offline_client();
             let address = own_unified_address(&mut client);
-            let output = assert_works_offline(&mut client, "send_all", &[&address]);
+            let output = assert_works_offline(&mut client, "send_all_shielded_funds", &[&address]);
             assert!(output.contains("fee"), "{output}");
         }
 
@@ -1358,15 +1094,13 @@ mod offline_contract {
             let mut client = funded_offline_client();
             let address = own_unified_address(&mut client);
             assert_works_offline(&mut client, "send", &[&address, "50000"]);
-            let output = assert_works_offline(&mut client, "decline", &[]);
-            assert!(output.contains("success"), "{output}");
+            assert_works_offline(&mut client, "decline", &[]);
             let error = exec(&mut client, "calculate", &[]).expect_err("nothing stored");
             assert!(
                 format!("{error:?}").contains("NoStoredProposal"),
                 "{error:?}"
             );
-            let output = assert_works_offline(&mut client, "decline", &[]);
-            assert!(output.contains("success"), "{output}");
+            assert_works_offline(&mut client, "decline", &[]);
         }
 
         /// Offline signing (ADR 0006): `calculate` signs the stored
@@ -1411,27 +1145,10 @@ mod offline_contract {
             assert_unblocked_offline(&mut funded_offline_client(), "migration", &["windows"]);
         }
 
-        /// `network status` reads the wallet's mode: an offline session never
-        /// bootstraps the mixnet, so a fresh client reports unattached.
-        #[cfg(feature = "nym")]
         #[test]
-        fn network_status_reports_unattached() {
+        fn network_status_reports_the_network_offline() {
             let output = assert_works_offline(&mut offline_client(), "network", &["status"]);
-            assert!(output.contains("unattached"), "{output}");
-        }
-
-        /// `network probe` runs only over the mixnet route: a session whose
-        /// mixnet is unattached refuses with the mixnet refusal, never by
-        /// falling back to a nakednet probe.
-        #[cfg(feature = "nym")]
-        #[test]
-        fn network_probe_refuses_without_the_mixnet() {
-            let error = exec(&mut offline_client(), "network", &["probe"])
-                .expect_err("probe must refuse without the mixnet");
-            assert!(
-                error.to_string().contains("the Nym mixnet is not enabled"),
-                "the refusal names the mixnet state: {error}"
-            );
+            assert!(output.contains("Network: offline"), "{output}");
         }
 
         #[test]
@@ -1533,28 +1250,9 @@ mod offline_contract {
             assert_refuses_offline_via_err(&mut funded_offline_client(), "migration", &["auto"]);
         }
 
-        /// `current_price` is mixnet-only (ADR 0011): an offline session
-        /// never bootstraps the mixnet, so the fetch refuses from the
-        /// unattached mode — a typed refusal, zero traffic.
-        #[cfg(feature = "nym")]
         #[test]
-        fn current_price_refuses_from_the_unattached_mixnet() {
-            let error = exec(&mut offline_client(), "current_price", &[])
-                .expect_err("current_price refuses offline");
-            assert!(
-                error.to_string().contains("the Nym mixnet is not enabled"),
-                "{error}"
-            );
-        }
-
-        /// Without the nym feature there is no price fetch at all: the
-        /// command says so instead of touching the network.
-        #[cfg(not(feature = "nym"))]
-        #[test]
-        fn current_price_has_no_fetch_to_offer() {
-            let output = exec(&mut offline_client(), "current_price", &[])
-                .expect("current_price explains the absent fetch");
-            assert!(output.contains("no price fetch"), "{output}");
+        fn current_price() {
+            assert_refuses_offline_via_err(&mut offline_client(), "current_price", &[]);
         }
     }
 }
@@ -1564,14 +1262,9 @@ mod pure_helpers {
     //! Runtime-free checks of the pure rendering vocabulary: every function
     //! here takes already-fetched values and returns its whole result.
 
-    use pepper_sync::error::SyncModeError;
+    use super::super::{MigrationCommandError, not_yet_typed, render_error_chain, txids_json};
+    use zingolib::SyncModeError;
     use zingolib::lightclient::error::{LightClientError, SendError};
-    use zingolib::wallet::keys::WalletAddressRef;
-
-    use super::super::{
-        JSON_INDENT, MigrationCommandError, address_check_json, not_yet_typed, render_error_chain,
-        txids_json,
-    };
 
     /// HYPOTHESIS: the wrapper stores the rendering verbatim, without an
     /// "Error: " prefix, so the edge renderer adds it exactly once.
@@ -1632,43 +1325,6 @@ mod pure_helpers {
             r#"["first","second"]"#
         );
     }
-
-    /// HYPOTHESIS: an underived address renders as the single
-    /// is_wallet_address=false field, with no address fields to mislead.
-    #[test]
-    fn address_check_json_renders_the_underived_case_bare() {
-        assert_eq!(
-            address_check_json(None).dump(),
-            r#"{"is_wallet_address":"false"}"#
-        );
-    }
-
-    /// HYPOTHESIS: a derived unified address renders its type, index, and
-    /// receiver flags alongside the encoding.
-    #[test]
-    fn address_check_json_renders_a_unified_derivation() {
-        let rendered = address_check_json(Some(WalletAddressRef::Unified {
-            account_id: zip32::AccountId::ZERO,
-            address_index: Some(3),
-            has_orchard: true,
-            has_sapling: false,
-            has_transparent: true,
-            encoded_address: "u1mocked".to_string(),
-        }))
-        .pretty(JSON_INDENT);
-        for expected in [
-            r#""is_wallet_address": "true""#,
-            r#""address_type": "unified""#,
-            r#""address_index": 3"#,
-            r#""account_id": 0"#,
-            r#""has_orchard": true"#,
-            r#""has_sapling": false"#,
-            r#""has_transparent": true"#,
-            r#""encoded_address": "u1mocked""#,
-        ] {
-            assert!(rendered.contains(expected), "{rendered}");
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1713,7 +1369,6 @@ mod finding_pins {
         "save",
         "settings",
         "sync",
-        #[cfg(feature = "nym")]
         "network",
         "migration",
         "drain",
@@ -1782,7 +1437,10 @@ mod finding_pins {
     #[allow(dead_code)]
     fn offline_client() -> LightClient {
         RT.block_on(LightClient::new_for_test(
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED).build(),
+            SyntheticWalletBuilder::new(
+                zingolib::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+            )
+            .build(),
         ))
     }
 
@@ -1832,23 +1490,6 @@ mod finding_pins {
             );
         }
     }
-
-    /// HYPOTHESIS: in a build without the nym feature the whole `network`
-    /// family sits outside the grammar, so an invocation with arguments
-    /// meets the unknown-command refusal and nothing ever grades them.
-    #[cfg(not(feature = "nym"))]
-    #[test]
-    fn network_arguments_meet_the_unknown_command_refusal() {
-        use super::super::{CommandError, dispatch_parsed};
-        let rendered = match parse_command_tokens(&tokens(&["network", "probe", "http://x.com"]))
-            .map_err(|error| CommandError::NotYetTyped(error.into()))
-            .and_then(|parsed| RT.block_on(dispatch_parsed(parsed, &mut offline_client())))
-        {
-            Ok(output) => output,
-            Err(error) => error.to_string(),
-        };
-        assert!(rendered.contains("unrecognized subcommand"), "{rendered}");
-    }
 }
 
 #[cfg(test)]
@@ -1890,7 +1531,6 @@ mod posture_surface {
     /// HYPOTHESIS: an unconsented session's help keeps the network family,
     /// because `network on` is its consent act, while the rest of the
     /// network-requiring surface stays hidden.
-    #[cfg(feature = "nym")]
     #[test]
     fn an_unconsented_help_keeps_the_network_family() {
         let listing = format_help(Communications::UnconsentedOffline, None);
@@ -1914,7 +1554,6 @@ mod posture_surface {
 
     /// HYPOTHESIS: `network off` reports the minted teardown, leaves the
     /// client Indexerless, and never mentions a nakednet fallback.
-    #[cfg(feature = "nym")]
     #[test]
     fn network_off_tears_down_and_keeps_the_stored_consent() {
         use zingolib::lightclient::LightClient;
@@ -1923,7 +1562,10 @@ mod posture_surface {
         use super::super::{CommandError, RT, dispatch_parsed, parse_command_tokens};
 
         let mut client = RT.block_on(LightClient::new_for_test(
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED).build(),
+            SyntheticWalletBuilder::new(
+                zingolib::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+            )
+            .build(),
         ));
         let tokens: Vec<String> = ["network", "off"].map(String::from).into();
         let report = parse_command_tokens(&tokens)
@@ -1936,7 +1578,6 @@ mod posture_surface {
         assert!(!client.is_online());
     }
 
-    #[cfg(feature = "nym")]
     #[test]
     fn network_on_without_a_default_indexer_refuses_before_the_mixnet() {
         use zingolib::lightclient::LightClient;
@@ -1947,7 +1588,10 @@ mod posture_surface {
         };
 
         let mut client = RT.block_on(LightClient::new_for_test(
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED).build(),
+            SyntheticWalletBuilder::new(
+                zingolib::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+            )
+            .build(),
         ));
         let tokens: Vec<String> = ["network", "on"].map(String::from).into();
         let error = parse_command_tokens(&tokens)
@@ -1964,172 +1608,38 @@ mod posture_surface {
             "{rendered}"
         );
         assert!(!client.is_online());
-        assert_eq!(
-            client.read_mixnet_indicator(),
-            zingolib::mixnet::Indicator::Unattached
-        );
-    }
-
-    #[cfg(feature = "nym")]
-    const UNSPAWNABLE_PROXY: &str = "/nonexistent/zingo-test/nym-proxy";
-
-    #[cfg(feature = "nym")]
-    fn network_on_with_an_unspawnable_proxy(
-        client: &mut zingolib::lightclient::LightClient,
-    ) -> String {
-        use super::super::{
-            CommandError, RT, dispatch_parsed, parse_command_tokens, render_error_chain,
-        };
-
-        let tokens: Vec<String> = ["network", "on", UNSPAWNABLE_PROXY]
-            .map(String::from)
-            .into();
-        let error = parse_command_tokens(&tokens)
-            .map_err(|error| CommandError::NotYetTyped(error.into()))
-            .and_then(|parsed| RT.block_on(dispatch_parsed(parsed, client)))
-            .expect_err("an unspawnable proxy fails the bootstrap");
-        let rendered = render_error_chain(&error);
-        assert!(
-            rendered.contains("Mixnet Mode could not start"),
-            "{rendered}"
-        );
-        assert!(rendered.contains(UNSPAWNABLE_PROXY), "{rendered}");
-        assert!(
-            !rendered.contains("no Session Indexer could be bound"),
-            "the failure must be the bootstrap, not the bind:\n{rendered}"
-        );
-        rendered
-    }
-
-    #[cfg(feature = "nym")]
-    #[test]
-    fn network_on_keeps_a_held_indexer_when_the_bootstrap_fails() {
-        use zingolib::lightclient::LightClient;
-        use zingolib::testutils::synthetic_wallet::SyntheticWalletBuilder;
-
-        use super::super::RT;
-
-        let held: http::Uri = "https://indexer.test:443"
-            .parse()
-            .expect("the literal is a well-formed https URI");
-        let mut client = RT.block_on(LightClient::new_for_test(
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED).build(),
-        ));
-        {
-            // The lazy `indexer` still needs a runtime to live in.
-            let _runtime = RT.enter();
-            client
-                .set_indexer_uri_lazy(held.clone())
-                .expect("a lazy indexer needs no connection");
-        }
-        assert!(client.is_online());
-
-        network_on_with_an_unspawnable_proxy(&mut client);
-
-        assert!(
-            client.is_online(),
-            "the held Indexer survives the failed bootstrap"
-        );
-        assert_eq!(client.connected_indexer_uri(), Some(held));
-    }
-
-    #[cfg(feature = "nym")]
-    #[test]
-    fn network_on_drops_a_freshly_bound_indexer_when_the_bootstrap_fails() {
-        use zingolib::testutils::mock_indexer::MockNet;
-
-        use super::super::RT;
-
-        let mut net = RT.block_on(MockNet::launch());
-        let mut client =
-            RT.block_on(net.client(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED, None));
-        // The unconsented posture over a reachable indexer: the URI is held,
-        // nothing is dialed, and no mixnet slot is attached.
-        RT.block_on(client.go_offline());
-        assert!(!client.is_online());
-        assert_eq!(client.indexer_uri(), Some(net.indexer_uri()));
-        assert_eq!(
-            client.read_mixnet_indicator(),
-            zingolib::mixnet::Indicator::Unattached
-        );
-
-        network_on_with_an_unspawnable_proxy(&mut client);
-
-        assert!(
-            !client.is_online(),
-            "the Indexer the consent act bound is dropped again"
-        );
-        assert_eq!(
-            client.indexer_uri(),
-            Some(net.indexer_uri()),
-            "the Session Indexer URI outlives the failed consent act"
-        );
-        assert_eq!(
-            client.read_mixnet_indicator(),
-            zingolib::mixnet::Indicator::Unattached
-        );
     }
 }
 
-#[cfg(all(test, feature = "nym"))]
-mod attached_exit_reporting {
-    use zingolib::lightclient::LightClient;
-    use zingolib::testutils::synthetic_wallet::SyntheticWalletBuilder;
+#[cfg(test)]
+mod migration_execute_json {
+    use zingolib::lightclient::migrate::{BatchReport, PartReport, PartSendOutcome};
+    use zingolib::wallet::migration::parts::PartId;
 
-    use super::super::{BootstrapOutcome, await_bootstrap_outcome};
+    use super::super::batch_report_json;
 
-    /// HYPOTHESIS: an attached endpoint that accepts TCP but carries no data
-    /// fails closed — the readiness gate is a round trip through the tunnel,
-    /// not a loopback dial, so a dead mixnet path never reports `Ready`.
-    /// Falsified if a listener that answers no gRPC reaches `Ready` (the
-    /// #2662 headline finding ran this red while the gate was a bare dial).
-    // Seam justification (ADR 0030): the block_on is the tokio::test
-    // harness's own crossing, not a new seam in the CLI.
-    #[tokio::test]
-    #[allow(clippy::disallowed_methods)]
-    async fn an_attached_endpoint_that_carries_no_data_fails_closed() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("a loopback listener binds");
-        let addr = listener
-            .local_addr()
-            .expect("the bound listener has an address")
-            .to_string();
-        // A stand-in host that accepts the connection and answers nothing.
-        let host = tokio::spawn(async move {
-            loop {
-                drop(listener.accept().await);
-            }
-        });
+    fn keys(value: &json::JsonValue) -> Vec<&str> {
+        value.entries().map(|(key, _)| key).collect()
+    }
 
-        let mut client = LightClient::new_for_test(
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED).build(),
-        )
-        .await;
-        client
-            .set_indexer_uri_lazy(
-                "https://indexer.test:443"
-                    .parse()
-                    .expect("the literal is an absolute https URI with a port"),
-            )
-            .expect("a lazy indexer binds an absolute https URI without dialing it");
-        let receiver = client.subscribe_mixnet_status();
-        client
-            .attach_mixnet(
-                &addr,
-                &[zingolib::mixnet::ExitNodeId::parse("host-bound-exit")
-                    .expect("the test identity parses")],
-            )
-            .await
-            .expect("a valid loopback address attaches");
-
-        let outcome = await_bootstrap_outcome(receiver).await;
-        host.abort();
-        match outcome {
-            BootstrapOutcome::Failed { .. } => {}
-            BootstrapOutcome::Ready { exits } => {
-                panic!("a data-dead endpoint must never reach Ready; got exits {exits:?}")
-            }
-        }
+    #[test]
+    fn a_batch_report_renders_under_part_reports_and_outcome() {
+        let report = BatchReport {
+            part_reports: vec![PartReport {
+                part: PartId(3),
+                denomination: 50_000,
+                outcome: PartSendOutcome::Slid,
+            }],
+            halted: None,
+        };
+        let rendered = batch_report_json(&report);
+        assert_eq!(keys(&rendered), ["part_reports", "halted"]);
+        assert!(rendered["halted"].is_null(), "{rendered}");
+        assert_eq!(rendered["part_reports"].len(), 1);
+        let part = &rendered["part_reports"][0];
+        assert_eq!(keys(part), ["part", "denomination", "outcome"]);
+        assert_eq!(part["part"].as_u32(), Some(3));
+        assert_eq!(part["denomination"].as_u64(), Some(50_000));
+        assert_eq!(part["outcome"]["slid"].as_bool(), Some(true));
     }
 }

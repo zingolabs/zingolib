@@ -17,7 +17,7 @@ use zcash_protocol::{ShieldedPool, TxId};
 
 use super::LightWallet;
 use super::error::{CalculateTransactionError, KeyError};
-use crate::wallet::utils;
+use crate::wallet::{sapling_params, utils};
 
 impl LightWallet {
     /// Creates and stores transaction from the given `proposal`, returning the txids for each calculated transaction.
@@ -69,7 +69,11 @@ impl LightWallet {
             .ok_or(KeyError::NoAccountKeys)?
             .try_into()?;
 
-        let sapling_prover = utils::LazySaplingProver::default();
+        let sapling_prover = if sapling_params::proves_sapling(&proposal) {
+            utils::LazySaplingProver::parsed()?
+        } else {
+            utils::LazySaplingProver::default()
+        };
 
         let expiry_height = self.proposal_expiry_height(&proposal);
 
@@ -85,7 +89,7 @@ impl LightWallet {
             &proposal,
             expiry_height,
         )
-        .map_err(CalculateTransactionError::Calculation)
+        .map_err(|error| CalculateTransactionError::Calculation(Box::new(error)))
     }
 
     /// The expiry height the wallet asks the backend to give a proposal's
@@ -139,7 +143,11 @@ impl LightWallet {
     }
 
     /// Whether `protocol`'s shard tree retains a checkpoint at `height`.
-    fn checkpoint_is_retained(&self, protocol: ShieldedPool, height: BlockHeight) -> bool {
+    pub(crate) fn checkpoint_is_retained(
+        &self,
+        protocol: ShieldedPool,
+        height: BlockHeight,
+    ) -> bool {
         use shardtree::store::ShardStore;
 
         match protocol {
@@ -284,8 +292,10 @@ mod proposal_expiry {
     /// An ordinary proposal takes the wallet's delta for its target height.
     #[test]
     fn an_ordinary_proposal_takes_the_wallets_delta() {
-        let wallet =
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED).build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .build();
         let mut builder = ProposalBuilder::default();
         builder.min_target_height(BlockHeight::from_u32(TARGET));
         let proposal = builder.build();
@@ -305,8 +315,10 @@ mod proposal_expiry {
     /// gives such a step the ZIP's rolling expiry and refuses any other.
     #[test]
     fn a_canonical_crossing_leaves_the_expiry_to_the_backend() {
-        let wallet =
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED).build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .build();
         let chain = wallet.chain_type();
         let canonical_fee = zcash_client_backend::fees::canonical_crossing_fee(
             &chain,
@@ -379,9 +391,11 @@ mod tests {
     /// Falsified if the build parses them on this thread.
     #[tokio::test]
     async fn orchard_only_build_parses_no_sapling_prover() {
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .orchard_note(ORCHARD_FUNDS)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .orchard_note(ORCHARD_FUNDS)
+        .build();
         let mut client = LightClient::new_for_test(wallet).await;
         let proposal = from_inputs::propose(
             &mut client,

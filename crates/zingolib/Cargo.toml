@@ -1,7 +1,7 @@
 [package]
 name = "zingolib"
 description = "Zingo backend library."
-version = "8.0.0"
+version = "9.0.0"
 authors = ["<zingo@zingolabs.org>"]
 edition = "2024"
 repository = "https://github.com/zingolabs/zingolib"
@@ -14,25 +14,28 @@ default = []
 # that wants the editorial layer opts in, and the default build proves core
 # stands without it.
 perspective = []
-nym = [
-    "zl-netutils/socks5-fetch",
-    "zl-netutils/socks5-transmit",
-    "dep:serde_json",
-]
-testutils = [
+# Reads the Sapling parameters at runtime from the directory the consumer sets
+# with `wallet::sapling_params::set_directory`. The build embeds and downloads
+# no parameters. The consumer fetches the files.
+runtime-sapling-params = []
+# Never part of a shipped build. Compiles the test scaffolding and the
+# nakednet send route. A client that opts in with
+# `ClientConfigBuilder::send_over_nakednet` starts no Nym client and transmits
+# over a direct connection. Without this feature no client can opt in.
+experimental = [
     "perspective",
-    "zl-netutils/testutils",
-    "portpicker",
-    "zingo_test_vectors",
-    "tempfile",
+    "zl-netutils/experimental",
+    "dep:portpicker",
+    "dep:tempfile",
     "pepper-sync/test-features",
-    "dep:zaino-proto",
+    "dep:tonic",
+    "dep:prost",
     "dep:tokio-stream",
 ]
 # The testnet cells of `tests/testnet.rs`, through zingolib's
 # NetworkedTestEnvironment. Off by default: the tests dial the network,
 # spend from one shared testnet wallet, and wait for real blocks.
-testnet = ["nym"]
+testnet = []
 
 [dependencies]
 bech32 = { workspace = true }
@@ -56,7 +59,7 @@ rand = { workspace = true }
 sapling-crypto.workspace = true
 secrecy = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
-serde_json = { workspace = true, optional = true }
+serde_json = { workspace = true }
 shardtree = { workspace = true }
 tempfile = { workspace = true, optional = true }
 thiserror = { workspace = true }
@@ -78,26 +81,15 @@ zcash_transparent = { workspace = true, features = ["transparent-inputs"] }
 zl-common = { workspace = true }
 zl-file-format = { workspace = true, features = ["legacy"] }
 zl-netutils = { workspace = true, features = ["diag-serde"] }
-zingo_common_components = { workspace = true }
-zingo_test_vectors = { workspace = true, optional = true }
 zip32.workspace = true
-zaino-proto = { version = "0.2.0", default-features = false, features = [
-    "grpc_proxy_server",
-], optional = true }
+tonic = { workspace = true, optional = true }
+prost = { workspace = true, optional = true }
 tokio-stream = { workspace = true, optional = true }
-# Registry-sourced, not git: cargo keys a package by source, so a git
-# zcash_pool_migration drags git copies of zcash_primitives, zcash_protocol and
-# zcash_transparent that no version bump can unify with the registry stack.
-zcash_pool_migration = { version = "=0.2.0", default-features = false }
+# Source = workspace [patch.crates-io] (whole librustzcash stack → one upstream rev)
+zcash_pool_migration = { version = "=0.3.0", default-features = false }
 
 [build-dependencies]
 zcash_proofs = { workspace = true, features = ["download-params"] }
-
-# The live mixnet harnesses drive nym-gated API, so they build only with
-# the `nym` feature; every other test target stays auto-discovered.
-[[test]]
-name = "price_harness"
-required-features = ["nym"]
 
 [[test]]
 name = "testnet"
@@ -107,10 +99,10 @@ required-features = ["testnet"]
 # Self dev-dependency: activates these features for every test target, so
 # the feature-gated integration tests always compile and run in
 # package-scoped invocations instead of silently building empty binaries.
-zingolib = { path = ".", features = ["perspective", "testutils"] }
+zingolib = { path = ".", default-features = false, features = ["experimental"] }
 pepper-sync = { workspace = true, features = ["test-features"] }
 # The nym tests read their temporal parameters from `time::test`.
-zl-netutils = { workspace = true, features = ["testutils"] }
+zl-netutils = { workspace = true, features = ["experimental"] }
 # `test-util` enables paused-time tests (`start_paused`) for the attached-
 # transport falsifiers; dev-only, so the shipped graph is unchanged.
 tokio = { workspace = true, features = ["full", "test-util"] }
@@ -120,11 +112,15 @@ rand_chacha = "0.10"
 tempfile = { workspace = true }
 tokio-stream.workspace = true
 tracing-subscriber = { workspace = true }
-zaino-proto = { version = "0.2.0", default-features = false, features = [
-    "grpc_proxy_server",
-] }
-zingo_test_vectors = { workspace = true }
-serde_json.workspace = true
+tonic.workspace = true
+prost.workspace = true
 
 [badges]
 maintenance = { status = "actively-developed" }
+
+# `clippy.toml` lists the items the ZIP 318 transmission path must not
+# reach. These two lints are allowed package-wide, and
+# `src/wallet/migration.rs` denies them on each transmission-path module.
+[lints.clippy]
+disallowed_methods = "allow"
+disallowed_types = "allow"

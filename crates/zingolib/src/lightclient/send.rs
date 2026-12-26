@@ -11,8 +11,9 @@ use zcash_client_backend::zip321::TransactionRequest;
 use zcash_primitives::transaction::{TxId, fees::zip317};
 use zcash_protocol::consensus::{BlockHeight, BranchId};
 use zl_common::status::ConfirmationStatus;
-use zl_netutils::Indexer as _;
-use zl_netutils::lightwallet_protocol::{RawTransaction, TxFilter};
+use zl_netutils::lightwallet_protocol::RawTransaction;
+use zl_netutils::request;
+use zl_netutils::{Transmitter, TransmitterRoute};
 
 use crate::config::ChainType;
 use crate::data::proposal::{OpReturnProposal, ZingoProposal};
@@ -56,6 +57,7 @@ fn record_send_attempt(
 pub(crate) struct TransmitError {
     host: String,
     failure: zl_netutils::diag::NetOpFailure,
+    reject: Option<zl_netutils::SendRejection>,
 }
 
 use crate::lightclient::{DEFAULT_REQUEST_TIMEOUT, LightClient};
@@ -65,10 +67,8 @@ use crate::wallet::output::OutputRef;
 
 /// Attestation of one transmitted transaction: the route the bytes
 /// traveled, the endpoint that accepted them, and the transmission's
-/// round-trip time. It rides the success value — not a log — the same
-/// doctrine as the nym-gated `MixnetPriceFetch` price attestation
-/// (ADR 0011), so every consumer of a send holds per-transaction
-/// evidence of the route.
+/// round-trip time. It rides the success value, not a log (ADR 0011), so
+/// every consumer of a send holds per-transaction evidence of the route.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TransmitReport {
     /// The transmitted transaction.
@@ -81,22 +81,6 @@ pub struct TransmitReport {
     pub round_trip: std::time::Duration,
 }
 
-#[cfg(feature = "nym")]
-pub(crate) fn resolve_transmit_route(
-    has_indexer: bool,
-    route: Result<crate::mixnet::MixnetRoute, crate::mixnet::MixnetNotReady>,
-) -> Result<Option<zl_netutils::conduit::ConduitDial>, LightClientError> {
-    use crate::mixnet::{MixnetNotReady, MixnetRoute};
-    match (has_indexer, route) {
-        // The guard rides out to the caller, which holds it for the send.
-        (true, Ok(MixnetRoute::Mixnet(conduit))) => Ok(Some(conduit.dial())),
-        (true, Ok(MixnetRoute::Nakednet)) => Ok(None),
-        (false, Ok(_)) => Err(LightClientError::Offline),
-        (false, Err(MixnetNotReady::Unattached)) => Err(LightClientError::Offline),
-        (_, Err(e)) => Err(LightClientError::MixnetNotReady(e)),
-    }
-}
-
 /// The route one transmitted transaction traveled (ADR 0011).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TransmitRoute {
@@ -105,13 +89,10 @@ pub enum TransmitRoute {
         /// The Session Indexer's host.
         destination: String,
     },
-    /// The Session Indexer reached through the local SOCKS5 tunnel
-    /// endpoint.
+    /// The Session Indexer reached through a Nym exit.
     Mixnet {
         /// The Session Indexer's host.
         destination: String,
-        /// The local SOCKS5 endpoint of the mixnet tunnel.
-        via_socks5: String,
     },
 }
 
@@ -161,123 +142,81 @@ fn retarget_for_offline_signing<NoteRef: Clone>(
     )
 }
 
-/// A gRPC indexer as a [`TransmitTarget`].
-struct NakednetTarget(zl_netutils::GrpcIndexer);
+fn send_failure(
+    failure: &zl_netutils::SendTransactionError,
+    host: &crate::destination::Host,
+) -> zl_netutils::diag::NetOpFailure {
+    zl_netutils::diag::NetOpFailure::from_error(
+        zl_netutils::diag::NetOpStage::RemoteHttp,
+        host,
+        failure,
+    )
+}
 
-impl NakednetTarget {
-    fn failure(
-        status: &zl_netutils::Status,
-        host: &crate::destination::Host,
-    ) -> zl_netutils::diag::NetOpFailure {
-        zl_netutils::diag::NetOpFailure::from_error(
-            zl_netutils::diag::NetOpStage::RemoteHttp,
-            host,
-            status,
-        )
+impl From<TransmitterRoute> for Wire {
+    fn from(route: TransmitterRoute) -> Self {
+        if route.is_mixnet() {
+            Wire::Mixnet
+        } else {
+            Wire::Nakednet
+        }
     }
 }
 
-impl TransmitTarget for NakednetTarget {
-    type Failure = zl_netutils::Status;
+impl TransmitTarget for Transmitter {
+    type Failure = zl_netutils::SendTransactionError;
 
     fn submit(
         &self,
         raw_tx: &[u8],
         height: u64,
-    ) -> impl Future<Output = Result<String, zl_netutils::Status>> + Send {
-        let mut client = self.0.clone();
-        let data = raw_tx.to_vec();
+    ) -> impl Future<Output = Result<String, zl_netutils::SendTransactionError>> + Send {
+        let mut transmitter = self.clone();
+        let transaction = RawTransaction {
+            data: raw_tx.to_vec(),
+            height,
+        };
         async move {
-            client
-                .send_transaction(RawTransaction { data, height }, DEFAULT_REQUEST_TIMEOUT)
+            transmitter
+                .send_transaction(transaction, DEFAULT_REQUEST_TIMEOUT)
                 .await
         }
     }
 
     fn knows_transaction(&self, txid: &TxId) -> impl Future<Output = bool> + Send {
-        let mut client = self.0.clone();
-        let hash = txid.as_ref().to_vec();
+        let mut transmitter = self.clone();
+        let filter = request::tx_filter(txid.as_ref().to_vec());
         async move {
-            client
-                .get_transaction(
-                    TxFilter {
-                        block: None,
-                        index: 0,
-                        hash,
-                    },
-                    DEFAULT_REQUEST_TIMEOUT,
-                )
+            transmitter
+                .get_transaction(filter, DEFAULT_REQUEST_TIMEOUT)
                 .await
                 .is_ok()
         }
     }
 }
 
-/// A [`zl_netutils::Socks5Indexer`] is the mixnet [`TransmitTarget`]:
-/// one Destination that submits and delivery-checks over its own tunnel,
-/// running the same [`resilient_transmit`] policy as the nakednet wire.
-#[cfg(feature = "nym")]
-impl TransmitTarget for zl_netutils::Socks5Indexer {
-    type Failure = zl_netutils::Socks5TransmitError;
-
-    async fn submit(
-        &self,
-        raw_tx: &[u8],
-        height: u64,
-    ) -> Result<String, zl_netutils::Socks5TransmitError> {
-        self.send_transaction(raw_tx, height).await
-    }
-
-    fn knows_transaction(&self, txid: &TxId) -> impl Future<Output = bool> + Send {
-        let hash = txid.as_ref().to_vec();
-        async move { self.transaction_known(&hash).await }
-    }
-}
-
-/// The wire one Transmission's pulls travel.
+/// Wire of one Transmission's pulls = the session's transmitter route
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Wire {
     /// Direct connections.
     Nakednet,
-    /// The session's standing mixnet client.
-    #[cfg(feature = "nym")]
-    Mixnet { shared_socks5: std::net::SocketAddr },
-    /// A test-attached slot whose arms submit over the mock indexer's channel.
-    #[cfg(all(feature = "nym", any(test, feature = "testutils")))]
-    MixnetOverMock { shared_socks5: std::net::SocketAddr },
+    /// A Nym exit per transmission.
+    Mixnet,
 }
 
 impl Wire {
     fn attempt_route(self) -> AttemptRoute {
         match self {
             Wire::Nakednet => AttemptRoute::Nakednet,
-            #[cfg(feature = "nym")]
-            Wire::Mixnet { .. } => AttemptRoute::Mixnet,
-            #[cfg(all(feature = "nym", any(test, feature = "testutils")))]
-            Wire::MixnetOverMock { .. } => AttemptRoute::Mixnet,
+            Wire::Mixnet => AttemptRoute::Mixnet,
         }
     }
 
-    #[cfg_attr(not(feature = "nym"), allow(dead_code))]
-    fn is_mixnet(self) -> bool {
-        !matches!(self, Wire::Nakednet)
-    }
-
     fn route_to(self, destination: &crate::destination::Host) -> TransmitRoute {
+        let destination = destination.to_string();
         match self {
-            Wire::Nakednet => TransmitRoute::Nakednet {
-                destination: destination.to_string(),
-            },
-            #[cfg(feature = "nym")]
-            Wire::Mixnet { shared_socks5 } => TransmitRoute::Mixnet {
-                destination: destination.to_string(),
-                via_socks5: shared_socks5.to_string(),
-            },
-            #[cfg(all(feature = "nym", any(test, feature = "testutils")))]
-            Wire::MixnetOverMock { shared_socks5 } => TransmitRoute::Mixnet {
-                destination: destination.to_string(),
-                via_socks5: shared_socks5.to_string(),
-            },
+            Wire::Nakednet => TransmitRoute::Nakednet { destination },
+            Wire::Mixnet => TransmitRoute::Mixnet { destination },
         }
     }
 }
@@ -289,70 +228,27 @@ struct TransmitContext<'a> {
     retry_interval: std::time::Duration,
 }
 
-enum SessionTarget {
-    Nakednet(NakednetTarget),
-    #[cfg(feature = "nym")]
-    Mixnet(zl_netutils::Socks5Indexer),
-}
-
-impl SessionTarget {
-    #[cfg_attr(not(feature = "nym"), allow(unused_variables))]
-    fn of(wire: Wire, indexer: zl_netutils::GrpcIndexer, indexer_uri: http::Uri) -> Self {
-        match wire {
-            Wire::Nakednet => SessionTarget::Nakednet(NakednetTarget(indexer)),
-            #[cfg(feature = "nym")]
-            Wire::Mixnet { shared_socks5 } => {
-                SessionTarget::Mixnet(zl_netutils::Socks5Indexer::new(
-                    shared_socks5,
-                    indexer_uri,
-                    DEFAULT_REQUEST_TIMEOUT,
-                ))
-            }
-            #[cfg(all(feature = "nym", any(test, feature = "testutils")))]
-            Wire::MixnetOverMock { .. } => SessionTarget::Nakednet(NakednetTarget(indexer)),
-        }
-    }
-}
-
 /// - Records one attempt against the Session Indexer in the session's history.
 async fn transmit_one_transaction(
     wire: Wire,
-    target: &SessionTarget,
+    target: &Transmitter,
     host: &crate::destination::Host,
     tx_bytes: &[u8],
     height: u64,
     txid: &TxId,
     context: &TransmitContext<'_>,
 ) -> Result<(String, TransmitRoute), TransmitError> {
-    match target {
-        SessionTarget::Nakednet(target) => {
-            transmit_to(
-                wire,
-                host,
-                target,
-                NakednetTarget::failure,
-                tx_bytes,
-                height,
-                txid,
-                context,
-            )
-            .await
-        }
-        #[cfg(feature = "nym")]
-        SessionTarget::Mixnet(target) => {
-            transmit_to(
-                wire,
-                host,
-                target,
-                |error, host| crate::mixnet::socks5_transmit_failure(error, host),
-                tx_bytes,
-                height,
-                txid,
-                context,
-            )
-            .await
-        }
-    }
+    transmit_to(
+        wire,
+        host,
+        target,
+        send_failure,
+        tx_bytes,
+        height,
+        txid,
+        context,
+    )
+    .await
 }
 
 /// - Records the attempt in the session's indexer history.
@@ -372,7 +268,7 @@ where
     F: Fn(&T::Failure, &crate::destination::Host) -> zl_netutils::diag::NetOpFailure,
 {
     let started = std::time::Instant::now();
-    let outcome = resilient_transmit(
+    let (outcome, reject) = match resilient_transmit(
         target,
         tx_bytes,
         height,
@@ -381,7 +277,12 @@ where
         |event| context.progress.set(format!("destination {host}: {event}")),
     )
     .await
-    .map_err(|TransmitFailed(failure)| describe_failure(&failure, host));
+    {
+        Ok(server_txid) => (Ok(server_txid), None),
+        Err(TransmitFailed { failure, rejection }) => {
+            (Err(describe_failure(&failure, host)), rejection)
+        }
+    };
     record_send_attempt(
         context.history,
         host,
@@ -398,6 +299,7 @@ where
         Err(failure) => Err(TransmitError {
             host: host.to_string(),
             failure,
+            reject,
         }),
     }
 }
@@ -415,7 +317,7 @@ impl LightClient {
         proposal: Proposal<zip317::FeeRule, OutputRef>,
         sending_account: zip32::AccountId,
     ) -> Result<NonEmpty<TransmitReport>, LightClientError> {
-        self.preflight_transmit()?;
+        let target = self.preflight_transmit()?;
         let indexerless = !self.network.is_online();
         let mut wallet = self.wallet().write().await;
         // An Indexerless calculation cannot trust the wallet's stale chain
@@ -439,7 +341,7 @@ impl LightClient {
             })?;
         drop(wallet);
 
-        self.transmit_transactions(calculated_txids).await
+        self.transmit_transactions(target, calculated_txids).await
     }
 
     async fn shield(
@@ -447,6 +349,7 @@ impl LightClient {
         proposal: Proposal<zip317::FeeRule, Infallible>,
         shielding_account: zip32::AccountId,
     ) -> Result<NonEmpty<TransmitReport>, LightClientError> {
+        let target = self.preflight_transmit()?;
         let calculated_txids = self
             .wallet()
             .write()
@@ -455,7 +358,7 @@ impl LightClient {
             .await
             .map_err(SendError::CalculateShieldError)?;
 
-        self.transmit_transactions(calculated_txids).await
+        self.transmit_transactions(target, calculated_txids).await
     }
 
     /// Creates and transmits transactions from a stored proposal.
@@ -469,7 +372,7 @@ impl LightClient {
         &mut self,
         resume_sync: bool,
     ) -> Result<NonEmpty<TxId>, LightClientError> {
-        self.require_indexer()?;
+        self.preflight_transmit()?;
         let opt_proposal = self.wallet().write().await.take_proposal();
         if let Some(proposal) = opt_proposal {
             let reports = match proposal {
@@ -570,19 +473,13 @@ impl LightClient {
 
     /// Pre-flights the transmission route without transmitting, so a route
     /// that would refuse is caught before any transaction is built and no
-    /// freshly Calculated transaction is stranded. The same resolution
-    /// [`Self::transmit_transactions`] performs for real: nakednet demands
-    /// the configured indexer, and an Indexerless session passes only with
-    /// a ready mixnet (ruling 2026-07-29).
-    fn preflight_transmit(&self) -> Result<(), LightClientError> {
-        #[cfg(feature = "nym")]
-        {
-            resolve_transmit_route(self.network.is_online(), self.send_route()).map(|_| ())
-        }
-        #[cfg(not(feature = "nym"))]
-        {
-            self.require_indexer().map(|_| ())
-        }
+    /// freshly Calculated transaction is stranded.
+    pub(crate) fn preflight_transmit(&self) -> Result<Transmitter, LightClientError> {
+        let transmitter = self
+            .network
+            .transmitter()
+            .ok_or(LightClientError::Offline)?;
+        Ok(transmitter.map_err(SendError::Unroutable)?)
     }
 
     /// Transmits previously calculated transactions to the Indexer, in the
@@ -594,7 +491,8 @@ impl LightClient {
         &mut self,
         calculated_txids: NonEmpty<TxId>,
     ) -> Result<NonEmpty<TxId>, LightClientError> {
-        self.transmit_transactions(calculated_txids)
+        let target = self.preflight_transmit()?;
+        self.transmit_transactions(target, calculated_txids)
             .await
             .map(|reports| reports.map(|report| report.txid))
     }
@@ -659,7 +557,7 @@ impl LightClient {
     /// Returns the transmit reports for both transactions, deshield first.
     pub async fn quick_send_with_op_return(
         &mut self,
-        recipient: &str,
+        recipient: zcash_address::ZcashAddress,
         amount: zcash_protocol::value::Zatoshis,
         data: crate::wallet::transparent::OpReturnData,
         account_id: zip32::AccountId,
@@ -734,11 +632,7 @@ impl LightClient {
                         (Some(reports), txid)
                     }
                     Err(e) => {
-                        let transmitted = matches!(
-                            e,
-                            LightClientError::SendError(SendError::TransmissionError(_))
-                        );
-                        if !transmitted {
+                        if !reached_transmission(&e) {
                             self.wallet()
                                 .write()
                                 .await
@@ -796,14 +690,18 @@ impl LightClient {
             }
         };
 
-        let op_return_reports = self
-            .transmit_transactions(NonEmpty::new(op_return_txid))
-            .await
-            .map_err(|e| SendError::OpReturnAfterDeshield {
-                deshield_txid,
-                op_return_txid: Some(op_return_txid),
-                source: Box::new(e),
-            })?;
+        let op_return_reports = match self.preflight_transmit() {
+            Ok(target) => {
+                self.transmit_transactions(target, NonEmpty::new(op_return_txid))
+                    .await
+            }
+            Err(refused) => Err(refused),
+        }
+        .map_err(|e| SendError::OpReturnAfterDeshield {
+            deshield_txid,
+            op_return_txid: Some(op_return_txid),
+            source: Box::new(e),
+        })?;
 
         Ok(match deshield_reports {
             Some(mut reports) => {
@@ -844,48 +742,16 @@ impl LightClient {
     /// Returns list of txids for successfully transmitted transactions.
     pub(crate) async fn transmit_transactions(
         &mut self,
+        target: Transmitter,
         calculated_txids: NonEmpty<TxId>,
     ) -> Result<NonEmpty<TransmitReport>, LightClientError> {
-        let connected = self
+        // wire + target resolved once per send: the session's sending route, never a fallback (ADR 0011)
+        let indexer_uri = self
             .network
-            .connected()
-            .map(|(uri, indexer)| (uri.clone(), indexer.clone()));
-
-        // Resolve the send route once for the whole send (ADR 0011), under
-        // the session's transmit policy as it stands at this moment.
-        // The guard is bound for the whole send, so the conduit counts this
-        // transmission as outstanding until the last transaction is delivered.
-        #[cfg(feature = "nym")]
-        let transmit_dial = resolve_transmit_route(connected.is_some(), self.send_route())?;
-        // A test-attached slot pairs its mixnet route with arms that submit
-        // over the mock indexer's channel; a live Ready session keeps the
-        // SOCKS5 tunnel, and a nakednet-policy send over a test slot
-        // takes the nakednet arm as it would in production. Production
-        // builds carry no test slot state, so this distinction does not
-        // exist there.
-        #[cfg(all(feature = "nym", any(test, feature = "testutils")))]
-        let mock_arms = matches!(
-            *self.mixnet_slot.lock().expect("mixnet slot mutex"),
-            crate::mixnet::MixnetSlot::AttachedForTests {
-                mock_arms: true,
-                ..
-            }
-        );
-        #[cfg(feature = "nym")]
-        let wire = match transmit_dial.as_ref().map(|dial| dial.socks5()) {
-            None => Wire::Nakednet,
-            #[cfg(any(test, feature = "testutils"))]
-            Some(shared_socks5) if mock_arms => Wire::MixnetOverMock { shared_socks5 },
-            Some(shared_socks5) => Wire::Mixnet { shared_socks5 },
-        };
-        #[cfg(not(feature = "nym"))]
-        let wire = Wire::Nakednet;
-        // Every wire reaches the Session Indexer (zingo-adrs zingolib/0063).
-        let (indexer_uri, indexer) = connected.ok_or(LightClientError::Offline)?;
-        let host = crate::destination::Host::of_uri(&indexer_uri);
-        // One target serves the whole send: the session's live indexer
-        // client on nakednet, one SOCKS5 client over the mixnet.
-        let target = SessionTarget::of(wire, indexer, indexer_uri);
+            .indexer_uri()
+            .ok_or(LightClientError::Offline)?;
+        let host = crate::destination::Host::of_uri(indexer_uri);
+        let wire = Wire::from(target.route());
 
         // Narrate the transmission into the side channel; the scope clears it
         // on every exit so no stale line outlives this call.
@@ -940,29 +806,16 @@ impl LightClient {
             )
             .await;
             let (txid_from_server, route) = match transmit_outcome {
-                Ok(server_txid_and_route) => {
-                    // A delivered mixnet transmission is a completed round
-                    // trip through the Standing Client, promoting stale
-                    // proof to earned.
-                    #[cfg(feature = "nym")]
-                    if matches!(server_txid_and_route.1, TransmitRoute::Mixnet { .. }) {
-                        self.note_standing_round_trip();
-                    }
-                    server_txid_and_route
-                }
+                Ok(server_txid_and_route) => server_txid_and_route,
                 Err(failure) => {
-                    // A failed mixnet transmission raises the suspicion that
-                    // the standing exit is dead; the arbiter probe
-                    // adjudicates rather than convicting on one failure.
-                    #[cfg(feature = "nym")]
-                    if wire.is_mixnet() {
-                        self.note_standing_exit_suspicion();
-                    }
                     fail_unsent(&mut wallet, &calculated_txids, index);
                     // The typed failure is rendered only here, at the
                     // report's existing prose field.
                     return Err(SendError::TransmissionError(
-                        TransmissionError::TransmissionFailed(failure.to_string()),
+                        TransmissionError::TransmissionFailed {
+                            detail: failure.to_string(),
+                            reject: failure.reject,
+                        },
                     )
                     .into());
                 }
@@ -1014,87 +867,50 @@ impl LightClient {
 /// `LightWallet::calculate_transactions` is the build-without-transmit
 /// seam (it proves and stores the transaction without transmitting),
 /// so these cells run offline over a synthetic wallet.
+fn reached_transmission(error: &LightClientError) -> bool {
+    matches!(
+        error,
+        LightClientError::SendError(SendError::TransmissionError(_))
+    )
+}
+
 #[cfg(test)]
 mod transmit_error_seam {
     use super::*;
 
-    #[cfg(feature = "nym")]
     #[test]
-    fn the_route_resolver_fails_closed_in_every_state() {
-        use crate::mixnet::{MixnetNotReady, MixnetRoute};
+    fn a_send_without_a_route_did_not_reach_transmission() {
+        let unroutable = LightClientError::SendError(SendError::Unroutable(
+            zl_netutils::GetClientError::InvalidScheme,
+        ));
+        let failed = LightClientError::SendError(SendError::TransmissionError(
+            TransmissionError::TransmissionFailed {
+                detail: String::new(),
+                reject: None,
+            },
+        ));
 
-        let socks5 = crate::mocks::transmission::MOCK_SOCKS5_ADDR;
-        let ready = || {
-            Ok(MixnetRoute::Mixnet(crate::mixnet::MixnetConduit::over(
-                socks5,
-            )))
-        };
-        let dial = resolve_transmit_route(true, ready())
-            .expect("a ready conduit carries the send")
-            .expect("the mixnet route dials the conduit");
-        assert_eq!(dial.socks5(), socks5);
-        assert!(matches!(
-            resolve_transmit_route(false, ready()),
-            Err(LightClientError::Offline)
-        ));
-        assert!(matches!(
-            resolve_transmit_route(true, Ok(MixnetRoute::Nakednet)),
-            Ok(None)
-        ));
-        assert!(matches!(
-            resolve_transmit_route(false, Ok(MixnetRoute::Nakednet)),
-            Err(LightClientError::Offline)
-        ));
-        assert!(matches!(
-            resolve_transmit_route(false, Err(MixnetNotReady::Unattached)),
-            Err(LightClientError::Offline)
-        ));
-        assert!(matches!(
-            resolve_transmit_route(true, Err(MixnetNotReady::Unattached)),
-            Err(LightClientError::MixnetNotReady(MixnetNotReady::Unattached))
-        ));
-        for has_indexer in [true, false] {
-            for not_ready in [MixnetNotReady::Bootstrapping, MixnetNotReady::Died] {
-                assert!(
-                    matches!(
-                        resolve_transmit_route(has_indexer, Err(not_ready)),
-                        Err(LightClientError::MixnetNotReady(refusal)) if refusal == not_ready
-                    ),
-                    "{not_ready:?} with an indexer: {has_indexer}"
-                );
-            }
-        }
+        assert!(!reached_transmission(&unroutable));
+        assert!(!reached_transmission(&LightClientError::Offline));
+        assert!(reached_transmission(&failed));
     }
 
     #[test]
     fn each_wire_records_and_reports_its_own_transport() {
         let host = crate::destination::Host::of_host_str("node.example");
-        assert_eq!(Wire::Nakednet.attempt_route(), AttemptRoute::Nakednet);
-        assert!(!Wire::Nakednet.is_mixnet());
+        let destination = "node.example".to_string();
         assert_eq!(
-            Wire::Nakednet.route_to(&host),
-            TransmitRoute::Nakednet {
-                destination: "node.example".to_string()
-            }
-        );
-        #[cfg(feature = "nym")]
-        {
-            let shared_socks5 = crate::mocks::transmission::MOCK_SOCKS5_ADDR;
-            let mixnet = Wire::Mixnet { shared_socks5 };
-            assert_eq!(mixnet.attempt_route(), AttemptRoute::Mixnet);
-            assert!(mixnet.is_mixnet());
-            let mock = Wire::MixnetOverMock { shared_socks5 };
-            assert_eq!(mock.attempt_route(), AttemptRoute::Mixnet);
-            for wire in [mixnet, mock] {
-                assert_eq!(
-                    wire.route_to(&host),
-                    TransmitRoute::Mixnet {
-                        destination: "node.example".to_string(),
-                        via_socks5: shared_socks5.to_string(),
+            [Wire::Nakednet, Wire::Mixnet].map(|wire| (wire.attempt_route(), wire.route_to(&host))),
+            [
+                (
+                    AttemptRoute::Nakednet,
+                    TransmitRoute::Nakednet {
+                        destination: destination.clone()
                     }
-                );
-            }
-        }
+                ),
+                (AttemptRoute::Mixnet, TransmitRoute::Mixnet { destination }),
+            ]
+        );
     }
 
     /// HYPOTHESIS: a send attempt's failure reaches the history as the typed
@@ -1129,8 +945,8 @@ mod transmit_error_seam {
 #[cfg(test)]
 mod built_transaction_shape {
     use zcash_protocol::PoolType;
-    use zcash_protocol::consensus::{BlockHeight, BranchId};
-    use zingo_common_components::protocol::ActivationHeights;
+    use zcash_protocol::consensus::{BlockHeight, BranchId, NetworkUpgrade};
+    use zcash_protocol::local_consensus::LocalNetwork;
     use zl_common::status::ConfirmationStatus;
 
     use crate::lightclient::LightClient;
@@ -1142,7 +958,7 @@ mod built_transaction_shape {
     async fn build_one_send(wallet: LightWallet) -> (u32, u32, BranchId) {
         let mut client = LightClient::new_for_test(wallet).await;
         let proposal = client
-            .propose_send_all(
+            .propose_send_all_shielded_funds(
                 synthetic_wallet::external_zcash_address(PoolType::ORCHARD),
                 None,
                 zip32::AccountId::ZERO,
@@ -1177,13 +993,15 @@ mod built_transaction_shape {
     #[tokio::test]
     async fn expiry_and_branch_id_derive_from_synced_height() {
         let tip = 20;
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .orchard_note(100_000)
-            .tip(tip)
-            // The NU7 expiry delta under test needs the NU7-active
-            // schedule, which the builder default defers.
-            .activation_heights(crate::testutils::mock_activation_heights())
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .orchard_note(100_000)
+        .tip(tip)
+        // The NU7 expiry delta under test needs the NU7-active
+        // schedule, which the builder default defers.
+        .activation_heights(crate::testutils::mock_activation_heights())
+        .build();
         let chain = wallet.chain_type();
 
         let (target, expiry, branch_id) = build_one_send(wallet).await;
@@ -1203,21 +1021,23 @@ mod built_transaction_shape {
     /// Offline twin of libtonode `fast::mine_to_transparent_and_shield`,
     /// which stays live as the pipeline control (its coinbase provenance
     /// and the documented shield-eligibility race are inexpressible
-    /// offline): four transparent coins shield in one step, and the
+    /// offline): four transparent outputs shield in one step, and the
     /// built transaction nets exactly their sum minus the 30_000
     /// four-input shield fee into the Ironwood pool (a V6 shield's
     /// change lands in the ironwood bundle, ADR 0009). The live assert
     /// is the post-confirmation balance. The offline equivalent is the
     /// ironwood bundle's value balance on the built transaction.
     #[tokio::test]
-    async fn four_coin_shield_builds_and_nets_input_minus_fee() {
-        let coin_value = 1_000_000u64;
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .transparent_coin(coin_value)
-            .transparent_coin(coin_value)
-            .transparent_coin(coin_value)
-            .transparent_coin(coin_value)
-            .build();
+    async fn four_transparent_output_shield_builds_and_nets_input_minus_fee() {
+        let transparent_output_value = 1_000_000u64;
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .transparent_output(transparent_output_value)
+        .transparent_output(transparent_output_value)
+        .transparent_output(transparent_output_value)
+        .transparent_output(transparent_output_value)
+        .build();
         let mut client = LightClient::new_for_test(wallet).await;
 
         let proposal = client.propose_shield(zip32::AccountId::ZERO).await.unwrap();
@@ -1239,21 +1059,25 @@ mod built_transaction_shape {
             .transaction();
         let transparent = transaction
             .transparent_bundle()
-            .expect("a shield spends transparent coins");
-        assert_eq!(transparent.vin.len(), 4, "all four coins consumed");
+            .expect("a shield spends transparent outputs");
+        assert_eq!(
+            transparent.input_count(),
+            4,
+            "all four transparent outputs consumed"
+        );
         assert!(
-            transparent.vout.is_empty(),
+            transparent.output_count() == 0,
             "a shield pays no transparent outputs"
         );
         let ironwood = transaction
             .ironwood_bundle()
             .expect("a V6 shield produces ironwood change");
         // Negative value balance is value flowing INTO the ironwood pool:
-        // the four coins minus the 30_000 zip317 fee (four transparent
+        // the four transparent outputs minus the 30_000 zip317 fee (four transparent
         // inputs plus the ironwood action pair).
         assert_eq!(
             i64::from(ironwood.value_balance()),
-            -i64::try_from(4 * coin_value - 30_000).unwrap()
+            -i64::try_from(4 * transparent_output_value - 30_000).unwrap()
         );
     }
 
@@ -1271,10 +1095,12 @@ mod built_transaction_shape {
         use zcash_client_backend::zip321::{Payment, TransactionRequest};
         use zcash_protocol::value::Zatoshis;
 
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .sapling_note(20_000)
-            .sapling_note(30_000)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .sapling_note(20_000)
+        .sapling_note(30_000)
+        .build();
         let mut client = LightClient::new_for_test(wallet).await;
 
         // 25_000 plus the 20_000 ZIP-317 fee (two sapling spends covering
@@ -1362,9 +1188,11 @@ mod built_transaction_shape {
 
         let note_value = 200_000u64;
         let sent_value = 50_000u64;
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .orchard_note(note_value)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .orchard_note(note_value)
+        .build();
         let mut client = LightClient::new_for_test(wallet).await;
 
         let request = TransactionRequest::new(vec![Payment::without_memo(
@@ -1443,9 +1271,11 @@ mod built_transaction_shape {
         use zcash_transparent::address::TransparentAddress;
 
         let payment_value = 100_000;
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .orchard_note(5_000_000)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .orchard_note(5_000_000)
+        .build();
         let mut client = LightClient::new_for_test(wallet).await;
 
         // A TEX destination derived from an external wallet's first
@@ -1480,10 +1310,10 @@ mod built_transaction_shape {
             .transaction()
             .transparent_bundle()
             .expect("the transparent leg carries a transparent bundle");
-        assert_eq!(step_two_transparent.vin.len(), 1);
-        let prevout = step_two_transparent.vin[0].prevout();
+        assert_eq!(step_two_transparent.input_count(), 1);
+        let prevout = step_two_transparent.vin()[0].prevout();
         assert_eq!(
-            *prevout.txid(),
+            zcash_primitives::transaction::TxId::from_bytes(*prevout.hash()),
             txids[0],
             "step two's sole input spends step one"
         );
@@ -1492,11 +1322,11 @@ mod built_transaction_shape {
             .transparent_bundle()
             .expect("the shield leg pays out an ephemeral transparent output");
         let ephemeral_output = step_one_bundle
-            .vout
+            .vout()
             .get(prevout.n() as usize)
             .expect("the spent index exists among step one's outputs");
         assert_eq!(
-            step_two_transparent.vout.len(),
+            step_two_transparent.output_count(),
             1,
             "the transparent leg pays the TEX destination and nothing else"
         );
@@ -1513,11 +1343,248 @@ mod built_transaction_shape {
                 .script()
                 .into();
         let tex_payment = step_two_transparent
-            .vout
+            .vout()
             .iter()
             .find(|out| *out.script_pubkey() == expected_script)
             .expect("one of step two's outputs pays the TEX-decoded p2pkh");
         assert_eq!(u64::from(tex_payment.value()), payment_value);
+    }
+
+    /// Step one of a ZIP-320 pair moves only the payment plus step two's fee
+    /// to the wallet's ephemeral address; the rest of the spent note returns
+    /// as shielded change. Its value transfer must report the value moved to
+    /// the ephemeral address, not the change.
+    #[tokio::test]
+    async fn tex_step_one_value_transfer_excludes_change() {
+        use crate::perspective::value_transfer::{
+            SelfSendValueTransfer, SentValueTransfer, ValueTransferKind,
+        };
+        use zcash_client_backend::zip321::{Payment, TransactionRequest};
+        use zcash_protocol::value::Zatoshis;
+
+        let note_value = 1_000_000_000;
+        let payment_value = 100_000_000;
+        // One transparent input, one transparent output: the ZIP-317 fee
+        // is the two-action grace minimum, 10_000 zats.
+        let step_two_fee = 10_000;
+        // The builder's own notes carry fabricated nullifiers, which no built
+        // transaction reveals. Inject a note with its real nullifier so step
+        // one is recognised as spending it.
+        let tip = 20;
+        let mut wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .tip(tip)
+        .build();
+        synthetic_wallet::inject_confirmed_orchard_notes(&mut wallet, 1, note_value, tip);
+        let mut client = LightClient::new_for_test(wallet).await;
+
+        let request =
+            TransactionRequest::new(vec![Payment::without_memo(
+                zcash_address::ZcashAddress::try_from_encoded(
+                    &synthetic_wallet::external_tex_address(),
+                )
+                .unwrap(),
+                Zatoshis::from_u64(payment_value).unwrap(),
+            )])
+            .unwrap();
+        let proposal = client
+            .propose_send(request, zip32::AccountId::ZERO)
+            .await
+            .unwrap();
+        let txids = client
+            .wallet()
+            .write()
+            .await
+            .calculate_transactions(proposal, zip32::AccountId::ZERO)
+            .await
+            .unwrap();
+        assert_eq!(txids.len(), 2, "the ZIP-320 pair builds as two steps");
+
+        let wallet = client.wallet();
+        let wallet = wallet.read().await;
+        let value_transfers = wallet.value_transfers(false).await.unwrap();
+        let step_one_transfers = value_transfers
+            .iter()
+            .filter(|value_transfer| value_transfer.txid == txids[0])
+            .collect::<Vec<_>>();
+        assert_eq!(
+            step_one_transfers.len(),
+            1,
+            "step one creates a single value transfer: {step_one_transfers:?}"
+        );
+        assert_eq!(
+            step_one_transfers[0].kind,
+            ValueTransferKind::Sent(SentValueTransfer::SendToSelf(
+                SelfSendValueTransfer::TexDeshield
+            )),
+        );
+        assert_eq!(
+            step_one_transfers[0].value,
+            payment_value + step_two_fee,
+            "step one's value transfer reports the value moved to the ephemeral address, \
+             not the shielded change: {:?}",
+            step_one_transfers[0]
+        );
+    }
+
+    /// A memo-to-self spends a note and nearly all of it returns as shielded
+    /// change. Its value transfer must report the value of the notes that
+    /// carry the memo, not the change: a 0 ZEC memo-to-self reports 0.
+    #[tokio::test]
+    async fn memo_to_self_value_transfer_excludes_change() {
+        use std::str::FromStr as _;
+        use zcash_client_backend::zip321::{Payment, TransactionRequest};
+
+        use zcash_protocol::memo::{Memo, MemoBytes};
+        use zcash_protocol::value::Zatoshis;
+
+        use crate::perspective::value_transfer::{
+            SelfSendValueTransfer, SentValueTransfer, ValueTransferKind,
+        };
+        use crate::wallet::keys::unified::ReceiverSelection;
+
+        // The builder's own notes carry fabricated nullifiers, which no built
+        // transaction reveals. Inject a note with its real nullifier so the
+        // transaction is recognised as spending it.
+        let tip = 20;
+        let mut wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .tip(tip)
+        .build();
+        synthetic_wallet::inject_confirmed_orchard_notes(&mut wallet, 1, 1_000_000_000, tip);
+        // The wallet's own sapling address: an orchard receiver would route
+        // the payment into Ironwood, which reads as a migration.
+        let (_, own_address) = wallet
+            .generate_unified_address(ReceiverSelection::sapling_only(), zip32::AccountId::ZERO)
+            .unwrap();
+        let own_address = own_address.encode(&wallet.chain_type());
+        let mut client = LightClient::new_for_test(wallet).await;
+
+        let memo = Memo::from_str("note to self").unwrap();
+        let request = TransactionRequest::new(vec![
+            Payment::new(
+                zcash_address::ZcashAddress::try_from_encoded(&own_address).unwrap(),
+                Some(Zatoshis::ZERO),
+                Some(MemoBytes::from(memo)),
+                None,
+                None,
+                vec![],
+            )
+            .unwrap(),
+        ])
+        .unwrap();
+        let proposal = client
+            .propose_send(request, zip32::AccountId::ZERO)
+            .await
+            .unwrap();
+        let txids = client
+            .wallet()
+            .write()
+            .await
+            .calculate_transactions(proposal, zip32::AccountId::ZERO)
+            .await
+            .unwrap();
+        assert_eq!(txids.len(), 1);
+
+        let wallet = client.wallet();
+        let wallet = wallet.read().await;
+        let value_transfers = wallet.value_transfers(false).await.unwrap();
+        let memo_transfers = value_transfers
+            .iter()
+            .filter(|value_transfer| value_transfer.txid == txids[0])
+            .collect::<Vec<_>>();
+        assert_eq!(
+            memo_transfers.len(),
+            1,
+            "a memo-to-self creates a single value transfer: {memo_transfers:?}"
+        );
+        assert_eq!(
+            memo_transfers[0].kind,
+            ValueTransferKind::Sent(SentValueTransfer::SendToSelf(
+                SelfSendValueTransfer::MemoToSelf
+            )),
+        );
+        assert_eq!(memo_transfers[0].memos, vec!["note to self".to_string()]);
+        assert_eq!(
+            memo_transfers[0].value, 0,
+            "a 0 ZEC memo-to-self reports 0, not the shielded change: {:?}",
+            memo_transfers[0]
+        );
+    }
+
+    /// A send to the wallet's own address without a memo spends a note and
+    /// the rest of it returns as shielded change of internal scope. Its value
+    /// transfer must report the payment, not the change.
+    #[tokio::test]
+    async fn basic_send_to_self_value_transfer_excludes_internal_change() {
+        use zcash_client_backend::zip321::{Payment, TransactionRequest};
+        use zcash_protocol::value::Zatoshis;
+
+        use crate::perspective::value_transfer::{
+            SelfSendValueTransfer, SentValueTransfer, ValueTransferKind,
+        };
+        use crate::wallet::keys::unified::ReceiverSelection;
+
+        let payment_value = 100_000_000;
+        // The builder's own notes carry fabricated nullifiers, which no built
+        // transaction reveals. Inject a note with its real nullifier so the
+        // transaction is recognised as spending it.
+        let tip = 20;
+        let mut wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .tip(tip)
+        .build();
+        synthetic_wallet::inject_confirmed_orchard_notes(&mut wallet, 1, 1_000_000_000, tip);
+        // The wallet's own sapling address: an orchard receiver would route
+        // the payment into Ironwood, which reads as a migration.
+        let (_, own_address) = wallet
+            .generate_unified_address(ReceiverSelection::sapling_only(), zip32::AccountId::ZERO)
+            .unwrap();
+        let own_address = own_address.encode(&wallet.chain_type());
+        let mut client = LightClient::new_for_test(wallet).await;
+
+        let request = TransactionRequest::new(vec![Payment::without_memo(
+            zcash_address::ZcashAddress::try_from_encoded(&own_address).unwrap(),
+            Zatoshis::from_u64(payment_value).unwrap(),
+        )])
+        .unwrap();
+        let proposal = client
+            .propose_send(request, zip32::AccountId::ZERO)
+            .await
+            .unwrap();
+        let txids = client
+            .wallet()
+            .write()
+            .await
+            .calculate_transactions(proposal, zip32::AccountId::ZERO)
+            .await
+            .unwrap();
+        assert_eq!(txids.len(), 1);
+
+        let wallet = client.wallet();
+        let wallet = wallet.read().await;
+        let value_transfers = wallet.value_transfers(false).await.unwrap();
+        let self_send_transfers = value_transfers
+            .iter()
+            .filter(|value_transfer| value_transfer.txid == txids[0])
+            .collect::<Vec<_>>();
+        assert_eq!(
+            self_send_transfers.len(),
+            1,
+            "a send-to-self creates a single value transfer: {self_send_transfers:?}"
+        );
+        assert_eq!(
+            self_send_transfers[0].kind,
+            ValueTransferKind::Sent(SentValueTransfer::SendToSelf(SelfSendValueTransfer::Basic)),
+        );
+        assert_eq!(
+            self_send_transfers[0].value, payment_value,
+            "a send-to-self reports the payment, not the shielded change: {:?}",
+            self_send_transfers[0]
+        );
     }
 
     /// The boundary cell the tip_spend_rejection attribution isolated:
@@ -1527,7 +1594,7 @@ mod built_transaction_shape {
     /// `heights` must activate a branch at `boundary`, and the wallet must
     /// hold a note spendable on both sides of it.
     async fn assert_boundary_adjacent_build_uses_post_activation_branch_id(
-        heights: ActivationHeights,
+        heights: LocalNetwork,
         boundary: u32,
         expected_delta: u32,
         wallet: SyntheticWalletBuilder,
@@ -1553,15 +1620,19 @@ mod built_transaction_shape {
     #[tokio::test]
     async fn boundary_adjacent_build_uses_post_activation_branch_id() {
         let boundary = 10;
-        let heights = crate::testutils::mock_activation_heights_with(|era| {
-            era.set_nu6_2(Some(boundary)).set_nu6_3(None).set_nu7(None)
-        });
+        let heights = LocalNetwork::new(&[
+            (NetworkUpgrade::Nu6_1, BlockHeight::from_u32(1)),
+            (NetworkUpgrade::Nu6_2, BlockHeight::from_u32(boundary)),
+        ])
+        .expect("activation steps ascend");
         assert_boundary_adjacent_build_uses_post_activation_branch_id(
             heights,
             boundary,
             zcash_primitives::transaction::builder::BLOSSOM_DEFAULT_TX_EXPIRY_DELTA,
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-                .orchard_note(100_000),
+            SyntheticWalletBuilder::new(
+                crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+            )
+            .orchard_note(100_000),
         )
         .await;
     }
@@ -1572,14 +1643,19 @@ mod built_transaction_shape {
     #[tokio::test]
     async fn nu7_boundary_adjacent_build_uses_post_activation_branch_id() {
         let boundary = 10;
-        let heights =
-            crate::testutils::mock_activation_heights_with(|era| era.set_nu7(Some(boundary)));
+        let heights = LocalNetwork::new(&[
+            (NetworkUpgrade::Nu6_3, BlockHeight::from_u32(1)),
+            (NetworkUpgrade::Nu7, BlockHeight::from_u32(boundary)),
+        ])
+        .expect("activation steps ascend");
         assert_boundary_adjacent_build_uses_post_activation_branch_id(
             heights,
             boundary,
             crate::wallet::expiry::NU7_TX_EXPIRY_DELTA,
-            SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-                .ironwood_note(100_000),
+            SyntheticWalletBuilder::new(
+                crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+            )
+            .ironwood_note(100_000),
         )
         .await;
     }
@@ -1589,7 +1665,7 @@ mod built_transaction_shape {
 mod test {
     //! all tests below (and in this mod) use example wallets, which describe real-world chains.
 
-    use zingo_test_vectors::seeds;
+    use crate::testutils::test_vectors::seeds;
 
     use crate::{
         config::{ClientConfig, WalletConfig},
@@ -1621,10 +1697,10 @@ mod test {
 }
 
 /// Migrated from libtonode `slow::t_incoming_t_outgoing_disallowed`: a
-/// received transparent coin appears in the transaction summaries with its
+/// received transparent output appears in the transaction summaries with its
 /// height and value, and spending transparent funds through an ordinary
 /// send is refused, since the wallet demands a shield first, surfacing as an
-/// insufficient-funds proposal error because transparent coins are not
+/// insufficient-funds proposal error because transparent outputs are not
 /// send-spendable.
 #[cfg(test)]
 mod transparent_policy {
@@ -1639,9 +1715,11 @@ mod transparent_policy {
     #[tokio::test]
     async fn t_incoming_t_outgoing_disallowed() {
         let value = 100_000;
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .transparent_coin(value)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .transparent_output(value)
+        .build();
         let mut client = LightClient::new_for_test(wallet).await;
 
         let transaction = client
@@ -1662,18 +1740,18 @@ mod transparent_policy {
         let sent_value = 20_000;
         let sent_transaction_error = from_inputs::quick_send(
             &mut client,
-            vec![(zingo_test_vectors::EXT_TADDR, sent_value, None)],
+            vec![(crate::testutils::test_vectors::EXT_TADDR, sent_value, None)],
         )
         .await
         .unwrap_err();
         assert!(matches!(
             sent_transaction_error,
             LightClientError::SendError(SendError::ProposeSendError(ProposeSendError::Proposal(
-                zcash_client_backend::data_api::error::Error::InsufficientFunds {
-                    available: _,
-                    required: _
-                }
-            )))
+                refusal
+            ))) if matches!(
+                *refusal,
+                zcash_client_backend::data_api::error::Error::InsufficientFunds { .. }
+            )
         ));
     }
 }
@@ -1694,16 +1772,21 @@ mod op_return {
     const ACCOUNT: zip32::AccountId = zip32::AccountId::ZERO;
 
     async fn client() -> LightClient {
-        let wallet = SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
-            .orchard_note(1_000_000)
-            .build();
+        let wallet = SyntheticWalletBuilder::new(
+            crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED,
+        )
+        .orchard_note(1_000_000)
+        .build();
         LightClient::new_for_test(wallet).await
     }
 
     async fn proposal(client: &mut LightClient) -> OpReturnProposal {
         client
             .create_op_return_proposal(
-                zingo_test_vectors::EXT_TADDR,
+                zcash_address::ZcashAddress::try_from_encoded(
+                    crate::testutils::test_vectors::EXT_TADDR,
+                )
+                .expect("EXT_TADDR parses"),
                 Zatoshis::const_from_u64(100_000),
                 OpReturnData::new(b"payload".to_vec()).unwrap(),
                 ACCOUNT,

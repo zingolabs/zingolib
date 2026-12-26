@@ -1,15 +1,16 @@
 //! The production [`TransmissionClient`]: a dedicated gRPC connection for part
 //! submission.
 //!
-//! Lives outside `wallet::migration` on purpose: the migration modules must
-//! not depend on the network stack. Each submit builds a fresh connection to
-//! its own URI, so parts never travel over the synchronization channel.
+//! - outside `wallet::migration` (migration modules must not depend on the network stack)
+//! - fresh connection per submit from the uplink's sending route (own Nym exit where the transport
+//!   has one): parts never on the synchronization channel
 
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::consensus::BlockHeight;
-use zl_netutils::Indexer as _;
 use zl_netutils::lightwallet_protocol::RawTransaction;
+use zl_netutils::{GetClientError, NetworkAccess};
 
+use crate::lightclient::send::Wire;
 use crate::wallet::migration::transmission::{
     PartTransmissionError, TransmissionClient, TransmissionReceipt, TransmissionRoute,
 };
@@ -18,14 +19,14 @@ pub(super) use zl_netutils::time::MIGRATION_SUBMIT_TIMEOUT;
 
 /// Submits parts over gRPC and can do nothing else.
 pub struct GrpcTransmissionClient {
+    access: NetworkAccess,
     uri: http::Uri,
 }
 
 impl GrpcTransmissionClient {
-    /// A client submitting to `uri`, ideally the dedicated
-    /// `migration_transmission_uri` rather than the synchronization endpoint.
-    pub fn new(uri: http::Uri) -> Self {
-        GrpcTransmissionClient { uri }
+    pub(super) fn new(access: NetworkAccess, uri: http::Uri) -> Result<Self, GetClientError> {
+        access.transmitter(uri.clone())?;
+        Ok(GrpcTransmissionClient { access, uri })
     }
 }
 
@@ -35,27 +36,44 @@ impl TransmissionClient for GrpcTransmissionClient {
         raw_tx: Vec<u8>,
         expiry_height: BlockHeight,
     ) -> Result<TransmissionReceipt, PartTransmissionError> {
-        let mut indexer = zl_netutils::GrpcIndexer::new(self.uri.clone())
-            .await
+        let transaction = RawTransaction {
+            data: raw_tx,
+            height: u64::from(u32::from(expiry_height)),
+        };
+        let mut transmitter = self
+            .access
+            .transmitter(self.uri.clone())
             .map_err(|e| PartTransmissionError::Transport(e.to_string()))?;
-        let txid_hex = indexer
-            .send_transaction(
-                RawTransaction {
-                    data: raw_tx,
-                    height: u64::from(u32::from(expiry_height)),
-                },
-                MIGRATION_SUBMIT_TIMEOUT,
-            )
-            .await
-            .map_err(|status| PartTransmissionError::Rejected(status.to_string()))?;
+        let wire = Wire::from(transmitter.route());
+        let submitted = transmitter
+            .send_transaction(transaction, MIGRATION_SUBMIT_TIMEOUT)
+            .await;
+        let txid_hex = submitted.map_err(|failure| {
+            use zl_netutils::{IndexerError, SendTransactionError};
+            match failure {
+                SendTransactionError::Rejected(rejection) => {
+                    PartTransmissionError::Rejected(rejection.to_string())
+                }
+                SendTransactionError::Failed(IndexerError::Answered(status)) => {
+                    PartTransmissionError::Rejected(status.message().to_string())
+                }
+                SendTransactionError::Failed(
+                    failed @ (IndexerError::Unreached(_)
+                    | IndexerError::Lost(_)
+                    | IndexerError::Deadline(_)),
+                ) => PartTransmissionError::Transport(failed.to_string()),
+            }
+        })?;
         let txid: TxId =
             crate::utils::conversion::txid_from_hex_encoded_str(&txid_hex).map_err(|e| {
                 PartTransmissionError::Rejected(format!("endpoint returned an invalid txid: {e}"))
             })?;
+        let host = host_of(&self.uri);
         Ok(TransmissionReceipt {
             txid,
-            route: TransmissionRoute::Nakednet {
-                endpoint: host_of(&self.uri),
+            route: match wire {
+                Wire::Mixnet => TransmissionRoute::Mixnet { destination: host },
+                Wire::Nakednet => TransmissionRoute::Nakednet { endpoint: host },
             },
         })
     }

@@ -7,26 +7,18 @@ members = [
   "crates/zingolib",
   "crates/netutils",
   "crates/netutils/webpki-verifier-shim",
-  "crates/netutils/nym-proxy-ffi",
   "ffi/lib",
   "ffi/uniffi-bindgen",
 ]
-# zl-netutils, its verifier shim, and the proxy crate are members since
-# PR #3037. The nym-sdk stack once needed `crypto-common ^0.2` while
-# zcash_primitives 0.29 and 0.30 pinned `=0.2.0-rc.1`, which kept netutils in
-# a workspace of its own with a second lockfile (zingo-adrs zingolib/0011,
-# amended 2026-10-21). The 0.31 cohort resolves to a 0.2 release, so one
-# lockfile now holds both stacks. Members consume netutils with `nym` off;
-# only the proxy crate turns it on, and ci-pr.yaml's nym feature job builds
-# the two with every feature.
+# - zl-netutils + its verifier shim = members since PR #3037 (one lockfile holds the nym and zcash stacks)
 resolver = "2"
 
 [workspace.dependencies]
 ### Workspace
-pepper-sync = { version = "0.7.0", path = "crates/pepper-sync" }
+pepper-sync = { version = "0.8.0", path = "crates/pepper-sync" }
 zl-common = { version = "0.1.0", path = "crates/common", default-features = false }
 zl-file-format = { version = "0.1.0", path = "crates/file-format", default-features = false }
-zingolib = { version = "8.0.0", path = "crates/zingolib" }
+zingolib = { version = "9.0.0", path = "crates/zingolib" }
 
 ### Tests and Integration Tests
 portpicker = "0.1"
@@ -37,7 +29,6 @@ proptest = "1.6.0"
 tempfile = "3"
 quote = "1"
 syn = { version = "2", features = ["full"] }
-zingo_test_vectors = "0.0.1"
 
 ### Documentation
 indoc = "2"
@@ -49,25 +40,23 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 ### Zingo-common
-zl-netutils = { version = "7.0.0", path = "crates/netutils", features = [
+zl-netutils = { version = "8.0.0", path = "crates/netutils", features = [
   "globally-public-transparent",
 ] }
-zingolib-nym-proxy-ffi = { version = "0.1.0", path = "crates/netutils/nym-proxy-ffi" }
-zingo_common_components = "0.4.0"
 tokio-stream = "0.1"
 
 ### Zcash
 incrementalmerkletree = "0.9.0"
-orchard = "0.16.0"
-sapling-crypto = "0.9.0"
-shardtree = "0.8.0"
-zcash_address = "=0.14.0"
-zcash_client_backend = { version = "=0.25.0", features = [
+orchard = "0.17.0"
+sapling-crypto = "0.10.0"
+shardtree = "0.8.2"
+zcash_address = "0.15.1"
+zcash_client_backend = { version = "=0.26.0", features = [
   "orchard",
   "transparent-inputs",
 ] }
-zcash_encoding = "0.5.0"
-zcash_keys = { version = "=0.17.0", features = [
+zcash_encoding = "0.6.0"
+zcash_keys = { version = "0.18.1", features = [
   "transparent-inputs",
   "sapling",
   "orchard",
@@ -75,12 +64,12 @@ zcash_keys = { version = "=0.17.0", features = [
 zcash_note_encryption = "0.5.1"
 # non-standard-fees: exposes `fees::fixed`, used to pin the exact planned fee
 # on Ironwood migration transactions.
-zcash_primitives = { version = "=0.31.0", features = [
+zcash_primitives = { version = "0.32.1", features = [
   "non-standard-fees",
 ] }
-zcash_proofs = "=0.31.0"
-zcash_protocol = "=0.11.0" # public API (TODO: remove from public API)
-zcash_transparent = "=0.11.0"
+zcash_proofs = "0.32.0"
+zcash_protocol = { version = "0.12.1", features = ["local-consensus"] } # public API (TODO: remove from public API)
+zcash_transparent = "0.13.1"
 
 ### Blockchain Protocol
 bip0039 = { version = "0.14", features = ["rand"] }
@@ -114,7 +103,13 @@ http = "1"
 # zl_netutils::crypto::ensure_default_crypto_provider, so downstream
 # embedders that install their own provider first keep it.
 tonic = { version = "0.14", features = ["tls-webpki-roots", "tls-aws-lc"] }
+# gRPC bindings of zl-netutils, generated at build time from crates/netutils/proto
 prost = "0.14"
+tonic-prost = "0.14"
+tonic-prost-build = "0.14"
+protox = "0.10"
+# JSON ↔ protobuf by descriptor (`NymClient::unary_json`); protox already builds with it
+prost-reflect = { version = "0.16", features = ["serde"] }
 
 ### Async
 futures = "0.3"
@@ -125,7 +120,7 @@ thiserror = "2"
 
 ### Binding Layer (zingo-adrs zingolib/0054)
 uniffi = "0.32.2"
-android_logger = "0.11"
+android_logger = "0.15"
 lazy_static = "1.4.0"
 once_cell = "1"
 
@@ -150,39 +145,29 @@ tokio-rustls = { version = "0.26", default-features = false, features = [
   "logging",
   "tls12",
 ] }
-# Pin pending lightwallet-protocol 0.5.0 on crates.io (PR
-# zingolabs/lightwallet-protocol-rust#8, subtree pull of upstream v0.6.0,
-# whose regenerated proto adds GetStandardFee/StandardFee). Convert to
-# `= "0.5.0"` the moment the crate publishes.
-lightwallet-protocol = { git = "https://github.com/zingolabs/lightwallet-protocol-rust", rev = "554197558c1fac19554c8c38d01479d2b82b9a38" }
 hyper-rustls = { version = "0.27", default-features = false, features = [
   "aws-lc-rs",
   "tls12",
   "logging",
 ] }
 hyper-util = "0.1.20"
+hickory-resolver = { version = "0.26.3", default-features = false, features = [
+  "tokio",
+  "https-aws-lc-rs",
+  "tls-aws-lc-rs",
+] }
 hyper = "1"
 rustls-pemfile = "2"
 reqwest = { version = "0.12.15", default-features = false }
+http-body = "1"
 http-body-util = "0.1.3"
 x509-parser = "0.18"
 
 [profile.test]
 opt-level = 3
 
-# The one profile of the Binding Layer: the wallet library on both
-# platforms, the proxy library on Android, and the iOS archive that carries
-# both crates under the wallet crate's `zingolib-nym-proxy-ffi` feature. The
-# nym stack beneath the proxy therefore compiles with the same size
-# optimization and overflow checks on both platforms. Ruled 2026-10-22:
-# the proxy once kept a plain release profile of its own, inherited from
-# the standalone zingo-netutils workspace and never measured, and the
-# one-archive iOS build left the two platforms running the proxy under two
-# profiles, so the profile the wallet ships under is the profile for all.
-# The panic strategy is unwind: a panic inside a tokio task of the proxy
-# ends that task and leaves the process running, where an abort runtime
-# ended the app (issue #2926). The workbench test `panic_strategy` holds
-# the profile to it.
+# One profile for the Binding Layer on both platforms (ruled 2026-10-22)
+# - panic = unwind (panic in a tokio task ends the task, not the app; issue #2926; workbench `panic_strategy`)
 [profile.mobile]
 inherits = "release"
 debug = 1
