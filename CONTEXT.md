@@ -9,74 +9,67 @@ recommendations, and the session's network posture.
 
 ### Network vocabulary
 
-**Nym / mixnet (the seam rule)** (ratified 2026-08-11):
-The local SOCKS5 seam divides the vocabulary. Below the seam, "Nym"
-names the vendor stack: nym-sdk, the Nym directory and gateways, the
-`nym-proxy` binary, the `nym` cargo feature that compiles that stack
-in, and the `network` CLI command where a user names the network they
-trust. Above the seam, "mixnet" names the wallet's transport domain:
-`zingolib::mixnet`, Mixnet Mode, the slot, the route, the status
-channel, the probes, and the consent semantics.
-_Avoid_: "nym" for the wallet-side domain; "mixnet" for the vendor stack
+**Nym / mixnet**:
+"Nym" names the vendor network and the wallet's in-process client of it
+(`zl_netutils::nym`, the `nym` cargo feature). "Mixnet" is the same
+network in user-facing prose.
+_Avoid_: "mixnet" in an identifier; "proxy" or "tunnel" for the client
 
-**Mobile platform** (ratified 2026-08-11):
-The embedding application layer on a subprocess-forbidding OS — the
-mobile app hosting the proxy shim — which implements `ProxyHost` below
-the seam and hands the wallet a ready SOCKS5 endpoint.
-_Avoid_: bare "platform" for this sense; the bare word stays only for
-the generic OS sense and for the desktop-or-mobile provisioning axis
-(ADR 0041's platform-typed session)
+**Network access** (`zl_netutils::NetworkAccess`):
+One online session's way out of the device, from go-online to go-offline.
+It owns the path watch and the Nym client, and opens channels to any
+server. Sync reads the Session Indexer over a nakednet channel.
+_Avoid_: "Uplink" (retired 2026-12-17), "transport", "slot"
 
-**Exit-Proven** (ratified 2026-08-13):
-The one validation an Exit Node carries: a completed round trip
-through it — it answered the Sentinel (`proves_the_exit`), or it
-carried a task. The only rung; readiness proves nothing about the
-exit.
-_Avoid_: "Exit-Bound" as a validation rung (deleted); "healthy" for
-this fact
+**Route**:
+The wire one Transmission or price fetch takes to its server: Mixnet
+through the Nym client with the mixnet on, Nakednet with it off. It is
+fixed by the setting the running Network access started with, so a
+pending mixnet change never reroutes. With the mixnet on, nothing falls
+back to nakednet.
 
-**EpochProven** (ratified 2026-08-14):
-The Exit-Proven fact bounded by the epoch it survives: the
-`ExitNodeHealthVerdict` a round trip earns, trusted until one Nym
-epoch after the observation instant and stale after.
-_Avoid_: bare "Proven" (the pre-epoch name, upgraded)
+**Nym client**:
+The in-process, self-supervising client a Network access owns while the
+mixnet is on. A failed start or a lost client is restarted with backoff
+until go-offline. Each stream takes a fresh exit.
 
-**PreviouslyProvenThisEpoch** (ratified 2026-08-14):
-The Mixnet Mode of a Standing Client up on stale proof: born trusting
-an EpochProven observation an earlier client earned, unconfirmed by
-any round trip of its own; routes exactly as Ready, promoted by the
-first confirmed round trip, demoted through ProofAcquisition.
+**Network status**:
+An online session's network facts, never merged: the device path as the
+OS reports it (Unknown, Down, Up), each observed server's status, and the
+Nym client state (Starting, Ready, Reconnecting, Stopped; absent with the
+mixnet off). Offline, there is none.
 
-**ProofAcquisition** (ratified 2026-08-14):
-One adjudication of the Standing Client's exit: an arbiter Sentinel
-exchange dialed into its tunnel, promotion on an answer, and on
-silence a conviction followed by the two-layer failover; fired by
-suspicion (an exit-implicating failure) or by the proof deadline
-lapsing, whichever comes first.
+**Nym cache**:
+The consumer-supplied directory holding the Nym client's session
+identity, gateway registration and topology snapshot, so a later start
+is warm.
 
-**Proven Client** (ratified 2026-08-13):
-A client whose exit is Exit-Proven — by its own birth probe, or by
-drawing an exit whose fresh proof is trusted.
-_Avoid_: "ShownHealthy", "ProvenHealthy"
+**Retired mixnet vocabulary** (retired 2026-12-16, with the SOCKS5 Nym
+proxy and `zingolib::mixnet`):
+Transmit policy, Mobile platform, Exit-Proven, EpochProven,
+PreviouslyProvenThisEpoch, ProofAcquisition, Proven Client, Standing
+Client, Observation, NodeHealthIndex, Mixnet Mode.
+_Avoid_: each term for any live mechanism
 
-**Standing Client** (ratified 2026-08-14):
-The session's one long-lived Proven Client — the transport every
-operation but the price fetch multiplexes over, born at go-online and
-holding its bound exit's lease for its life.
-_Avoid_: "session tunnel", "slot tunnel" for the client itself; "the
-tunnel" names only its local SOCKS5 face
+**Indexer classification** (retired 2026-10-13):
+Named the role, trust, and location every indexer carried so a draw could pick Destinations. A session now holds one Session Indexer, so nothing is classified.
+_Avoid_: role, trust, or location for an indexer.
 
-**Observation** (ratified 2026-08-13; amended 2026-08-14):
-One exit's most recent verdict — EpochProven or Failed
-(`ExitNodeHealthVerdict`) — with its timestamp; a later verdict for
-the same exit supersedes it, and both lapse after one Nym epoch, so a
-convicted node stands trial again once the topology that convicted it
-has rotated away.
+**Destination Server set** (retired 2026-10-13):
+Named the per-session set of indexers a Transmission could be drawn to. Every Transmission now goes to the Session Indexer.
+_Avoid_: "Destination pool", "curated Destination list".
 
-**NodeHealthIndex** (ratified 2026-08-13):
-The session's memory of Observations, one per Exit Node, remembered
-only through the Exit Pool's own draws and consulted to order
-sampling: fresh-Proven first, then unknown, Failed only at exhaustion.
+**IndexerConnection** (ratified 2026-10-09):
+The uniffi record that the Binding Layer's four init functions take in
+place of loose arguments: a typed three-way indexer choice (Offline, the
+chain's Default Indexer, or a named URI; ruled 2026-10-13, replacing the
+`server_uri` string whose empty value meant Offline), the `chain_hint`,
+the `sync` settings (`SyncSettings`: performance level and minimum
+confirmations), and the optional `nym_cache_dir` (the Nym cache). The
+name carries the domain so the record never collides with a consumer's
+own `Connection` type in Swift or Kotlin.
+_Avoid_: bare "Connection" for the record; "WalletConnection"; an empty
+string or any other magic string for the indexer choice.
 
 ### Command classes
 
@@ -130,8 +123,10 @@ worth at most this is never created.
 A time window of M consecutive blocks (ZIP 318 sense). Never an amount.
 
 **Boundary**:
-The block height that opens a bucket (height ≡ 0 mod M), also the anchor
-height of the bucket's parts.
+The block height that opens a bucket, also the anchor height of the
+bucket's parts. The multiples of M below the NU7 activation and of 3·M from
+it, so a bucket keeps its length in time (ZIP 318 scales its block counts
+by ZIP 218's spacing ratio).
 
 **Window timeline**:
 The chain's windows around the tip, each carrying the schedule's

@@ -26,8 +26,10 @@ reads the milestone lines below).
   (see the addendum below).
 - **Fielded integrations**: LANDED for the price fetch
   (`PriceError::RequestFailed` carries a `NetOpFailure` beside the
-  untouched reqwest source), the fan-out (`EscalationError::AllFailed`
-  carries typed per-correspondent attempts), the attach validation
+  untouched reqwest source), the Transmission (`send::TransmitError`
+  carries the typed failure beside the Session Indexer's host; the
+  fan-out's `EscalationError::AllFailed` retired 2026-10-13 with the
+  Destination draw, zingo-adrs zingolib/0063), the attach validation
   (`LightClient::mixnet_death_detail`), both probe shapes
   (`ProbeLeg` outcomes are `Result<ProbeSuccess, NetOpFailure>`), and
   the provider connect race in the `zingo-netutils` workspace
@@ -35,9 +37,9 @@ reads the milestone lines below).
   `NetOpFailure` records, closing issue #2562; the netutils workspace
   now takes the optional path dependency anticipated below, and the
   race planner's `failure_summary` is gone with its last caller).
-- **Clearnet test gate**: SUPERSEDED. PR #2548 restored the clearnet
+- **Nakednet test gate**: SUPERSEDED. PR #2548 restored the nakednet
   price tier before this design was implemented, so tests fetch over
-  clearnet directly and no `cfg` gate is needed; the section below
+  nakednet directly and no `cfg` gate is needed; the section below
   stands as history.
 
 ## Problem
@@ -48,7 +50,7 @@ died with `tls handshake eof`. The root causes of two earlier outages
 (an uninitialized platform verifier, then an empty manual root store)
 each cost a debugging session because every error crossed the system as
 flattened prose. The wallet's own liveness verdict (`died`) says nothing
-about why. Send fan-out failures join per-correspondent errors into one
+about why. Send fan-out failures join per-destination errors into one
 string.
 
 The information exists at the failure site and is destroyed on the way
@@ -219,8 +221,8 @@ route attestation, consumed by zingo-mobile). Do not disturb that field.
 
 ### Transmission fan-out
 
-`escalating_transmit`'s per-correspondent failures become `NetOpFailure` values,
-target set to the correspondent host. The fan-out report becomes a vector of
+`escalating_transmit`'s per-destination failures become `NetOpFailure` values,
+target set to the destination host. The fan-out report becomes a vector of
 typed attempts. The joined-prose rendering may remain as a Display on
 top of the vector, for the existing consumers.
 
@@ -230,17 +232,17 @@ The wallet's endpoint round-trip validation reports its failure as a
 `NetOpFailure` with the appropriate early stage, so a `died` verdict
 carries why. The mode enum itself does not change.
 
-## Clearnet price fetch, test-gated
+## Nakednet price fetch, test-gated
 
-The production price fetch has no clearnet tier and must keep none (ADR
+The production price fetch has no nakednet tier and must keep none (ADR
 0011 amendment). Tests are exempt: exercising the Gemini payload
 parsing, the insufficient-trades panic, and the classifier against the
 live endpoint currently requires a live mixnet tunnel, which makes those
 tests slow, flaky, and entangled with Nym weather.
 
-Add a clearnet fetch path gated so it cannot ship: either
-`#[cfg(any(test, feature = "clearnet-price-fetch"))]` on a separate
-`get_current_price_clearnet()` in `zingo-price`, or the same gate on an
+Add a nakednet fetch path gated so it cannot ship: either
+`#[cfg(any(test, feature = "nakednet-price-fetch"))]` on a separate
+`get_current_price_nakednet()` in `zingo-price`, or the same gate on an
 internal route parameter. The mobile workspaces must never enable the
 feature. The function is for this repository's tests and diagnostics
 probes only, and its doc comment says so. The always-on mobile flavors
@@ -251,7 +253,7 @@ While in `zingo-price`: the current-price extraction indexes into the
 sorted trades vector at a fixed position. A response with fewer trades
 than expected panics. Replace the indexing with a typed
 insufficient-data failure (a `PayloadDecode` stage fits), and cover it
-with a fabricated short response in the tests the clearnet gate makes
+with a fabricated short response in the tests the nakednet gate makes
 cheap.
 
 ## The polling blackout
@@ -315,9 +317,10 @@ observability did not hold.
 
 - Every new file starts with `#![forbid(unsafe_code)]` at the crate
   root. No exceptions, per the workspace invariant.
-- CI is cargo-checkmate. Run `cargo fmt --check`, `cargo check
-  --workspace`, `cargo clippy --workspace`, and `RUSTDOCFLAGS="-D
-  warnings" cargo doc --workspace --no-deps` before pushing. Two known
+- CI gates the root workspace with rustfmt, clippy and rustdoc. Run
+  `cargo fmt --check`, `cargo clippy --workspace`, and
+  `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` before
+  pushing. Two known
   traps from this branch's history: rustfmt drift in merge resolutions,
   and public doc comments intra-doc-linking private items.
 - Conventional commits, prose bodies, one topic per paragraph.
@@ -365,9 +368,9 @@ all.
 
 Third, failure values travel whole below every seam: the transmit policy
 (`resilient_transmit`) is generic over each target's typed failure
-(`tonic::Status` for clearnet, `Socks5TransmitError` for the mixnet) and
+(`tonic::Status` for nakednet, `Socks5TransmitError` for the mixnet) and
 classifies only the server's own verdict text; the fan-out collects
-per-correspondent typed attempts and renders prose only in `Display`; the
+per-destination typed attempts and renders prose only in `Display`; the
 existing rendered-text seams (the indexer history's `FailureKind`, the
 send path's `Result<String, String>` boundary in the NotYetTyped backlog)
 were left where they were rather than adding new ones.
@@ -381,6 +384,6 @@ session, one stage because the transport establishes them as one connect
 phase; with TCP already proven, a failure here is the secure channel),
 and `grpc-info` (a `GetLightdInfo` round trip) — stopping at the first
 failure. Success carries `ProbeSuccess { chain, height }` as fields;
-every failure is a `NetOpFailure`. The paired clearnet/mixnet probe's
+every failure is a `NetOpFailure`. The paired nakednet/mixnet probe's
 `ProbeLeg` outcome took the same typed shape. No wallet lock is held
 anywhere in either probe path, per the polling-blackout rules.

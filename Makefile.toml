@@ -13,7 +13,7 @@ ZINGOLIB_NEXTEST_PROFILE = "ci"
 ZINGOLIB_NEXTEST_RETRIES = { value = "0", condition = { env_not_set = [
   "ZINGOLIB_NEXTEST_RETRIES",
 ] } }
-IMAGE_NAME = "zingodevops/ci-build"
+IMAGE_NAME = "ghcr.io/zingolabs/ci-build"
 # Single source of truth: rust-toolchain.toml's `channel`, extracted and
 # validated (concrete numeric versions only) by the workbench
 # `get-rust-version` binary.
@@ -37,31 +37,25 @@ Zingolib test tasks
 Test front door — `makers test "$@"` is a containerized
 `cargo nextest run "$@"`, so every nextest idiom passes through:
   makers test                 the whole workspace
-  makers test -p zingo-memo   one package
+  makers test -p zl-common    one package
   makers test some_test_name  positional test-name filter
   makers test --no-fail-fast  any nextest flag
 
 Reserved first words expand to canned invocations:
   makers test packages        every workspace package EXCEPT the live
-                              ones (libtonode-tests and zingo-cli)
-  makers test live            ONLY libtonode-tests and zingo-cli
+                              one (zingolib-cli)
+  makers test live            ONLY zingolib-cli
 
 Explicit package-selection flags (-p, --workspace, --exclude, ...) replace
 a reserved word's scope entirely. Extra args after a reserved word are
 forwarded to nextest:
   makers test live --no-fail-fast
 
-Run the three gated phases (packages, zingo-cli, libtonode), where a
+Run the two gated phases (packages, zingolib-cli), where a
 failing phase stops the later, more expensive ones, with a combined
 per-phase summary:
   makers hierarchy-test
 
-Run the same three phases with the libtonode one narrowed to the
-chain_generics::send_shield_cycle fixture, which is the cheapest run
-that still exercises the chain-level machinery. That phase also builds
-only the one test binary of libtonode-tests' ten, via a cargo target
-selection that leaves the shared --workspace scope intact:
-  makers lite-hierarchy
 
 Common usage:
   makers container-test
@@ -73,34 +67,21 @@ The container-test task runs tests inside a reproducible container image:
 Build or refresh the local image:
   makers build-image
 
-Run the same nextest command on the host:
-  makers local-run
-
-The local-run task mirrors the PR test defaults:
-  cargo nextest run --workspace --profile ci --retries 0
-
 Forward extra nextest flags after the task name:
-  makers container-test -p zingo-memo
+  makers container-test -p zl-common
 
 Filter with a nextest expression:
   makers test -E 'package(zingolib) & not test(slow)'
 
-Reproduce the latest failing or incomplete nextest run:
-  makers rerun
-
-Run ignored tests explicitly:
-  makers run-ignored
-
-Launch the wallet CLI with the mixnet transport compiled in and
-nym-proxy bundled beside the binary. The CLI itself boots the proxy
-only at an Online session's start (Mixnet Mode forced on, ADR 0024);
-an offline session boots no proxy, and the session is offline unless a
-Connectivity Consent stored by a previous run takes it online
-(ADR 0025). Other args are forwarded to zingo-cli:
+Launch the wallet CLI with the mixnet transport compiled in. The CLI
+starts its in-process Nym client only at an Online session's start
+(ADR 0024); an offline session starts none, and the session is offline
+unless a Connectivity Consent stored by a previous run takes it online
+(ADR 0025). Other args are forwarded to zingolib-cli:
   makers run-cli
 
-Opt out of the mixnet default — plain build, nothing bundled:
-  makers run-cli --clearnet
+Opt out of the mixnet default — plain build:
+  makers run-cli --nakednet
 
 Install cargo-make if these commands are unavailable:
   cargo install cargo-make
@@ -144,10 +125,8 @@ container_dir_hash() {
 }
 
 container_image_tag() {
-  printf 'RUST_%s-ZAINO_%s-ZEBRA_%s-NEXTEST_%s-CONTAINER_%s' \
+  printf 'RUST_%s-NEXTEST_%s-CONTAINER_%s' \
     "${RUST_VERSION}" \
-    "${ZAINO_IMAGE_TAG}" \
-    "${ZEBRA_VERSION}" \
     "${NEXTEST_VERSION}" \
     "$(container_dir_hash)" \
     | git hash-object --stdin \
@@ -202,19 +181,13 @@ container_nextest_run() {
   local line
   while IFS= read -r line; do args+=("${line}"); done < <(nextest_args "$@")
 
-  # ZINGO_REGENERATE_CHAIN_CACHE and RUST_LOG are forwarded only when
-  # set AND non-empty. Never use -e "VAR=${VAR:-}" — that manufactures
-  # a set-but-empty variable in the container — and never forward an
-  # empty value either: an empty (or restrictive) RUST_LOG silences
-  # zainod's "Syncing block" markers, hanging the harness's
-  # log-contract convergence barrier (2026-07-20 stall forensics).
+  # RUST_LOG is forwarded only when set AND non-empty. Never use
+  # -e "VAR=${VAR:-}": that manufactures a set-but-empty variable in
+  # the container, and an empty RUST_LOG silences the tests' own tracing.
   # Expanded below as `${array[@]+"${array[@]}"}`, because this array is
-  # empty whenever neither variable is set and bash before 4.4 calls an
+  # empty whenever the variable is unset and bash before 4.4 calls an
   # empty array's bare expansion an unbound variable under `set -u`.
   local -a forwarded_env=()
-  if [[ -n "${ZINGO_REGENERATE_CHAIN_CACHE:-}" ]]; then
-    forwarded_env+=(-e ZINGO_REGENERATE_CHAIN_CACHE)
-  fi
   if [[ -n "${RUST_LOG:-}" ]]; then
     forwarded_env+=(-e RUST_LOG)
   fi
@@ -226,24 +199,14 @@ container_nextest_run() {
     -v "zingolib-cargo-git:/root/.cargo/git${mount_suffix}" \
     -v "zingolib-cargo-registry:/root/.cargo/registry${mount_suffix}" \
     -e "NEXTEST_EXPERIMENTAL_LIBTEST_JSON=${NEXTEST_EXPERIMENTAL_LIBTEST_JSON}" \
-    -e "TEST_BINARIES_DIR=/workspace/test_binaries/bins" \
     ${forwarded_env[@]+"${forwarded_env[@]}"} \
     -w /workspace \
     "${IMAGE_NAME}:${tag}" \
-    bash -lc 'mkdir -p test_binaries/bins && ln -sf /usr/bin/zainod /usr/bin/zebrad test_binaries/bins/ && exec "$@"' \
-    bash \
     cargo nextest run "${args[@]}"
 }
 '''
 script.main = "true"
 
-[tasks.prepare-test-binaries-dir]
-description = "Ensure the local test binary directory exists"
-script_runner = "bash"
-script = '''
-set -euo pipefail
-mkdir -p test_binaries/bins
-'''
 
 [tasks.compute-image-tag]
 description = "Print the reproducible local test image tag"
@@ -260,7 +223,7 @@ runtime="$(container_runtime)"
 for volume in zingolib-container-target zingolib-cargo-git zingolib-cargo-registry; do
   "${runtime}" volume inspect "${volume}" >/dev/null 2>&1 || "${runtime}" volume create "${volume}" >/dev/null
 done
-mkdir -p target test_binaries/bins
+mkdir -p target
 '''
 
 [tasks.build-image]
@@ -273,18 +236,12 @@ tag="$(container_image_tag)"
 
 echo "Building ${IMAGE_NAME}:${tag}"
 echo "  RUST_VERSION=${RUST_VERSION}"
-echo "  ZAINO_IMAGE_TAG=${ZAINO_IMAGE_TAG}"
-echo "  ZEBRA_VERSION=${ZEBRA_VERSION}"
 echo "  NEXTEST_VERSION=${NEXTEST_VERSION}"
 
 "${runtime}" build \
   --platform=linux/amd64 \
   -f docker-ci/Dockerfile \
   --build-arg "RUST_VERSION=${RUST_VERSION}" \
-  --build-arg "ZAINO_IMAGE_TAG=${ZAINO_IMAGE_TAG}" \
-  --build-arg "ZAINO_IMAGE_DIGEST=${ZAINO_IMAGE_DIGEST}" \
-  --build-arg "ZEBRA_VERSION=${ZEBRA_VERSION}" \
-  --build-arg "ZEBRA_IMAGE_DIGEST=${ZEBRA_IMAGE_DIGEST}" \
   --build-arg "NEXTEST_VERSION=${NEXTEST_VERSION}" \
   -t "${IMAGE_NAME}:${tag}" \
   docker-ci
@@ -309,18 +266,6 @@ else
 fi
 '''
 
-[tasks.local-run]
-clear = true
-description = "Run reproducible workspace tests on the host with the same defaults used by PR CI"
-dependencies = ["prepare-test-binaries-dir"]
-script_runner = "bash"
-extend = "base-script"
-script.main = '''
-args=()
-while IFS= read -r line; do args+=("${line}"); done < <(nextest_args "$@")
-cargo nextest run "${args[@]}"
-'''
-
 [tasks.container-test]
 clear = true
 description = "Run reproducible workspace tests inside the local test container"
@@ -337,7 +282,7 @@ container_nextest_run "$@"
 # every nextest idiom passes through untouched:
 #
 #   makers test                     the whole workspace
-#   makers test -p zingo-memo       one package
+#   makers test -p zl-common        one package
 #   makers test some_test_name      positional test-name filter
 #
 # Two reserved first words expand to canned invocations:
@@ -374,7 +319,7 @@ extend = "base-script"
 script.main = '''
 # The packages that need live network infrastructure. Single source of truth
 # for the packages/live partition.
-live_packages=(libtonode-tests zingo-cli)
+live_packages=(zingolib-cli)
 
 # The live packages the `packages` set drops from the BUILD as well as from
 # the run. Nothing in that set runs their tests, and a failing packages
@@ -388,12 +333,8 @@ live_packages=(libtonode-tests zingo-cli)
 # `makers exclusion-audit <candidate>` decides it, and it reads this array,
 # so what is written here is what gets checked.
 #
-# The array is empty because both candidates were audited and rejected.
-# libtonode-tests looked safe across the workspace's own crates, and is not:
-# it alone activates `zcash_address/test-dependencies`, a registry crate the
-# whole zcash stack and therefore zingolib sits above, so excluding it would
-# build that stack twice and make a hierarchy run slower rather than faster.
-# zingo-cli alone activates `zingolib/nym`. Nothing is currently excludable,
+# The array is empty because the one candidate was audited and rejected:
+# zingolib-cli alone activates `zingolib/nym`. Nothing is currently excludable,
 # and the machinery stays so a future candidate is a one-word change plus an
 # audit run.
 build_excludable=()
@@ -404,6 +345,9 @@ live_filter=""
 for pkg in "${live_packages[@]}"; do
   live_filter+="${live_filter:+|}package(${pkg})"
 done
+# Tests named `live_nym` reach the real Nym network from a hermetic
+# package, so they ride the live phase by name.
+live_filter+="|test(~live_nym)"
 
 set_args=()
 if [[ "$#" -gt 0 ]]; then
@@ -439,13 +383,13 @@ if [[ "${#set_args[@]}" -gt 0 ]] && has_package_selection_args "$@"; then
 fi
 
 # `set_args` is empty for every invocation without a reserved word — a bare
-# `makers test`, `makers test -p zingo-memo`, `makers test some_test_name` —
+# `makers test`, `makers test -p zl-common`, `makers test some_test_name` —
 # so it expands in the empty-array-safe form for the reason given above.
 exec makers container-test ${set_args[@]+"${set_args[@]}"} "$@"
 '''
 
 [tasks.hierarchy-test]
-description = "Run the three gated phases (packages, zingo-cli, libtonode): a failing phase stops the later, more expensive ones; prints a combined per-phase summary"
+description = "Run the two gated phases (packages, zingolib-cli): a failing phase stops the later, more expensive one; prints a combined per-phase summary"
 command = "cargo"
 args = [
   "run",
@@ -458,20 +402,6 @@ args = [
   "${@}",
 ]
 
-[tasks.lite-hierarchy]
-description = "Run the same three gated phases as hierarchy-test, with the libtonode phase narrowed to chain_generics::send_shield_cycle and built as that one test binary rather than all ten: the cheapest run that still proves the chain-level machinery, for gating between commits rather than before a push"
-command = "cargo"
-args = [
-  "run",
-  "-q",
-  "--manifest-path",
-  "tools/workbench/Cargo.toml",
-  "--bin",
-  "test-summary",
-  "--",
-  "--lite",
-  "${@}",
-]
 
 [tasks.exclusion-audit]
 description = "Check that every member in Makefile.toml's build_excludable array can be dropped from the packages phase's build for free, by diffing each workspace crate's resolved features with and without it. Name extra candidates as arguments to audit a proposed addition before writing it down."
@@ -501,22 +431,8 @@ args = [
   "${@}",
 ]
 
-[tasks.bundle-nym-proxy]
-description = "Build the standalone nym-proxy binary (from the zingo-netutils workspace, own lockfile) and copy it beside the target/<profile>/ wallet binaries so the CLI finds it with no configuration (ADR 0011). Pass --release for a release build, or --dest <dir> for another location."
-command = "cargo"
-args = [
-  "run",
-  "-q",
-  "--manifest-path",
-  "tools/workbench/Cargo.toml",
-  "--bin",
-  "bundle-nym-proxy",
-  "--",
-  "${@}",
-]
-
 [tasks.run-cli]
-description = "Build and launch zingo-cli with the mixnet transport compiled in and nym-proxy bundled beside the binary. The proxy is never launched here: the CLI spawns it only at an Online session's go-online moment (ADR 0024), and an offline session boots no proxy. The session starts offline and goes online only through a Connectivity Consent — one stored by a previous run, or an explicit consent act in the forwarded arguments (ADR 0025); launching never implies consent. Pass --clearnet to opt out of the mixnet default (plain build, nothing bundled); pass --release for release builds. Pass --features <list> to name extra cargo features, which reach the build and not the CLI, and --build-only to stop after the build and the bundling without launching a session. Every other argument is forwarded to zingo-cli."
+description = "Build and launch zingolib-cli with the mixnet transport compiled in. The CLI starts its in-process Nym client only at an Online session's go-online moment (ADR 0024), and an offline session starts none. The session starts offline and goes online only through a Connectivity Consent — one stored by a previous run, or an explicit consent act in the forwarded arguments (ADR 0025); launching never implies consent. Pass --nakednet to opt out of the mixnet default (plain build); the build is a release build unless --debug asks otherwise. Pass --features <list> to name extra cargo features, which reach the build and not the CLI, and --build-only to stop after the build without launching a session. Every other argument is forwarded to zingolib-cli."
 command = "cargo"
 args = [
   "run",
@@ -530,7 +446,7 @@ args = [
 ]
 
 [tasks.sync-bench]
-description = "Time sync inside a real run-cli --online session, so the mixnet boot load is present. Drives the CLI, starts the clock at the sync launch, and stops it when the prompt reports the wallet synced. Requires --birthday <height>; both arms of an A/B must pass the same one so they scan the same window. Builds the release CLI once before the runs, so no session's clock carries a compile and no core-second is an unoptimized one. Reports the wallet's and the proxy's core-seconds over the boot and over the span beside the times. Takes --clearnet to run the clearnet arm alone, --compare to alternate both arms round by round so machine load falls on each equally, --label <text> to stamp the arm, and --runs <n> for the sessions per arm. Each arm builds into its own directory under target/sync-bench/builds, so alternating costs no rebuild but two release builds sit on disk."
+description = "Time sync inside a real run-cli --online session, so the session's boot load is present. Drives the CLI, starts the clock at the sync launch, and stops it when the prompt reports the wallet synced. Requires --birthday <height>; both arms of an A/B must pass the same one so they scan the same window. Builds the release CLI once before the runs, so no session's clock carries a compile and no core-second is an unoptimized one. Reports the wallet's and the proxy's core-seconds over the boot and over the span beside the times. Takes --nakednet to run the nakednet arm alone, --compare to alternate both arms round by round so machine load falls on each equally, --label <text> to stamp the arm, and --runs <n> for the sessions per arm. Each arm builds into its own directory under target/sync-bench/builds, so alternating costs no rebuild but two release builds sit on disk."
 command = "cargo"
 args = [
   "run",
@@ -544,7 +460,7 @@ args = [
 ]
 
 [tasks.sync-ab]
-description = "Compare two commits' sync rate inside a real run-cli --online session, so the mixnet boot load is present, interleaved, with everything but the commits held fixed: the same indexer, seed, window, performance level, and release profile. Usage: makers sync-ab [cli] <commit> <commit> --birthday <height>. The reserved first word names the session kind, as makers test's packages and live name their scopes, and omitting it names the same kind. Both arms receive the one birthday. Gives each commit its own worktree, discards a warm-up run per arm, then alternates the arms so warm-up and machine load fall on both equally, and reports outputs per second with the arms' spread. Takes --runs <n> for the measured sessions per arm, --seconds <n> to stop each scan that long after it starts rather than running it to completion, --seed <mnemonic> to restore a wallet other than the fundless default, and --clearnet to run the same comparison with the mixnet out of the picture, which is how a difference is attributed to it."
+description = "Compare two commits' sync rate inside a real run-cli --online session, so the mixnet boot load is present, interleaved, with everything but the commits held fixed: the same indexer, seed, window, performance level, and release profile. Usage: makers sync-ab [cli] <commit> <commit> --birthday <height>. The reserved first word names the session kind, as makers test's packages and live name their scopes, and omitting it names the same kind. Both arms receive the one birthday. Gives each commit its own worktree, discards a warm-up run per arm, then alternates the arms so warm-up and machine load fall on both equally, and reports outputs per second with the arms' spread, beside the CLI's peak resident memory read from /proc and the wallet file's size once each session has quit. Takes --runs <n> for the measured sessions per arm, --seconds <n> to stop each scan that long after it starts rather than running it to completion, --seed <mnemonic> to restore a wallet other than the fundless default, --server <uri> to pin an indexer other than mainnet's Default Indexer in both arms, --json <path> to write both arms' readings in Bencher Metric Format beside the report, and --nakednet to run the same comparison with the mixnet out of the picture, which is how a difference is attributed to it."
 command = "cargo"
 args = [
     "run",
@@ -557,38 +473,3 @@ args = [
     "${@}",
 ]
 
-[tasks.rerun]
-clear = true
-description = "Rerun tests that failed or did not complete in the latest recorded nextest run"
-dependencies = ["ensure-image-exists"]
-script_runner = "bash"
-extend = "base-script"
-script.main = '''
-container_nextest_run --rerun latest "$@"
-'''
-
-[tasks.run-ignored]
-clear = true
-description = "Run ignored tests with the reproducible nextest profile"
-dependencies = ["prepare-test-binaries-dir"]
-script_runner = "bash"
-extend = "base-script"
-script.main = '''
-args=()
-while IFS= read -r line; do args+=("${line}"); done < <(nextest_args --run-ignored all "$@")
-cargo nextest run "${args[@]}"
-'''
-
-# The extra-credit libtonode suite: the sentinels (environment-contract
-# checks) and unit_test_twins (pre-migration live originals of the offline
-# unit twins, docs/testing/live-offline-twins.md). Both are off by default
-# and behind the `extra-credit-tests` feature; this is their scheduled
-# entry point — a containerized nextest run so a cron or CI job can invoke
-# one canonical command. Extra nextest args pass through.
-[tasks.test-extra-credit]
-description = "Containerized run of libtonode's extra-credit suite (sentinels + unit_test_twins twins)"
-script_runner = "bash"
-extend = "base-script"
-script.main = '''
-exec makers container-test --package libtonode-tests --features extra-credit-tests "$@"
-'''

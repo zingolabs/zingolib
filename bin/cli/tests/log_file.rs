@@ -1,0 +1,199 @@
+#![allow(clippy::disallowed_methods)]
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+/// Resolves the `zingolib-cli` binary path.
+///
+/// First tries the compile-time path from `CARGO_BIN_EXE_zingolib-cli`.
+/// If that doesn't exist (e.g. nextest archive on a different machine),
+/// falls back to locating it relative to the current test binary,
+/// which is in `target/debug/deps/` — the `zingolib-cli` binary is in
+/// `target/debug/`.
+fn zingolib_cli_binary() -> PathBuf {
+    let compile_time = PathBuf::from(env!("CARGO_BIN_EXE_zingolib-cli"));
+    if compile_time.exists() {
+        return compile_time;
+    }
+    // Fallback: resolve relative to the test binary location.
+    let test_exe = std::env::current_exe().expect("current_exe");
+    let deps_dir = test_exe.parent().expect("deps dir");
+    let target_dir = deps_dir.parent().expect("target dir");
+    let candidate = target_dir.join("zingolib-cli");
+    assert!(
+        candidate.exists(),
+        "Could not find zingolib-cli binary at {} or {}",
+        compile_time.display(),
+        candidate.display()
+    );
+    candidate
+}
+
+/// Launches zingolib-cli in interactive mode with a local-only wallet
+/// (seed + birthday, nosync) and verifies that the tracing subscriber
+/// writes to the log file and not to stderr.
+///
+/// Uses RUST_LOG=info so that startup info messages are emitted,
+/// providing observable output to verify the redirect.
+#[test]
+fn interactive_mode_redirects_tracing_to_log_file() {
+    let tmp = tempfile::tempdir().expect("create temp dir");
+    let log_path = tmp.path().join("cli.log");
+    let data_dir = tmp.path().join("wallets");
+
+    // No consent act is passed, so every build shape launches offline:
+    // the session opens no uplink and still
+    // writes its startup lines — this test observes log redirection only.
+    let mut command = Command::new(zingolib_cli_binary());
+    let mut child = command
+        .env("RUST_LOG", "info")
+        .arg("--data-dir")
+        .arg(&data_dir)
+        .arg("--log-file")
+        .arg(&log_path)
+        .arg("--nosync")
+        .arg("--seed")
+        .arg("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art")
+        .arg("--birthday")
+        .arg("600000")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to spawn zingolib-cli");
+
+    // Wait for the startup INFO lines to reach the log file, polling
+    // instead of sleeping a fixed interval; the ceiling only bounds the
+    // pathological case.
+    let deadline = std::time::Instant::now() + zl_netutils::time::test::LOG_FLUSH_DEADLINE;
+    loop {
+        if std::fs::read_to_string(&log_path)
+            .unwrap_or_default()
+            .contains("INFO")
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no INFO line reached the log file within {:?}",
+            zl_netutils::time::test::LOG_FLUSH_DEADLINE
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    if let Some(ref mut stdin) = child.stdin {
+        let _ = writeln!(stdin, "quit");
+    }
+
+    let output = child.wait_with_output().expect("failed to wait on child");
+
+    let log_contents = std::fs::read_to_string(&log_path).unwrap_or_default();
+    assert!(
+        log_contents.contains("Starting Zingo-CLI"),
+        "Expected 'Starting Zingo-CLI' in log file at {}, but got:\n{log_contents}",
+        log_path.display()
+    );
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for level in ["INFO", "WARN", "ERROR", "DEBUG", "TRACE"] {
+        assert!(
+            !stderr.contains(&format!(" {level} ")),
+            "Tracing {level} lines should go to the log file, not stderr \
+             (stderr carries only Narration, ADR 0031). Got:\n{stderr}"
+        );
+    }
+}
+
+/// The error string that pepper_sync's `#[instrument(err)]` on
+/// `get_lightd_info` logs when the gRPC call fails.
+const EXPECTED_ERROR: &str = "pepper_sync::client::fetch";
+
+/// - Starts a mock indexer that answers the first `GetLightdInfo`, which the
+///   session sends to check the indexer before it goes online, and fails the
+///   second, which is the first RPC of sync, with `DEADLINE_EXCEEDED`.
+/// - Launches the `zingolib-cli` binary against it and stops it with `quit`.
+///
+/// Verifies:
+/// - The log file contains `ERROR` and the specific error message
+/// - stderr does NOT contain formatted tracing ERROR lines
+#[tokio::test]
+async fn tracing_error_from_pepper_sync_goes_to_log_file() {
+    use zingolib::testutils::mock_indexer::{Fault, MockNet, Rpc};
+
+    let net = MockNet::launch().await;
+    {
+        let mut chain = net.chain.write().await;
+        chain
+            .faults
+            .inject(Rpc::LightdInfo, Fault::Delay(std::time::Duration::ZERO));
+        chain.faults.inject(
+            Rpc::LightdInfo,
+            Fault::Fail(tonic::Code::DeadlineExceeded, EXPECTED_ERROR.to_string()),
+        );
+    }
+    let server_uri = net.indexer_uri().to_string();
+
+    let tmp = tempfile::tempdir().expect("create temp dir");
+    let log_path = tmp.path().join("cli.log");
+    let data_dir = tmp.path().join("wallets");
+    let mut child = Command::new(zingolib_cli_binary())
+        .env("RUST_LOG", "info")
+        .arg("--server")
+        .arg(&server_uri)
+        .arg("--data-dir")
+        .arg(&data_dir)
+        .arg("--log-file")
+        .arg(&log_path)
+        .arg("--seed")
+        .arg("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art")
+        .arg("--birthday")
+        .arg("600000")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to spawn zingolib-cli");
+
+    // Wait for the tracing ERROR to reach the log file, polling instead of
+    // sleeping a fixed interval. The mock answers immediately with its
+    // configured error status, so the ERROR lands as soon as the child's
+    // first fetch call completes — typically well under a second after
+    // startup. (Awaiting tokio::time::sleep between polls is what makes
+    // that true: this test runs on the default current-thread runtime, so
+    // a blocking wait here would starve the spawned mock server, leave the
+    // child's request unanswered, and make the child sit out its full
+    // 10-second client-side RPC timeout instead.) The ceiling only bounds
+    // the pathological case.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let log_contents = std::fs::read_to_string(&log_path).unwrap_or_default();
+        if log_contents.contains("ERROR") && log_contents.contains(EXPECTED_ERROR) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no tracing ERROR containing '{EXPECTED_ERROR}' reached the log \
+             file within 20s.\nLog contents:\n{log_contents}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+
+    if let Some(ref mut stdin) = child.stdin {
+        let _ = writeln!(stdin, "quit");
+    }
+
+    let output = child.wait_with_output().expect("failed to wait on child");
+
+    let log_contents = std::fs::read_to_string(&log_path).unwrap_or_default();
+    assert!(
+        log_contents.contains("ERROR") && log_contents.contains(EXPECTED_ERROR),
+        "Expected tracing ERROR with '{EXPECTED_ERROR}' in log file at {}.\nLog contents:\n{log_contents}",
+        log_path.display()
+    );
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains(" ERROR "),
+        "Tracing errors should go to the log file, not stderr. Got:\n{stderr}"
+    );
+}

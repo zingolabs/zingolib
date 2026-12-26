@@ -52,12 +52,13 @@
 #![forbid(unsafe_code)]
 
 use std::collections::{HashMap, HashSet};
-use std::io::Write as _;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use workbench::{repo_root, run};
+use workbench::session;
+use workbench::{cargo_make, repo_root, run};
 
 /// Agreeing representations of `zingolib::lightclient::sync`'s minted log
 /// markers, restated because the workbench is deliberately std-only and
@@ -74,23 +75,18 @@ const MILLIS_SUFFIX: &str = "ms";
 /// markers this reads.
 const LOG_FILTER: &str = "info";
 
-/// The indexer every run pins, so arms compare like with like.
-const PINNED_INDEXER: &str = "https://zec.rocks:443";
-
-/// The zingo-cli feature a clearnet arm needs to go online at all, since a
-/// build without the mixnet otherwise refuses every online consent act.
-const CLEARNET_ONLINE_FEATURE: &str = "clearnet-test-mode";
+const NAKEDNET_ONLINE_FEATURE: &str = "experimental";
 
 /// The processes whose CPU is attributed across a session's windows.
 ///
 /// Sync never travels the mixnet — `LightClient` holds a plain
-/// `GrpcIndexer` and ADR 0027 keeps clearnet serving sync — so a mixnet
+/// `GrpcIndexer` and ADR 0027 keeps nakednet serving sync — so a mixnet
 /// session cannot slow the scan by routing it. What it can do is compete
 /// for cores, and these are the two competitors: the wallet doing the scan
 /// and the proxy doing Sphinx crypto and cover traffic.
-const WALLET_PROCESS: &str = "zingo-cli";
+const WALLET_PROCESS: &str = "zingolib-cli";
 
-/// The proxy child, absent entirely from a clearnet arm.
+/// The proxy child, absent entirely from a nakednet arm.
 const PROXY_PROCESS: &str = "nym-proxy";
 
 /// Kernel clock ticks per second, the unit `/proc/<pid>/stat` counts CPU in.
@@ -288,7 +284,7 @@ enum Arm {
     Mixnet,
     /// A build without the mixnet, which is what attributes the mixnet's
     /// cost to the mixnet rather than leaving it inside one number.
-    Clearnet,
+    Nakednet,
 }
 
 impl Arm {
@@ -296,13 +292,13 @@ impl Arm {
     fn name(self) -> &'static str {
         match self {
             Arm::Mixnet => "mixnet",
-            Arm::Clearnet => "clearnet",
+            Arm::Nakednet => "nakednet",
         }
     }
 
     /// Whether this arm's build leaves the mixnet out.
-    fn is_clearnet(self) -> bool {
-        matches!(self, Arm::Clearnet)
+    fn is_nakednet(self) -> bool {
+        matches!(self, Arm::Nakednet)
     }
 }
 
@@ -340,7 +336,7 @@ fn parse_request() -> Result<Request, Vec<String>> {
     let mut birthday = None;
     let mut label = String::from("unlabelled");
     let mut runs = DEFAULT_RUNS;
-    let mut clearnet = false;
+    let mut nakednet = false;
     let mut compare = false;
     while let Some(argument) = args.next() {
         let mut value = |name: &str| {
@@ -355,7 +351,7 @@ fn parse_request() -> Result<Request, Vec<String>> {
                         .map_err(|e| vec![format!("--birthday {raw}: {e}")])?,
                 );
             }
-            "--clearnet" => clearnet = true,
+            "--nakednet" => nakednet = true,
             "--compare" => compare = true,
             "--label" => label = value("--label")?,
             "--runs" => {
@@ -367,10 +363,10 @@ fn parse_request() -> Result<Request, Vec<String>> {
             other => return Err(vec![format!("unknown argument: {other}")]),
         }
     }
-    if clearnet && compare {
+    if nakednet && compare {
         return Err(vec![
-            "--clearnet and --compare contradict each other; --clearnet runs \
-             the clearnet arm alone, --compare alternates both"
+            "--nakednet and --compare contradict each other; --nakednet runs \
+             the nakednet arm alone, --compare alternates both"
                 .to_string(),
         ]);
     }
@@ -381,9 +377,9 @@ fn parse_request() -> Result<Request, Vec<String>> {
                 .to_string(),
         ]
     })?;
-    let arms = match (compare, clearnet) {
-        (true, _) => vec![Arm::Mixnet, Arm::Clearnet],
-        (false, true) => vec![Arm::Clearnet],
+    let arms = match (compare, nakednet) {
+        (true, _) => vec![Arm::Mixnet, Arm::Nakednet],
+        (false, true) => vec![Arm::Nakednet],
         (false, false) => vec![Arm::Mixnet],
     };
     Ok(Request {
@@ -461,30 +457,29 @@ fn build_dir(root: &Path, arm: Arm) -> PathBuf {
     bench_dir(root).join("builds").join(arm.name())
 }
 
-/// The `makers run-cli` invocation the prebuild and every session share.
+/// The `cargo make run-cli` invocation the prebuild and every session share.
 ///
 /// Both go through here so the two cannot drift in profile, features, or
 /// build directory, and the profile is release because an unoptimized
 /// core-second answers nothing about what the mixnet costs a user.
 fn run_cli(root: &Path, arm: Arm) -> Command {
-    let mut command = Command::new("makers");
+    let mut command = cargo_make("run-cli");
     command
         .current_dir(root)
         .env("RUST_LOG", LOG_FILTER)
-        .arg("run-cli")
         .arg("--release")
         .arg("--target-dir")
         .arg(build_dir(root, arm));
-    if arm.is_clearnet() {
+    if arm.is_nakednet() {
         // Naming the feature here rather than letting `run-cli` assume it:
         // a build without the mixnet refuses every online consent act (ADR
-        // 0024), and `clearnet-test-mode` is what suspends that refusal.
+        // 0024), and `experimental` is what suspends that refusal.
         // Suspending a ratified refusal is a deliberate act, so the tool
         // that wants it says so.
         command
-            .arg("--clearnet")
+            .arg("--nakednet")
             .arg("--features")
-            .arg(CLEARNET_ONLINE_FEATURE);
+            .arg(NAKEDNET_ONLINE_FEATURE);
     }
     command
 }
@@ -496,7 +491,7 @@ fn prebuild(root: &Path, arm: Arm) -> Result<(), Vec<String>> {
     let status = run_cli(root, arm)
         .arg("--build-only")
         .status()
-        .map_err(|e| vec![format!("cannot spawn makers run-cli --build-only: {e}")])?;
+        .map_err(|e| vec![format!("cannot spawn cargo make run-cli --build-only: {e}")])?;
     if status.success() {
         return Ok(());
     }
@@ -517,8 +512,6 @@ fn session(root: &Path, birthday: u32, arm: Arm) -> Result<Outcome, Vec<String>>
     let mut command = run_cli(root, arm);
     command
         .arg("--online")
-        .arg("--server")
-        .arg(PINNED_INDEXER)
         .arg("--seed")
         .arg(GUARD_MNEMONIC)
         .arg("--birthday")
@@ -531,8 +524,9 @@ fn session(root: &Path, birthday: u32, arm: Arm) -> Result<Outcome, Vec<String>>
         .stdout(Stdio::null())
         .stderr(Stdio::inherit());
     let mut child = command
+        .process_group(0)
         .spawn()
-        .map_err(|e| vec![format!("cannot spawn makers run-cli: {e}")])?;
+        .map_err(|e| vec![format!("cannot spawn cargo make run-cli: {e}")])?;
 
     let spawned = Instant::now();
     let mut launched: Option<Instant> = None;
@@ -581,7 +575,7 @@ fn session(root: &Path, birthday: u32, arm: Arm) -> Result<Outcome, Vec<String>>
         std::thread::sleep(LOG_POLL_INTERVAL);
     };
 
-    quit(&mut child);
+    session::quit(&mut child);
     Ok(outcome)
 }
 
@@ -600,16 +594,6 @@ fn closing_millis(log: &str) -> Option<u64> {
         .starts_with(MILLIS_SUFFIX)
         .then(|| digits.parse().ok())
         .flatten()
-}
-
-/// Ends the session the way a user does, then reaps it.
-fn quit(child: &mut Child) {
-    if let Some(stdin) = child.stdin.as_mut() {
-        let _ = writeln!(stdin, "quit");
-        let _ = stdin.flush();
-    }
-    let _ = child.kill();
-    let _ = child.wait();
 }
 
 /// Prints every measurement against the label the arm carries.

@@ -8,17 +8,19 @@ context.
 ## Wallet-library domain
 
 The domain of the shipped artifacts: the wallet, its keys, pools,
-sync engine, send flow, and consumers (zingo-mobile, zingo-cli).
+sync engine, send flow, and consumers (zingo-mobile, zingolib-cli).
 
-- Glossary: [`zingolib/CONTEXT.md`](zingolib/CONTEXT.md)
+- Glossary: [`crates/zingolib/CONTEXT.md`](crates/zingolib/CONTEXT.md)
 
 ## Test infrastructure
 
-The domain of the integration-test harness: scenarios, network combos,
-chain caches, and observability instruments.
+The domain of the test infrastructure: the mock chain, the testnet cells,
+and the terms the regtest removal ruled on.
 
-- Glossary: [`zingolib_testutils/CONTEXT.md`](zingolib_testutils/CONTEXT.md)
+- Glossary: [`docs/testing/CONTEXT.md`](docs/testing/CONTEXT.md)
 
 ## Architecture decision records
 
-System-wide decisions live in [`docs/adr/`](docs/adr/).
+Decisions sit under `docs/adr/zingolib/`. The
+[zingo-adrs README](https://github.com/zingolabs/zingo-adrs#pointing-a-code-repository-at-zingo-adrs) explains how to read them and propose a
+record.

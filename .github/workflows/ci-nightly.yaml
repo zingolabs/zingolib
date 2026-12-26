@@ -6,88 +6,221 @@ on:
   schedule:
     - cron: '30 3 * * *'
 
+# The testnet cells spend from one shared wallet, so two nightlies never
+# run at once: a dispatch queues behind the schedule instead of sharing it.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
 jobs:
 
+  # The binding-layer-android job below builds x86_64 with the other ABIs,
+  # and the binding-layer-ios job builds the XCFramework on this commit,
+  # so the per-PR workflow skips both of its Binding Layer builds here.
+  # The per-PR cargo-hack job builds every feature set instead of checking
+  # it, with the flags that job alone holds.
   pr-checks:
-    needs: [ create-cache-key ]
     uses: ./.github/workflows/ci-pr.yaml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      skip-binding-layer-build: true
+      cargo-hack-subcommand: build
 
-  cargo-hack-build:
-    name: Cargo Hack Build
+  # The online sync rate of the dev head against the newest first-parent
+  # commit older than a day, in a real run-cli --online session (AGENTS.md,
+  # the benchmark rule). Two release builds, two warm-ups and six measured
+  # sessions take about two hours, so this runs on the schedule and on a
+  # dispatch, never on a call from a pull request.
+  sync-ab:
+    name: Sync A/B (dev against the day before)
     runs-on: ubuntu-24.04
-    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    timeout-minutes: 300
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Setup Rust and the cargo cache
+        uses: ./.github/actions/rust-setup
+
+      - name: Install cargo-make
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-make
+
+      - name: Pick the arms
+        id: arms
+        run: |
+          echo "before=$(git rev-list -n 1 --first-parent --before='24 hours ago' HEAD)" >> "$GITHUB_OUTPUT"
+          echo "now=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Compare the arms
+        if: ${{ steps.arms.outputs.before != steps.arms.outputs.now }}
+        # The install-action ships the cargo-make binary only, no makers
+        # alias, and bash here means pipefail, so a failed comparison fails
+        # the job instead of leaving tee to report success.
+        shell: bash
+        run: |
+          cargo make sync-ab "${{ steps.arms.outputs.before }}" "${{ steps.arms.outputs.now }}" \
+            --birthday 2571710 --seconds 90 --json sync-ab.json 2>&1 | tee sync-ab.log
+
+      # Both arms go to Bencher under the candidate's hash. The candidate is
+      # the night's head and the baseline is the day before measured again,
+      # so the baseline series is the runner's own noise floor, and a
+      # candidate that moves within it has not moved. The project slug is
+      # the BENCHER_PROJECT repository variable, and a repository without
+      # one keeps the report as an artifact only.
+      # A run on any other branch than dev keeps it as an artifact only too.
+      - name: Install Bencher
+        if: ${{ github.ref == 'refs/heads/dev' && steps.arms.outputs.before != steps.arms.outputs.now && vars.BENCHER_PROJECT != '' }}
+        uses: bencherdev/bencher@v0.6.13
+
+      # The measurement is the job; a Bencher outage or an expired key
+      # loses the night's upload, not the night's report, so the step may
+      # fail without failing the job. The CLI reads the key from its
+      # environment, so the secret never appears in a command line.
+      - name: Publish both arms to Bencher
+        if: ${{ github.ref == 'refs/heads/dev' && steps.arms.outputs.before != steps.arms.outputs.now && vars.BENCHER_PROJECT != '' }}
+        continue-on-error: true
+        env:
+          BENCHER_API_KEY: ${{ secrets.BENCHER_API_KEY }}
+        run: |
+          bencher run \
+            --project "${{ vars.BENCHER_PROJECT }}" \
+            --branch "zingolib/${{ github.ref_name }}" \
+            --hash "${{ steps.arms.outputs.now }}" \
+            --testbed ubuntu-24.04 \
+            --adapter json \
+            --file sync-ab.json
+
+      - name: Keep the report
+        if: ${{ always() && steps.arms.outputs.before != steps.arms.outputs.now }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: sync-ab-${{ github.sha }}
+          path: |
+            sync-ab.log
+            sync-ab.json
+
+  # The testnet cells, which no pull request runs: the one end-to-end
+  # mixnet send in the repository and the ten cells beside it that spend
+  # from the shared GloryGoddess wallet against the testnet indexer the
+  # suite names. They reach networks the repository does not
+  # operate, so the run may fail without failing the nightly (ruled
+  # 2026-10-22); the step summary names each cell's outcome and the log
+  # is the artifact. The cells run one at a time through the nextest
+  # testnet group. The wallet one night syncs is the cache the next night
+  # restores, so each night syncs a day of blocks instead of the months
+  # since the committed snapshot; on a miss the environment seeds the
+  # wallet from that snapshot.
+  testnet-cells:
+    name: Testnet cells
+    runs-on: ${{ vars.CI_LINUX_RUNNER || (github.repository_owner == 'zingolabs' && 'warp-ubuntu-2404-x64-16x' || 'ubuntu-24.04') }}
+    timeout-minutes: 90
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    env:
+      NEXTEST_VERSION: "0.9.132"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
 
-      - name: Setup Rust toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@v1
+      - name: Setup Rust and the cargo cache
+        uses: ./.github/actions/rust-setup
+
+      - name: Install nextest
+        uses: taiki-e/install-action@v2
         with:
-          toolchain: ${{ inputs.toolchain }}
+          tool: nextest@${{ env.NEXTEST_VERSION }}
 
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+      - name: Restore the faucet wallet
+        uses: actions/cache@v4
+        with:
+          path: target/testnet/faucet
+          key: testnet-faucet-${{ github.run_id }}
+          restore-keys: testnet-faucet-
 
-      - name: Install protoc
+      - name: Run the cells
+        continue-on-error: true
         run: |
-          if ! command -v protoc; then
-            sudo apt-get update
-            sudo apt-get install -y protobuf-compiler
-          fi
+          cargo nextest run --verbose --profile ci --retries 0 \
+            --package zingolib \
+            --features zingolib/testnet \
+            --run-ignored all \
+            -E 'binary(testnet)' \
+            2>&1 | tee testnet-cells.log
 
-      - name: Run cargo-hack
-        uses: zingolabs/infrastructure/.github/actions/cargo-hack@20485fed7a080e381130ed8120419dc81acae641
+      - name: Summarize each cell
+        if: ${{ always() }}
+        run: |
+          {
+            echo '## Testnet cells'
+            echo
+            echo '```'
+            grep -E '^\s+(PASS|FAIL|TIMEOUT|SIGSEGV|SIGABRT|ABORT|LEAK) ' testnet-cells.log || echo 'no cell ran'
+            grep -E "panicked at|^\s+Summary " testnet-cells.log || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the log
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
         with:
-          hack-subcommand: build
+          name: testnet-cells-${{ github.sha }}
+          path: testnet-cells.log
 
-  create-timestamp:
-    uses: zingolabs/zingo-mobile/.github/workflows/create-timestamp.yaml@dev
+  # The builder is the one source of every Binding Layer artifact name and
+  # of the ABI list. One run of it here feeds the build workflows below, so
+  # the names come from exactly one commit per run.
+  binding-layer-names:
+    name: Name the Binding Layer artifacts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      abis: ${{ steps.names.outputs.abis }}
+      abi_artifacts: ${{ steps.names.outputs.abi_artifacts }}
+      abi_pattern: ${{ steps.names.outputs.abi_pattern }}
+      android_repository: ${{ steps.names.outputs.android_repository }}
+      maven_version: ${{ steps.names.outputs.maven_version }}
+      bundle_android: ${{ steps.names.outputs.bundle_android }}
+      bundle_ios: ${{ steps.names.outputs.bundle_ios }}
+      ios_out: ${{ steps.names.outputs.ios_out }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
 
-  create-cache-key:
-    uses: zingolabs/zingo-mobile/.github/workflows/create-cache-key.yaml@dev
+      - name: Setup Rust and the cargo cache
+        uses: ./.github/actions/rust-setup
+        with:
+          workspaces: tools/workbench
 
-  android-build:
-    strategy:
-      matrix:
-        arch: [ x86_64, x86, arm64-v8a, armeabi-v7a ]
-      fail-fast: false
-    uses: zingolabs/zingo-mobile/.github/workflows/android-build.yaml@dev
-    needs: create-cache-key
+      # The Maven version joins the wallet crate's version at the commit
+      # with the commit, so the workbench reads the manifest from git.
+      - name: Name the artifacts
+        id: names
+        run: cargo run --quiet --manifest-path tools/workbench/Cargo.toml --bin build-binding-layer -- artifact --commit "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
+  # The nightly tier of zingolib/0054: the four Android ABIs in one AAR
+  # inside the Maven layout, and the XCFramework with the Swift sources
+  # on macOS. Each job runs the builder on this commit.
+  binding-layer-android:
+    needs: binding-layer-names
+    uses: ./.github/workflows/binding-layer-android.yaml
     with:
-      cache-key: ${{ needs.create-cache-key.outputs.cache-key }}
-      arch: ${{ matrix.arch }}
+      abis: ${{ needs.binding-layer-names.outputs.abis }}
+      abi_artifacts: ${{ needs.binding-layer-names.outputs.abi_artifacts }}
+      abi_pattern: ${{ needs.binding-layer-names.outputs.abi_pattern }}
+      repository: ${{ needs.binding-layer-names.outputs.android_repository }}
+      version: ${{ needs.binding-layer-names.outputs.maven_version }}
+      bundle: ${{ needs.binding-layer-names.outputs.bundle_android }}
 
-  android-ubuntu-integration-test-ci:
-    strategy:
-      matrix:
-        config:
-          - { abi: x86_64, api-level: 34, target: default }
-          - { abi: x86, api-level: 29, target: default }
-      fail-fast: false
-    uses: zingolabs/zingo-mobile/.github/workflows/android-ubuntu-integration-test-ci.yaml@dev
-    needs: [create-timestamp, create-cache-key, android-build]
+  binding-layer-ios:
+    needs: binding-layer-names
+    uses: ./.github/workflows/binding-layer-ios.yaml
     with:
-      timestamp: ${{ needs.create-timestamp.outputs.timestamp }}
-      cache-key: ${{ needs.create-cache-key.outputs.cache-key }}
-      abi: ${{ matrix.config.abi }}
-      api-level: ${{ matrix.config['api-level'] }}
-      target: ${{ matrix.config.target }}
+      out: ${{ needs.binding-layer-names.outputs.ios_out }}
+      bundle: ${{ needs.binding-layer-names.outputs.bundle_ios }}
 
-  ios-build:
-    strategy:
-      fail-fast: false
-    uses: zingolabs/zingo-mobile/.github/workflows/ios-build.yaml@dev
-    needs: create-cache-key
-    with:
-      cache-key: ${{ needs.create-cache-key.outputs.cache-key }}
-
-  ios-integration-test:
-    strategy:
-      fail-fast: false
-    uses: zingolabs/zingo-mobile/.github/workflows/ios-integration-test.yaml@dev
-    needs: [ create-cache-key, ios-build ]
-    with:
-      cache-key: ${{ needs.create-cache-key.outputs.cache-key }}
-
-  test:
-    uses: ./.github/workflows/test.yaml

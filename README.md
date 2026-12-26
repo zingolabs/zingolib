@@ -1,6 +1,109 @@
 ## Zingolib
 [![license](https://img.shields.io/github/license/zingolabs/zingolib)](LICENSE) [![coverage](https://img.shields.io/endpoint?url=https://zingolabs.org/zingolib/coverage/badge.json)](https://zingolabs.org/zingolib/coverage/)
-This repo provides both a library for zingo-mobile, as well as an included cli application to interact with the Zcash blockchain through a chain indexer.
+zingolib is an API that provides high-level abstractions for Zcash light
+wallet developers.
+
+It includes Prebuilt Bundles suitable for consumption in both Swift and Kotlin
+environments. The bindings are matched, so a React Native developer finds the
+same API on both platforms.
+
+zingo-cli is a full-featured command-line application, suitable for development
+and for other terminal-driven projects.
+
+### Known consumers
+* [zingo-mobile](https://github.com/zingolabs/zingo-mobile)
+* [Edge](https://github.com/EdgeApp/edge-react-gui)
+* [zingo-pc](https://github.com/zingolabs/zingo-pc)
+* [zingo-tui](https://github.com/zingolabs/zingolib-tui)
+* [zingo-cli](bin/cli/README.md)
+* [Zingo Delegator (mobile)](https://github.com/zingolabs/crosslink-mobile-client)
+* [zingo-desktop-delegator](https://github.com/zingolabs/zingo-desktop-delegator)
+
+## Networking reliability
+
+zingolib redials, restarts the Nym client, and backs off by itself. A consumer
+does four things:
+
+1. **Android only:** register `ConnectivityManager.registerDefaultNetworkCallback`
+   and call `os_reported_change()` from `onAvailable`, `onLost`,
+   `onCapabilitiesChanged` and `onLinkPropertiesChanged`. Android forbids the
+   route monitor zingolib uses everywhere else. Without these calls, a network
+   move goes unnoticed.
+2. **Show** `network_status()`: `indexer.label` with `indexer.severity` for the
+   indexer link, `nym` for the mixnet (`None` with the mixnet off). Read it again
+   after each `os_reported_change()` and on a timer.
+3. **Switch indexers** with `change_server(choice)` alone. A running or paused
+   sync restarts, running, on the new indexer, and a stored proposal is dropped
+   (propose again). Do not call `stop_sync` before it or `run_sync` after it.
+4. **Give Nym a cache:** set `IndexerConnection.nym_cache_dir` to a persistent
+   app directory, so later starts skip the directory download.
+
+Do not retry, time out or restart network work yourself. A lost Nym client
+shows as `Reconnecting` and comes back on its own; with no network it waits
+for one.
+
+**Design floor:** edge-of-coverage cellular. That is 500 kbit/s each way,
+a 2 s round trip, 1% loss and 10 s handover gaps. On a link at least that
+good, Nym reaches `Ready`, and every sync and send made while it is `Ready`
+completes, slowly if the link is slow: zingolib asks again when a connection
+fails. Below that floor it stays `Stalled` or `Reconnecting` and never reports
+`Ready`.
+
+**Rate hiding:** Nym sends at a constant rate, so even a global observer cannot
+tell when the wallet is active. On a slow link (measured on the gateway socket,
+not on Windows) zingolib restarts Nym at the constant rate the link
+carries (about 7 s, shown as `Starting`), and tries the faster rate again
+after 10 minutes (longer each time) once nothing is in flight. A link too slow
+for the lowest rate stays `Stalled`; the constant rate is never dropped. That
+is `RequestTiming::Hidden`, the default. `Immediate` sends with no constant
+rate: servers still never see the device's IP, but an observer of its link sees
+when the wallet sends.
+
+`LightClient::https_get` and `https_post` (Rust) are the exception: they take your
+`HttpLimits { timeout, max_headers, max_body }` as given and never retry. Pick a timeout the
+floor can meet; a fetch at the floor takes 30–90 s. zingolib sets no minimum
+and no maximum on the timeout, so the choice is yours: a slow host holds the
+call and its exit until the timeout ends. Retry on
+`HttpError::Unreached` (nothing was sent). After `Lost` or `Deadline` the host
+may have acted on the request, so repeat only an idempotent one. After
+`HeadersTooLarge` or `BodyTooLarge` the host has answered: each carries the
+`status` of the response it refused, so read that status before you repeat a
+request.
+
+Both calls send the request headers you pass and return every response header.
+zingolib adds no header, keeps none between calls, and follows no redirect. It
+refuses a `Content-Length` that is not the byte count of the body
+(`HttpError::ContentLengthMismatch`, nothing was sent). It inspects no other
+name you pass: never pass a header that names the device
+(`Forwarded`, `X-Forwarded-For`, `X-Real-IP` and their kind), `Host`, or a
+hop-by-hop header. A header with
+the same value on every call lets the host link those calls across exits: an
+API key shared by every user of an app narrows the caller to that app, and a
+value unique to one user is a pseudonym.
+
+Rust consumers use the same calls on `LightClient`: `network_status()` (a
+`watch` that spans reconnects), `os_reported_change()` and `set_indexer_uri()`.
+
+## Layout
+
+```mermaid
+flowchart TD
+    cli["bin/cli<br/>zingolib-cli"] --> zingolib
+    ffi["ffi/lib<br/>zingolib-ffi"] --> zingolib
+    zingolib["crates/zingolib<br/>zingolib"] --> ff
+    zingolib --> ps
+    ps["crates/pepper-sync<br/>pepper-sync"] --> net["crates/netutils<br/>zl-netutils"]
+    ps --> common
+    subgraph nonet["no network code"]
+        ff["crates/file-format<br/>zl-file-format"] --> common["crates/common<br/>zl-common"]
+    end
+```
+
+An arrow means "depends on". The diagram shows the five library crates and the
+two crates that consume them in this workspace. It leaves out a direct
+dependency that a path of arrows already implies: `zingolib`, for example, also
+depends directly on `zl-common` and `zl-netutils`. It also leaves out the helper
+crates.
 
 # Security Vulnerability Disclosure
 
@@ -9,13 +112,17 @@ If you believe you have discovered a security issue, please contact us at:
 zingodisclosure@proton.me
 
 ## Zingo CLI
-`zingo-cli` is a command line indexer client. To use it, see "compiling from source" below. Releases are currently only provisional, we will update the README as releases come out.
+zingo-cli is a command line indexer client. Its own README,
+[bin/cli/README.md](bin/cli/README.md), holds everything specific to it:
+the one procedure that builds it, and how to launch it, take it online, choose a network (regtest included),
+create or restore a wallet, and set its session options. Releases are currently
+only provisional, we will update the README as releases come out.
 
 ## Privacy
 * While all the keys and transaction detection happens on the client, the server can learn what blocks contain your shielded transactions.
 * The server also learns other metadata about you like your ip address etc...
 * Also remember that t-addresses are publicly visible on the blockchain.
-* Price information is retrieved from Gemini exchange.
+* Price information is retrieved over the Nym mixnet from Kraken, Coinbase, Bitfinex, OKX, MEXC, Bitget, Poloniex, HTX and Binance.US.
 
 ### Note Management
 Zingo-CLI does automatic note and utxo management, which means it doesn't allow you to manually select which address to send outgoing transactions from. It follows these principles:
@@ -25,77 +132,22 @@ Zingo-CLI does automatic note and utxo management, which means it doesn't allow 
     * When sending an outgoing transaction to a shielded address, Zingo-CLI can decide to use the transaction to additionally shield your sapling funds (i.e., send your sapling funds to your own orchard address in the same transaction)
 * Transparent funds are only spent via explicit shield operations
 
-## Compiling from source
+## Mobile releases
 
-#### Pre-requisites
-* Rust v1.90 or higher.
-    * Run `rustup update` to get the latest version of Rust if you already have it installed
-* Rustfmt
-    * Run `rustup component add rustfmt` to add rustfmt
-* Build Tools
-    * Please install the build tools for your platform. On Ubuntu `sudo apt install build-essential gcc libsqlite3-dev`
-* Protobuf Compiler
-    * Please install the protobuf compiler for your platform. On Ubuntu `sudo apt install protobuf-compiler`
-* cargo-make and cargo-nextest for reproducible local test runs
-    * Run `cargo install cargo-make cargo-nextest`
-```
-git clone https://github.com/zingolabs/zingolib.git
-cd zingolib
-cargo build --release --package zingo-cli
-./target/release/zingo-cli --data-dir /path/to/data_directory/
-```
+zingolib supports React Native mobile development. A mobile app links the
+Binding Layer, the uniffi-exported wallet crate with its Kotlin
+and Swift Binding Sets, and consumes it as Prebuilt Bundles published from
+commits of `dev`. [bindings/README.md](bindings/README.md) explains how a
+zingolib developer builds the Binding Layer locally and how a publication
+runs, from the workflow dispatch to the Publication Record.
 
-This will launch the interactive prompt. Type `help` to get a list of commands.
+## Architecture decision records
 
-## Reproducible builds via StageX
-
-A bootstrapped and reproducible build pipeline using StageX is included in this repo.
-If you meet all the compatibility requirements, to create `zingo-cli`, you can run
-`make` in the root directory. The resulting binary will be found in the `/build/`
-directory, along with an OCI image in the form of a tar ball.
-
-This image can be loaded into docker with the `make load` convenience script, and
-contains the `zingo-cli` binary.
-
-To run interactively with a custom server:
-`docker run -it zingo-cli:latest ./zingo-cli --server https://zzz.stripest.online:443`
-
-`zingo-cli` runs with several defaults. Importantly, these include a data-dir
-with wallet file, which are created if they don't already exist:
-a `wallets` dir in location where executable is run, containing the wallet
-(`zingo-wallet.dat`) file. Other defaults inlcude setting the chain to mainnet,
-using a default lightwallet server, using clearnet for price fetching, and not
-executing commands prior to a complete chain sync.
-
-Any `docker run` will initialize a wallet if there was none in the container, and
-by default prints info and then help if no arguments are passed.
-
-## Notes:
-* If you want to run your own server, please see [zaino](https://github.com/zingolabs/zaino), and then run `./zingo-cli --server <your server's URI>`
-* The default log file is in `~/.zcash/zingo-wallet.debug.log`. A default wallet is stored in `~/.zcash/zingo-wallet.dat`
-* If a server is not specified, the default indexer/lightwallet server is "https://zec.rocks:443".
-
-## Running in non-interactive mode:
-You can also run `zingo-cli` in non-interactive mode by passing the command you want to run as an argument. For example, `zingo-cli addresses` will list all wallet addresses and exit.
-If you need to sync the wallet first before running the command, use --waitsync argument. This is useful for example for `zingo-cli balance`.
-Run `zingo-cli help` to see a list of all commands.
-
-## Options
-Here are some CLI arguments you can pass to `zingo-cli`. Please run `zingo-cli --help` for the full list.
-
-* `--data-dir`: uses the specified path as data directory. This is required when not using the `--regtest` option.
-    * Example: `./zingo-cli --data-dir /path/to/data_directory/` will use the provided directory to store `zingo-wallet.dat` and logs. If the provided directory does not exist, it will create it.
-* `--waitsync`: Wait for sync before running a command in non-interactive mode or entering the command prompt in interactive mode.
-    * Example: `./zingo-cli --data-dir /path/to/data_directory/ --waitsync balance`
-* `--server`: Connect to a custom Zcash indexer server.
-    * Example: `./zingo-cli --data-dir /path/to/data_directory/ --server 127.0.0.1:9067`
-* `--seed`: Restore a wallet from a seed phrase. Note that this will fail if there is an existing wallet. Delete (or move) any existing wallet to restore from the 24-word seed phrase
-* `--birthday`: Specify wallet birthday when restoring from seed. This is the earliest block height where the wallet has a transaction.
-    * Example: `./zingo-cli --data-dir /path/to/data_directory/ --seed "twenty four words seed phrase" --birthday 1234567`
-* `--recover`: Attempt to recover the seed phrase from a corrupted wallet
-
-## Regtest
-Please see `zingo-cli/README.md` for details of running zingo-cli in regtest mode with a local network.
+Architecture decision records live in
+[zingo-adrs](https://github.com/zingolabs/zingo-adrs), and zingolib's own
+records sit under `docs/adr/zingolib/` once the submodule is initialised. The
+[zingo-adrs README](https://github.com/zingolabs/zingo-adrs#pointing-a-code-repository-at-zingo-adrs) explains how to read them, advance the pointer,
+and propose a record.
 
 ## Testing
 `run_workspace_tests.sh` script may be used as a helper to run all tests in one invocation.

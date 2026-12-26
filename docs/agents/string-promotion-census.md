@@ -1,6 +1,6 @@
 # String-promotion census for the mixnet seam (ADR 0041 arc)
 
-This census records every String in the nym/correspondent stack that the
+This census records every String in the nym/destination stack that the
 2026-08-10 audit walked, with the structured type each should become and a
 verdict on feasibility and benefit. It implements the ADR 0041 ruling that
 the seam's vocabulary is typed, with strings surviving only at true wire
@@ -46,12 +46,12 @@ as a display of the type, never as the type. Endpoint defects are
 deliberately not a variant: the wallet judges a host's reports itself.
 
 **Operator identity → `Operator` newtype.** *Implemented 2026-08-10;
-name ratified 2026-08-10.* Sites:
-`sweep::operator_domain(&str) -> String` and its acknowledged mirror
-`correspondent::operator_domain`; the census-level `Indexer::operator` is
-the declared eventual owner. One newtype ends the duplicated derivation,
-and the concurrent-Transmission correspondent ledger (open design) keys
-by it.
+name ratified 2026-08-10; retired 2026-10-21.* The sites were
+`sweep::operator_domain(&str) -> String`, its acknowledged mirror
+`destination::operator_domain`, and the census-level `Indexer::operator`.
+All three left with the sweep and the census under zingo-adrs
+zingolib/0063: the Session Indexer receives every Transmission, so no
+operator-disjointness decision remains.
 
 **Indexer endpoint records → one host type.** *Implemented 2026-08-10
 as the `Host` newtype (working name), chosen over `http::uri::Authority`

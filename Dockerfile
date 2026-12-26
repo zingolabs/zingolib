@@ -73,19 +73,8 @@ ENV SOURCE_DATE_EPOCH=1
 # see Github issues #2114 and #2311
 
 RUN --mount=type=cache,target=${CARGO_HOME}/registry \
+    --mount=type=bind,source=.,target=${HOME},ro \
     --mount=type=cache,target=${CARGO_HOME}/git \
-    --mount=type=bind,source=rust-toolchain.toml,target=rust-toolchain.toml,ro \
- 		--mount=type=bind,source=Cargo.toml,target=Cargo.toml,ro \
-		--mount=type=bind,source=Cargo.lock,target=Cargo.lock,ro \
-    --mount=type=bind,source=/darkside-tests,target=darkside-tests,ro \
-    --mount=type=bind,source=/libtonode-tests,target=libtonode-tests,ro \
-    --mount=type=bind,source=/pepper-sync,target=pepper-sync,ro \
-    --mount=type=bind,source=/zingo-cli,target=zingo-cli,ro \
-    --mount=type=bind,source=/zingolib,target=zingolib,ro \
-    --mount=type=bind,source=/zingo-memo,target=zingo-memo,ro \
-    --mount=type=bind,source=/zingo-price,target=zingo-price,ro \
-    --mount=type=bind,source=/zingo-status,target=zingo-status,ro \
-    --mount=type=bind,source=/zingolib_testutils,target=zingolib_testutils,ro \
     cargo fetch --target $TARGET_ARCH
 
 # TODO : --network=none was removed due to network requests in build script
@@ -94,49 +83,33 @@ RUN --mount=type=cache,target=${CARGO_HOME}/registry \
 # this needs to be re-added to ensure hermeticity
 #
 # TODO: additionally, restore
-#    cargo build --release --frozen --target $TARGET_ARCH --bin zingo-cli && install -D -m 0755 target/${TARGET_ARCH}/release/zingo-cli /usr/local/bin/zingo-cli
+#    cargo build --release --frozen --target $TARGET_ARCH --bin zingolib-cli && install -D -m 0755 target/${TARGET_ARCH}/release/zingolib-cli /usr/local/bin/zingolib-cli
 # --frozen was als removed due to build script
 
 # TODO : get rid of:
 #    --mount=type=cache,target=${HOME}/.zcash-params \
 # See Github issue #2314
 # this works!
-# TODO : get rid of:
-#     --mount=type=cache,target=zingolib/zcash-params \
-# This soothes the savage beast as well!
-# see Github issue #2315
 
 RUN --mount=type=cache,target=${CARGO_HOME}/registry \
+    --mount=type=bind,source=.,target=${HOME},ro \
     --mount=type=cache,target=${CARGO_HOME}/git \
     --mount=type=cache,target=${HOME}/target \
     --mount=type=cache,target=${HOME}/.zcash-params \
-    --mount=type=cache,target=zingolib/zcash-params \
-    --mount=type=bind,source=rust-toolchain.toml,target=rust-toolchain.toml,ro \
- 		--mount=type=bind,source=Cargo.toml,target=Cargo.toml,ro \
-		--mount=type=bind,source=Cargo.lock,target=Cargo.lock,ro \
-    --mount=type=bind,source=/darkside-tests,target=darkside-tests,ro \
-    --mount=type=bind,source=/libtonode-tests,target=libtonode-tests,ro \
-    --mount=type=bind,source=/pepper-sync,target=pepper-sync,ro \
-    --mount=type=bind,source=/zingo-cli,target=zingo-cli,ro \
-    --mount=type=bind,source=/zingolib,target=zingolib,ro \
-    --mount=type=bind,source=/zingo-memo,target=zingo-memo,ro \
-    --mount=type=bind,source=/zingo-price,target=zingo-price,ro \
-    --mount=type=bind,source=/zingo-status,target=zingo-status,ro \
-    --mount=type=bind,source=/zingolib_testutils,target=zingolib_testutils,ro \
-    cargo build --release ${FEATURES:+--features ${FEATURES}} --target $TARGET_ARCH --bin zingo-cli && install -D -m 0755 target/${TARGET_ARCH}/release/zingo-cli /usr/local/bin/zingo-cli
+    cargo build --release ${FEATURES:+--features ${FEATURES}} --target $TARGET_ARCH --bin zingolib-cli && install -D -m 0755 target/${TARGET_ARCH}/release/zingolib-cli /usr/local/bin/zingolib-cli
 
 ############################
 # Export stage
 ############################
 FROM scratch AS export
-COPY --from=release /usr/local/bin/zingo-cli /zingo-cli
+COPY --from=release /usr/local/bin/zingolib-cli /zingolib-cli
 
 ############################
 # Runtime stage
 ############################
 FROM busybox AS runtime
 
-# Create a non-privileged user for running `zingo-cli`.
+# Create a non-privileged user for running `zingolib-cli`.
 #
 # We use a high UID/GID (10901) to avoid overlap with host system users.
 # This reduces the risk of container user namespace conflicts with host accounts,
@@ -173,13 +146,13 @@ WORKDIR /usr/local/bin
 
 USER root
 RUN mkdir -p /usr/local/bin/wallets && chown -R ${UID}:${GID} /usr/local/bin/ && chmod -R 770 /usr/local/bin/
-COPY --chown=${UID}:${GID} --from=export /zingo-cli /usr/local/bin/zingo-cli
-RUN chmod 550 /usr/local/bin/zingo-cli
+COPY --chown=${UID}:${GID} --from=export /zingolib-cli /usr/local/bin/zingolib-cli
+RUN chmod 550 /usr/local/bin/zingolib-cli
 COPY --chown=${UID}:${GID} ./utils/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod 550 /usr/local/bin/entrypoint.sh
 
 USER $USER
 # ./entrypoint.sh runs, then executes CMD (or custom command if provided).
-# Prints zingo-cli version, address if a new wallet is created, and info on success.
+# Prints zingolib-cli version, address if a new wallet is created, and info on success.
 ENTRYPOINT [ "./entrypoint.sh" ]
-CMD [ "./zingo-cli", "--help"]
+CMD [ "./zingolib-cli", "--help"]

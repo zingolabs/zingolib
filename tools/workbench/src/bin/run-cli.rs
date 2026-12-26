@@ -1,35 +1,29 @@
-//! Build and launch `zingo-cli`, by default mixnet-capable.
+//! Build and launch `zingolib-cli`, by default mixnet-capable.
 //!
-//! Usage: `run-cli [--clearnet] [--release] [--features <list>]
-//! [--target-dir <dir>] [--build-only] [<zingo-cli args...>]`. Those flags
-//! are consumed wherever they appear (as is the retired `--nym`, a no-op now
-//! that it names the default); every other argument is forwarded to
-//! `zingo-cli` unchanged. `--build-only` stops after the build and the
-//! bundling, which is how a caller pays the compile once before timing
-//! anything, and `--target-dir` gives a build its own directory, which is
-//! how two differently-featured builds stand side by side without either
-//! rebuilding the other.
+//! Usage: `run-cli [--nakednet] [--debug] [--features <list>]
+//! [--target-dir <dir>] [--build-only] [<zingolib-cli args...>]`. Those flags
+//! are consumed wherever they appear (as are the retired `--nym` and
+//! `--release`, no-ops now that they name the defaults); every other
+//! argument is forwarded to `zingolib-cli` unchanged. The build is a release
+//! build unless `--debug` asks otherwise. `--build-only` stops after the
+//! build, which is how a caller pays the compile once
+//! before timing anything, and `--target-dir` gives a build its own
+//! directory, which is how two differently-featured builds stand side by
+//! side without either rebuilding the other.
 //!
-//! The default run builds the CLI with its default features — which carry
-//! the mixnet transport (ADR 0026) — and bundles the `nym-proxy` binary
-//! beside it, where the CLI's provisioning precedence resolves it. This
-//! tool never launches the proxy: the CLI owns that lifecycle, spawning
-//! the proxy at its go-online moment for an Online session (Mixnet Mode
-//! forced on, ADR 0024) and never for an offline one — an offline session
-//! boots no proxy at all (ADR 0025). `--clearnet` opts out of both the
-//! default features and the bundling: a plain build with no mixnet
-//! capability.
+//! Every build carries the mixnet transport in process. `--nakednet` adds
+//! the `experimental` feature: a build whose session starts no Nym
+//! client and connects directly.
 //!
 //! The launched session decides its own connectivity: first boot is offline,
 //! and only a consent act — a stored standing Connectivity Consent from a
 //! previous run, an explicit `--online`/`--server` passed through in the
 //! trailing arguments, or the in-session `network on` command (ADR 0026) —
-//! takes it online (ADR 0025). Neither this tool nor a bundled proxy binary
-//! implies consent.
+//! takes it online (ADR 0025). This tool implies no consent.
 
 #![forbid(unsafe_code)]
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{exit, Command};
 
 use workbench::repo_root;
@@ -39,6 +33,18 @@ const PROG: &str = "run-cli";
 /// The flag naming the cargo features the build adds.
 const FEATURES_FLAG: &str = "--features";
 
+const NAKEDNET_FEATURE: &str = "experimental";
+
+const NAKEDNET_SENDS_FLAG: &str = "--nakednet-sends";
+
+const OFFLINE_FLAG: &str = "--offline";
+
+fn adds_the_opt_in(cli_args: &[&String]) -> bool {
+    !cli_args
+        .iter()
+        .any(|arg| [NAKEDNET_SENDS_FLAG, OFFLINE_FLAG].contains(&arg.as_str()))
+}
+
 /// The flag naming the directory the build writes its artifacts to.
 const TARGET_DIR_FLAG: &str = "--target-dir";
 
@@ -46,7 +52,13 @@ const TARGET_DIR_FLAG: &str = "--target-dir";
 const VALUE_FLAGS: [&str; 2] = [FEATURES_FLAG, TARGET_DIR_FLAG];
 
 /// The flags this tool consumes on their own.
-const BARE_FLAGS: [&str; 4] = ["--nym", "--release", "--clearnet", "--build-only"];
+const BARE_FLAGS: [&str; 5] = [
+    "--nym",
+    "--release",
+    "--nakednet",
+    "--build-only",
+    "--debug",
+];
 
 /// The value following `flag`, which reaches the cargo build and not the CLI.
 fn value_of(args: &[String], flag: &str) -> Result<Option<String>, Vec<String>> {
@@ -73,14 +85,13 @@ fn main() {
     }
 }
 
-/// Build the CLI (and, unless `--clearnet` opts out, bundle the proxy
-/// binary beside it), run the CLI to completion, and return its exit code.
+/// Build the CLI, run it to completion, and return its exit code.
 fn launch(args: &[String]) -> Result<i32, Vec<String>> {
-    let clearnet = args.iter().any(|arg| arg == "--clearnet");
+    let nakednet = args.iter().any(|arg| arg == "--nakednet");
     let nym_flag = args.iter().any(|arg| arg == "--nym");
-    if clearnet && nym_flag {
+    if nakednet && nym_flag {
         return Err(vec![
-            "--clearnet and --nym contradict each other; pass --clearnet for a \
+            "--nakednet and --nym contradict each other; pass --nakednet for a \
          plain build, or nothing for the mixnet default"
                 .to_string(),
         ]);
@@ -88,8 +99,20 @@ fn launch(args: &[String]) -> Result<i32, Vec<String>> {
     if nym_flag {
         eprintln!("{PROG}: note: --nym is now the default and the flag is ignored");
     }
-    let nym = !clearnet;
-    let release = args.iter().any(|arg| arg == "--release");
+    let debug = args.iter().any(|arg| arg == "--debug");
+    let release_flag = args.iter().any(|arg| arg == "--release");
+    if debug && release_flag {
+        return Err(vec![
+            "--debug and --release contradict each other; pass --debug for a \
+         debug build, or nothing for the release default"
+                .to_string(),
+        ]);
+    }
+    if release_flag {
+        eprintln!("{PROG}: note: --release is now the default and the flag is ignored");
+    }
+    let nym = !nakednet;
+    let release = !debug;
     let build_only = args.iter().any(|arg| arg == "--build-only");
     let features = value_of(args, FEATURES_FLAG)?;
     let target_dir = value_of(args, TARGET_DIR_FLAG)?;
@@ -119,7 +142,9 @@ fn launch(args: &[String]) -> Result<i32, Vec<String>> {
         .map_or_else(|| root.join("target"), PathBuf::from);
 
     let mut build = Command::new("cargo");
-    build.current_dir(&root).args(["build", "-p", "zingo-cli"]);
+    build
+        .current_dir(&root)
+        .args(["build", "-p", "zingolib-cli"]);
     if target_dir.is_some() {
         build.arg(TARGET_DIR_FLAG).arg(&builds);
     }
@@ -127,9 +152,7 @@ fn launch(args: &[String]) -> Result<i32, Vec<String>> {
         build.arg("--release");
     }
     if !nym {
-        // The mixnet transport rides zingo-cli's default features (ADR 0026);
-        // a clearnet build is the explicit opt-out.
-        build.arg("--no-default-features");
+        build.arg(FEATURES_FLAG).arg(NAKEDNET_FEATURE);
     }
     // Named by the caller, never chosen here: a feature that suspends a
     // ratified refusal is the caller's deliberate act, and burying the
@@ -141,13 +164,12 @@ fn launch(args: &[String]) -> Result<i32, Vec<String>> {
         .status()
         .map_err(|e| vec![format!("failed to run cargo build: {e}")])?;
     if !status.success() {
-        return Err(vec![format!("cargo build of zingo-cli failed ({status})")]);
+        return Err(vec![format!(
+            "cargo build of zingolib-cli failed ({status})"
+        )]);
     }
 
     let beside = builds.join(profile);
-    if nym {
-        bundle_proxy(&root, release, &beside)?;
-    }
 
     if build_only {
         eprintln!(
@@ -157,8 +179,12 @@ fn launch(args: &[String]) -> Result<i32, Vec<String>> {
         return Ok(0);
     }
 
-    let cli = beside.join(format!("zingo-cli{}", std::env::consts::EXE_SUFFIX));
-    let cli_status = Command::new(&cli)
+    let cli = beside.join(format!("zingolib-cli{}", std::env::consts::EXE_SUFFIX));
+    let mut session = Command::new(&cli);
+    if !nym && adds_the_opt_in(&cli_args) {
+        session.arg(NAKEDNET_SENDS_FLAG);
+    }
+    let cli_status = session
         .args(&cli_args)
         .status()
         .map_err(|e| vec![format!("failed to launch {}: {e}", cli.display())]);
@@ -166,40 +192,22 @@ fn launch(args: &[String]) -> Result<i32, Vec<String>> {
     Ok(cli_status?.code().unwrap_or(1))
 }
 
-/// Bundle `nym-proxy` beside the wallet binaries via the sibling
-/// `bundle-nym-proxy` tool, so the CLI's provisioning precedence finds it.
-/// The CLI decides whether the proxy ever runs: it spawns it only at an
-/// Online session's go-online moment, never for an offline session.
-fn bundle_proxy(root: &Path, release: bool, beside: &Path) -> Result<(), Vec<String>> {
-    let mut bundle = Command::new("cargo");
-    bundle.current_dir(root).args([
-        "run",
-        "-q",
-        "--manifest-path",
-        "tools/workbench/Cargo.toml",
-        "--bin",
-        "bundle-nym-proxy",
-        "--",
-    ]);
-    if release {
-        bundle.arg("--release");
+#[cfg(test)]
+mod tests {
+    use super::{adds_the_opt_in, NAKEDNET_SENDS_FLAG, OFFLINE_FLAG};
+
+    fn forwarded(args: &[&str]) -> Vec<String> {
+        args.iter().map(|arg| (*arg).to_string()).collect()
     }
-    bundle.arg("--dest").arg(beside);
-    let bundled = bundle
-        .output()
-        .map_err(|e| vec![format!("failed to run bundle-nym-proxy: {e}")])?;
-    if !bundled.status.success() {
-        return Err(vec![format!(
-            "bundle-nym-proxy failed ({})",
-            bundled.status
-        )]);
+
+    #[test]
+    fn the_launcher_adds_the_opt_in_unless_the_session_is_offline_or_already_opts_in() {
+        let online = forwarded(&["--online", "balance"]);
+        let offline = forwarded(&[OFFLINE_FLAG]);
+        let opted_in = forwarded(&[NAKEDNET_SENDS_FLAG, "--online"]);
+
+        assert!(adds_the_opt_in(&online.iter().collect::<Vec<_>>()));
+        assert!(!adds_the_opt_in(&offline.iter().collect::<Vec<_>>()));
+        assert!(!adds_the_opt_in(&opted_in.iter().collect::<Vec<_>>()));
     }
-    let proxy_path = String::from_utf8(bundled.stdout)
-        .map_err(|e| vec![format!("bundle-nym-proxy output not utf-8: {e}")])?;
-    eprintln!(
-        "{PROG}: nym-proxy bundled at {}; the CLI spawns it only for an Online \
-         session (offline sessions boot no proxy)",
-        proxy_path.trim()
-    );
-    Ok(())
 }
