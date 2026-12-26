@@ -5,6 +5,7 @@ use std::convert::Infallible;
 use pepper_sync::{error::ScanError, wallet::OutputId};
 use shardtree::error::ShardTreeError;
 use zcash_primitives::transaction::TxId;
+use zcash_protocol::value::Zatoshis;
 use zcash_protocol::{PoolType, ShieldedPool, consensus::BlockHeight};
 
 use super::output::OutputRef;
@@ -289,6 +290,15 @@ pub enum ProposeSendError {
         "the Sapling pool accepts no new funds since NU8. Ask the recipient for an address with an Orchard or transparent receiver. A Sapling address can be paid only from a Sapling balance that covers the payment and its fee"
     )]
     SaplingPoolClosed,
+    #[error(
+        "the smallest transparent payment that nodes relay is {} zatoshis, and this one is {}",
+        .threshold.into_u64(),
+        .value.into_u64()
+    )]
+    TransparentDust {
+        value: Zatoshis,
+        threshold: Zatoshis,
+    },
 }
 
 /// Errors that can result from constructing shield proposals.

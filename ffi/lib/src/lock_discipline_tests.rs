@@ -229,6 +229,15 @@ fn spendable_balance_with_address_answers_beside_a_held_read_guard() {
 }
 
 #[test]
+fn a_shielded_address_has_no_minimum_payment_value() {
+    let _serial = serialized();
+    init_offline_wallet();
+    let minimum = minimum_payment_value(fixture_unified_address())
+        .expect("the fixture wallet encodes an address of its own chain");
+    assert_eq!(minimum, None);
+}
+
+#[test]
 fn spendable_balance_total_answers_beside_a_held_read_guard() {
     let _serial = serialized();
     init_offline_wallet();

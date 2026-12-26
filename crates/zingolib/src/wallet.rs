@@ -53,6 +53,7 @@ pub mod summary;
 pub mod sync;
 pub mod transaction;
 pub mod transparent;
+pub(crate) mod transparent_dust;
 mod zcb_traits;
 
 pub use pepper_sync::config::{

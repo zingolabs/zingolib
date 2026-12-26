@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `LightClient::minimum_payment_value` answers the smallest amount that an
+  address can be paid: 54 zatoshis for a transparent or TEX address, 57 for a
+  post-quantum one, and `None` where the payment goes to a shielded receiver.
 - `LightClient::grpc_json`: one unary lightwallet-protocol call to any server
   over Nym, proto3 JSON in and out. `LightClientError::JsonCallError` and
   `netutils::JsonCallError` carry its failure.
@@ -502,6 +505,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   names it through `zingolib` or `zl-common`.
 
 ### Fixed
+- **Breaking:** `ProposeSendError::TransparentDust` is a new variant. A send, a
+  send-all or an OP_RETURN send whose transparent output is below the dust
+  limit of the relay policy (ZIP 273) fails with it when it is proposed or
+  previewed. Nodes refused such a transaction only after it was built, and a
+  TEX payment had by then transmitted its first transaction.
+  `LightClient::max_send_value` answers zero for such a send-all.
 - **Breaking:** `ProposeSendError::SaplingPoolClosed` is a new variant. From
   NU8 activation on, a send or a send-all that would move funds into the
   Sapling pool fails with it when it is proposed, previewed or measured by

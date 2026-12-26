@@ -71,6 +71,7 @@ get_total_spends_to_address() -> Result<String, ZingolibError>
 zec_price() -> Result<String, ZingolibError>
 remove_transaction(txid: String) -> Result<String, ZingolibError>
 get_spendable_balance_with_address(address: String) -> Result<String, ZingolibError>
+minimum_payment_value(address: String) -> Result<Option<u64>, ZingolibError>
 get_spendable_balance_total() -> Result<String, ZingolibError>
 set_option_wallet() -> Result<String, ZingolibError>
 get_option_wallet() -> Result<String, ZingolibError>
