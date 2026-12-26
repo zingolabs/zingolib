@@ -175,5 +175,5 @@ impl LightWallet {
     }
 }
 
-#[cfg(any(test, feature = "testutils"))]
+#[cfg(any(test, feature = "experimental"))]
 pub mod testing;

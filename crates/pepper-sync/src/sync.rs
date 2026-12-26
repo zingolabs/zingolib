@@ -162,7 +162,7 @@ impl SyncStatus {
 
 /// Returned when [`crate::sync::sync`] successfully completes.
 #[derive(Debug, Clone)]
-pub struct SyncResult {
+pub struct SyncReport {
     pub sync_start_height: BlockHeight,
     pub sync_end_height: BlockHeight,
     pub blocks_scanned: u32,
@@ -247,7 +247,7 @@ pub async fn sync<C, P, W>(
     sync_mode: Arc<AtomicU8>,
     progress: watch::Sender<Option<SyncStatus>>,
     config: SyncConfig,
-) -> Result<SyncResult, SyncError<W::Error>>
+) -> Result<SyncReport, SyncError<W::Error>>
 where
     C: Clone
         + Indexer<TreeState = blockchain::TreeStateReply>
@@ -757,7 +757,7 @@ where
             panic!("unreachable. outside of the context of progress channel.");
         }
     };
-    // error is ignored as correct sync status data will be returned in the SyncResult return
+    // error is ignored as correct sync status data will be returned in the SyncReport return
     let _ignore_error = progress.send(Some(sync_status.clone()));
 
     drop(wallet_guard);
@@ -791,7 +791,7 @@ where
             scan_range.block_range().end - 1
         });
 
-    Ok(SyncResult {
+    Ok(SyncReport {
         sync_start_height: sync_status.sync_start_height,
         sync_end_height,
         blocks_scanned: sync_status.session_blocks_scanned,
@@ -2722,7 +2722,7 @@ where
                 interval.reset();
                 loop {
                     tokio::select! {
-                        mempool_stream_message = mempool_stream.message() => {
+                        mempool_stream_message = mempool_stream.next() => {
                             match mempool_stream_message {
                                 Ok(Some(raw_transaction)) => {
                                      // counted before sending so the drain verdict never observes a zero count

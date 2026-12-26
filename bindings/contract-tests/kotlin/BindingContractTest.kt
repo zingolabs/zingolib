@@ -27,7 +27,6 @@ class BindingContractTest {
                 "CONNECTED",
                 "DEGRADED",
                 "SLOW",
-                "INTERMITTENT",
                 "SERVER_OVERLOADED",
                 "SERVER_OFFLINE",
                 "NO_CONNECTION",

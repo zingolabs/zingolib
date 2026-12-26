@@ -40,7 +40,7 @@ shape a session.
 One procedure builds the CLI: the workspace's
 [cargo-make](https://github.com/sagiegurari/cargo-make) task `run-cli`. The task
 compiles `zingolib-cli` with the Nym transport, which runs inside the CLI
-process (the `nym` feature, on by default).
+process.
 
 ### Prerequisites
 
@@ -361,7 +361,7 @@ you the corrected invocation.)
 | Feature | Default | Effect on launch |
 | --- | --- | --- |
 | `nym` | **on** | Compiles in the mixnet transport, so a session can go online. Opting out (`makers run-cli --nakednet`) builds without the transport, which makes **Offline Mode the only mode**: the online consent acts refuse loudly and a stored standing consent is reported as inert. |
-| `nakednet-test-mode` | off | Suspends the go-online refusal of a build without the mixnet, so a measurement can run an Online session with no mixnet beside it. A deliberate, review-gated test build — never for ordinary use. |
+| `experimental` | off | Never shipped. It adds the `--nakednet-sends` session flag. A session that passes the flag starts no Nym client and transmits over a direct connection. `makers run-cli --nakednet` builds with it and passes the flag. It also compiles the test scaffolding of zingolib. Formerly `nakednet-test-mode`. |
 
 The [build procedure](#the-build-procedure) selects features through its
 launcher flags, for example:
