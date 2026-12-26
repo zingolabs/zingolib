@@ -697,6 +697,8 @@ wallet_access!(
 mod lock_discipline_tests;
 #[cfg(test)]
 mod panic_hook_tests;
+#[cfg(test)]
+mod pending_indexer_attach_tests;
 mod private_migration_drivers;
 
 /// Parses the schedule suffix of a `regtest:<schedule>` chain hint into
@@ -2249,7 +2251,7 @@ mod probe_server_tests {
         local_listener().1
     }
 
-    fn serve(handle: fn(TcpStream)) -> u16 {
+    pub(super) fn serve(handle: fn(TcpStream)) -> u16 {
         let (listener, port) = local_listener();
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
@@ -2293,7 +2295,7 @@ mod probe_server_tests {
         read_until_headers_frame(&mut stream);
     }
 
-    fn never_answer(mut stream: TcpStream) {
+    pub(super) fn never_answer(mut stream: TcpStream) {
         let mut sink = [0u8; READ_CHUNK];
         while matches!(stream.read(&mut sink), Ok(read) if read > 0) {}
     }

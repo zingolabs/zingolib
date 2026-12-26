@@ -17,6 +17,7 @@ use crate::wallet::error::ProposeSendError;
 use crate::wallet::fees::StandardFeeSummary;
 use crate::wallet::keys::unified::ReceiverSelection;
 
+mod indexer_switch_findings;
 mod nu8;
 mod property;
 mod twins;
