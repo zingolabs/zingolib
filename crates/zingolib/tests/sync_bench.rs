@@ -53,6 +53,7 @@ async fn sync_20k_mainnet_blocks_within_budget() {
 
     let wallet_dir = tempfile::tempdir().expect("a wallet tempdir opens");
     let config = ClientConfig::builder()
+        .send_over_nakednet()
         .set_wallet_dir(wallet_dir.path().to_path_buf())
         .set_wallet_config(WalletConfig::MnemonicPhrase {
             mnemonic_phrase: BENCH_MNEMONIC.to_string(),

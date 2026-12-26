@@ -11,9 +11,9 @@ use zcash_client_backend::zip321::TransactionRequest;
 use zcash_primitives::transaction::{TxId, fees::zip317};
 use zcash_protocol::consensus::{BlockHeight, BranchId};
 use zl_common::status::ConfirmationStatus;
-use zl_netutils::Indexer as _;
 use zl_netutils::lightwallet_protocol::RawTransaction;
 use zl_netutils::request;
+use zl_netutils::{Transmitter, TransmitterRoute};
 
 use crate::config::ChainType;
 use crate::data::proposal::{OpReturnProposal, ZingoProposal};
@@ -67,10 +67,8 @@ use crate::wallet::output::OutputRef;
 
 /// Attestation of one transmitted transaction: the route the bytes
 /// traveled, the endpoint that accepted them, and the transmission's
-/// round-trip time. It rides the success value — not a log — the same
-/// doctrine as the nym-gated `MixnetPriceFetch` price attestation
-/// (ADR 0011), so every consumer of a send holds per-transaction
-/// evidence of the route.
+/// round-trip time. It rides the success value, not a log (ADR 0011), so
+/// every consumer of a send holds per-transaction evidence of the route.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TransmitReport {
     /// The transmitted transaction.
@@ -83,22 +81,6 @@ pub struct TransmitReport {
     pub round_trip: std::time::Duration,
 }
 
-#[cfg(feature = "nym")]
-pub(crate) fn resolve_transmit_route(
-    has_indexer: bool,
-    route: Result<crate::mixnet::MixnetRoute, crate::mixnet::MixnetNotReady>,
-) -> Result<Option<zl_netutils::conduit::ConduitDial>, LightClientError> {
-    use crate::mixnet::{MixnetNotReady, MixnetRoute};
-    match (has_indexer, route) {
-        // The guard rides out to the caller, which holds it for the send.
-        (true, Ok(MixnetRoute::Mixnet(conduit))) => Ok(Some(conduit.dial())),
-        (true, Ok(MixnetRoute::Nakednet)) => Ok(None),
-        (false, Ok(_)) => Err(LightClientError::Offline),
-        (false, Err(MixnetNotReady::Unattached)) => Err(LightClientError::Offline),
-        (_, Err(e)) => Err(LightClientError::MixnetNotReady(e)),
-    }
-}
-
 /// The route one transmitted transaction traveled (ADR 0011).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TransmitRoute {
@@ -107,13 +89,10 @@ pub enum TransmitRoute {
         /// The Session Indexer's host.
         destination: String,
     },
-    /// The Session Indexer reached through the local SOCKS5 tunnel
-    /// endpoint.
+    /// The Session Indexer reached through a Nym exit.
     Mixnet {
         /// The Session Indexer's host.
         destination: String,
-        /// The local SOCKS5 endpoint of the mixnet tunnel.
-        via_socks5: String,
     },
 }
 
@@ -163,23 +142,28 @@ fn retarget_for_offline_signing<NoteRef: Clone>(
     )
 }
 
-/// A gRPC indexer as a [`TransmitTarget`].
-struct NakednetTarget(zl_netutils::GrpcIndexer);
+fn send_failure(
+    failure: &zl_netutils::SendTransactionError,
+    host: &crate::destination::Host,
+) -> zl_netutils::diag::NetOpFailure {
+    zl_netutils::diag::NetOpFailure::from_error(
+        zl_netutils::diag::NetOpStage::RemoteHttp,
+        host,
+        failure,
+    )
+}
 
-impl NakednetTarget {
-    fn failure(
-        failure: &zl_netutils::SendTransactionError,
-        host: &crate::destination::Host,
-    ) -> zl_netutils::diag::NetOpFailure {
-        zl_netutils::diag::NetOpFailure::from_error(
-            zl_netutils::diag::NetOpStage::RemoteHttp,
-            host,
-            failure,
-        )
+impl From<TransmitterRoute> for Wire {
+    fn from(route: TransmitterRoute) -> Self {
+        if route.is_mixnet() {
+            Wire::Mixnet
+        } else {
+            Wire::Nakednet
+        }
     }
 }
 
-impl TransmitTarget for NakednetTarget {
+impl TransmitTarget for Transmitter {
     type Failure = zl_netutils::SendTransactionError;
 
     fn submit(
@@ -187,92 +171,52 @@ impl TransmitTarget for NakednetTarget {
         raw_tx: &[u8],
         height: u64,
     ) -> impl Future<Output = Result<String, zl_netutils::SendTransactionError>> + Send {
-        let mut client = self.0.clone();
-        let data = raw_tx.to_vec();
+        let mut transmitter = self.clone();
+        let transaction = RawTransaction {
+            data: raw_tx.to_vec(),
+            height,
+        };
         async move {
-            client
-                .send_transaction(RawTransaction { data, height }, DEFAULT_REQUEST_TIMEOUT)
+            transmitter
+                .send_transaction(transaction, DEFAULT_REQUEST_TIMEOUT)
                 .await
         }
     }
 
     fn knows_transaction(&self, txid: &TxId) -> impl Future<Output = bool> + Send {
-        let mut client = self.0.clone();
-        let hash = txid.as_ref().to_vec();
+        let mut transmitter = self.clone();
+        let filter = request::tx_filter(txid.as_ref().to_vec());
         async move {
-            client
-                .get_transaction(request::tx_filter(hash), DEFAULT_REQUEST_TIMEOUT)
+            transmitter
+                .get_transaction(filter, DEFAULT_REQUEST_TIMEOUT)
                 .await
                 .is_ok()
         }
     }
 }
 
-/// A [`zl_netutils::Socks5Indexer`] is the mixnet [`TransmitTarget`]:
-/// one Destination that submits and delivery-checks over its own tunnel,
-/// running the same [`resilient_transmit`] policy as the nakednet wire.
-#[cfg(feature = "nym")]
-impl TransmitTarget for zl_netutils::Socks5Indexer {
-    type Failure = zl_netutils::Socks5TransmitError;
-
-    async fn submit(
-        &self,
-        raw_tx: &[u8],
-        height: u64,
-    ) -> Result<String, zl_netutils::Socks5TransmitError> {
-        self.send_transaction(raw_tx, height).await
-    }
-
-    fn knows_transaction(&self, txid: &TxId) -> impl Future<Output = bool> + Send {
-        let hash = txid.as_ref().to_vec();
-        async move { self.transaction_known(&hash).await }
-    }
-}
-
-/// The wire one Transmission's pulls travel.
+/// Wire of one Transmission's pulls = the session's transmitter route
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Wire {
     /// Direct connections.
     Nakednet,
-    /// The session's standing mixnet client.
-    #[cfg(feature = "nym")]
-    Mixnet { shared_socks5: std::net::SocketAddr },
-    /// A test-attached slot whose arms submit over the mock indexer's channel.
-    #[cfg(all(feature = "nym", any(test, feature = "testutils")))]
-    MixnetOverMock { shared_socks5: std::net::SocketAddr },
+    /// A Nym exit per transmission.
+    Mixnet,
 }
 
 impl Wire {
     fn attempt_route(self) -> AttemptRoute {
         match self {
             Wire::Nakednet => AttemptRoute::Nakednet,
-            #[cfg(feature = "nym")]
-            Wire::Mixnet { .. } => AttemptRoute::Mixnet,
-            #[cfg(all(feature = "nym", any(test, feature = "testutils")))]
-            Wire::MixnetOverMock { .. } => AttemptRoute::Mixnet,
+            Wire::Mixnet => AttemptRoute::Mixnet,
         }
     }
 
-    #[cfg_attr(not(feature = "nym"), allow(dead_code))]
-    fn is_mixnet(self) -> bool {
-        !matches!(self, Wire::Nakednet)
-    }
-
     fn route_to(self, destination: &crate::destination::Host) -> TransmitRoute {
+        let destination = destination.to_string();
         match self {
-            Wire::Nakednet => TransmitRoute::Nakednet {
-                destination: destination.to_string(),
-            },
-            #[cfg(feature = "nym")]
-            Wire::Mixnet { shared_socks5 } => TransmitRoute::Mixnet {
-                destination: destination.to_string(),
-                via_socks5: shared_socks5.to_string(),
-            },
-            #[cfg(all(feature = "nym", any(test, feature = "testutils")))]
-            Wire::MixnetOverMock { shared_socks5 } => TransmitRoute::Mixnet {
-                destination: destination.to_string(),
-                via_socks5: shared_socks5.to_string(),
-            },
+            Wire::Nakednet => TransmitRoute::Nakednet { destination },
+            Wire::Mixnet => TransmitRoute::Mixnet { destination },
         }
     }
 }
@@ -284,70 +228,27 @@ struct TransmitContext<'a> {
     retry_interval: std::time::Duration,
 }
 
-enum SessionTarget {
-    Nakednet(NakednetTarget),
-    #[cfg(feature = "nym")]
-    Mixnet(zl_netutils::Socks5Indexer),
-}
-
-impl SessionTarget {
-    #[cfg_attr(not(feature = "nym"), allow(unused_variables))]
-    fn of(wire: Wire, indexer: zl_netutils::GrpcIndexer, indexer_uri: http::Uri) -> Self {
-        match wire {
-            Wire::Nakednet => SessionTarget::Nakednet(NakednetTarget(indexer)),
-            #[cfg(feature = "nym")]
-            Wire::Mixnet { shared_socks5 } => {
-                SessionTarget::Mixnet(zl_netutils::Socks5Indexer::new(
-                    shared_socks5,
-                    indexer_uri,
-                    DEFAULT_REQUEST_TIMEOUT,
-                ))
-            }
-            #[cfg(all(feature = "nym", any(test, feature = "testutils")))]
-            Wire::MixnetOverMock { .. } => SessionTarget::Nakednet(NakednetTarget(indexer)),
-        }
-    }
-}
-
 /// - Records one attempt against the Session Indexer in the session's history.
 async fn transmit_one_transaction(
     wire: Wire,
-    target: &SessionTarget,
+    target: &Transmitter,
     host: &crate::destination::Host,
     tx_bytes: &[u8],
     height: u64,
     txid: &TxId,
     context: &TransmitContext<'_>,
 ) -> Result<(String, TransmitRoute), TransmitError> {
-    match target {
-        SessionTarget::Nakednet(target) => {
-            transmit_to(
-                wire,
-                host,
-                target,
-                NakednetTarget::failure,
-                tx_bytes,
-                height,
-                txid,
-                context,
-            )
-            .await
-        }
-        #[cfg(feature = "nym")]
-        SessionTarget::Mixnet(target) => {
-            transmit_to(
-                wire,
-                host,
-                target,
-                |error, host| crate::mixnet::socks5_transmit_failure(error, host),
-                tx_bytes,
-                height,
-                txid,
-                context,
-            )
-            .await
-        }
-    }
+    transmit_to(
+        wire,
+        host,
+        target,
+        send_failure,
+        tx_bytes,
+        height,
+        txid,
+        context,
+    )
+    .await
 }
 
 /// - Records the attempt in the session's indexer history.
@@ -416,7 +317,7 @@ impl LightClient {
         proposal: Proposal<zip317::FeeRule, OutputRef>,
         sending_account: zip32::AccountId,
     ) -> Result<NonEmpty<TransmitReport>, LightClientError> {
-        self.preflight_transmit()?;
+        let target = self.preflight_transmit()?;
         let indexerless = !self.network.is_online();
         let mut wallet = self.wallet().write().await;
         // An Indexerless calculation cannot trust the wallet's stale chain
@@ -440,7 +341,7 @@ impl LightClient {
             })?;
         drop(wallet);
 
-        self.transmit_transactions(calculated_txids).await
+        self.transmit_transactions(target, calculated_txids).await
     }
 
     async fn shield(
@@ -448,6 +349,7 @@ impl LightClient {
         proposal: Proposal<zip317::FeeRule, Infallible>,
         shielding_account: zip32::AccountId,
     ) -> Result<NonEmpty<TransmitReport>, LightClientError> {
+        let target = self.preflight_transmit()?;
         let calculated_txids = self
             .wallet()
             .write()
@@ -456,7 +358,7 @@ impl LightClient {
             .await
             .map_err(SendError::CalculateShieldError)?;
 
-        self.transmit_transactions(calculated_txids).await
+        self.transmit_transactions(target, calculated_txids).await
     }
 
     /// Creates and transmits transactions from a stored proposal.
@@ -470,7 +372,7 @@ impl LightClient {
         &mut self,
         resume_sync: bool,
     ) -> Result<NonEmpty<TxId>, LightClientError> {
-        self.require_indexer()?;
+        self.preflight_transmit()?;
         let opt_proposal = self.wallet().write().await.take_proposal();
         if let Some(proposal) = opt_proposal {
             let reports = match proposal {
@@ -571,19 +473,13 @@ impl LightClient {
 
     /// Pre-flights the transmission route without transmitting, so a route
     /// that would refuse is caught before any transaction is built and no
-    /// freshly Calculated transaction is stranded. The same resolution
-    /// [`Self::transmit_transactions`] performs for real: nakednet demands
-    /// the configured indexer, and an Indexerless session passes only with
-    /// a ready mixnet (ruling 2026-07-29).
-    fn preflight_transmit(&self) -> Result<(), LightClientError> {
-        #[cfg(feature = "nym")]
-        {
-            resolve_transmit_route(self.network.is_online(), self.send_route()).map(|_| ())
-        }
-        #[cfg(not(feature = "nym"))]
-        {
-            self.require_indexer().map(|_| ())
-        }
+    /// freshly Calculated transaction is stranded.
+    pub(crate) fn preflight_transmit(&self) -> Result<Transmitter, LightClientError> {
+        let transmitter = self
+            .network
+            .transmitter()
+            .ok_or(LightClientError::Offline)?;
+        Ok(transmitter.map_err(SendError::Unroutable)?)
     }
 
     /// Transmits previously calculated transactions to the Indexer, in the
@@ -595,7 +491,8 @@ impl LightClient {
         &mut self,
         calculated_txids: NonEmpty<TxId>,
     ) -> Result<NonEmpty<TxId>, LightClientError> {
-        self.transmit_transactions(calculated_txids)
+        let target = self.preflight_transmit()?;
+        self.transmit_transactions(target, calculated_txids)
             .await
             .map(|reports| reports.map(|report| report.txid))
     }
@@ -735,11 +632,7 @@ impl LightClient {
                         (Some(reports), txid)
                     }
                     Err(e) => {
-                        let transmitted = matches!(
-                            e,
-                            LightClientError::SendError(SendError::TransmissionError(_))
-                        );
-                        if !transmitted {
+                        if !reached_transmission(&e) {
                             self.wallet()
                                 .write()
                                 .await
@@ -797,14 +690,18 @@ impl LightClient {
             }
         };
 
-        let op_return_reports = self
-            .transmit_transactions(NonEmpty::new(op_return_txid))
-            .await
-            .map_err(|e| SendError::OpReturnAfterDeshield {
-                deshield_txid,
-                op_return_txid: Some(op_return_txid),
-                source: Box::new(e),
-            })?;
+        let op_return_reports = match self.preflight_transmit() {
+            Ok(target) => {
+                self.transmit_transactions(target, NonEmpty::new(op_return_txid))
+                    .await
+            }
+            Err(refused) => Err(refused),
+        }
+        .map_err(|e| SendError::OpReturnAfterDeshield {
+            deshield_txid,
+            op_return_txid: Some(op_return_txid),
+            source: Box::new(e),
+        })?;
 
         Ok(match deshield_reports {
             Some(mut reports) => {
@@ -845,48 +742,16 @@ impl LightClient {
     /// Returns list of txids for successfully transmitted transactions.
     pub(crate) async fn transmit_transactions(
         &mut self,
+        target: Transmitter,
         calculated_txids: NonEmpty<TxId>,
     ) -> Result<NonEmpty<TransmitReport>, LightClientError> {
-        let connected = self
+        // wire + target resolved once per send: the session's sending route, never a fallback (ADR 0011)
+        let indexer_uri = self
             .network
-            .connected()
-            .map(|(uri, indexer)| (uri.clone(), indexer.clone()));
-
-        // Resolve the send route once for the whole send (ADR 0011), under
-        // the session's transmit policy as it stands at this moment.
-        // The guard is bound for the whole send, so the conduit counts this
-        // transmission as outstanding until the last transaction is delivered.
-        #[cfg(feature = "nym")]
-        let transmit_dial = resolve_transmit_route(connected.is_some(), self.send_route())?;
-        // A test-attached slot pairs its mixnet route with arms that submit
-        // over the mock indexer's channel; a live Ready session keeps the
-        // SOCKS5 tunnel, and a nakednet-policy send over a test slot
-        // takes the nakednet arm as it would in production. Production
-        // builds carry no test slot state, so this distinction does not
-        // exist there.
-        #[cfg(all(feature = "nym", any(test, feature = "testutils")))]
-        let mock_arms = matches!(
-            *self.mixnet_slot.lock().expect("mixnet slot mutex"),
-            crate::mixnet::MixnetSlot::AttachedForTests {
-                mock_arms: true,
-                ..
-            }
-        );
-        #[cfg(feature = "nym")]
-        let wire = match transmit_dial.as_ref().map(|dial| dial.socks5()) {
-            None => Wire::Nakednet,
-            #[cfg(any(test, feature = "testutils"))]
-            Some(shared_socks5) if mock_arms => Wire::MixnetOverMock { shared_socks5 },
-            Some(shared_socks5) => Wire::Mixnet { shared_socks5 },
-        };
-        #[cfg(not(feature = "nym"))]
-        let wire = Wire::Nakednet;
-        // Every wire reaches the Session Indexer (zingo-adrs zingolib/0063).
-        let (indexer_uri, indexer) = connected.ok_or(LightClientError::Offline)?;
-        let host = crate::destination::Host::of_uri(&indexer_uri);
-        // One target serves the whole send: the session's live indexer
-        // client on nakednet, one SOCKS5 client over the mixnet.
-        let target = SessionTarget::of(wire, indexer, indexer_uri);
+            .indexer_uri()
+            .ok_or(LightClientError::Offline)?;
+        let host = crate::destination::Host::of_uri(indexer_uri);
+        let wire = Wire::from(target.route());
 
         // Narrate the transmission into the side channel; the scope clears it
         // on every exit so no stale line outlives this call.
@@ -943,13 +808,6 @@ impl LightClient {
             let (txid_from_server, route) = match transmit_outcome {
                 Ok(server_txid_and_route) => server_txid_and_route,
                 Err(failure) => {
-                    // A failed mixnet transmission raises the suspicion that
-                    // the standing exit is dead; the arbiter probe
-                    // adjudicates rather than convicting on one failure.
-                    #[cfg(feature = "nym")]
-                    if wire.is_mixnet() {
-                        self.note_standing_exit_suspicion();
-                    }
                     fail_unsent(&mut wallet, &calculated_txids, index);
                     // The typed failure is rendered only here, at the
                     // report's existing prose field.
@@ -1009,87 +867,50 @@ impl LightClient {
 /// `LightWallet::calculate_transactions` is the build-without-transmit
 /// seam (it proves and stores the transaction without transmitting),
 /// so these cells run offline over a synthetic wallet.
+fn reached_transmission(error: &LightClientError) -> bool {
+    matches!(
+        error,
+        LightClientError::SendError(SendError::TransmissionError(_))
+    )
+}
+
 #[cfg(test)]
 mod transmit_error_seam {
     use super::*;
 
-    #[cfg(feature = "nym")]
     #[test]
-    fn the_route_resolver_fails_closed_in_every_state() {
-        use crate::mixnet::{MixnetNotReady, MixnetRoute};
+    fn a_send_without_a_route_did_not_reach_transmission() {
+        let unroutable = LightClientError::SendError(SendError::Unroutable(
+            zl_netutils::GetClientError::InvalidScheme,
+        ));
+        let failed = LightClientError::SendError(SendError::TransmissionError(
+            TransmissionError::TransmissionFailed {
+                detail: String::new(),
+                reject: None,
+            },
+        ));
 
-        let socks5 = crate::mocks::transmission::MOCK_SOCKS5_ADDR;
-        let ready = || {
-            Ok(MixnetRoute::Mixnet(crate::mixnet::MixnetConduit::over(
-                socks5,
-            )))
-        };
-        let dial = resolve_transmit_route(true, ready())
-            .expect("a ready conduit carries the send")
-            .expect("the mixnet route dials the conduit");
-        assert_eq!(dial.socks5(), socks5);
-        assert!(matches!(
-            resolve_transmit_route(false, ready()),
-            Err(LightClientError::Offline)
-        ));
-        assert!(matches!(
-            resolve_transmit_route(true, Ok(MixnetRoute::Nakednet)),
-            Ok(None)
-        ));
-        assert!(matches!(
-            resolve_transmit_route(false, Ok(MixnetRoute::Nakednet)),
-            Err(LightClientError::Offline)
-        ));
-        assert!(matches!(
-            resolve_transmit_route(false, Err(MixnetNotReady::Unattached)),
-            Err(LightClientError::Offline)
-        ));
-        assert!(matches!(
-            resolve_transmit_route(true, Err(MixnetNotReady::Unattached)),
-            Err(LightClientError::MixnetNotReady(MixnetNotReady::Unattached))
-        ));
-        for has_indexer in [true, false] {
-            for not_ready in [MixnetNotReady::Bootstrapping, MixnetNotReady::Died] {
-                assert!(
-                    matches!(
-                        resolve_transmit_route(has_indexer, Err(not_ready)),
-                        Err(LightClientError::MixnetNotReady(refusal)) if refusal == not_ready
-                    ),
-                    "{not_ready:?} with an indexer: {has_indexer}"
-                );
-            }
-        }
+        assert!(!reached_transmission(&unroutable));
+        assert!(!reached_transmission(&LightClientError::Offline));
+        assert!(reached_transmission(&failed));
     }
 
     #[test]
     fn each_wire_records_and_reports_its_own_transport() {
         let host = crate::destination::Host::of_host_str("node.example");
-        assert_eq!(Wire::Nakednet.attempt_route(), AttemptRoute::Nakednet);
-        assert!(!Wire::Nakednet.is_mixnet());
+        let destination = "node.example".to_string();
         assert_eq!(
-            Wire::Nakednet.route_to(&host),
-            TransmitRoute::Nakednet {
-                destination: "node.example".to_string()
-            }
-        );
-        #[cfg(feature = "nym")]
-        {
-            let shared_socks5 = crate::mocks::transmission::MOCK_SOCKS5_ADDR;
-            let mixnet = Wire::Mixnet { shared_socks5 };
-            assert_eq!(mixnet.attempt_route(), AttemptRoute::Mixnet);
-            assert!(mixnet.is_mixnet());
-            let mock = Wire::MixnetOverMock { shared_socks5 };
-            assert_eq!(mock.attempt_route(), AttemptRoute::Mixnet);
-            for wire in [mixnet, mock] {
-                assert_eq!(
-                    wire.route_to(&host),
-                    TransmitRoute::Mixnet {
-                        destination: "node.example".to_string(),
-                        via_socks5: shared_socks5.to_string(),
+            [Wire::Nakednet, Wire::Mixnet].map(|wire| (wire.attempt_route(), wire.route_to(&host))),
+            [
+                (
+                    AttemptRoute::Nakednet,
+                    TransmitRoute::Nakednet {
+                        destination: destination.clone()
                     }
-                );
-            }
-        }
+                ),
+                (AttemptRoute::Mixnet, TransmitRoute::Mixnet { destination }),
+            ]
+        );
     }
 
     /// HYPOTHESIS: a send attempt's failure reaches the history as the typed
@@ -1137,7 +958,7 @@ mod built_transaction_shape {
     async fn build_one_send(wallet: LightWallet) -> (u32, u32, BranchId) {
         let mut client = LightClient::new_for_test(wallet).await;
         let proposal = client
-            .propose_send_all(
+            .propose_send_all_shielded_funds(
                 synthetic_wallet::external_zcash_address(PoolType::ORCHARD),
                 None,
                 zip32::AccountId::ZERO,

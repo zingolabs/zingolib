@@ -255,6 +255,7 @@ async fn test_scanning_in_watch_only_mode() {
             tempfile::TempDir::new().expect("the host provides a temporary wallet directory");
         let zingo_config = ClientConfig::builder()
             .set_indexer_uri(net.indexer_uri())
+            .send_over_nakednet_if_compiled()
             .set_chain_type(net.chain_type())
             .set_wallet_dir(wallet_dir.path().to_path_buf())
             .set_wallet_config(WalletConfig::Ufvk {
@@ -265,7 +266,7 @@ async fn test_scanning_in_watch_only_mode() {
             .build()
             .expect("every required field of the watch-only config is set above");
         wallet_dirs.push(wallet_dir);
-        let mut watch_client = LightClient::new_nakednet_consented(zingo_config, false)
+        let mut watch_client = LightClient::new(zingo_config, false)
             .await
             .expect("a watch-only client opens from a unified full viewing key");
         // assert empty wallet before rescan

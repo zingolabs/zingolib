@@ -37,9 +37,10 @@ fn main() {
                 .parse()
                 .expect("the indexer URI parses");
             zl_netutils::ensure_default_crypto_provider();
-            let mut grpc = zl_netutils::GrpcIndexer::new(indexer.clone())
+            let channel = zl_netutils::indexer_channel(indexer.clone())
                 .await
                 .expect("the indexer client builds");
+            let mut grpc = zl_netutils::GrpcIndexer::over_channel(channel);
             let block = grpc
                 .get_latest_block(Duration::from_secs(TIP_QUERY_SECS))
                 .await
@@ -54,6 +55,7 @@ fn main() {
 
             let wallet_dir = tempfile::tempdir().expect("a wallet tempdir opens");
             let config = ClientConfig::builder()
+                .send_over_nakednet()
                 .set_wallet_dir(wallet_dir.path().to_path_buf())
                 .set_wallet_config(WalletConfig::MnemonicPhrase {
                     mnemonic_phrase: GUARD_MNEMONIC.to_string(),
