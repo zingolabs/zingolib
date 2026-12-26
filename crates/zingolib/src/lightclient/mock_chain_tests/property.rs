@@ -1,5 +1,5 @@
 use proptest::prelude::*;
-use zaino_proto::tonic::Code;
+use tonic::Code;
 use zcash_protocol::{PoolType, ShieldedPool};
 
 use super::*;
@@ -83,7 +83,7 @@ async fn run_case(steps: &[Step]) -> Result<(), String> {
                     for _ in 0..FETCH_FAILURES {
                         chain.faults.inject(
                             Rpc::BlockRange,
-                            Fault::Fail(Code::Unavailable, "mock outage".to_string()),
+                            Fault::Fail(Code::Internal, "mock refusal".to_string()),
                         );
                     }
                 } else {

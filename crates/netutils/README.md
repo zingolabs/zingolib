@@ -17,32 +17,41 @@ The trait is implementation-agnostic: production code uses the provided
 `GrpcIndexer` (gRPC over tonic), while tests can supply a mock implementor
 with no network dependency.
 
-All proto types are provided by
-[`lightwallet-protocol`](https://crates.io/crates/lightwallet-protocol)
-and re-exported via `pub use lightwallet_protocol` so consumers do not need
-an additional dependency.
+All proto types are generated at build time from the definitions of
+[`zcash/lightwallet-protocol`](https://github.com/zcash/lightwallet-protocol),
+copied unchanged into `proto/walletrpc` at commit `04ebce12` (`main` of
+2026-12-14, after tag `v0.6.0`), and are public in the
+`lightwallet_protocol` module. To move to a later protocol revision,
+replace the two `.proto` files with those of its commit or tag.
 
 ## Usage
 
 ```rust
 use std::time::Duration;
 
-use zl_netutils::{GrpcIndexer, Indexer};
+use zl_netutils::{GrpcIndexer, Indexer, NetworkAccess};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 let uri: http::Uri = "https://zec.global:443".parse()?;
-let mut indexer = GrpcIndexer::new(uri).await?;
+let access = NetworkAccess::start(None);
+let mut indexer = GrpcIndexer::over_channel(access.grpc(uri)?);
 
 let info = indexer.get_lightd_info(REQUEST_TIMEOUT).await?;
 let tip = indexer.get_latest_block(REQUEST_TIMEOUT).await?;
 ```
 
-`GrpcIndexer::new` validates the URI and connects. The scheme must be `http`
-or `https`, and the authority must be present. It returns
-`Result<Self, GetClientError>`, so a `GrpcIndexer` always holds a channel.
-`GrpcIndexer::new_lazy` validates the URI and connects on the first request.
-`new_with_resolver` and `new_lazy_with_resolver` take a `dns::Resolver`.
+A `GrpcIndexer` is built only with `GrpcIndexer::over_channel`. The
+channel decides the route:
+
+- `NetworkAccess::grpc` gives a lazy nakednet channel. Its dials and calls
+  feed the server's status, and a change of the OS path makes it dial again.
+- `NetworkAccess::nym_grpc` gives a lazy channel through the Nym client.
+- `indexer_channel` connects before it returns, with no `NetworkAccess`
+  behind it.
+
+The scheme must be `http` or `https`, and the authority must be present.
+Otherwise the channel is a `GetClientError`.
 
 Every method takes a `Duration` as its timeout, except the two that open a
 stream with no natural end: `get_mempool_stream` and
@@ -63,12 +72,8 @@ All features are **off by default**.
 | Feature | What it enables |
 |---|---|
 | `globally-public-transparent` | `TransparentIndexer` sub-trait: t-address balance, transaction history, and UTXO queries. Requires `tokio-stream`. |
-| `ping-very-insecure` | `Indexer::ping()` method. Name mirrors the server-side `--ping-very-insecure` CLI flag. Testing only. |
-| `socks5-transmit` | `Socks5Indexer`, which sends a transaction through a local SOCKS5 port. |
-| `socks5-fetch` | `socks5_fetch`, one HTTP request through a local SOCKS5 port. |
-| `nym` | `NymProxy` and the Nym mixnet client. Its dependencies resolve in this crate's own lockfile. |
 | `diag-serde` | Serialization of the `diag` types. |
-| `testutils` | `time::test`, the temporal parameters that tests own. |
+| `experimental` | Never shipped. `time::test`, the temporal parameters that tests own, the localhost certificate, and the server stubs for mock indexers. Also a direct connection for a send from an access that runs no Nym client. |
 
 ## Error handling
 

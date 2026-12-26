@@ -7,14 +7,14 @@ use pepper_sync::wallet::ShardTrees;
 use shardtree::ShardTree;
 use shardtree::store::ShardStore;
 use zcash_protocol::ShieldedPool;
-use zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED;
 use zingolib::config::{ChainType, ClientConfig, WalletConfig, construct_indexer_uri};
-use zingolib::data::PollReport;
+use zingolib::data::PollOutcome;
 use zingolib::lightclient::error::LightClientError;
 use zingolib::lightclient::{DEFAULT_REQUEST_TIMEOUT, LightClient};
 use zingolib::sync::SyncModeError;
 use zingolib::testutils::chain_generics::conduct_chain::ConductChain;
 use zingolib::testutils::chain_generics::networked::NetworkedTestEnvironment;
+use zingolib::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED;
 use zingolib::testutils::{default_test_wallet_settings, tempfile::TempDir};
 use zl_netutils::lightwallet_protocol::{GetSubtreeRootsArg, ShieldedProtocol};
 use zl_netutils::{GrpcIndexer, Indexer};
@@ -133,7 +133,7 @@ async fn server_roots(grpc_client: &mut GrpcIndexer, pool: ShieldedPool) -> Vec<
         .await
         .expect("the indexer streams its subtree roots");
     while let Some(root) = stream
-        .message()
+        .next()
         .await
         .expect("the subtree root stream delivers every root")
     {
@@ -148,7 +148,7 @@ async fn session_start_then_stop(lightclient: &mut LightClient) {
     // The session's first status is published once its start, which fetches
     // the subtree roots, is complete.
     while !(lightclient.latest_sync_status().is_some()
-        || matches!(lightclient.poll_sync(), PollReport::Ready(_)))
+        || matches!(lightclient.poll_sync(), PollOutcome::Ready(_)))
     {
         tokio::time::sleep(SESSION_POLL).await;
     }
@@ -169,9 +169,10 @@ async fn add_subtree_roots() {
 
     let uri = construct_indexer_uri(TESTNET_INDEXER.to_string())
         .expect("the hard-coded testnet indexer constant is a valid URI");
-    let mut grpc_client = GrpcIndexer::new(uri.clone())
+    let channel = zl_netutils::indexer_channel(uri.clone())
         .await
         .expect("the testnet indexer accepts a connection");
+    let mut grpc_client = GrpcIndexer::over_channel(channel);
     let tip = grpc_client
         .get_latest_block(DEFAULT_REQUEST_TIMEOUT)
         .await
@@ -181,6 +182,7 @@ async fn add_subtree_roots() {
     let temp_dir = TempDir::new().expect("the host provides a temporary wallet directory");
     let config = ClientConfig::builder()
         .set_indexer_uri(uri)
+        .send_over_nakednet()
         .set_chain_type(ChainType::Testnet)
         .set_wallet_dir(temp_dir.path().to_path_buf())
         .set_wallet_config(WalletConfig::MnemonicPhrase {

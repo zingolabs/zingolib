@@ -1,9 +1,11 @@
-use std::collections::BTreeMap;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pepper_sync::wallet::{IronwoodNote, OrchardNote, OutputId, OutputInterface, SaplingNote};
 use zcash_client_backend::data_api::{MaxSpendMode, TargetValue};
-use zcash_primitives::transaction::fees::zip317::MARGINAL_FEE;
 use zcash_protocol::ShieldedPool;
+
+use super::fees::REVISION_1_MARGINAL_FEE;
 
 pub(crate) struct Candidate<N> {
     pub(crate) note: N,
@@ -16,6 +18,43 @@ pub(crate) struct Candidates {
     pub(crate) sapling: Vec<Candidate<SaplingNote>>,
     pub(crate) orchard: Vec<Candidate<OrchardNote>>,
     pub(crate) ironwood: Vec<Candidate<IronwoodNote>>,
+}
+
+type Rank = (Reverse<u64>, ShieldedPool, OutputId);
+
+fn certain_ranks<N: OutputInterface>(
+    pool: ShieldedPool,
+    candidates: &[Candidate<N>],
+) -> impl Iterator<Item = Rank> + '_ {
+    candidates
+        .iter()
+        .filter(|candidate| candidate.certain)
+        .map(move |candidate| rank(pool, candidate))
+}
+
+fn rank<N: OutputInterface>(pool: ShieldedPool, candidate: &Candidate<N>) -> Rank {
+    (
+        Reverse(candidate.note.value()),
+        pool,
+        candidate.note.output_id(),
+    )
+}
+
+impl Candidates {
+    pub(crate) fn most_valuable(mut self, count: usize) -> Self {
+        let ranks: BTreeSet<Rank> = certain_ranks(ShieldedPool::Sapling, &self.sapling)
+            .chain(certain_ranks(ShieldedPool::Orchard, &self.orchard))
+            .chain(certain_ranks(ShieldedPool::Ironwood, &self.ironwood))
+            .collect();
+        let kept: BTreeSet<Rank> = ranks.into_iter().take(count).collect();
+        self.sapling
+            .retain(|candidate| kept.contains(&rank(ShieldedPool::Sapling, candidate)));
+        self.orchard
+            .retain(|candidate| kept.contains(&rank(ShieldedPool::Orchard, candidate)));
+        self.ironwood
+            .retain(|candidate| kept.contains(&rank(ShieldedPool::Ironwood, candidate)));
+        self
+    }
 }
 
 #[derive(Default)]
@@ -167,7 +206,7 @@ fn pick<N: OutputInterface>(
             budget,
         };
     }
-    let fee = MARGINAL_FEE.into_u64();
+    let fee = REVISION_1_MARGINAL_FEE.into_u64();
     let (admitted, mut left): (Vec<_>, Vec<_>) = candidates
         .into_iter()
         .partition(|candidate| stage.admits(candidate) && candidate.note.value() > fee);
@@ -204,7 +243,7 @@ impl<N: OutputInterface> Admitted<N> {
             Budget::Covered => return None,
             Budget::Unbounded => *self.0.keys().next()?,
             Budget::Remaining(still) => {
-                let covering = still + MARGINAL_FEE.into_u64() + 1;
+                let covering = still + REVISION_1_MARGINAL_FEE.into_u64() + 1;
                 match self.0.range(covering..).next() {
                     Some((&value, _)) => value,
                     None => *self.0.keys().next_back()?,
@@ -239,7 +278,7 @@ mod tests {
     ];
 
     fn funded_wallet() -> LightWallet {
-        SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
+        SyntheticWalletBuilder::new(crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
             .tip(20)
             .sapling_note(50_000)
             .orchard_note(100_000)
@@ -419,7 +458,7 @@ mod tests {
     }
 
     fn ladder_wallet() -> LightWallet {
-        SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
+        SyntheticWalletBuilder::new(crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
             .tip(20)
             .orchard_note(10_000)
             .orchard_note(30_000)
@@ -516,7 +555,7 @@ mod tests {
     }
 
     fn twin_wallet() -> LightWallet {
-        SyntheticWalletBuilder::new(zingo_test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
+        SyntheticWalletBuilder::new(crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED)
             .tip(20)
             .orchard_note(30_000)
             .orchard_note(30_000)
@@ -546,7 +585,7 @@ mod tests {
 
     #[test]
     fn no_selected_note_sits_at_or_below_the_dust_line() {
-        let dust = MARGINAL_FEE.into_u64();
+        let dust = REVISION_1_MARGINAL_FEE.into_u64();
         let Selection::Insufficient { notes } = select(
             at_least(1_000_000),
             &ALL_POOLS,

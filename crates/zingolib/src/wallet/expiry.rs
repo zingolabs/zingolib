@@ -40,12 +40,21 @@ pub fn tx_expiry_height(chain: &impl Parameters, target_height: BlockHeight) -> 
 mod tests {
     use super::*;
     use crate::config::ChainType;
-    use crate::testutils::mock_activation_heights_with;
 
     const ACTIVATION: u32 = 10;
 
     fn chain_activating_nu7_at(height: Option<u32>) -> ChainType {
-        ChainType::Regtest(mock_activation_heights_with(|era| era.set_nu7(height)))
+        let Some(height) = height else {
+            return ChainType::DEFAULT_REGTEST;
+        };
+
+        ChainType::Regtest(
+            crate::LocalNetwork::new(&[
+                (NetworkUpgrade::Nu6_3, BlockHeight::from_u32(1)),
+                (NetworkUpgrade::Nu7, BlockHeight::from_u32(height)),
+            ])
+            .expect("NU7 activates at or above height 1"),
+        )
     }
 
     /// The delta flips at the activation height itself, since a transaction

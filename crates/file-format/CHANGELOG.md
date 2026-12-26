@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+
+### Changed
+
+### Deprecated
+
+### Removed
+
+### Fixed
+
+## [0.1.0] - 2026-12-17
+
+### Added
 - The crate holds the zingo wallet file: its content as one data type, and
   the readers and the writer of every layout version. It was split out of
   `zingolib`, whose `LightWallet` converts to and from it.
@@ -60,9 +72,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `MAX_RECOVERABLE_BIRTHDAY` constants.
 
 ### Changed
-
-### Deprecated
-
-### Removed
-
-### Fixed
+- **Breaking:** the transparent addresses of a wallet file are
+  `zcash_transparent::address::TransparentAddress` values, where they were
+  encoded strings. This change leaves the bytes of the file unchanged.
+- **Breaking:** the Zcash stack moves to the librustzcash NU8 release
+  cohort `zl-common` requires. Every type these crates export through this
+  crate's API is the type of that cohort.
+- The wallet file changes in one embedded record. `zl-common` stores a
+  transparent output as version 2, which leaves out the encoded address. A
+  version 1 record still reads. An earlier release refuses a file that this
+  release has written. The Wallet Version stays at 45, because the reader of
+  an embedded record refuses a newer layout by itself.

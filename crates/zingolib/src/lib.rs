@@ -13,20 +13,17 @@ pub mod lightclient;
 pub mod netutils;
 #[cfg(feature = "perspective")]
 pub mod perspective;
-#[cfg(feature = "nym")]
 pub mod price;
 pub mod sync;
 pub mod utils;
 pub mod wallet;
 
-pub mod mixnet;
-
-#[cfg(any(test, feature = "testutils"))]
+#[cfg(any(test, feature = "experimental"))]
 pub mod mocks;
-#[cfg(any(test, feature = "testutils"))]
+#[cfg(any(test, feature = "experimental"))]
 pub mod testutils;
 
-pub use zingo_common_components::protocol::ActivationHeights;
+pub use zcash_protocol::local_consensus::LocalNetwork;
 pub use zl_netutils::default_indexer;
 pub use zl_netutils::ensure_default_crypto_provider;
 
@@ -42,8 +39,10 @@ pub use pepper_sync::wallet::{IronwoodNote, KeyIdInterface, OrchardNote, Sapling
 // This line includes the generated `git_description()` function directly into this scope.
 include!(concat!(env!("OUT_DIR"), "/git_description.rs"));
 
+#[cfg(not(feature = "runtime-sapling-params"))]
 pub struct SaplingParams;
 
+#[cfg(not(feature = "runtime-sapling-params"))]
 impl SaplingParams {
     pub const SPEND: &'static [u8] = include_bytes!(env!("SAPLING_SPEND_PARAMS"));
     pub const OUTPUT: &'static [u8] = include_bytes!(env!("SAPLING_OUTPUT_PARAMS"));

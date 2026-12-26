@@ -31,7 +31,6 @@ legacy = [
 [dependencies]
 # Zingo
 zl-common = { workspace = true, features = ["serialization"] }
-zingo_common_components.workspace = true
 
 # Zcash
 incrementalmerkletree = { workspace = true, optional = true }

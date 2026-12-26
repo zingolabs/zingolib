@@ -84,7 +84,7 @@ async fn verify_example_wallet_testnet_cbbhrwiilgbrababsshsmtpr_v26() {
 
     loaded_wallet_assert(
         client,
-        zingo_test_vectors::seeds::CHIMNEY_BETTER_SEED.to_string(),
+        crate::testutils::test_vectors::seeds::CHIMNEY_BETTER_SEED.to_string(),
         0,
         3,
     )
@@ -101,7 +101,7 @@ async fn verify_example_wallet_testnet_cbbhrwiilgbrababsshsmtpr_v27() {
 
     loaded_wallet_assert(
         wallet,
-        zingo_test_vectors::seeds::CHIMNEY_BETTER_SEED.to_string(),
+        crate::testutils::test_vectors::seeds::CHIMNEY_BETTER_SEED.to_string(),
         10177826,
         1,
     )
@@ -220,8 +220,8 @@ async fn loaded_wallet_assert(
 // todo: proptest enum
 #[tokio::test]
 async fn reload_wallet_from_file() {
+    use crate::testutils::test_vectors::seeds::CHIMNEY_BETTER_SEED;
     use crate::wallet::{LightWallet, WalletConfig};
-    use zingo_test_vectors::seeds::CHIMNEY_BETTER_SEED;
 
     let mut mid_client =
         NetworkSeedVersion::Testnet(TestnetSeedVersion::ChimneyBetter(ChimneyBetterVersion::V28))
@@ -266,11 +266,17 @@ async fn reload_wallet_from_file() {
         usk.to_bytes(Era::Orchard).expose_secret(),
         expected_usk.to_bytes(Era::Orchard).expose_secret()
     );
-    assert_eq!(usk.orchard().to_bytes(), expected_usk.orchard().to_bytes());
-    assert_eq!(usk.sapling().to_bytes(), expected_usk.sapling().to_bytes());
     assert_eq!(
-        usk.transparent().to_bytes(),
-        expected_usk.transparent().to_bytes()
+        usk.orchard().map(|key| key.to_bytes()),
+        expected_usk.orchard().map(|key| key.to_bytes())
+    );
+    assert_eq!(
+        usk.sapling().map(|key| key.to_bytes()),
+        expected_usk.sapling().map(|key| key.to_bytes())
+    );
+    assert_eq!(
+        usk.transparent().map(|key| key.to_bytes()),
+        expected_usk.transparent().map(|key| key.to_bytes())
     );
 
     // TODO: there were 3 UAs associated with this wallet, we reset to 1 to ensure index is upheld correctly and
@@ -610,8 +616,6 @@ fn data_wallets_corpus_parses_or_salvages() {
 mod validation {
     use proptest::prelude::*;
 
-    use zingo_common_components::protocol::ActivationHeights;
-
     use pepper_sync::keys::transparent::TransparentScope;
 
     use crate::config::ChainType;
@@ -627,7 +631,7 @@ mod validation {
     /// [`LightWallet::validate`] accepts every checked-in example wallet file.
     #[test]
     fn validate_accepts_every_example_wallet_fixture() {
-        let regtest = ChainType::Regtest(ActivationHeights::default());
+        let regtest = ChainType::DEFAULT_REGTEST;
         let fixtures = [
             (
                 NetworkSeedVersion::Regtest(RegtestSeedVersion::HospitalMuseum(

@@ -13,26 +13,25 @@ use std::sync::LazyLock;
 use indoc::indoc;
 use json::object;
 use tokio::runtime::Runtime;
+use zcash_keys::encoding::AddressCodec;
 use zingolib::PerformanceLevel;
-use zingolib::transparent;
 
 use zcash_address::unified::{Container, Encoding, Ufvk};
-use zcash_keys::address::Address;
 use zcash_keys::keys::UnifiedFullViewingKey;
 use zcash_protocol::TxId;
 use zcash_protocol::consensus::NetworkType;
 use zcash_protocol::value::Zatoshis;
 
-use zingo_common_components::protocol::ActivationHeights;
-use zingolib::data::{PollReport, proposal};
+use zingolib::data::parsed_address::parse_address_json;
+use zingolib::data::{PollOutcome, proposal};
 use zingolib::lightclient::migrate::{
-    ImmediateMigrationPhase, ImmediateMigrationStatus, PartSendResult, SplitOutcome, SplitPhase,
-    SplitStatus, SplitStep,
+    BatchReport, ImmediateMigrationPhase, ImmediateMigrationStatus, PartReport, PartSendOutcome,
+    SplitOutcome, SplitPhase, SplitStatus, SplitStep,
 };
 use zingolib::lightclient::{LightClient, SaveShutdown, TransmitProgressHandle};
 use zingolib::perspective::sync_progress;
 use zingolib::utils::conversion::txid_from_hex_encoded_str;
-use zingolib::wallet::keys::WalletAddressRef;
+use zingolib::wallet::keys::AddressOwnership;
 use zingolib::wallet::keys::unified::{ReceiverSelection, UnifiedKeyStore};
 use zingolib::wallet::migration::{self, MigrationPhase};
 use zingolib::{IronwoodNote, KeyIdInterface, OrchardNote, SaplingNote, SyncMode};
@@ -75,8 +74,6 @@ struct ProgressPeek {
     batch: zingolib::lightclient::migrate::BatchProgressHandle,
     drain: zingolib::lightclient::migrate::ImmediateMigrationProgressHandle,
     split: zingolib::lightclient::migrate::SplitProgressHandle,
-    #[cfg(feature = "nym")]
-    mixnet: tokio::sync::watch::Receiver<zingolib::mixnet::MixnetStatus>,
 }
 
 impl ProgressPeek {
@@ -86,8 +83,6 @@ impl ProgressPeek {
             batch: lightclient.batch_progress_handle(),
             drain: lightclient.immediate_migration_progress_handle(),
             split: lightclient.split_progress_handle(),
-            #[cfg(feature = "nym")]
-            mixnet: lightclient.subscribe_mixnet_status(),
         }
     }
 
@@ -103,10 +98,6 @@ impl ProgressPeek {
         }
         if let Some(status) = self.split.status() {
             return Some(split_progress_line(&status));
-        }
-        #[cfg(feature = "nym")]
-        if let Some(detail) = self.mixnet.borrow().bootstrap_detail.clone() {
-            return Some(detail);
         }
         None
     }
@@ -131,10 +122,9 @@ async fn transmit_txids<T: ToString, E: std::error::Error + Send + Sync + 'stati
 #[derive(Debug, thiserror::Error)]
 pub enum CommandError {
     #[error(transparent)]
-    Migration(#[from] MigrationCommandError),
-    #[cfg(feature = "nym")]
+    Migration(#[from] Box<MigrationCommandError>),
     #[error(transparent)]
-    Network(#[from] NetworkCommandError),
+    Network(#[from] Box<NetworkCommandError>),
     #[error("the `{0}` command runs only at the interactive prompt")]
     ReplOnly(String),
     #[error("the sync task panicked: {0}")]
@@ -144,6 +134,18 @@ pub enum CommandError {
     /// walks its whole source chain.
     #[error(transparent)]
     NotYetTyped(Box<dyn std::error::Error + Send + Sync + 'static>),
+}
+
+impl From<MigrationCommandError> for CommandError {
+    fn from(error: MigrationCommandError) -> Self {
+        Box::new(error).into()
+    }
+}
+
+impl From<NetworkCommandError> for CommandError {
+    fn from(error: NetworkCommandError) -> Self {
+        Box::new(error).into()
+    }
 }
 
 /// Separates one link of a rendered cause chain from the next at the
@@ -173,6 +175,13 @@ fn usage(command: &str, detail: impl std::fmt::Display) -> CommandError {
 
 /// The indent width of every JSON object the CLI prints.
 const JSON_INDENT: u16 = 2;
+
+/// `currentprice`: sources raced until 90 s (a Nym fetch at the README's design floor takes 30–90 s)
+const PRICE_LIMITS: zingolib::netutils::HttpLimits = zingolib::netutils::HttpLimits {
+    timeout: std::time::Duration::from_secs(90),
+    max_headers: 1 << 14,
+    max_body: 1 << 20,
+};
 
 /// Wraps a failure in the transitional [`CommandError::NotYetTyped`] variant, source chain and all.
 fn not_yet_typed(e: impl std::error::Error + Send + Sync + 'static) -> CommandError {
@@ -232,85 +241,23 @@ async fn change_server(
     }
 }
 
-/// Renders the wallet's judgment of an address into the `check_address` JSON.
-fn address_check_json(address_ref: Option<WalletAddressRef>) -> json::JsonValue {
-    address_ref.map_or(
-        json::object! { "is_wallet_address" => "false".to_string() },
-        |address_ref| match address_ref {
-            WalletAddressRef::Unified {
-                account_id,
-                address_index,
-                has_orchard,
-                has_sapling,
-                has_transparent,
-                encoded_address,
-            } => json::object! {
-                "is_wallet_address" => "true".to_string(),
-                "address_type" => "unified".to_string(),
-                "address_index" => address_index,
-                "account_id" => u32::from(account_id),
-                "has_orchard" => has_orchard,
-                "has_sapling" => has_sapling,
-                "has_transparent" => has_transparent,
-                "encoded_address" => encoded_address,
-            },
-            WalletAddressRef::OrchardInternal {
-                account_id,
-                diversifier_index,
-                encoded_address,
-            } => json::object! {
-                "is_wallet_address" => "true".to_string(),
-                "address_type" => "orchard_internal".to_string(),
-                "account_id" => u32::from(account_id),
-                "diversifier_index" => u128::from(diversifier_index).to_string(),
-                "encoded_address" => encoded_address,
-            },
-            WalletAddressRef::SaplingExternal {
-                account_id,
-                diversifier_index,
-                encoded_address,
-            } => json::object! {
-                "is_wallet_address" => "true".to_string(),
-                "address_type" => "sapling".to_string(),
-                "account_id" => u32::from(account_id),
-                "diversifier_index" => u128::from(diversifier_index).to_string(),
-                "encoded_address" => encoded_address,
-            },
-            WalletAddressRef::Transparent {
-                account_id,
-                scope,
-                address_index,
-                encoded_address,
-            } => json::object! {
-                "is_wallet_address" => "true".to_string(),
-                "address_type" => "transparent".to_string(),
-                "account_id" => u32::from(account_id),
-                "scope" => scope.to_string(),
-                "address_index" => address_index.index(),
-                "encoded_address" => encoded_address,
-            },
-        },
-    )
-}
-
 async fn check_address(
     address: &str,
     lightclient: &mut LightClient,
 ) -> Result<String, CommandError> {
-    match lightclient
+    let address = zcash_address::ZcashAddress::try_from_encoded(address).map_err(not_yet_typed)?;
+    let ownership = lightclient
         .wallet()
         .read()
         .await
-        .is_address_derived_by_keys(address)
-    {
-        Ok(address_ref) => Ok(address_check_json(address_ref).pretty(JSON_INDENT)),
-        Err(e) => Err(not_yet_typed(e)),
-    }
+        .address_ownership(&address)
+        .map_err(not_yet_typed)?;
+    Ok(AddressOwnership::json(ownership.as_ref()).pretty(JSON_INDENT))
 }
 
 async fn clear(lightclient: &mut LightClient) -> Result<String, CommandError> {
     lightclient.wallet().write().await.clear_all();
-    Ok(object! { "result" => "success" }.pretty(JSON_INDENT))
+    Ok("Wallet sync data cleared.".to_string())
 }
 
 async fn confirm(lightclient: &mut LightClient) -> Result<String, CommandError> {
@@ -319,35 +266,19 @@ async fn confirm(lightclient: &mut LightClient) -> Result<String, CommandError> 
 
 async fn decline(lightclient: &mut LightClient) -> Result<String, CommandError> {
     lightclient.clear_proposal().await;
-    Ok(object! { "result" => "success" }.pretty(JSON_INDENT))
+    Ok("The wallet holds no stored proposal.".to_string())
 }
 
-#[cfg(feature = "nym")]
 async fn current_price(lightclient: &mut LightClient) -> Result<String, CommandError> {
-    match lightclient.update_current_price().await {
-        Ok(fetch) => {
-            let zingolib::lightclient::PriceFetchRoute::Mixnet { via_socks5 } = &fetch.route;
-            let route = format!("over the mixnet via {via_socks5}");
-            Ok(format!(
-                "current price: {} USD (source: {}, rtt: {} ms, fetched {})",
-                fetch.usd,
-                fetch.source.name(),
-                fetch.round_trip.as_millis(),
-                route
-            ))
-        }
+    match lightclient.update_current_price(PRICE_LIMITS).await {
+        Ok(fetch) => Ok(format!(
+            "current price: {} USD (source: {}, rtt: {} ms, fetched over the mixnet)",
+            fetch.usd,
+            fetch.source.name(),
+            fetch.round_trip.as_millis(),
+        )),
         Err(e) => Err(not_yet_typed(e)),
     }
-}
-
-#[cfg(not(feature = "nym"))]
-async fn current_price(_lightclient: &mut LightClient) -> Result<String, CommandError> {
-    Ok(
-        "This build has no price fetch: price travels only over the Nym mixnet (ADR 0011), \
-         and this build switched off the default mixnet support at build time. Rebuild with \
-         default features (plain `cargo build`, or `makers run-cli`) to compile it in."
-            .to_string(),
-    )
 }
 
 async fn doctor(lightclient: &mut LightClient) -> Result<String, CommandError> {
@@ -361,8 +292,7 @@ async fn doctor(lightclient: &mut LightClient) -> Result<String, CommandError> {
 async fn delete(lightclient: &mut LightClient) -> Result<String, CommandError> {
     match lightclient.delete_wallet_file().await {
         Ok(()) => Ok(object! {
-            "result" => "success",
-            "wallet_path" => lightclient.wallet_path().to_str().expect("should be valid UTF-8"),
+            "wallet_path" => lightclient.wallet_path().to_string_lossy().into_owned(),
         }
         .pretty(JSON_INDENT)),
         Err(e) => Err(not_yet_typed(e)),
@@ -538,14 +468,14 @@ async fn taddress(
             "account" => u32::from(id.account_id()),
             "address_index" => id.address_index().index(),
             "scope" => id.scope().to_string(),
-            "encoded_address" => transparent::encode_address(&chain_type, transparent_address),
+            "encoded_address" => transparent_address.encode(&chain_type),
         }
         .pretty(JSON_INDENT)),
         Err(e) => Err(not_yet_typed(e)),
     }
 }
 
-/// The one optional argument of `notes` and `coins`: `all`, widening the
+/// The one optional argument of `notes` and `transparent outputs`: `all`, widening the
 /// listing to the spent outputs.
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OutputScope {
@@ -566,14 +496,14 @@ async fn notes(
     .pretty(JSON_INDENT))
 }
 
-async fn coins(
+async fn transparent_outputs(
     scope: Option<OutputScope>,
     lightclient: &mut LightClient,
 ) -> Result<String, CommandError> {
-    let all_coins = scope.is_some();
+    let all_transparent_outputs = scope.is_some();
     Ok(json::object! {
-        "transparent_coins" => json::JsonValue::from(
-            lightclient.wallet().read().await.coin_summaries(all_coins)
+        "transparent_outputs" => json::JsonValue::from(
+            lightclient.wallet().read().await.transparent_output_summaries(all_transparent_outputs)
         ),
     }
     .pretty(JSON_INDENT))
@@ -708,14 +638,14 @@ async fn send(
     }
 }
 
-async fn send_all(
+async fn send_all_shielded_funds(
     name: &str,
     args: &[String],
     lightclient: &mut LightClient,
 ) -> Result<String, CommandError> {
     let (address, memo) = utils::parse_send_all_args(&as_strs(args)).map_err(|e| usage(name, e))?;
     match lightclient
-        .propose_send_all(address, memo, zip32::AccountId::ZERO)
+        .propose_send_all_shielded_funds(address, memo, zip32::AccountId::ZERO)
         .await
     {
         Ok(proposal) => {
@@ -917,11 +847,11 @@ async fn sync(sub: SyncSubCommand, lightclient: &mut LightClient) -> Result<Stri
             )
         }
         SyncSubCommand::Poll => match lightclient.poll_sync() {
-            PollReport::NoHandle => Ok("Sync task has not been launched.".to_string()),
-            PollReport::NotReady => Ok("Sync task is not complete.".to_string()),
-            PollReport::Panicked(text) => Err(CommandError::SyncPanicked(text)),
-            PollReport::Ready(result) => match result {
-                Ok(sync_result) => Ok(sync_progress::SessionReport::from(sync_result).to_string()),
+            PollOutcome::NoHandle => Ok("Sync task has not been launched.".to_string()),
+            PollOutcome::NotReady => Ok("Sync task is not complete.".to_string()),
+            PollOutcome::Panicked(text) => Err(CommandError::SyncPanicked(text)),
+            PollOutcome::Ready(result) => match result {
+                Ok(sync_report) => Ok(sync_progress::SessionReport::from(sync_report).to_string()),
                 Err(e) => Err(not_yet_typed(e)),
             },
         },
@@ -1038,86 +968,7 @@ async fn wallet_kind(lightclient: &mut LightClient) -> Result<String, CommandErr
 }
 
 fn parse_address(address: &str) -> Result<String, CommandError> {
-    fn make_decoded_chain_pair(
-        address: &str,
-    ) -> Option<(
-        zcash_client_backend::address::Address,
-        zingolib::config::ChainType,
-    )> {
-        [
-            zingolib::config::ChainType::Mainnet,
-            zingolib::config::ChainType::Testnet,
-            zingolib::config::ChainType::Regtest(ActivationHeights::default()),
-        ]
-        .iter()
-        .find_map(|chain| Address::decode(chain, address).zip(Some(*chain)))
-    }
-    Ok(
-        if let Some((recipient_address, chain_name)) = make_decoded_chain_pair(address) {
-            #[allow(unreachable_patterns)]
-            let chain_name_string = match chain_name {
-                zingolib::config::ChainType::Mainnet => "main",
-                zingolib::config::ChainType::Testnet => "test",
-                zingolib::config::ChainType::Regtest(_) => "regtest",
-                _ => unreachable!("Invalid chain type"),
-            };
-            match recipient_address {
-                Address::Sapling(_) => object! {
-                    "status" => "success",
-                    "chain_name" => chain_name_string,
-                    "address_kind" => "sapling",
-                }
-                .to_string(),
-                Address::Transparent(_) => object! {
-                    "status" => "success",
-                    "chain_name" => chain_name_string,
-                    "address_kind" => "transparent",
-                }
-                .to_string(),
-                Address::Tex(_) => object! {
-                    "status" => "success",
-                    "chain_name" => chain_name_string,
-                    "address_kind" => "tex",
-                }
-                .to_string(),
-                Address::Unified(ua) => {
-                    let mut receivers_available = vec![];
-                    if ua.sapling().is_some() {
-                        receivers_available.push("sapling");
-                    }
-                    if ua.transparent().is_some() {
-                        receivers_available.push("transparent");
-                    }
-                    if ua.orchard().is_some() {
-                        receivers_available.push("orchard");
-                        object! {
-                        "status" => "success",
-                        "chain_name" => chain_name_string,
-                        "address_kind" => "unified",
-                        "receivers_available" => receivers_available,
-                        "only_orchard_ua" => zcash_keys::address::UnifiedAddress::from_receivers(ua.orchard().copied(), None, None, None, None).expect("To construct UA").encode(&chain_name),
-                    }
-                    .to_string()
-                    } else {
-                        object! {
-                            "status" => "success",
-                            "chain_name" => chain_name_string,
-                            "address_kind" => "unified",
-                            "receivers_available" => receivers_available,
-                        }
-                        .to_string()
-                    }
-                }
-            }
-        } else {
-            object! {
-                "status" => "Invalid address",
-                "chain_name" => json::JsonValue::Null,
-                "address_kind" => json::JsonValue::Null,
-            }
-            .to_string()
-        },
-    )
+    Ok(parse_address_json(address).to_string())
 }
 
 fn parse_viewkey(viewkey: &str) -> Result<String, CommandError> {
@@ -1178,7 +1029,6 @@ async fn split(
     Ok(run_split(sub, lightclient).await?)
 }
 
-#[cfg(feature = "nym")]
 async fn network(
     sub: Option<NetworkSubCommand>,
     lightclient: &mut LightClient,
@@ -1186,81 +1036,8 @@ async fn network(
     Ok(network_command(sub.unwrap_or(NetworkSubCommand::Status), lightclient).await?)
 }
 
-/// This consumer's platform hints for provisioning the `nym-proxy` binary:
-/// the explicit flag value and the executable-sibling bundled directory
-/// (where the `bundle-nym-proxy` workbench tool places the binary).
-/// [`zingolib::mixnet::provision`] owns the precedence rule and its tests
-/// (ADR 0024); this names only what zingolib cannot know by itself. Shared
-/// by the session driver call at startup and the `network on` command.
-#[cfg(feature = "nym")]
-pub(crate) fn spawn_hints(explicit: Option<&str>) -> zingolib::mixnet::provision::SpawnHints<'_> {
-    use zingolib::mixnet::provision::{self, SpawnHints};
-    SpawnHints {
-        explicit,
-        bundled_dir: provision::executable_sibling_dir(),
-    }
-}
-
-#[cfg(feature = "nym")]
-pub(crate) fn spawned_resolution(
-    started: zingolib::mixnet::SessionStarted,
-) -> Result<zingolib::mixnet::provision::ProxyResolution, NetworkCommandError> {
-    use zingolib::mixnet::SessionStarted;
-    match started {
-        SessionStarted::Spawned { resolution } => Ok(resolution),
-        other @ (SessionStarted::OptedOut | SessionStarted::Attached { .. }) => {
-            Err(NetworkCommandError::NotSpawned { started: other })
-        }
-    }
-}
-
-#[cfg(feature = "nym")]
-fn provisioning_remedy(failure: &zingolib::mixnet::SessionStartError) -> String {
-    use zingolib::mixnet::SessionStartError;
-    use zingolib::mixnet::provision::{NYM_PROXY_ENV, ProxySource};
-    match failure {
-        SessionStartError::Spawn { resolution, .. } => match &resolution.source {
-            ProxySource::Explicit => {
-                ". Check the path given to --nym-proxy or `network on`".to_string()
-            }
-            ProxySource::Environment => format!(". Check the path in ${NYM_PROXY_ENV}"),
-            ProxySource::Bundled => {
-                ". The bundled binary did not start; rebuild it with `makers bundle-nym-proxy`"
-                    .to_string()
-            }
-            ProxySource::PathLookup { .. } => format!(
-                ". A plain cargo build never produces nym-proxy: run `makers bundle-nym-proxy` \
-                 (with --release for a release build) to place it beside the wallet, or pass \
-                 --nym-proxy <path>, or set ${NYM_PROXY_ENV}"
-            ),
-        },
-        SessionStartError::Attach { .. } => String::new(),
-    }
-}
-
-/// Typed failure of the `network` command family. The family exists only
-/// with the mixnet capability compiled in: a build without it has no
-/// `network` command, because Offline Mode is the only mode such a build
-/// can be in (ADR 0026).
-#[cfg(feature = "nym")]
 #[derive(Debug, thiserror::Error)]
 pub enum NetworkCommandError {
-    /// `network probe` runs only over the mixnet route; this carries the
-    /// typed refusal naming the transport state and its remedy.
-    #[error(transparent)]
-    Probe(#[from] zingolib::lightclient::error::LightClientError),
-    #[error("Mixnet Mode could not start{}", provisioning_remedy(.source))]
-    ProxyStart {
-        source: zingolib::mixnet::SessionStartError,
-    },
-    #[error("the session driver reported {started} where a spawned nym-proxy was expected")]
-    NotSpawned {
-        started: zingolib::mixnet::SessionStarted,
-    },
-    /// The proxy spawned but its bootstrap reached a terminal failure while
-    /// the command waited; re-enabling spawns a fresh proxy.
-    #[error("the mixnet bootstrap failed: {report}. Re-enable with `network on`.")]
-    Bootstrap { report: String },
     #[error("no Session Indexer could be bound")]
     Indexer {
         #[source]
@@ -1272,59 +1049,22 @@ pub enum NetworkCommandError {
 /// derive grammar before any wallet access.
 #[derive(clap::Subcommand, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum NetworkSubCommand {
-    #[command(about = "Report the mixnet state: off, bootstrapping, or ready")]
+    #[command(about = "Report the uplink's status and the transport it runs over")]
     Status,
     #[command(
         about = "Bind the Session Indexer (the one named at launch or by `change_server`, else \
-                 the chain's Default Indexer), then start the nym-proxy child and route \
-                 transmissions through the mixnet"
+                 the chain's Default Indexer) and connect over the build's transport"
     )]
-    On {
-        #[arg(value_name = "proxy_path")]
-        path: Option<String>,
-    },
+    On,
     #[command(
         about = "Disconnect every network capability of the session, keeping any stored consent"
     )]
     Off,
-    #[command(about = "Probe indexer liveness over the mixnet route")]
-    Probe {
-        #[arg(value_name = "indexer_uri", value_parser = parse_probe_target)]
-        target: Option<http::Uri>,
-    },
     #[command(about = "Show per-indexer attempts across sessions")]
     History,
 }
 
-/// https on port 443 only in a mixnet build — the one endpoint shape the
-/// exit policy carries — so the grammar refuses anything else up front,
-/// while a build without the feature defers to the typed refusal.
-fn parse_probe_target(raw: &str) -> Result<http::Uri, String> {
-    let uri = raw
-        .parse::<http::Uri>()
-        .map_err(|_| "not a valid indexer uri to probe".to_string())?;
-    #[cfg(feature = "nym")]
-    if !zingolib::mixnet::probe::probe_eligible(&uri) {
-        return Err("probe targets must be https on port 443".to_string());
-    }
-    Ok(uri)
-}
-
-#[cfg(feature = "nym")]
-use zingolib::netutils::time::PROBE_LEG_TIMEOUT;
-
-/// Render one mixnet liveness probe. Pure, pinned by unit tests.
-#[cfg(feature = "nym")]
-fn render_mixnet_probe(probe: &zingolib::mixnet::probe::MixnetProbe) -> String {
-    let leg = |leg: &zingolib::mixnet::probe::ProbeLeg| match &leg.outcome {
-        Ok(success) => format!("ok in {}ms: height {}", leg.millis, success.height),
-        Err(failure) => format!("FAILED after {}ms: {failure}", leg.millis),
-    };
-    format!("{}\n  mixnet:   {}", probe.host, leg(&probe.leg))
-}
-
 /// Renders this session's accumulated per-indexer record for `network history`.
-#[cfg(feature = "nym")]
 fn nym_history_command(lightclient: &LightClient) -> String {
     render_history(
         &lightclient.indexer_history_handle().load(),
@@ -1338,7 +1078,6 @@ fn nym_history_command(lightclient: &LightClient) -> String {
 /// Render this session's per-indexer history as per-host, per-route
 /// aggregates, most-attempted hosts first. Pure over the loaded attempts and
 /// a caller-supplied "now" so tests pin the ages.
-#[cfg(feature = "nym")]
 fn render_history(
     attempts: &[zingolib::lightclient::indexer_history::IndexerAttempt],
     now_unix_secs: u64,
@@ -1410,51 +1149,55 @@ fn render_history(
     lines.join("\n")
 }
 
-/// Render the `network status` line for a Mixnet Mode, the live bootstrap
-/// progress while bootstrapping, and the local SOCKS5 address when ready.
-/// Pure, so the user-facing mode strings are pinned by unit tests and
-/// reusable by any other frontend.
-#[cfg(feature = "nym")]
-fn render_status(
-    mode: zingolib::mixnet::Indicator,
-    socks5_addr: Option<&str>,
-    bootstrap_detail: Option<&str>,
-) -> String {
-    use zingolib::mixnet::Indicator;
-
-    match mode {
-        Indicator::Unattached => "Mixnet Mode: unattached. The mixnet has not been enabled: \
-             price-fetch refuses, and send refuses under the mixnet transmit policy. Run \
-             `network on` to enable the mixnet."
-            .to_string(),
-        Indicator::SwitchedOff => {
-            "Mixnet Mode: switched off (price-fetch refuses; send follows the transmit policy)"
-                .to_string()
+/// `Indexer: <link>` + `, Nym: <client>` with the mixnet on; `Network: offline` otherwise
+pub(crate) fn render_network_status(status: Option<&zingolib::netutils::NetworkStatus>) -> String {
+    match status {
+        None => "Network: offline".to_string(),
+        Some(zingolib::netutils::NetworkStatus { indexer, nym: None }) => {
+            format!("Indexer: {indexer}")
         }
-        Indicator::Bootstrapping => match bootstrap_detail {
-            Some(detail) => format!(
-                "Mixnet Mode: bootstrapping, {detail} (send and price-fetch are unavailable \
-                 until ready)"
-            ),
-            None => "Mixnet Mode: bootstrapping (send and price-fetch are unavailable until ready)"
-                .to_string(),
-        },
-        Indicator::Ready => match socks5_addr {
-            Some(addr) => format!("Mixnet Mode: ready (SOCKS5 {addr})"),
-            None => "Mixnet Mode: ready".to_string(),
-        },
-        Indicator::Died => "Mixnet Mode: died. The proxy exited unexpectedly. Send and \
-             price-fetch refuse and will not fall back to nakednet. Run `network on` to \
-             restart the proxy."
-            .to_string(),
+        Some(zingolib::netutils::NetworkStatus {
+            indexer,
+            nym: Some(nym),
+        }) => format!("Indexer: {indexer}, Nym: {nym}"),
     }
 }
 
-/// The IP-correlation disclaimer this frontend shows alongside every Mixnet
-/// Mode status.
-#[cfg(feature = "nym")]
+/// Network status + the route transmissions take
+fn render_status(status: Option<&zingolib::netutils::NetworkStatus>, mixnet: bool) -> String {
+    let route = match mixnet {
+        true => "transmissions and price-fetch travel the Nym mixnet",
+        false => "nakednet only: transmissions show the indexer this machine's IP",
+    };
+    let network = render_network_status(status);
+    match status {
+        None => format!("{network}. Run `network on` to connect ({route})."),
+        Some(_) => format!("{network} ({route})"),
+    }
+}
+
+fn render_live_status(lightclient: &LightClient) -> String {
+    let status = lightclient.network_status();
+    let status = status.borrow();
+    render_status(
+        status.as_ref(),
+        travels_the_mixnet(status.as_ref(), lightclient.sends_over_nakednet()),
+    )
+}
+
+fn travels_the_mixnet(
+    status: Option<&zingolib::netutils::NetworkStatus>,
+    nakednet_sends: bool,
+) -> bool {
+    match status {
+        Some(status) => status.nym.is_some(),
+        None => !nakednet_sends,
+    }
+}
+
+/// Shown alongside every uplink status
 const IP_CORRELATION_DISCLAIMER: &str = "\
-IP-correlation risk: Mixnet Mode covers only transaction transmission and \
+IP-correlation risk: the mixnet covers only transaction transmission and \
 price-fetch. Wallet synchronization always uses the ordinary connection, so \
 the sync indexer (and any network operator on that path) sees your IP \
 address and can correlate it with the transactions you transmit; reusing the \
@@ -1462,210 +1205,51 @@ same IP across sessions can reveal your wallet's total balance to that \
 operator. To hide your IP during synchronization as well, route the wallet \
 through a system-level VPN or NymVPN. See ZIP-0318.";
 
-/// Render the Mixnet Mode status line followed by the IP-correlation
-/// disclaimer.
-#[cfg(feature = "nym")]
-fn render_status_with_disclaimer(
-    mode: zingolib::mixnet::Indicator,
-    socks5_addr: Option<&str>,
-    bootstrap_detail: Option<&str>,
-) -> String {
-    format!(
-        "{}\n\n{}",
-        render_status(mode, socks5_addr, bootstrap_detail),
-        IP_CORRELATION_DISCLAIMER,
-    )
-}
-
-/// The terminal readings of one bootstrap wait.
-#[cfg(feature = "nym")]
-#[derive(Debug, PartialEq, Eq)]
-enum BootstrapOutcome {
-    Ready {
-        exits: Vec<zingolib::mixnet::ExitNodeId>,
-    },
-    Failed {
-        report: String,
-    },
-}
-
-/// Renders the bound Exit Nodes for the `network on` success report,
-/// shortening each identity for the terminal.
-#[cfg(feature = "nym")]
-pub(crate) fn render_exit_nodes(exits: &[zingolib::mixnet::ExitNodeId]) -> String {
-    fn shorten(identity: &str) -> String {
-        if identity.chars().count() > 15 {
-            let head: String = identity.chars().take(12).collect();
-            format!("{head}…")
-        } else {
-            identity.to_string()
-        }
-    }
-    let named: Vec<String> = exits.iter().map(|exit| shorten(exit.as_str())).collect();
-    match named.len() {
-        0 => String::new(),
-        1 => format!(" Exit Node bound: {}.", named[0]),
-        _ => format!(" Exit Nodes bound: {}.", named.join(", ")),
-    }
-}
-
-/// Waits on the status subscription until the bootstrap reaches a terminal
-/// mode, so `network on` reports an outcome instead of a promise to poll.
-#[cfg(feature = "nym")]
-async fn await_bootstrap_outcome(
-    mut rx: tokio::sync::watch::Receiver<zingolib::mixnet::MixnetStatus>,
-) -> BootstrapOutcome {
-    use zingolib::mixnet::Indicator;
-    let mut was_bootstrapping = false;
-    loop {
-        let status = rx.borrow_and_update().clone();
-        match status.mode {
-            Indicator::Ready => {
-                return BootstrapOutcome::Ready {
-                    exits: status.exits.clone(),
-                };
-            }
-            Indicator::Died => {
-                let cause = status
-                    .death
-                    .as_ref()
-                    .and_then(|death| death.detail.as_ref())
-                    .map(|detail| format!(": {detail}"))
-                    .unwrap_or_default();
-                return BootstrapOutcome::Failed {
-                    report: format!("the mixnet transport died{cause}"),
-                };
-            }
-            Indicator::Bootstrapping => was_bootstrapping = true,
-            Indicator::Unattached | Indicator::SwitchedOff if was_bootstrapping => {
-                return BootstrapOutcome::Failed {
-                    report: format!("the bootstrap ended in mode {}", status.mode),
-                };
-            }
-            Indicator::Unattached | Indicator::SwitchedOff => {}
-        }
-        if rx.changed().await.is_err() {
-            return BootstrapOutcome::Failed {
-                report: "the mixnet status channel closed".to_string(),
-            };
-        }
-    }
-}
-
-/// The body of the `network` command; the command exists only with the
-/// mixnet transport compiled in (ADR 0026).
-#[cfg(feature = "nym")]
 async fn network_command(
     sub: NetworkSubCommand,
     lightclient: &mut LightClient,
 ) -> Result<String, NetworkCommandError> {
     match sub {
-        NetworkSubCommand::Status => {
-            let socks5 = lightclient
-                .mixnet_socks5_addr()
-                .map(|addr| addr.to_string());
-            Ok(render_status_with_disclaimer(
-                lightclient.read_mixnet_indicator(),
-                socks5.as_deref(),
-                lightclient.mixnet_bootstrap_detail().as_deref(),
-            ))
-        }
-        NetworkSubCommand::On { path } => {
-            // In an offline session, `network on` is itself the
-            // Connectivity Consent act (ADR 0026, amending ADR 0025's
-            // act list): the session switches to Online Mode for this
-            // session only. It binds the Session Indexer choice the client
-            // holds: the `--server` named at launch or the last
-            // `change_server`, which `network off` keeps, else the chain's
-            // Default Indexer as `--online` binds at launch (zingo-adrs
-            // zingolib/0063). Only then does it bootstrap the mixnet. A
-            // session that already holds an Indexer keeps it.
-            let (indexer, bound_here) = match lightclient.connected_indexer_uri() {
+        NetworkSubCommand::Status => Ok(format!(
+            "{}\n\n{IP_CORRELATION_DISCLAIMER}",
+            render_live_status(lightclient),
+        )),
+        NetworkSubCommand::On => {
+            // In an offline session `network on` is itself the Connectivity
+            // Consent act (ADR 0026), for this session only. A session that
+            // already holds an Indexer keeps it (zingo-adrs zingolib/0063).
+            let (indexer, went_online) = match lightclient.connected_indexer_uri() {
                 Some(held) => (held, false),
-                None => {
-                    let bound = lightclient
+                None => (
+                    lightclient
                         .go_online()
                         .await
-                        .map_err(|source| NetworkCommandError::Indexer { source })?;
-                    (bound, true)
-                }
+                        .map_err(|source| NetworkCommandError::Indexer { source })?,
+                    true,
+                ),
             };
-            // `network on` waits out the standing client's proven birth: the
-            // command returns with a client whose exit carried a round trip.
-            // The enable itself waited out the proven birth — the six-birth
-            // budget bounds the wait, the supervisor's lifecycle timeout
-            // bounds each bootstrap inside it, and the dispatch seam's
-            // progress heartbeat narrates it — so the session channel holds
-            // the settled outcome and reading it does not block.
-            let bootstrap = async {
-                let started = lightclient
-                    .start_mixnet_session(
-                        zingolib::mixnet::ProvisionStrategy::Spawn(spawn_hints(path.as_deref())),
-                        zingolib::mixnet::MixnetStartPolicy::ForcedOn,
-                    )
-                    .await
-                    .map_err(|source| NetworkCommandError::ProxyStart { source })?;
-                let resolution = spawned_resolution(started)?;
-                match await_bootstrap_outcome(lightclient.subscribe_mixnet_status()).await {
-                    BootstrapOutcome::Ready { exits } => Ok((resolution, exits)),
-                    BootstrapOutcome::Failed { report } => {
-                        Err(NetworkCommandError::Bootstrap { report })
-                    }
-                }
-            };
-            match bootstrap.await {
-                Ok((resolution, exits)) => Ok(format!(
-                    "Session Indexer {indexer}. Mixnet Mode ready; the nym proxy at \
-                     {resolution} serves send and price-fetch over the mixnet.{}",
-                    render_exit_nodes(&exits)
-                )),
-                Err(error) => {
-                    // Fail closed, as the launch path does: a consent act
-                    // whose mixnet never came up leaves no Indexer behind
-                    // it, so the session returns to the unconsented posture.
-                    // `go_offline` also vacates the mixnet slot, death report
-                    // included, and that is deliberate: the command loop
-                    // reads any non-Unattached slot as consent, so a slot
-                    // left in the died state would keep the session in
-                    // Online Mode with no Indexer. The failure is reported
-                    // once, here, in this command's own error; a later
-                    // `network status` shows plain off. A session that
-                    // brought its own Indexer keeps everything, including
-                    // the died slot, because nothing of its consent is
-                    // being undone.
-                    if bound_here {
-                        lightclient.go_offline().await;
-                    }
-                    Err(error)
-                }
-            }
+            let notice = crate::nakednet_notice(went_online, lightclient.sends_over_nakednet())
+                .map(|notice| format!("{notice}\n\n"))
+                .unwrap_or_default();
+            Ok(format!(
+                "{notice}Session Indexer {indexer}. {}",
+                render_live_status(lightclient),
+            ))
         }
         NetworkSubCommand::Off => {
             // Zero-emission teardown: the session drops to the unconsented
-            // posture, never to nakednet transmit, and the stored standing
-            // consent is untouched (`--forget-online` is the erasure act).
+            // posture, and the stored standing consent is untouched
+            // (`--forget-online` is the erasure act).
             lightclient.go_offline().await;
             Ok(
-                "Network off: the nym proxy is stopped, the Indexer connection is dropped \
-                 (its choice is kept for `network on` to rebind), and in-flight sync is \
+                "Network off: the uplink is closed (the Indexer choice is kept for \
+                 `network on` to rebind), and in-flight sync is \
                  stopped. Nothing network-visible is emitted until \
                  `network on` re-consents for this session. The stored Connectivity \
                  Consent record is untouched: a standing consent, if recorded, attaches \
                  the next launch again (`--forget-online` erases it)."
                     .to_string(),
             )
-        }
-        NetworkSubCommand::Probe { target } => {
-            // Probing runs only over the mixnet route; the typed refusal
-            // below names the transport state and its remedy.
-            let probes = lightclient
-                .probe_destinations(target, PROBE_LEG_TIMEOUT)
-                .await?;
-            Ok(probes
-                .iter()
-                .map(render_mixnet_probe)
-                .collect::<Vec<_>>()
-                .join("\n"))
         }
         NetworkSubCommand::History => Ok(nym_history_command(lightclient)),
     }
@@ -1683,14 +1267,10 @@ fn render_transmit_report(report: &zingolib::lightclient::send::TransmitReport) 
             "destination" => destination.clone(),
             "rtt_ms" => rtt_ms,
         },
-        TransmitRoute::Mixnet {
-            destination,
-            via_socks5,
-        } => object! {
+        TransmitRoute::Mixnet { destination } => object! {
             "txid" => report.txid.to_string(),
             "over_mixnet" => true,
             "destination" => destination.clone(),
-            "via_socks5" => via_socks5.clone(),
             "rtt_ms" => rtt_ms,
         },
     }
@@ -1787,15 +1367,40 @@ fn txids_json<T: ToString>(txids: &[T]) -> json::JsonValue {
 /// Runs the `migrate` command. Its errors cross the dispatch seam as
 /// [`CommandError::Migration`].
 async fn run_migrate(lightclient: &mut LightClient) -> Result<String, MigrationCommandError> {
-    let summary = lightclient
+    let report = lightclient
         .migrate_to_ironwood(zip32::AccountId::ZERO)
         .await?;
     Ok(object! {
-        "split_txids" => txids_json(&summary.split_txids),
-        "part_txids" => txids_json(&summary.part_txids),
-        "residual" => summary.residual,
+        "split_txids" => txids_json(&report.split_txids),
+        "part_txids" => txids_json(&report.part_txids),
+        "residual" => report.residual,
     }
     .pretty(JSON_INDENT))
+}
+
+fn batch_report_json(report: &BatchReport) -> json::JsonValue {
+    let part_reports: Vec<json::JsonValue> =
+        report.part_reports.iter().map(part_report_json).collect();
+    object! {
+        "part_reports" => part_reports,
+        "halted" => report.halted.clone(),
+    }
+}
+
+fn part_report_json(part_report: &PartReport) -> json::JsonValue {
+    let outcome = match &part_report.outcome {
+        PartSendOutcome::Sent(txid) => object! { "sent" => txid.to_string() },
+        PartSendOutcome::Slid => object! { "slid" => true },
+        PartSendOutcome::NotDue {
+            window_opens_unix_time,
+        } => object! { "not_due_until" => *window_opens_unix_time },
+        PartSendOutcome::Failed { error } => object! { "failed" => error.clone() },
+    };
+    object! {
+        "part" => part_report.part.0,
+        "denomination" => part_report.denomination,
+        "outcome" => outcome,
+    }
 }
 
 /// Runs one `migration` sub-command.
@@ -1867,28 +1472,7 @@ async fn run_migration(
                 .await
                 .map_err(MigrationCommandError::Sync)?;
             let report = lightclient.execute_due_parts(spacing).await?;
-            object! {
-                "outcomes" => report
-                    .outcomes
-                    .iter()
-                    .map(|outcome| object! {
-                        "part" => outcome.part.0,
-                        "denomination" => outcome.denomination,
-                        "result" => match &outcome.result {
-                            PartSendResult::Sent(txid) => object! { "sent" => txid.to_string() },
-                            PartSendResult::Slid => object! { "slid" => true },
-                            PartSendResult::NotDue { window_opens_unix_time } => {
-                                object! { "not_due_until" => *window_opens_unix_time }
-                            }
-                            PartSendResult::Failed { error } => {
-                                object! { "failed" => error.clone() }
-                            }
-                        },
-                    })
-                    .collect::<Vec<_>>(),
-                "halted" => report.halted,
-            }
-            .pretty(JSON_INDENT)
+            batch_report_json(&report).pretty(JSON_INDENT)
         }
         MigrationSubCommand::Auto => {
             lightclient
@@ -2044,7 +1628,7 @@ fn split_progress_line(status: &SplitStatus) -> String {
 /// `plan` previews from wallet state and sends nothing. `now` transmits, and
 /// writes progress lines to stderr while it runs.
 ///
-/// Returns the summary as JSON.
+/// Returns the report as JSON.
 async fn run_drain(
     sub: DrainSubCommand,
     lightclient: &mut LightClient,
@@ -2063,14 +1647,14 @@ async fn run_drain(
             .pretty(JSON_INDENT)
         }
         DrainSubCommand::Now => {
-            let summary = lightclient
+            let report = lightclient
                 .quick_immediate_migration(zip32::AccountId::ZERO, true)
                 .await?;
             object! {
-                "txids" => txids_json(&summary.txids),
-                "migrated" => summary.migrated,
-                "fee" => summary.fee,
-                "residual" => summary.residual,
+                "txids" => txids_json(&report.txids),
+                "migrated" => report.migrated,
+                "fee" => report.fee,
+                "residual" => report.residual,
             }
             .pretty(JSON_INDENT)
         }
@@ -2149,7 +1733,8 @@ pub(crate) enum CliCommand {
         long_about = concat!(
             "Sign the latest proposal without transmitting it, for offline signing. No\n",
             "Indexer needed. The transactions are stored Calculated, for 'transmit' to send\n",
-            "later. Needs a proposal from 'send', 'send_all' or 'shield' first.\n",
+            "later. Needs a proposal from 'send', 'send_all_shielded_funds' or 'shield'\n",
+            "first.\n",
             "\n",
             "In Offline mode the expiry is retargeted to the last height before the next\n",
             "network upgrade, the longest life a pre-signed Zcash transaction can have.\n",
@@ -2187,25 +1772,15 @@ pub(crate) enum CliCommand {
     #[command(
         about = "Clear the wallet state, rolling back the wallet to an empty state.",
         long_about = indoc! {r"
-            Drop every note, coin and transaction, leaving the wallet to sync from scratch.
+            Drop every note, transparent output and transaction, leaving the wallet to sync from scratch.
         "}
     )]
     Clear,
     #[command(
-        about = "Show the wallet's coins (transparent outputs).",
-        long_about = indoc! {r"
-            Show the wallet's coins (transparent outputs). `all` includes spent ones.
-        "}
-    )]
-    Coins {
-        #[arg(value_enum)]
-        scope: Option<OutputScope>,
-    },
-    #[command(
         about = "Build and transmit the latest proposal, then resume sync.",
         long_about = concat!(
             "Build and transmit the latest proposal, then resume sync. Needs a proposal\n",
-            "from 'send', 'send_all' or 'shield' first.\n",
+            "from 'send', 'send_all_shielded_funds' or 'shield' first.\n",
             "\n",
             "Example:\n",
             "    send ",
@@ -2224,24 +1799,26 @@ pub(crate) enum CliCommand {
         long_about = indoc! {r"
             Fetch the current ZEC price over the Nym mixnet. USD only.
 
-            The fetch races all three price sources (gemini, kraken,
-            coingecko) through the tunnel and reports the first answer,
+            The fetch races every price source (kraken, coinbase, bitfinex,
+            okx, mexc, bitget, poloniex, htx, binance-us) through the
+            tunnel and reports the first answer,
             naming the winning source and the round-trip time.
 
-            Price travels only over the mixnet (ADR 0011): the fetch runs while
-            Mixnet Mode is ready and refuses in every other state, including
-            switched off — the nakednet consent covers sends, never price,
+            Price travels only over the mixnet (ADR 0011): the fetch refuses
+            whenever the session's transport would show the price source this
+            machine's IP — the nakednet consent covers sends, never price,
             because the price source is a third party outside the Zcash
-            ecosystem. A build without the `nym` feature has no price fetch.
+            ecosystem.
         "}
     )]
     CurrentPrice,
     #[command(
         about = "Drop the latest proposal, letting sync resume.",
         long_about = indoc! {r"
-            Drop the proposal that 'send', 'send_all' or 'shield' stored, without
-            transmitting it. A stored proposal holds sync paused until 'confirm',
-            'calculate' or this command settles it. Succeeds with no proposal stored.
+            Drop the proposal that 'send', 'send_all_shielded_funds' or 'shield'
+            stored, without transmitting it. A stored proposal holds sync paused
+            until 'confirm', 'calculate' or this command settles it. Succeeds with
+            no proposal stored.
         "}
     )]
     Decline,
@@ -2314,8 +1891,10 @@ pub(crate) enum CliCommand {
     #[command(
         about = "Print the most the wallet can send to a given address.",
         long_about = indoc! {r"
-            Print the most the wallet can send to an address: shielded spendable
-            balance less the fee. Mid-sync this can trail the confirmed balance.
+            Print the most the wallet can send to an address in one transaction:
+            shielded spendable balance less the fee. A wallet with too many notes for
+            one transaction can send the rest afterwards. Mid-sync this can trail the
+            confirmed balance.
         "},
         override_usage = concat!(
             "max_send_value <address>\n",
@@ -2399,38 +1978,30 @@ pub(crate) enum CliCommand {
     // Without the mixnet capability there is no `network` command at all:
     // Offline Mode is the only mode such a build can be in (ADR 0026), so
     // no command may exist that could change the session's posture.
-    #[cfg(feature = "nym")]
     #[command(
         about = "Control the network posture and mixnet transport; `network on` switches an \
                  unconsented offline session to ONLINE MODE.",
         long_about = indoc! {r"
-            Control the session's network posture and its mixnet transport
+            Control the session's network posture and report its uplink
             (the mixnet is Nym; the name is implicit).
 
-            With Mixnet Mode on, send and price-fetch route over the mixnet and
-            fail closed while it bootstraps, never falling back to nakednet.
+            In a build with the mixnet, send and price-fetch route over it and
+            never fall back to nakednet.
 
             WARNING: in an unconsented offline session, `network on` is itself
             the consent act: it switches the session to ONLINE MODE, for this
             session only. The session binds the indexer it was given, by
             `--server` at launch or by `change_server`, which `network off`
             remembers; without one it binds the chain's Default Indexer, as
-            `--online` does at launch. Only then does it bootstrap the
-            mixnet (ADR 0026); a session that already holds an indexer keeps
-            it. A bootstrap that fails after a fresh bind drops the indexer
-            again and reports the failure once, in this command's output:
-            the session is unconsented afterwards, so `network status` says
-            off without the cause. A deliberate --offline session does not
+            `--online` does at launch (ADR 0026); a session that already holds
+            an indexer keeps it. A deliberate --offline session does not
             offer this command; relaunch without --offline instead.
 
-            `status` reports off, bootstrapping or ready. `on` starts the
-            nym-proxy child, taking the binary from the given path, else
-            $ZINGO_NYM_PROXY, else one bundled beside this binary, else PATH.
+            `status` reports the uplink's status and the route transmissions
+            take. `on` binds the indexer and connects.
             `off` disconnects every network capability of the session, keeping
             any stored standing consent; `network on` re-consents (ADR 0032).
-            `probe` runs GetLatestBlock over the mixnet route to establish an
-            indexer's liveness; it requires the mixnet and touches no
-            nakednet endpoint. `history` shows the indexer attempts this
+            `history` shows the indexer attempts this
             session recorded; nothing survives the session that made it.
         "}
     )]
@@ -2606,8 +2177,12 @@ pub(crate) enum CliCommand {
     #[command(
         about = "Propose a transfer of all shielded ZEC to one address, for 'confirm' to transmit.",
         long_about = concat!(
-            "Propose a transfer of every shielded ZEC to one address. Shows the fee,\n",
-            "then 'confirm' transmits it.\n",
+            "Propose a transfer of every shielded ZEC to one address. Shows the amount\n",
+            "and the fee, then 'confirm' transmits it.\n",
+            "\n",
+            "One transaction holds a limited number of notes. A wallet with more notes\n",
+            "sends the most valuable ones and keeps the rest: run the command again after\n",
+            "the send confirms.\n",
             "\n",
             "The proposal holds sync paused until it is settled: 'confirm' or 'calculate'\n",
             "to go ahead, 'decline' to drop it.\n",
@@ -2615,7 +2190,7 @@ pub(crate) enum CliCommand {
             "Skips transparent funds: shield those first, see `help shield`.\n",
             "\n",
             "Example:\n",
-            "    send_all ",
+            "    send_all_shielded_funds ",
             crate::examples::sapling_address!(),
             " \"",
             crate::examples::send_all_memo!(),
@@ -2623,11 +2198,11 @@ pub(crate) enum CliCommand {
             "    confirm\n",
         ),
         override_usage = concat!(
-            "send_all <address> \"<optional memo>\"\n",
-            "       send_all '{ \"address\": \"<address>\", \"memo\": \"<optional memo>\" }'",
+            "send_all_shielded_funds <address> \"<optional memo>\"\n",
+            "       send_all_shielded_funds '{ \"address\": \"<address>\", \"memo\": \"<optional memo>\" }'",
         )
     )]
-    SendAll { args: Vec<String> },
+    SendAllShieldedFunds { args: Vec<String> },
     #[command(
         about = "Show by address number of sends for this seed.",
         long_about = indoc! {r"
@@ -2744,6 +2319,16 @@ pub(crate) enum CliCommand {
         txids: Vec<TxId>,
     },
     #[command(
+        about = "Show the wallet's transparent outputs.",
+        long_about = indoc! {r"
+            Show the wallet's transparent outputs. `all` includes spent ones.
+        "}
+    )]
+    TransparentOutputs {
+        #[arg(value_enum)]
+        scope: Option<OutputScope>,
+    },
+    #[command(
         about = "Show by address value transfers for this seed.",
         long_about = indoc! {r"
             Print total value sent, keyed by address.
@@ -2787,7 +2372,7 @@ impl CliCommand {
             CliCommand::ChangeServer { .. } => "ChangeServer",
             CliCommand::CheckAddress { .. } => "CheckAddress",
             CliCommand::Clear => "Clear",
-            CliCommand::Coins { .. } => "Coins",
+            CliCommand::TransparentOutputs { .. } => "TransparentOutputs",
             CliCommand::Confirm => "Confirm",
             CliCommand::CurrentPrice => "CurrentPrice",
             CliCommand::Decline => "Decline",
@@ -2803,7 +2388,6 @@ impl CliCommand {
             CliCommand::Messages { .. } => "Messages",
             CliCommand::Migrate => "Migrate",
             CliCommand::Migration { .. } => "Migration",
-            #[cfg(feature = "nym")]
             CliCommand::Network { .. } => "Network",
             CliCommand::NewAddress { .. } => "NewAddress",
             CliCommand::NewTaddress => "NewTaddress",
@@ -2819,7 +2403,7 @@ impl CliCommand {
             CliCommand::Rescan => "Rescan",
             CliCommand::Save { .. } => "Save",
             CliCommand::Send { .. } => "Send",
-            CliCommand::SendAll { .. } => "SendAll",
+            CliCommand::SendAllShieldedFunds { .. } => "SendAllShieldedFunds",
             CliCommand::SendsToAddress => "SendsToAddress",
             CliCommand::Servers => "Servers",
             CliCommand::Settings { .. } => "Settings",
@@ -2869,7 +2453,6 @@ impl CliCommand {
             | CliCommand::ParseViewkey { .. }
             | CliCommand::Servers
             | CliCommand::Version => false,
-            #[cfg(feature = "nym")]
             CliCommand::Network { .. } => true,
             CliCommand::Addresses
             | CliCommand::Balance
@@ -2877,7 +2460,7 @@ impl CliCommand {
             | CliCommand::Calculate
             | CliCommand::CheckAddress { .. }
             | CliCommand::Clear
-            | CliCommand::Coins { .. }
+            | CliCommand::TransparentOutputs { .. }
             | CliCommand::Confirm
             | CliCommand::Decline
             | CliCommand::Delete
@@ -2902,7 +2485,7 @@ impl CliCommand {
             | CliCommand::Rescan
             | CliCommand::Save { .. }
             | CliCommand::Send { .. }
-            | CliCommand::SendAll { .. }
+            | CliCommand::SendAllShieldedFunds { .. }
             | CliCommand::SendsToAddress
             | CliCommand::Settings { .. }
             | CliCommand::Shield
@@ -2919,8 +2502,8 @@ impl CliCommand {
     }
 
     /// True when executing the command reaches a transmit seam — a
-    /// transaction Transmission, the price fetch, or the mixnet probe — the
-    /// class the Online consent covers and the readiness gate holds.
+    /// transaction Transmission or the price fetch — the class the Online
+    /// consent covers.
     pub(crate) fn transmits(&self) -> bool {
         match self {
             CliCommand::Doctor => false,
@@ -2930,8 +2513,7 @@ impl CliCommand {
             | CliCommand::Quicksend { .. }
             | CliCommand::Quickshield
             | CliCommand::Transmit { .. } => true,
-            #[cfg(feature = "nym")]
-            CliCommand::Network { sub } => matches!(sub, Some(NetworkSubCommand::Probe { .. })),
+            CliCommand::Network { .. } => false,
             CliCommand::Drain { sub } => matches!(sub, DrainSubCommand::Now),
             CliCommand::Split { sub } => matches!(sub, SplitSubCommand::Now),
             CliCommand::Migration { sub } => matches!(
@@ -2949,7 +2531,7 @@ impl CliCommand {
             | CliCommand::ChangeServer { .. }
             | CliCommand::CheckAddress { .. }
             | CliCommand::Clear
-            | CliCommand::Coins { .. }
+            | CliCommand::TransparentOutputs { .. }
             | CliCommand::Decline
             | CliCommand::Delete
             | CliCommand::ExportUfvk
@@ -2971,7 +2553,7 @@ impl CliCommand {
             | CliCommand::Rescan
             | CliCommand::Save { .. }
             | CliCommand::Send { .. }
-            | CliCommand::SendAll { .. }
+            | CliCommand::SendAllShieldedFunds { .. }
             | CliCommand::SendsToAddress
             | CliCommand::Servers
             | CliCommand::Settings { .. }
@@ -3013,14 +2595,12 @@ impl CliCommand {
         match mode {
             crate::Communications::Online => false,
             crate::Communications::DeliberateOffline => {
-                #[cfg(feature = "nym")]
                 if matches!(self, CliCommand::Network { .. }) {
                     return true;
                 }
                 self.transmits() || self.requires_indexer()
             }
             crate::Communications::UnconsentedOffline => {
-                #[cfg(feature = "nym")]
                 if matches!(self, CliCommand::Network { .. }) {
                     return false;
                 }
@@ -3036,7 +2616,9 @@ impl CliCommand {
             CliCommand::Send { args } | CliCommand::Quicksend { args } => {
                 utils::parse_send_args(&as_strs(args)).map(|_| ())
             }
-            CliCommand::SendAll { args } => utils::parse_send_all_args(&as_strs(args)).map(|_| ()),
+            CliCommand::SendAllShieldedFunds { args } => {
+                utils::parse_send_all_args(&as_strs(args)).map(|_| ())
+            }
             CliCommand::MaxSendValue { args } => {
                 utils::parse_max_send_value_args(&as_strs(args)).map(|_| ())
             }
@@ -3095,7 +2677,7 @@ fn every_command() -> Vec<CliCommand> {
             address: String::new(),
         },
         CliCommand::Clear,
-        CliCommand::Coins { scope: None },
+        CliCommand::TransparentOutputs { scope: None },
         CliCommand::Confirm,
         CliCommand::CurrentPrice,
         CliCommand::Decline,
@@ -3115,7 +2697,6 @@ fn every_command() -> Vec<CliCommand> {
         CliCommand::Migration {
             sub: MigrationSubCommand::Plan,
         },
-        #[cfg(feature = "nym")]
         CliCommand::Network { sub: None },
         CliCommand::NewAddress {
             receivers: ReceiverSelection {
@@ -3144,7 +2725,7 @@ fn every_command() -> Vec<CliCommand> {
             sub: SaveSubCommand::Run,
         },
         CliCommand::Send { args: Vec::new() },
-        CliCommand::SendAll { args: Vec::new() },
+        CliCommand::SendAllShieldedFunds { args: Vec::new() },
         CliCommand::SendsToAddress,
         CliCommand::Servers,
         CliCommand::Settings { sub: None },
@@ -3243,10 +2824,6 @@ pub(crate) async fn dispatch_parsed(
     command: CliCommand,
     lightclient: &mut LightClient,
 ) -> Result<String, CommandError> {
-    #[cfg(feature = "nym")]
-    if command.transmits() {
-        wait_out_bootstrap(lightclient).await;
-    }
     let label = command.name();
     let peek = ProgressPeek::from_client(lightclient);
     with_heartbeat(
@@ -3258,37 +2835,6 @@ pub(crate) async fn dispatch_parsed(
         run_parsed(command, lightclient),
     )
     .await
-}
-
-/// While Mixnet Mode is Bootstrapping, wait for it to leave that state
-/// within the transmit readiness budget, reporting a heartbeat at each
-/// interval; every other mode returns at once, leaving the route
-/// resolver at the transmit seam as the sole refusal authority.
-#[cfg(feature = "nym")]
-async fn wait_out_bootstrap(lightclient: &LightClient) {
-    use zingolib::mixnet::Indicator;
-    use zingolib::netutils::time::{TRANSMIT_HEARTBEAT_INTERVAL, TRANSMIT_READINESS_BUDGET};
-
-    let mut status_rx = lightclient.subscribe_mixnet_status();
-    let started = tokio::time::Instant::now();
-    let deadline = started + TRANSMIT_READINESS_BUDGET;
-    while status_rx.borrow_and_update().mode == Indicator::Bootstrapping {
-        tokio::select! {
-            changed = status_rx.changed() => {
-                if changed.is_err() {
-                    return;
-                }
-            }
-            _ = tokio::time::sleep(TRANSMIT_HEARTBEAT_INTERVAL) => {
-                eprintln!(
-                    "the mixnet is bootstrapping ({}s of the {}s readiness budget)",
-                    started.elapsed().as_secs(),
-                    TRANSMIT_READINESS_BUDGET.as_secs(),
-                );
-            }
-            _ = tokio::time::sleep_until(deadline) => return,
-        }
-    }
 }
 
 /// The exhaustive match every frontend reaches, whether it parsed its
@@ -3307,7 +2853,7 @@ async fn run_parsed(
         CliCommand::ChangeServer { choice } => change_server(choice, lightclient).await,
         CliCommand::CheckAddress { address } => check_address(&address, lightclient).await,
         CliCommand::Clear => clear(lightclient).await,
-        CliCommand::Coins { scope } => coins(scope, lightclient).await,
+        CliCommand::TransparentOutputs { scope } => transparent_outputs(scope, lightclient).await,
         CliCommand::Confirm => confirm(lightclient).await,
         CliCommand::CurrentPrice => current_price(lightclient).await,
         CliCommand::Decline => decline(lightclient).await,
@@ -3327,7 +2873,6 @@ async fn run_parsed(
         CliCommand::NewTaddress => taddress(lightclient, true).await,
         CliCommand::NewTaddressAllowGap => taddress(lightclient, false).await,
         CliCommand::Notes { scope } => notes(scope, lightclient).await,
-        #[cfg(feature = "nym")]
         CliCommand::Network { sub } => network(sub, lightclient).await,
         CliCommand::ParseAddress { address } => parse_address(&address),
         CliCommand::ParseViewkey { viewkey } => parse_viewkey(&viewkey),
@@ -3339,7 +2884,9 @@ async fn run_parsed(
         CliCommand::Rescan => rescan(lightclient).await,
         CliCommand::Save { sub } => save(sub, lightclient).await,
         CliCommand::Send { args } => send(&name, &args, lightclient).await,
-        CliCommand::SendAll { args } => send_all(&name, &args, lightclient).await,
+        CliCommand::SendAllShieldedFunds { args } => {
+            send_all_shielded_funds(&name, &args, lightclient).await
+        }
         CliCommand::SendsToAddress => sends_to_address(lightclient).await,
         CliCommand::Servers => Err(CommandError::ReplOnly(name)),
         CliCommand::Settings { sub } => settings(sub, lightclient).await,

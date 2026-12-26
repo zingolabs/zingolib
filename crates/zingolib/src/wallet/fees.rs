@@ -21,6 +21,9 @@ const STATIC_ZIP317_ESTIMATOR: u32 = 0;
 /// carries the explicit number.
 const MAINNET_FEE_REDUCTION_HEIGHT: u32 = 3_590_000;
 
+pub(crate) const REVISION_1_MARGINAL_FEE: Zatoshis =
+    Zatoshis::const_from_u64(crate::wallet::migration::split::MARGINAL_FEE);
+
 /// The ZIP 317 weight-ratio cap, Revision 1: the block-template lottery
 /// reads any fee above this multiple of the conventional fee as exactly
 /// this multiple, so a marginal fee beyond it buys no inclusion probability
@@ -58,7 +61,10 @@ fn revision_parameters(chain: &ChainType, expected_height: Option<BlockHeight>) 
     if reduced {
         (REVISION_2_MARGINAL_FEE, REVISION_2_WEIGHT_RATIO_CAP)
     } else {
-        (zip317::MARGINAL_FEE.into_u64(), REVISION_1_WEIGHT_RATIO_CAP)
+        (
+            REVISION_1_MARGINAL_FEE.into_u64(),
+            REVISION_1_WEIGHT_RATIO_CAP,
+        )
     }
 }
 
@@ -72,7 +78,7 @@ fn revision_parameters(chain: &ChainType, expected_height: Option<BlockHeight>) 
 /// received (an old backend answers `Unimplemented`, any transport failure)
 /// leave the revision's standard rule standing.
 pub(crate) fn effective_fee_rule(
-    reported: Option<StandardFeeReport>,
+    reported: Option<StandardFeeSummary>,
     chain: &ChainType,
     expected_height: Option<BlockHeight>,
 ) -> zip317::FeeRule {
@@ -90,7 +96,7 @@ pub(crate) fn effective_fee_rule(
     // are not. The revision's standard rule is the safe answer in both
     // impossible branches.
     zip317::FeeRule::non_standard(
-        Zatoshis::from_u64(marginal_fee).unwrap_or(zip317::MARGINAL_FEE),
+        Zatoshis::from_u64(marginal_fee).unwrap_or(REVISION_1_MARGINAL_FEE),
         zip317::GRACE_ACTIONS,
         zip317::P2PKH_STANDARD_INPUT_SIZE,
         zip317::P2PKH_STANDARD_OUTPUT_SIZE,
@@ -102,7 +108,7 @@ pub(crate) fn effective_fee_rule(
 /// contact. Copyable and proto-free, so an event can carry it unchanged
 /// (zingolabs/zingolib#2820).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct StandardFeeReport {
+pub struct StandardFeeSummary {
     /// The reported marginal fee, zatoshis per logical action.
     pub fee_zat: u64,
     /// The backend fee-estimator version, `0` for the static ZIP 317
@@ -110,7 +116,7 @@ pub struct StandardFeeReport {
     pub estimator_version: u32,
 }
 
-impl From<StandardFee> for StandardFeeReport {
+impl From<StandardFee> for StandardFeeSummary {
     fn from(fee: StandardFee) -> Self {
         Self {
             fee_zat: fee.fee_zat,
@@ -119,13 +125,18 @@ impl From<StandardFee> for StandardFeeReport {
     }
 }
 
-impl Default for StandardFeeReport {
+impl Default for StandardFeeSummary {
     fn default() -> Self {
         Self {
-            fee_zat: zip317::MARGINAL_FEE.into_u64(),
+            fee_zat: REVISION_1_MARGINAL_FEE.into_u64(),
             estimator_version: STATIC_ZIP317_ESTIMATOR,
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn marginal_fee_of(rule: &zip317::FeeRule) -> Zatoshis {
+    rule.marginal_fee(&ChainType::Mainnet, BlockHeight::from_u32(1))
 }
 
 #[cfg(test)]
@@ -135,8 +146,8 @@ mod tests {
     use zcash_primitives::transaction::fees::transparent::InputSize;
     use zcash_primitives::transaction::fees::zip317::P2PKH_STANDARD_OUTPUT_SIZE;
 
-    fn report(fee_zat: u64, estimator_version: u32) -> Option<StandardFeeReport> {
-        Some(StandardFeeReport {
+    fn report(fee_zat: u64, estimator_version: u32) -> Option<StandardFeeSummary> {
+        Some(StandardFeeSummary {
             fee_zat,
             estimator_version,
         })
@@ -144,10 +155,10 @@ mod tests {
 
     /// `FeeRule` carries no `PartialEq`, so equality reads field by field.
     fn assert_is_standard(rule: &zip317::FeeRule) {
-        assert_eq!(rule.marginal_fee(), zip317::MARGINAL_FEE);
+        assert_eq!(marginal_fee_of(rule), REVISION_1_MARGINAL_FEE);
         assert_eq!(rule.grace_actions(), zip317::GRACE_ACTIONS);
         assert_eq!(
-            rule.p2pkh_standard_input_size(),
+            rule.legacy_input_bytes_per_action(&ChainType::Mainnet, BlockHeight::from_u32(1)),
             zip317::P2PKH_STANDARD_INPUT_SIZE
         );
         assert_eq!(
@@ -199,7 +210,7 @@ mod tests {
         );
         // One extra 2_000 per action across the shape's two padded actions.
         assert_eq!(raised - standard, 2 * (7_000 - 5_000));
-        assert_eq!(rule.marginal_fee(), Zatoshis::const_from_u64(7_000));
+        assert_eq!(marginal_fee_of(&rule), Zatoshis::const_from_u64(7_000));
     }
 
     #[test]
@@ -228,7 +239,7 @@ mod tests {
         );
 
         assert_eq!(
-            rule.marginal_fee(),
+            marginal_fee_of(&rule),
             Zatoshis::const_from_u64(REVISION_1_WEIGHT_RATIO_CAP * 5_000),
             "a report past the cap buys nothing past it, so the wallet pays the cap"
         );
@@ -255,7 +266,7 @@ mod tests {
     }
 
     #[test]
-    fn a_nonsense_fee_report_is_honored_at_the_cap() {
+    fn a_nonsense_fee_summary_is_honored_at_the_cap() {
         let mainnet = ChainType::Mainnet;
         let rule = effective_fee_rule(
             report(u64::MAX, STATIC_ZIP317_ESTIMATOR),
@@ -264,7 +275,7 @@ mod tests {
         );
 
         assert_eq!(
-            rule.marginal_fee(),
+            marginal_fee_of(&rule),
             Zatoshis::const_from_u64(REVISION_1_WEIGHT_RATIO_CAP * 5_000)
         );
     }
@@ -278,7 +289,7 @@ mod tests {
             &mainnet,
             Some(reduced),
         );
-        assert_eq!(rule.marginal_fee(), Zatoshis::const_from_u64(1_000));
+        assert_eq!(marginal_fee_of(&rule), Zatoshis::const_from_u64(1_000));
 
         let day_before = reduced - 1;
         let rule = effective_fee_rule(
@@ -287,9 +298,18 @@ mod tests {
             Some(day_before),
         );
         assert_eq!(
-            rule.marginal_fee(),
-            zip317::MARGINAL_FEE,
+            marginal_fee_of(&rule),
+            REVISION_1_MARGINAL_FEE,
             "the day before the reduction, the 1_000 report clamps up to the standard"
+        );
+
+        assert_eq!(
+            [
+                zip317::marginal_fee(&mainnet, day_before).into_u64(),
+                zip317::marginal_fee(&mainnet, reduced).into_u64(),
+            ],
+            [REVISION_1_MARGINAL_FEE.into_u64(), REVISION_2_MARGINAL_FEE],
+            "the local revision constants and reduction height are the crate's schedule"
         );
     }
 
@@ -304,7 +324,7 @@ mod tests {
         );
 
         assert_eq!(
-            rule.marginal_fee(),
+            marginal_fee_of(&rule),
             Zatoshis::const_from_u64(REVISION_2_WEIGHT_RATIO_CAP * REVISION_2_MARGINAL_FEE)
         );
     }
@@ -315,7 +335,7 @@ mod tests {
         let reduced = BlockHeight::from_u32(MAINNET_FEE_REDUCTION_HEIGHT);
         let rule = effective_fee_rule(None, &mainnet, Some(reduced));
 
-        assert_eq!(rule.marginal_fee(), Zatoshis::const_from_u64(1_000));
+        assert_eq!(marginal_fee_of(&rule), Zatoshis::const_from_u64(1_000));
         assert_eq!(rule.grace_actions(), zip317::GRACE_ACTIONS);
         assert_eq!(
             rule.p2pkh_standard_output_size(),
@@ -328,14 +348,14 @@ mod tests {
         let testnet = ChainType::Testnet;
         let nu7 = nu7_height(&testnet);
         let rule = effective_fee_rule(report(1_000, STATIC_ZIP317_ESTIMATOR), &testnet, Some(nu7));
-        assert_eq!(rule.marginal_fee(), Zatoshis::const_from_u64(1_000));
+        assert_eq!(marginal_fee_of(&rule), Zatoshis::const_from_u64(1_000));
 
         let rule = effective_fee_rule(
             report(1_000, STATIC_ZIP317_ESTIMATOR),
             &testnet,
             Some(nu7 - 1),
         );
-        assert_eq!(rule.marginal_fee(), zip317::MARGINAL_FEE);
+        assert_eq!(marginal_fee_of(&rule), REVISION_1_MARGINAL_FEE);
     }
 
     #[test]
@@ -346,19 +366,17 @@ mod tests {
             &reduced,
             Some(BlockHeight::from_u32(1)),
         );
-        assert_eq!(rule.marginal_fee(), Zatoshis::const_from_u64(1_000));
+        assert_eq!(marginal_fee_of(&rule), Zatoshis::const_from_u64(1_000));
 
-        let unreduced = ChainType::Regtest(crate::testutils::mock_activation_heights_with(|era| {
-            era.set_nu7(None)
-        }));
+        let unreduced = ChainType::DEFAULT_REGTEST;
         let rule = effective_fee_rule(
             report(1_000, STATIC_ZIP317_ESTIMATOR),
             &unreduced,
             Some(BlockHeight::from_u32(100)),
         );
         assert_eq!(
-            rule.marginal_fee(),
-            zip317::MARGINAL_FEE,
+            marginal_fee_of(&rule),
+            REVISION_1_MARGINAL_FEE,
             "a regtest chain that never activates NU7 never reduces"
         );
     }
@@ -368,8 +386,8 @@ mod tests {
         let mainnet = ChainType::Mainnet;
         let rule = effective_fee_rule(report(1_000, STATIC_ZIP317_ESTIMATOR), &mainnet, None);
         assert_eq!(
-            rule.marginal_fee(),
-            zip317::MARGINAL_FEE,
+            marginal_fee_of(&rule),
+            REVISION_1_MARGINAL_FEE,
             "a wallet that cannot name the mining height overpays rather than underpays"
         );
     }

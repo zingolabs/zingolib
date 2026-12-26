@@ -16,4 +16,4 @@ rustls = { version = "0.23", default-features = false, features = ["std"] }
 webpki-root-certs = "1"
 
 [dev-dependencies]
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }

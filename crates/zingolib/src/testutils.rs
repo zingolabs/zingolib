@@ -5,12 +5,12 @@ use std::num::NonZeroU32;
 use std::{io::Read, string::String, time::Duration};
 
 use pepper_sync::config::{PerformanceLevel, SyncConfig, TransparentAddressDiscovery};
-use pepper_sync::keys::decode_address;
 use zcash_address::unified::Fvk;
 use zcash_keys::address::UnifiedAddress;
 use zcash_keys::encoding::AddressCodec;
+use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
+use zcash_protocol::local_consensus::LocalNetwork;
 use zcash_protocol::{PoolType, ShieldedPool, consensus};
-use zingo_common_components::protocol::{ActivationHeights, ActivationHeightsBuilder};
 
 use crate::lightclient::LightClient;
 use crate::lightclient::error::LightClientError;
@@ -18,44 +18,27 @@ use crate::wallet::WalletSettings;
 use crate::wallet::keys::unified::UnifiedKeyStore;
 use crate::wallet::output::SpendStatus;
 use crate::wallet::summary::data::{
-    BasicCoinSummary, BasicNoteSummary, OutgoingNoteSummary, TransactionSummary,
+    BasicNoteSummary, BasicTransparentOutputSummary, OutgoingNoteSummary, TransactionSummary,
 };
 
 /// The era the in-process tests run under: every network upgrade through
 /// NU7 active at height 1, so a mock chain validates the branch id mainnet
 /// carries from the NU7 activation.
 #[must_use]
-pub fn mock_activation_heights() -> ActivationHeights {
-    mock_activation_heights_with(|era| era)
+pub fn mock_activation_heights() -> LocalNetwork {
+    LocalNetwork::new(&[(NetworkUpgrade::Nu7, BlockHeight::from_u32(1))])
+        .expect("one activation step is in order")
 }
 
-/// The in-process era with `adjust` applied to its builder, for a test that
-/// moves one activation to make a boundary or switches one off.
-pub fn mock_activation_heights_with(
-    adjust: impl FnOnce(ActivationHeightsBuilder) -> ActivationHeightsBuilder,
-) -> ActivationHeights {
-    const GENESIS_SUCCESSOR: Option<u32> = Some(1);
-    adjust(
-        ActivationHeights::builder()
-            .set_overwinter(GENESIS_SUCCESSOR)
-            .set_sapling(GENESIS_SUCCESSOR)
-            .set_blossom(GENESIS_SUCCESSOR)
-            .set_heartwood(GENESIS_SUCCESSOR)
-            .set_canopy(GENESIS_SUCCESSOR)
-            .set_nu5(GENESIS_SUCCESSOR)
-            .set_nu6(GENESIS_SUCCESSOR)
-            .set_nu6_1(GENESIS_SUCCESSOR)
-            .set_nu6_2(GENESIS_SUCCESSOR)
-            .set_nu6_3(GENESIS_SUCCESSOR)
-            .set_nu7(GENESIS_SUCCESSOR),
-    )
-    .build()
-}
-
-/// The in-process era with NU6.3 activating at `activation` and NU7 switched off.
+/// Every network upgrade through NU6.2 active at height 1, NU6.3 activating
+/// at `activation`, and no later one.
 #[must_use]
-pub fn mock_activation_heights_deferring_nu6_3(activation: u32) -> ActivationHeights {
-    mock_activation_heights_with(|era| era.set_nu6_3(Some(activation)).set_nu7(None))
+pub fn mock_activation_heights_deferring_nu6_3(activation: u32) -> LocalNetwork {
+    LocalNetwork::new(&[
+        (NetworkUpgrade::Nu6_2, BlockHeight::from_u32(1)),
+        (NetworkUpgrade::Nu6_3, BlockHeight::from_u32(activation)),
+    ])
+    .expect("NU6.3 activates at or above height 1")
 }
 
 pub mod assertions;
@@ -66,8 +49,8 @@ pub mod lightclient;
 pub mod macros;
 pub mod migration;
 pub mod mock_indexer;
-pub mod socks5_relay;
 pub mod synthetic_wallet;
+pub mod test_vectors;
 
 // Re-export test dependencies for convenience
 pub use portpicker;
@@ -91,7 +74,7 @@ pub fn build_fvks_from_unified_keystore(unified_keystore: &UnifiedKeyStore) -> [
     let orchard_vk: orchard::keys::FullViewingKey = unified_keystore.try_into().unwrap();
     let sapling_vk: sapling_crypto::zip32::DiversifiableFullViewingKey =
         unified_keystore.try_into().unwrap();
-    let transparent_vk: zcash_transparent::keys::AccountPubKey =
+    let transparent_vk: zcash_keys::keys::transparent::AccountPubKey =
         unified_keystore.try_into().unwrap();
 
     let mut transparent_vk_bytes = [0u8; 65];
@@ -160,9 +143,9 @@ pub fn check_transaction_summary_equality(
         && first.zec_price == second.zec_price
         && check_note_summary_equality(&first.orchard_notes, &second.orchard_notes)
         && check_note_summary_equality(&first.sapling_notes, &second.sapling_notes)
-        && check_transparent_coin_summary_equality(
-            &first.transparent_coins,
-            &second.transparent_coins,
+        && check_transparent_output_summary_equality(
+            &first.transparent_outputs,
+            &second.transparent_outputs,
         )
         && check_outgoing_note_summary_equality(
             &first.outgoing_orchard_notes,
@@ -181,7 +164,8 @@ fn check_note_summary_equality(first: &[BasicNoteSummary], second: &[BasicNoteSu
     for i in 0..first.len() {
         if !(first[i].value == second[i].value
             && check_spend_status_equality(first[i].spend_status, second[i].spend_status)
-            && first[i].memo == second[i].memo)
+            && first[i].memo == second[i].memo
+            && first[i].key_id == second[i].key_id)
         {
             return false;
         }
@@ -211,16 +195,17 @@ fn check_outgoing_note_summary_equality(
 }
 
 /// TODO: doc comment
-fn check_transparent_coin_summary_equality(
-    first: &[BasicCoinSummary],
-    second: &[BasicCoinSummary],
+fn check_transparent_output_summary_equality(
+    first: &[BasicTransparentOutputSummary],
+    second: &[BasicTransparentOutputSummary],
 ) -> bool {
     if first.len() != second.len() {
         return false;
     }
     for i in 0..first.len() {
         if !(first[i].value == second[i].value
-            && check_spend_status_equality(first[i].spend_summary, second[i].spend_summary))
+            && check_spend_status_equality(first[i].spend_summary, second[i].spend_summary)
+            && first[i].key_id == second[i].key_id)
         {
             return false;
         }
@@ -670,13 +655,8 @@ pub fn encoded_sapling_address_from_ua(
     consensus_parameters: &impl consensus::Parameters,
     encoded_unified_address: &str,
 ) -> String {
-    let zcash_keys::address::Address::Unified(unified_address) =
-        decode_address(consensus_parameters, encoded_unified_address).unwrap()
-    else {
-        panic!("not unified address")
-    };
-
-    unified_address
+    UnifiedAddress::decode(consensus_parameters, encoded_unified_address)
+        .expect("not unified address")
         .sapling()
         .expect("no sapling receiver")
         .encode(consensus_parameters)
@@ -687,11 +667,8 @@ pub fn encoded_orchard_only_from_ua(
     consensus_parameters: &impl consensus::Parameters,
     encoded_unified_address: &str,
 ) -> String {
-    let zcash_keys::address::Address::Unified(unified_address) =
-        decode_address(consensus_parameters, encoded_unified_address).unwrap()
-    else {
-        panic!("not unified address")
-    };
+    let unified_address = UnifiedAddress::decode(consensus_parameters, encoded_unified_address)
+        .expect("not unified address");
 
     UnifiedAddress::from_receivers(
         Some(

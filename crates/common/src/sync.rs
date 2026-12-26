@@ -305,6 +305,15 @@ pub struct SyncState {
     /// Blocks mined during a sync session are above the floor and may still be unscanned when the session ends, so
     /// the transparent address discovery of the next sync session searches from the block above the floor.
     pub(crate) transparent_scan_floor: Option<BlockHeight>,
+    /// The chain height the wallet last caught up to during the current sync session: the last known chain height
+    /// at a moment its block was scanned, recorded as the session went on to check for newly mined blocks.
+    ///
+    /// Blocks above this height were mined while the wallet was following the chain tip. Until one is scanned it is
+    /// no evidence that an output of the wallet was spent, see [`SyncState::caught_up_height`].
+    ///
+    /// Held in memory only, so a wallet read from file has not caught up. Unset at the start of every sync session,
+    /// and when the wallet is truncated below this height.
+    pub(crate) caught_up_height: Option<BlockHeight>,
 }
 
 impl SyncState {
@@ -319,6 +328,7 @@ impl SyncState {
             scan_targets: BTreeSet::new(),
             initial_sync_state: InitialSyncState::new(),
             transparent_scan_floor: None,
+            caught_up_height: None,
         }
     }
 
@@ -404,6 +414,17 @@ impl SyncState {
         self.scan_ranges
             .last()
             .map(|range| range.block_range().end - 1)
+    }
+
+    /// Returns the chain height the wallet last caught up to during the current sync session, or `None` if it has
+    /// not caught up since the session started.
+    ///
+    /// Every block above this height was mined after the wallet had scanned the chain tip. A consumer deciding
+    /// whether an output is spent may leave these blocks out until they are scanned: the wallet learns that such a
+    /// block exists before it learns what the block holds, and its existence alone is no evidence of a spend.
+    #[must_use]
+    pub fn caught_up_height(&self) -> Option<BlockHeight> {
+        self.caught_up_height
     }
 }
 

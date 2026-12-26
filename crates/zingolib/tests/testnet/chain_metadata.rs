@@ -9,7 +9,8 @@ use zl_netutils::{GrpcIndexer, Indexer, request};
 use super::TESTNET_INDEXER;
 
 const BLOCKS_BEFORE_ACTIVATION: u64 = 2;
-const BLOCKS_FROM_ACTIVATION: u64 = 200;
+// testnet holds its first Ironwood note 683 blocks past the activation
+const BLOCKS_FROM_ACTIVATION: u64 = 700;
 const POOLS: [ShieldedPool; 3] = [
     ShieldedPool::Sapling,
     ShieldedPool::Orchard,
@@ -60,9 +61,10 @@ async fn served_outputs_match_chain_metadata_deltas() {
 
     let uri = construct_indexer_uri(TESTNET_INDEXER.to_string())
         .expect("the hard-coded testnet indexer constant is a valid URI");
-    let mut grpc_client = GrpcIndexer::new(uri)
+    let channel = zl_netutils::indexer_channel(uri)
         .await
         .expect("the testnet indexer accepts a connection");
+    let mut grpc_client = GrpcIndexer::over_channel(channel);
     let mut stream = grpc_client
         .get_block_range(
             // Empty means the legacy default: the server must include all
@@ -80,7 +82,7 @@ async fn served_outputs_match_chain_metadata_deltas() {
     let mut first_served_ironwood_action: Option<u64> = None;
 
     while let Some(block) = stream
-        .message()
+        .next()
         .await
         .expect("the block stream delivers every block of the window")
     {

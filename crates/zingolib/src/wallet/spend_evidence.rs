@@ -11,12 +11,42 @@ pub(crate) fn ceiling(sync_state: &wallet::SyncState) -> Option<consensus::Block
     sync_state.fully_scanned_height()
 }
 
+/// The most blocks above the caught up height that [`floor`] leaves out while they wait to be scanned.
+///
+/// A block mined while the wallet follows the chain tip is scanned within moments, so more unscanned blocks than
+/// this mean the scan has stalled and the wallet no longer follows the tip.
+pub(crate) const MAX_UNSCANNED_TIP_BLOCKS: u32 = 10;
+
+/// The height below which an output's spends are not all known: the end of the highest range that awaits spend
+/// detection, or the wallet birthday when no range does.
+///
+/// Ranges above `caught_up_height` are left out. Their blocks were mined after the wallet scanned the chain tip, and
+/// a block is no evidence of a spend until it is scanned: an output that was spendable when the wallet caught up
+/// stays spendable until a scanned block spends it. This only holds while the chain height is no more than
+/// [`MAX_UNSCANNED_TIP_BLOCKS`] above `caught_up_height`.
 pub(crate) fn floor(
     scan_ranges: &[sync::ScanRange],
     wallet_birthday: Option<consensus::BlockHeight>,
     all_spends_known: bool,
+    caught_up_height: Option<consensus::BlockHeight>,
 ) -> Option<consensus::BlockHeight> {
-    let mut scan_ranges_top_to_bottom = scan_ranges.iter().rev();
+    let chain_height = scan_ranges
+        .last()
+        .map(|scan_range| scan_range.block_range().end - 1);
+    let caught_up_height = caught_up_height.filter(|&caught_up_height| {
+        chain_height.is_some_and(|chain_height| {
+            u32::from(chain_height).saturating_sub(u32::from(caught_up_height))
+                <= MAX_UNSCANNED_TIP_BLOCKS
+        })
+    });
+    let mined_since_caught_up = |scan_range: &sync::ScanRange| {
+        caught_up_height
+            .is_some_and(|caught_up_height| scan_range.block_range().start > caught_up_height)
+    };
+    let mut scan_ranges_top_to_bottom = scan_ranges
+        .iter()
+        .rev()
+        .filter(|&scan_range| !mined_since_caught_up(scan_range));
     let awaits_spend_detection = |scan_range: &&sync::ScanRange| {
         if all_spends_known {
             scan_range.priority() >= sync::ScanPriority::FoundNote
@@ -56,6 +86,7 @@ impl super::LightWallet {
             self.sync_state.scan_ranges(),
             self.sync_state.wallet_birthday(),
             all_spends_known,
+            self.sync_state.caught_up_height(),
         )
     }
 
@@ -101,7 +132,7 @@ mod tests {
         let scan_ranges = scan_ranges_with_a_gap(sync::ScanPriority::Historic);
 
         assert_eq!(
-            super::floor(&scan_ranges, Some(BIRTHDAY), false),
+            super::floor(&scan_ranges, Some(BIRTHDAY), false, None),
             Some(GAP_END)
         );
     }
@@ -111,7 +142,7 @@ mod tests {
         let scan_ranges = scan_ranges_with_a_gap(sync::ScanPriority::Scanned);
 
         assert_eq!(
-            super::floor(&scan_ranges, Some(BIRTHDAY), false),
+            super::floor(&scan_ranges, Some(BIRTHDAY), false, None),
             Some(BIRTHDAY)
         );
     }
@@ -121,8 +152,89 @@ mod tests {
         let scan_ranges = scan_ranges_with_a_gap(sync::ScanPriority::Historic);
 
         assert_eq!(
-            super::floor(&scan_ranges, Some(BIRTHDAY), true),
+            super::floor(&scan_ranges, Some(BIRTHDAY), true, None),
             Some(BIRTHDAY)
+        );
+    }
+
+    const CAUGHT_UP: consensus::BlockHeight = consensus::BlockHeight::from_u32(299);
+
+    fn scan_ranges_with_blocks_mined_since_caught_up(
+        mined: u32,
+        priority: sync::ScanPriority,
+    ) -> [sync::ScanRange; 2] {
+        [
+            sync::ScanRange::from_parts(BIRTHDAY..TIP_END, sync::ScanPriority::Scanned),
+            sync::ScanRange::from_parts(TIP_END..TIP_END + mined, priority),
+        ]
+    }
+
+    #[test]
+    fn a_block_mined_since_the_wallet_caught_up_does_not_raise_the_floor() {
+        for all_spends_known in [false, true] {
+            for priority in [
+                sync::ScanPriority::Historic,
+                sync::ScanPriority::Verify,
+                sync::ScanPriority::Scanning,
+            ] {
+                let scan_ranges = scan_ranges_with_blocks_mined_since_caught_up(1, priority);
+
+                assert_eq!(
+                    super::floor(
+                        &scan_ranges,
+                        Some(BIRTHDAY),
+                        all_spends_known,
+                        Some(CAUGHT_UP)
+                    ),
+                    Some(BIRTHDAY)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_unscanned_block_raises_the_floor_of_a_wallet_that_has_not_caught_up() {
+        let scan_ranges =
+            scan_ranges_with_blocks_mined_since_caught_up(1, sync::ScanPriority::Historic);
+
+        assert_eq!(
+            super::floor(&scan_ranges, Some(BIRTHDAY), false, None),
+            Some(TIP_END + 1)
+        );
+    }
+
+    #[test]
+    fn a_range_below_the_caught_up_height_still_raises_the_floor() {
+        let mut scan_ranges = scan_ranges_with_a_gap(sync::ScanPriority::Historic).to_vec();
+        scan_ranges.push(sync::ScanRange::from_parts(
+            TIP_END..TIP_END + 1,
+            sync::ScanPriority::Historic,
+        ));
+
+        assert_eq!(
+            super::floor(&scan_ranges, Some(BIRTHDAY), false, Some(CAUGHT_UP)),
+            Some(GAP_END)
+        );
+    }
+
+    #[test]
+    fn blocks_mined_since_the_wallet_caught_up_raise_the_floor_past_the_cap() {
+        let at_the_cap = scan_ranges_with_blocks_mined_since_caught_up(
+            super::MAX_UNSCANNED_TIP_BLOCKS,
+            sync::ScanPriority::Historic,
+        );
+        let past_the_cap = scan_ranges_with_blocks_mined_since_caught_up(
+            super::MAX_UNSCANNED_TIP_BLOCKS + 1,
+            sync::ScanPriority::Historic,
+        );
+
+        assert_eq!(
+            super::floor(&at_the_cap, Some(BIRTHDAY), false, Some(CAUGHT_UP)),
+            Some(BIRTHDAY)
+        );
+        assert_eq!(
+            super::floor(&past_the_cap, Some(BIRTHDAY), false, Some(CAUGHT_UP)),
+            Some(TIP_END + super::MAX_UNSCANNED_TIP_BLOCKS + 1)
         );
     }
 

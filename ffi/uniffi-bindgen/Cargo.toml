@@ -12,5 +12,5 @@ name = "zingolib-uniffi-bindgen"
 path = "src/bin/zingolib-uniffi-bindgen.rs"
 
 [dependencies]
-# The workspace pin, shared by `zingolib-ffi` (ffi/lib) and `zingolib-nym-proxy-ffi`.
+# The workspace pin, shared with `zingolib-ffi` (ffi/lib).
 uniffi = { workspace = true, features = ["cli"] }

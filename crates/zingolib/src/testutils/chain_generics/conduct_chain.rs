@@ -32,12 +32,9 @@ pub trait ConductChain {
     async fn create_client(&mut self) -> LightClient {
         let config = timed("create_client::zingo_config", self.zingo_config()).await;
         assert!(!matches!(config.wallet_config(), WalletConfig::Read));
-        let mut lightclient = timed(
-            "create_client::new_nakednet_consented",
-            LightClient::new_nakednet_consented(config, false),
-        )
-        .await
-        .unwrap();
+        let mut lightclient = timed("create_client::new", LightClient::new(config, false))
+            .await
+            .unwrap();
         timed(
             "create_client::generate_unified_address",
             lightclient.generate_unified_address(
@@ -54,9 +51,7 @@ pub trait ConductChain {
     /// loads a client from bytes
     async fn load_client(&mut self, config: ClientConfig) -> LightClient {
         assert!(matches!(config.wallet_config(), WalletConfig::Read));
-        LightClient::new_nakednet_consented(config, false)
-            .await
-            .unwrap()
+        LightClient::new(config, false).await.unwrap()
     }
 
     /// moves the chain tip forward, creating 1 new block

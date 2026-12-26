@@ -613,9 +613,7 @@ mod tests {
     /// written at every height: the fixture tests' subject is the layout, not
     /// the renumbering.
     fn uniform_chain() -> ChainType {
-        ChainType::Regtest(crate::testutils::mock_activation_heights_with(|era| {
-            era.set_nu7(None)
-        }))
+        ChainType::DEFAULT_REGTEST
     }
 
     /// A freshly planned mainnet state, the smallest well-formed fixture.
@@ -808,7 +806,7 @@ mod tests {
     /// section, the reading is the identity.
     #[test]
     fn a_v4_blob_is_renumbered_onto_the_chains_grid() {
-        use crate::testutils::mock_activation_heights_with;
+        use crate::testutils::mock_activation_heights;
         let witness = BoundaryWitness {
             anchor: [7; 32],
             position: 11,
@@ -841,7 +839,7 @@ mod tests {
         // M is 144. With NU7 active from the second block the grid's boundaries
         // are 0 and the multiples of 432: uniform buckets 3 and 6 open grid
         // buckets 1 and 2, uniform buckets 4 and 5 open none.
-        let scaled = ChainType::Regtest(mock_activation_heights_with(|era| era.set_nu7(Some(1))));
+        let scaled = ChainType::Regtest(mock_activation_heights());
         let uniform = uniform_chain();
         assert_eq!(planned_state().params.bucket_modulus, 144);
 

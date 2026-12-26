@@ -16,12 +16,22 @@
 // blank lines are not part of the snapshot.
 
 #[derive(uniffi::Enum)] IndexerChoice = Offline | Default | Named { uri: String }
-#[derive(uniffi::Record)] IndexerConnection { indexer: IndexerChoice, chain_hint: String, sync: SyncSettings }
+#[derive(uniffi::Record)] IndexerConnection { indexer: IndexerChoice, chain_hint: String, sync: SyncSettings, nym_cache_dir: Option<String> }
 #[derive(uniffi::Record)] SyncSettings { performance_level: String, min_confirmations: u32 }
 #[derive(uniffi::Enum)] FailureKind = Panic | Save | Initialization | Sync | Rescan | Read | Send | Shield | SendAfterDeshield | InvalidInput | Wallet | Indexer | MigrationConsentStale | MigrationCadenceFixed | MigrationSplit | Migration | Mixnet | WalletChainMismatch | InitServer | InitKey | InitWalletFile
 #[derive(uniffi::Error)] ZingolibError = LightclientNotInitialized | LightclientLockPoisoned | Failed { failure: FailureKind, detail: String } | Transmission { detail: String, reject: Option<NodeReject> } | Offline | SideChannelPoisoned | MigrationNotInProgress | MigrationAlreadyInProgress
 impl ZingolibError::text(&self) -> String
 #[derive(uniffi::Record)] NodeReject { code: i32, reason: String }
+#[derive(uniffi::Enum)] UplinkSeverity = Good | Warn | Bad
+#[derive(uniffi::Enum)] UplinkStatus = Connecting | Fast | Connected | Degraded | Slow | ServerOverloaded | ServerOffline | NoConnection
+#[derive(uniffi::Record)] UplinkSummary { status: UplinkStatus, label: String, severity: UplinkSeverity }
+#[derive(uniffi::Enum)] NymStatus = Starting | Ready | Stalled | Reconnecting { attempt: u32, cause: String } | Stopped
+#[derive(uniffi::Record)] NetworkStatus { indexer: UplinkSummary, nym: Option<NymStatus> }
+#[derive(uniffi::Record)] HttpLimits { timeout_ms: u64, max_headers: u64, max_body: u64 }
+#[derive(uniffi::Record)] HttpResponse { status: u16, headers: Vec<HttpHeader>, body: Vec<u8> }
+#[derive(uniffi::Record)] HttpHeader { name: String, value: String }
+#[derive(uniffi::Enum)] HeaderFault = Name | Value | Count
+#[derive(uniffi::Error)] NymRequestError = Offline | MixnetOff | NotHttps | InvalidRequest { detail: String } | InvalidHeader { index: u64, fault: HeaderFault } | ContentLengthMismatch { declared: Option<u64>, actual: u64 } | UnknownMethod { method: String } | Unreached { detail: String } | Lost { detail: String } | HeadersTooLarge { limit: u64, status: u16 } | BodyTooLarge { limit: u64, status: u16 } | Deadline { after_ms: u64 } | GrpcStatus { code: i32, detail: String } | Internal { detail: String }
 init_logging() -> Result<String, ZingolibError>
 init_new(connection: IndexerConnection, birthday: u32) -> Result<String, ZingolibError>
 init_from_seed(seed: String, birthday: u32, connection: IndexerConnection) -> Result<String, ZingolibError>
@@ -77,12 +87,12 @@ set_config_wallet_to_prod(settings: SyncSettings) -> Result<String, ZingolibErro
 get_config_wallet_performance() -> Result<String, ZingolibError>
 get_wallet_version() -> Result<String, ZingolibError>
 send(send_json: String) -> Result<String, ZingolibError>
-send_all(address: String, memo: String) -> Result<String, ZingolibError>
+send_all_shielded_funds(address: String, memo: String) -> Result<String, ZingolibError>
 shield() -> Result<String, ZingolibError>
 confirm() -> Result<String, ZingolibError>
 decline() -> Result<String, ZingolibError>
 preview_send(send_json: String) -> Result<String, ZingolibError>
-preview_send_all(address: String, memo: String) -> Result<String, ZingolibError>
+preview_send_all_shielded_funds(address: String, memo: String) -> Result<String, ZingolibError>
 preview_shield() -> Result<String, ZingolibError>
 send_swap_deposit(vault_address: String, amount: u64, memo_hex: String) -> Result<String, ZingolibError>
 plan_orchard_drain() -> Result<String, ZingolibError>
@@ -101,12 +111,11 @@ cancel_ironwood_migration() -> Result<String, ZingolibError>
 #[cfg(feature = "unstable")] impl PrivateMigrationDriver::reschedule_parts(&self, per_bucket: u32) -> Result<String, ZingolibError>
 #[cfg(feature = "unstable")] impl PrivateMigrationDriver::window_timeline(&self) -> Result<String, ZingolibError>
 #[cfg(feature = "unstable")] impl PrivateMigrationDriver::execute_due_parts(&self, spacing_ms: u64) -> Result<String, ZingolibError>
-attach_mixnet(socks5_addr: String, exit_node: String) -> Result<String, ZingolibError>
-enable_mixnet(proxy_path: String) -> Result<String, ZingolibError>
-disable_mixnet() -> Result<String, ZingolibError>
-mixnet_indicator() -> Result<String, ZingolibError>
-mixnet_bootstrap_detail() -> Result<String, ZingolibError>
-mixnet_fetch(url: String, timeout_ms: u64) -> Result<String, ZingolibError>
+os_reported_change() -> Result<(), ZingolibError>
+network_status() -> Result<Option<NetworkStatus>, ZingolibError>
+nym_http_get(url: String, headers: Vec<HttpHeader>, limits: HttpLimits) -> Result<HttpResponse, NymRequestError>
+nym_http_post(url: String, headers: Vec<HttpHeader>, body: Vec<u8>, limits: HttpLimits) -> Result<HttpResponse, NymRequestError>
+nym_grpc_call(server_uri: String, method: String, request_json: String, timeout_ms: u64) -> Result<String, NymRequestError>
 uniffi::setup_scaffolding!()
 uniffi.toml: [bindings.kotlin]
 uniffi.toml: cdylib_name = "uniffi_zingo"
