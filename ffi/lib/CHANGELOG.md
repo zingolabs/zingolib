@@ -22,6 +22,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `InvalidInput` error. A transport that is not ready, a missed deadline, a
   failed request, or a body over 1 MiB is a `Mixnet` error. No nakednet leg
   exists.
+- `nym_http_get`, `nym_http_post` and `nym_grpc_call` send a request to any
+  server over Nym and fail with the typed `NymRequestError`. `nym_grpc_call`
+  calls any unary lightwallet-protocol method by its path, with proto3 JSON in
+  and out.
+- `network_status()` answers `NetworkStatus { indexer, nym }`, absent while
+  offline: `indexer` is an `UplinkSummary { status, label, severity }` and
+  `nym` a `NymStatus`. The library restarts a lost Nym client by itself.
+- `os_reported_change()` tells the uplink the host's network changed.
+- `parse_address` answers `can_receive_memo` for every address and
+  `transparent_receiver` (`p2pkh`, `p2sh` or `pq_p2sh`) for a transparent
+  address, a TEX address and a unified address that holds one. A unified
+  address also carries `revision` (`r0` or `r2`), `unknown_receivers`,
+  `expiry_height` and `expiry_time`, the last two null when the address has
+  no expiry.
+- **Breaking:** `IndexerConnection.nym_cache_dir`, an optional directory
+  where the Nym client keeps its state between sessions.
 - `get_value_transfers` answers each value transfer with `op_return_data`, the
   UTF-8 text of its transaction's OP_RETURN outputs.
 - `stop_sync()` asks the running session to stop after its next batch, without
@@ -95,6 +111,67 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   three proposing calls now say so.
 
 ### Changed
+- **Breaking:** `nym_http_get(url, headers, limits)` and
+  `nym_http_post(url, headers, body, limits)` take the request headers as a
+  list of `HttpHeader { name, value }`. The `content_type` argument of
+  `nym_http_post` is gone: pass `content-type` in `headers`. A repeated name
+  is sent once per entry. The entries of one name keep the order given. They
+  are sent together, at the place of the first entry of that name.
+- **Breaking:** `HttpLimits` has a new field, `max_headers`: the bound on the
+  bytes of the response header names and values. A response over it fails with
+  the new `NymRequestError::HeadersTooLarge { limit, status }` before the body
+  is read. A response that declares a `Content-Length` over `max_body` fails
+  with `BodyTooLarge { limit, status }` before the body is read. **Breaking:**
+  `status` is new on both: the status of the response that was refused. Both
+  arrive after the host has answered, and `Lost` and `Deadline` can arrive
+  after the host has acted, so repeat only an idempotent request after any of
+  the four. A response that has ended when
+  its headers arrive, such as a `304 Not Modified`, is returned whatever
+  length it declares.
+- **Breaking:** `HttpResponse` carries `headers`, every response header the
+  host sent. The headers are grouped by name: the names stand in the order of
+  their first appearance, and the values of one name keep the order the host
+  sent them. The order between headers of different names is not the order
+  on the wire. Names are lowercase. A value that is not UTF-8
+  has each invalid byte replaced by U+FFFD.
+- `NymRequestError::InvalidHeader { index, fault }` reports a header that is
+  not legal HTTP by its position in the list, and never shows its text.
+  It fails before anything is sent.
+- **Breaking:** `NymRequestError::ContentLengthMismatch { declared, actual }`
+  is a new variant. A request whose `Content-Length` header is not the byte
+  count of its body fails before anything is sent. `declared` is absent when
+  the header is not a plain number. Count the bytes of the body, not the
+  characters of a string, or pass no `Content-Length`.
+- The library inspects no other request header and refuses none by name that
+  is legal HTTP. The app owns that duty: never pass a header that
+  names the device (`Forwarded`, `Via`, `X-Forwarded-For`, `X-Real-IP` and
+  their kind), `Host`, or a hop-by-hop header. A header that names the device
+  tells the host the address the mixnet hides.
+- Privacy of request headers. The library adds no header, stores no header
+  between calls, and follows no redirect. A header whose value is the same on
+  every call lets the host link those calls across fresh exits: a key shared
+  by every user of an app narrows the caller to that app, and a value unique
+  to an install or a user is a lasting pseudonym. Sending back a `Set-Cookie`
+  or an `ETag` links calls the same way. The Rust `Debug` output of
+  `HttpHeader` hides the value, but the Kotlin and Swift text forms of the
+  record print it, so do not log a header.
+- A send, a shield or a migration part on a session that runs no Nym client
+  fails, where it transmitted over nakednet. The Binding Layer does not
+  enable zingolib's `experimental` feature, and it always sets the
+  mixnet, so a
+  session it builds is not affected.
+- **Breaking:** `change_server` restarts a running or paused sync, running, on
+  the new indexer and drops a stored proposal. Do not call `stop_sync` before
+  it or `run_sync` after it.
+- The Swift package links the `Network` framework and `libresolv` beside
+  `SystemConfiguration`, because the in-process Nym client reads the device's
+  network interfaces and DNS servers. An app that takes the package needs no
+  change. An app that links `Zingolib.xcframework` by itself must add both.
+- `send_all_shielded_funds`, `preview_send_all_shielded_funds` and
+  `get_spendable_balance_with_address` no longer fail for a wallet with more
+  notes than one transaction holds. They cover the most valuable notes that fit,
+  and the other notes stay in the wallet. `amount` is what that one send pays, so
+  a consumer must not tell the user that the send empties the wallet.
 - **Breaking:** `send_all` is `send_all_shielded_funds`, and
   `preview_send_all` is `preview_send_all_shielded_funds`. The new names say
   what the calls always did: they send the shielded funds and leave the
@@ -145,8 +222,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that differs from the txid of the wallet gives `Failed` with the
   `failure` `Indexer`. The indexer accepted that transaction, so a
   consumer must not send it again.
-- **Breaking:** the package is `zingolib-ffi`, renamed from `zingo`, and its
-  proxy feature is `zingolib-nym-proxy-ffi`, renamed from `zingo-nym-proxy-ffi`.
+- **Breaking:** the package is `zingolib-ffi`, renamed from `zingo`.
   The `[lib]` table pins the library name `zingo`, so the built libraries
   (`libuniffi_zingo.so` on Android, `libzingo.a` on iOS), the UniFFI namespace
   `zingo`, the Kotlin load name `uniffi_zingo`, the Kotlin package
@@ -185,17 +261,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whose boundaries sit three times as many blocks apart from NU7 activation,
   and the window times count 25 seconds a block from there (zingo-adrs
   zingolib/0056, amended). Below the activation nothing changes.
-- BREAKING: moves to the librustzcash revision zingolib pins, `main` of
-  2026-12-16 (`zcash_client_backend` 0.25.0, `zcash_keys`
-  0.18.0, `zcash_primitives` 0.32.0, `zcash_protocol` 0.12.0 and
+- BREAKING: moves to the librustzcash release cohort zingolib requires
+  (`zcash_client_backend` 0.26.0, `zcash_keys` 0.18.1,
+  `zcash_primitives` 0.32.1, `zcash_protocol` 0.12.1 and
   their siblings), which sets the NU7 mainnet activation height, 3,543,405,
   and the NU8 mainnet activation height, 3,685,000. The viewing key parser lists a P2SH
   viewing key item as `transparent` beside a P2PKH one, and a shielded
   unified address with a transparent receiver is rendered with that
   receiver.
-- The iOS Prebuilt Bundle ships one archive. `Zingolib.xcframework` now
-  carries the proxy crate's UniFFI surface beside the wallet's, built under
-  the crate's new `zingo-nym-proxy-ffi` feature, and
+- The iOS Prebuilt Bundle ships one archive, `Zingolib.xcframework`, and
   `ZingoNymProxyFFI.xcframework` is gone. The app then links one Rust std
   and one `rust_eh_personality` beside its C++ and Objective-C personality
   routines, the three that compact unwind encodes. Two archives brought two,
@@ -243,11 +317,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Indexer connections and the untunneled price fetch resolve host names over
   DNS-over-HTTPS and DNS-over-TLS, where they asked the operating system's
   resolver, so no lookup goes out as plaintext DNS.
+- **Breaking:** `execute_due_parts`, which exists only in a build with the
+  `unstable` feature, answers with new JSON keys. The list `outcomes` is
+  `part_reports`, and the key `result` of each entry is `outcome`. Zingolib
+  now names an enum of the ways a call ended an `Outcome` and a struct of
+  facts about what a call did a `Report`, and retires the suffix `Result`.
+  The keys follow the renamed `BatchReport::part_reports`
+  and `PartReport::outcome`. The values under each key are unchanged.
 
 ### Removed
+- **Breaking:** `attach_mixnet`, `enable_mixnet`, `disable_mixnet`,
+  `mixnet_indicator`, `mixnet_bootstrap_detail`, `mixnet_fetch`,
+  `ZingolibError.Mixnet`, and the `zingolib-nym-proxy-ffi` feature.
 - BREAKING: `set_broadcast_candidates`. Migration parts go to the Session
   Indexer like every Transmission (zingo-adrs zingolib/0063), so there is no
   dedicated migration transmission endpoint to set.
+- **Breaking:** `UplinkStatus.Intermittent`. The path is the OS's report
+  (down or up); a lossy link shows as its server's status.
 
 ### Fixed
 - `get_value_transfers` answers a memo-to-self with the value of the notes

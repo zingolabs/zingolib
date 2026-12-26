@@ -3,7 +3,7 @@
 use json::JsonValue;
 use zcash_protocol::consensus::BlockHeight;
 
-use pepper_sync::sync::{SyncResult, SyncStatus};
+use pepper_sync::sync::{SyncReport, SyncStatus};
 
 const PERCENTAGE_SCALE: f32 = 100.0;
 const COMPLETE_PERCENTAGE: f32 = PERCENTAGE_SCALE;
@@ -135,11 +135,11 @@ impl From<SyncProgress> for JsonValue {
 }
 
 /// ```
-/// use pepper_sync::sync::SyncResult;
+/// use pepper_sync::sync::SyncReport;
 /// use zcash_protocol::consensus::BlockHeight;
 /// use zingolib::perspective::sync_progress::SessionReport;
 ///
-/// let result = SyncResult {
+/// let result = SyncReport {
 ///     sync_start_height: BlockHeight::from_u32(1_000),
 ///     sync_end_height: BlockHeight::from_u32(1_009),
 ///     blocks_scanned: 10,
@@ -156,12 +156,12 @@ impl From<SyncProgress> for JsonValue {
 /// ```
 #[derive(Debug, Clone)]
 pub struct SessionReport {
-    pub result: SyncResult,
+    pub result: SyncReport,
     pub percentage_total_outputs_scanned: f32,
 }
 
-impl From<SyncResult> for SessionReport {
-    fn from(result: SyncResult) -> Self {
+impl From<SyncReport> for SessionReport {
+    fn from(result: SyncReport) -> Self {
         let percentage_total_outputs_scanned = progress_percentage(
             result.total_outputs_scanned,
             result.total_outputs,
@@ -221,7 +221,7 @@ mod tests {
     use json::JsonValue;
     use zcash_protocol::consensus::BlockHeight;
 
-    use pepper_sync::sync::{ScanPriority, ScanRange, SyncResult, SyncStatus};
+    use pepper_sync::sync::{ScanPriority, ScanRange, SyncReport, SyncStatus};
 
     use super::{
         COMPLETE_PERCENTAGE, NO_PROGRESS_PERCENTAGE, NULLIFIER_RETRIEVAL_PERCENTAGE, SessionReport,
@@ -257,8 +257,8 @@ mod tests {
         }
     }
 
-    fn result(scanned: u64, total: u64, nullifier_retrieval_pending: bool) -> SyncResult {
-        SyncResult {
+    fn result(scanned: u64, total: u64, nullifier_retrieval_pending: bool) -> SyncReport {
+        SyncReport {
             sync_start_height: BlockHeight::from_u32(START),
             sync_end_height: BlockHeight::from_u32(END - 1),
             blocks_scanned: END - START,
@@ -410,7 +410,7 @@ mod tests {
         );
     }
 
-    /// HYPOTHESIS: the report renders the bytes `SyncResult` rendered before
+    /// HYPOTHESIS: the report renders the bytes `SyncReport` rendered before
     /// the derivation moved here, which the CLI prints after every session.
     #[test]
     fn a_session_report_renders_the_former_text() {

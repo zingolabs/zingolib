@@ -11,12 +11,10 @@ use zcash_protocol::value::Zatoshis;
 use crate::check_client_balances;
 use crate::lightclient::LightClient;
 use crate::testutils::lightclient::{from_inputs, get_base_address};
-#[cfg(feature = "nym")]
-use crate::testutils::mock_indexer::faucet_funding_transaction_on;
 use crate::testutils::mock_indexer::{Fault, MockChain, MockNet, Rpc};
 use crate::testutils::synthetic_wallet;
 use crate::wallet::error::ProposeSendError;
-use crate::wallet::fees::StandardFeeReport;
+use crate::wallet::fees::StandardFeeSummary;
 use crate::wallet::keys::unified::ReceiverSelection;
 
 mod nu8;
@@ -119,41 +117,6 @@ fn a_different_schedule_is_the_first_mismatch_named_and_a_different_height_the_s
         mirror_mismatch((schedule, height), (deferred, later)),
         Some(MirrorMismatch::ActivationHeights)
     );
-}
-
-/// - Mines one empty block into every chain in `nets`, then one block carrying a funding
-///   transaction built for the first chain's era at its next height, then `extra_blocks`
-///   empty blocks.
-/// - Panics when a later chain's activation schedule or next height differs from the first
-///   chain's.
-#[cfg(feature = "nym")]
-async fn fund_mirrored(
-    nets: &[&MockNet],
-    receivers: Vec<(&str, u64, Option<&str>)>,
-    extra_blocks: u32,
-) {
-    let Some(first) = nets.first() else {
-        return;
-    };
-    for net in nets {
-        net.chain.write().await.mine_empty_blocks(1);
-    }
-    let built_for = {
-        let chain = first.chain.read().await;
-        (chain.activation_heights(), chain.next_height())
-    };
-    let funding = faucet_funding_transaction_on(built_for.0, built_for.1, receivers).await;
-    for net in nets {
-        let mut chain = net.chain.write().await;
-        let mirrored = (chain.activation_heights(), chain.next_height());
-        assert_eq!(
-            mirror_mismatch(built_for, mirrored),
-            None,
-            "the funding was built for a chain at {built_for:?}, and this chain stands at {mirrored:?}"
-        );
-        chain.mine_block(vec![funding.clone()]);
-        chain.mine_empty_blocks(extra_blocks);
-    }
 }
 
 /// - Mines one block carrying a funding transaction built for the chain's own era at its next
@@ -1436,7 +1399,7 @@ async fn transparent_funds_mined_during_sync_session_are_detected() {
 
     tokio::time::timeout(std::time::Duration::from_secs(60), async {
         loop {
-            if let crate::data::PollReport::Ready(result) = client.poll_sync() {
+            if let crate::data::PollOutcome::Ready(result) = client.poll_sync() {
                 panic!("sync returned before the transparent funds were detected: {result:?}");
             }
             let transparent_balance = client
@@ -1804,7 +1767,7 @@ async fn scan_results_in_flight_when_chain_height_drops_are_discarded_and_rescan
 
     tokio::time::timeout(std::time::Duration::from_secs(60), async {
         loop {
-            if let crate::data::PollReport::Ready(result) = client.poll_sync() {
+            if let crate::data::PollOutcome::Ready(result) = client.poll_sync() {
                 panic!("sync returned before the lower chain was scanned: {result:?}");
             }
             {
@@ -2213,7 +2176,7 @@ async fn sync_rejects_server_below_minimum_lightwallet_protocol_version() {
 #[tokio::test]
 async fn a_backend_fee_above_standard_raises_the_effective_rule() {
     let mut net = MockNet::launch().await;
-    net.chain.write().await.standard_fee = StandardFeeReport {
+    net.chain.write().await.standard_fee = StandardFeeSummary {
         fee_zat: 7_000,
         estimator_version: 0,
     };
@@ -2221,7 +2184,7 @@ async fn a_backend_fee_above_standard_raises_the_effective_rule() {
 
     assert_eq!(
         client.standard_fee().await,
-        Some(StandardFeeReport {
+        Some(StandardFeeSummary {
             fee_zat: 7_000,
             estimator_version: 0,
         })
@@ -2247,7 +2210,7 @@ async fn a_backend_fee_in_the_revision_2_band_is_honored() {
     for fee_zat in [1_000, 5_000] {
         let mut net = MockNet::launch().await;
         net.chain.write().await.mine_empty_blocks(SYNCED_TIP_HEIGHT);
-        net.chain.write().await.standard_fee = StandardFeeReport {
+        net.chain.write().await.standard_fee = StandardFeeSummary {
             fee_zat,
             estimator_version: 0,
         };
@@ -2266,7 +2229,7 @@ async fn a_backend_fee_in_the_revision_2_band_is_honored() {
 
     let mut net = MockNet::launch().await;
     net.chain.write().await.mine_empty_blocks(SYNCED_TIP_HEIGHT);
-    net.chain.write().await.standard_fee = StandardFeeReport {
+    net.chain.write().await.standard_fee = StandardFeeSummary {
         fee_zat: 100,
         estimator_version: 0,
     };
@@ -2320,7 +2283,7 @@ async fn an_unimplemented_standard_fee_keeps_the_standard_rule() {
 async fn an_unknown_estimator_version_is_never_priced() {
     let mut net = MockNet::launch().await;
     net.chain.write().await.mine_empty_blocks(SYNCED_TIP_HEIGHT);
-    net.chain.write().await.standard_fee = StandardFeeReport {
+    net.chain.write().await.standard_fee = StandardFeeSummary {
         fee_zat: 7_000,
         estimator_version: 1,
     };
@@ -2332,7 +2295,7 @@ async fn an_unknown_estimator_version_is_never_priced() {
 
     assert_eq!(
         client.standard_fee().await,
-        Some(StandardFeeReport {
+        Some(StandardFeeSummary {
             fee_zat: 7_000,
             estimator_version: 1,
         })
@@ -2353,7 +2316,7 @@ async fn a_1_000_report_never_underpays_before_the_reduction() {
         crate::config::ChainType::DEFAULT_REGTEST_NETWORK,
     ))
     .await;
-    net.chain.write().await.standard_fee = StandardFeeReport {
+    net.chain.write().await.standard_fee = StandardFeeSummary {
         fee_zat: 1_000,
         estimator_version: 0,
     };
@@ -2414,7 +2377,7 @@ async fn stored_shield_proposal_pauses_continuous_sync_until_declined() {
     tokio::time::sleep(std::time::Duration::from_secs(12)).await;
 
     assert!(
-        matches!(client.poll_sync(), crate::data::PollReport::NotReady),
+        matches!(client.poll_sync(), crate::data::PollOutcome::NotReady),
         "the session is still running"
     );
     assert_eq!(client.sync_mode(), pepper_sync::wallet::SyncMode::Paused);
@@ -2450,6 +2413,137 @@ async fn stored_shield_proposal_pauses_continuous_sync_until_declined() {
         .await_sync()
         .await
         .expect("a stopped session over the mock chain completes without error");
+}
+
+/// Indexer switch (#3422 findings 1-3): an active sync restarts fresh on the new indexer
+///
+/// - running or paused → stopped, restarted `Running` (scans what the new indexer serves)
+/// - stopping (`stop_sync` first, the old FFI order) → not restarted, its own outcome kept
+/// - unreachable indexer → `Err`, URI + sync untouched
+#[tokio::test]
+async fn an_indexer_switch_restarts_an_active_sync_on_the_new_indexer() {
+    use pepper_sync::wallet::SyncMode;
+
+    let mut net = MockNet::launch().await;
+    net.chain.write().await.mine_empty_blocks(10);
+    let mut client = net
+        .client(HOSPITAL_MUSEUM, Some(continuous_sync_wallet_settings()))
+        .await;
+    client.sync().await.expect("continuous sync launches");
+    // tips bound first (a chain guard in the argument starves the engine's chain reads)
+    let tip = net.chain.read().await.tip();
+    wait_until_scanned_to(&client, tip).await;
+
+    client
+        .set_indexer_uri(net.indexer_uri())
+        .await
+        .expect("the mock indexer answers");
+    assert_eq!(client.sync_mode(), SyncMode::Running);
+    net.chain.write().await.mine_empty_blocks(2);
+    let tip = net.chain.read().await.tip();
+    wait_until_scanned_to(&client, tip).await;
+
+    client.pause_sync().expect("running, so pausable");
+    client
+        .set_indexer_uri(net.indexer_uri())
+        .await
+        .expect("the mock indexer answers");
+    assert_eq!(
+        client.sync_mode(),
+        SyncMode::Running,
+        "paused → fresh running"
+    );
+    net.chain.write().await.mine_empty_blocks(2);
+    let tip = net.chain.read().await.tip();
+    wait_until_scanned_to(&client, tip).await;
+
+    let unreachable: http::Uri = "http://127.0.0.1:1".parse().expect("static uri");
+    assert!(client.set_indexer_uri(unreachable).await.is_err());
+    assert_eq!(
+        client.indexer_uri(),
+        Some(net.indexer_uri()),
+        "failed switch = no switch"
+    );
+    assert_eq!(client.sync_mode(), SyncMode::Running);
+
+    client.stop_sync().expect("running, so stoppable");
+    client
+        .set_indexer_uri(net.indexer_uri())
+        .await
+        .expect("the mock indexer answers");
+    client
+        .await_sync()
+        .await
+        .expect("the stopped session's own outcome, not discarded by a restart");
+    assert_eq!(client.sync_mode(), SyncMode::NotRunning);
+    client
+        .sync()
+        .await
+        .expect("nothing relaunched behind the caller's back");
+    client.stop_sync().expect("running, so stoppable");
+    client
+        .await_sync()
+        .await
+        .expect("stopped session completes");
+}
+
+/// Indexer switch under a stored proposal: proposal dropped, sync restarted fresh
+///
+/// - proposal built on the old indexer's chain → gone (`send_stored_proposal` refused)
+/// - paused session (the proposal's pause) → restarted `Running`, a payment mined after the switch
+///   found
+#[tokio::test]
+async fn an_indexer_switch_drops_a_stored_proposal_and_restarts_sync() {
+    use pepper_sync::wallet::SyncMode;
+    use zcash_protocol::ShieldedPool;
+
+    let mut net = MockNet::launch().await;
+    net.chain.write().await.mine_empty_blocks(10);
+    let mut client = net
+        .client(HOSPITAL_MUSEUM, Some(continuous_sync_wallet_settings()))
+        .await;
+    client.sync().await.expect("continuous sync launches");
+    fund_transparent_under_continuous_sync(&net, &client).await;
+    client
+        .propose_shield(zip32::AccountId::ZERO)
+        .await
+        .expect("the confirmed transparent funds can be shielded");
+    assert_eq!(client.sync_mode(), SyncMode::Paused);
+
+    client
+        .set_indexer_uri(net.indexer_uri())
+        .await
+        .expect("the mock indexer answers");
+    assert_eq!(client.sync_mode(), SyncMode::Running, "restarted running");
+    assert!(
+        matches!(
+            client.send_stored_proposal(true).await,
+            Err(crate::lightclient::error::LightClientError::SendError(
+                crate::lightclient::error::SendError::NoStoredProposal
+            ))
+        ),
+        "proposal dropped by the switch"
+    );
+
+    let transactions_before = client.wallet().read().await.wallet_transactions.len();
+    let orchard = get_base_address(&client, PoolType::Shielded(ShieldedPool::Orchard)).await;
+    let payment = net
+        .funding_transaction(vec![(orchard.as_str(), 70_000, None)])
+        .await;
+    net.chain.write().await.mine_block(vec![payment]);
+    let tip = net.chain.read().await.tip();
+    wait_until_scanned_to(&client, tip).await;
+    assert_eq!(
+        client.wallet().read().await.wallet_transactions.len(),
+        transactions_before + 1,
+        "the payment mined after the switch found"
+    );
+
+    client.stop_sync().expect("running, so stoppable");
+    client
+        .await_sync()
+        .await
+        .expect("stopped session completes");
 }
 
 /// The previews are what a consumer calls to show a fee without proposing
@@ -2686,10 +2780,10 @@ async fn mempool_stream_closes_when_sync_returns_an_error() {
     client.sync().await.expect("continuous sync launches");
     wait_until_open_mempool_streams(&net, 1).await;
 
-    // the chain tip request of the session's next new block check fails.
+    // the chain tip request of the session's next new block check is refused (not retried).
     net.chain.write().await.faults.inject(
         Rpc::LatestBlock,
-        Fault::Fail(Code::Unavailable, "mock outage".to_string()),
+        Fault::Fail(Code::Internal, "mock refusal".to_string()),
     );
     client
         .await_sync()
@@ -3098,103 +3192,6 @@ mod perspective {
                         && *wallet_addr == addr)
             );
         }
-    }
-}
-
-/// A mock-chain send travels the mixnet route and says so: the receipt
-/// names the Destination that accepted the transaction and the
-/// session's SOCKS5 endpoint. Mock-net clients run with Mixnet Mode
-/// switched on, so the route resolution and the retry policy run for
-/// real; only the bytes take the mock indexer's channel instead of the
-/// tunnel.
-#[cfg(feature = "nym")]
-#[tokio::test]
-async fn a_mock_chain_send_reports_the_mixnet_route() {
-    use crate::lightclient::send::TransmitRoute;
-
-    let mut net = MockNet::launch().await;
-    let mut recipient = net.client(HOSPITAL_MUSEUM, None).await;
-    fund_client(&net, &recipient, &[(PoolType::ORCHARD, 100_000)], 1).await;
-    recipient.sync_and_await().await.unwrap();
-    check_client_balances!(recipient, i: 100_000 o: 0 s: 0 t: 0);
-
-    let reports = from_inputs::quick_send_reported(
-        &mut recipient,
-        vec![(
-            &synthetic_wallet::external_address(PoolType::ORCHARD),
-            20_000,
-            None,
-        )],
-    )
-    .await
-    .unwrap();
-
-    for report in &reports {
-        match &report.route {
-            TransmitRoute::Mixnet {
-                destination,
-                via_socks5,
-            } => {
-                assert_eq!(
-                    via_socks5,
-                    &crate::mocks::transmission::MOCK_SOCKS5_ADDR.to_string()
-                );
-                assert_eq!(
-                    destination,
-                    net.indexer_uri()
-                        .host()
-                        .expect("the mock indexer has a host"),
-                    "the Session Indexer receives the send"
-                );
-            }
-            TransmitRoute::Nakednet { destination } => {
-                panic!("a mixnet-on session leaked the transmission to nakednet at {destination}")
-            }
-        }
-    }
-
-    net.chain.write().await.mine_mempool();
-    recipient.sync_and_await().await.unwrap();
-
-    // 100_000 funding minus the 20_000 payment and its 10_000 one-orchard-
-    // spend, two-logical-action ZIP-317 fee.
-    check_client_balances!(recipient, i: 70_000 o: 0 s: 0 t: 0);
-}
-
-/// The falsifier for [`a_mock_chain_send_reports_the_mixnet_route`]: the
-/// nakednet transmit policy routes a transmission over nakednet even while
-/// the mixnet stands ready, and its receipt names the Session Indexer over
-/// nakednet.
-#[cfg(feature = "nym")]
-#[tokio::test]
-async fn the_nakednet_policy_reports_the_nakednet_route_over_a_ready_mixnet() {
-    use crate::lightclient::send::TransmitRoute;
-
-    let mut net = MockNet::launch().await;
-    let mut recipient = net.client(HOSPITAL_MUSEUM, None).await;
-    fund_client(&net, &recipient, &[(PoolType::ORCHARD, 100_000)], 1).await;
-    recipient.sync_and_await().await.unwrap();
-
-    assert!(recipient.read_mixnet_indicator().is_ready());
-    recipient.set_transmit_policy(crate::mixnet::TransmitPolicy::Nakednet);
-
-    let reports = from_inputs::quick_send_reported(
-        &mut recipient,
-        vec![(
-            &synthetic_wallet::external_address(PoolType::ORCHARD),
-            20_000,
-            None,
-        )],
-    )
-    .await
-    .unwrap();
-
-    for report in &reports {
-        assert!(
-            matches!(report.route, TransmitRoute::Nakednet { .. }),
-            "a nakednet-policy session reported {:?} instead of nakednet",
-            report.route
-        );
     }
 }
 
@@ -4305,7 +4302,7 @@ mod strict_chain {
         for _ in 0..BLOCK_FETCH_FAILURES {
             chain.faults.inject(
                 Rpc::BlockRange,
-                Fault::Fail(Code::Unavailable, "mock outage".to_string()),
+                Fault::Fail(Code::Internal, "mock refusal".to_string()),
             );
         }
     }
@@ -4725,7 +4722,7 @@ mod strict_chain {
             for _ in 0..TRANSACTION_FETCH_FAILURES {
                 chain.faults.inject(
                     Rpc::Transaction,
-                    Fault::Fail(Code::Unavailable, "mock outage".to_string()),
+                    Fault::Fail(Code::Internal, "mock refusal".to_string()),
                 );
             }
         }
@@ -4821,10 +4818,8 @@ mod session_indexer_offline {
     }
 
     #[tokio::test]
-    async fn a_nakednet_send_goes_to_the_session_indexer() {
+    async fn a_send_is_handed_to_the_mock_chain_of_the_session_indexer() {
         let (net, mut recipient) = stage().await;
-        #[cfg(feature = "nym")]
-        recipient.set_transmit_policy(crate::mixnet::TransmitPolicy::Nakednet);
 
         let reports = send(&mut recipient).await.unwrap();
 
@@ -4867,8 +4862,6 @@ mod session_indexer_offline {
         use crate::testutils::mock_indexer;
 
         let (net, mut recipient) = stage().await;
-        #[cfg(feature = "nym")]
-        recipient.set_transmit_policy(crate::mixnet::TransmitPolicy::Nakednet);
         net.chain.write().await.answer_sends_with_error_code =
             Some(mock_indexer::VALIDATOR_REJECTED_CODE);
 
@@ -4888,268 +4881,6 @@ mod session_indexer_offline {
             "the failure carries the error code of the indexer: {refused:?}"
         );
         assert_eq!(net.chain.read().await.mempool_len(), 0);
-    }
-}
-
-/// The real mixnet wire, end to end through a loopback SOCKS5 relay.
-#[cfg(feature = "nym")]
-mod mixnet_wire_offline {
-    use super::*;
-    use crate::lightclient::LightClient;
-    use crate::lightclient::error::LightClientError;
-    use crate::lightclient::indexer_history::FaultDomain;
-    use crate::lightclient::migrate::transmission_route::{
-        MigrationWire, RoutedTransmissionClient,
-    };
-    use crate::lightclient::send::{TransmitReport, TransmitRoute};
-    use crate::testutils::mock_indexer::{self, Rules};
-    use crate::testutils::socks5_relay::{Socks5Relay, destination_of};
-    use crate::wallet::migration::transmission::{
-        PartTransmissionError, TransmissionClient as _, TransmissionRoute,
-    };
-    use nonempty::NonEmpty;
-
-    const ACCEPTOR_URI: &str = "https://localhost:443";
-    const SUPPRESSOR_URI: &str = "https://127.0.0.1:443";
-    const UNROUTED_URI: &str = "https://unrouted.example:443";
-    const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-
-    fn uri(text: &str) -> http::Uri {
-        text.parse().expect("a static uri")
-    }
-
-    struct Stage {
-        // Held so the net the recipient synced from outlives the test; the
-        // Session Indexer is rebound away from it before every act.
-        _sync: MockNet,
-        accepting: MockNet,
-        suppressing: MockNet,
-        relay: Socks5Relay,
-    }
-
-    /// - Replaces the session's indexer connection without dialing it.
-    fn bind(recipient: &mut LightClient, target: &str) {
-        recipient
-            .set_indexer_uri_lazy(uri(target))
-            .expect("a lazy indexer needs no connection");
-    }
-
-    async fn relayed() -> (Socks5Relay, MockNet, MockNet) {
-        let accepting = MockNet::launch_tls().await;
-        let suppressing = MockNet::launch_tls().await;
-        suppressing.chain.write().await.reject_all_sends = true;
-        let relay = Socks5Relay::launch().await;
-        relay.route(&uri(ACCEPTOR_URI), accepting.addr());
-        relay.route(&uri(SUPPRESSOR_URI), suppressing.addr());
-        (relay, accepting, suppressing)
-    }
-
-    async fn stage() -> (Stage, LightClient) {
-        let mut sync = MockNet::launch().await;
-        let (relay, accepting, suppressing) = relayed().await;
-        let mut recipient = sync.client(HOSPITAL_MUSEUM, None).await;
-        let recipient_ua =
-            get_base_address(&recipient, PoolType::Shielded(ShieldedPool::Orchard)).await;
-        fund_mirrored(
-            &[&sync, &accepting, &suppressing],
-            vec![(&recipient_ua, 100_000, None)],
-            1,
-        )
-        .await;
-        recipient.sync_and_await().await.unwrap();
-        recipient.set_transmit_retry_interval(std::time::Duration::from_millis(10));
-        recipient
-            .switch_on_mixnet_through_for_tests(relay.addr())
-            .await;
-        (
-            Stage {
-                _sync: sync,
-                accepting,
-                suppressing,
-                relay,
-            },
-            recipient,
-        )
-    }
-
-    async fn send(
-        recipient: &mut LightClient,
-    ) -> Result<NonEmpty<TransmitReport>, LightClientError> {
-        from_inputs::quick_send_reported(
-            recipient,
-            vec![(
-                &synthetic_wallet::external_address(PoolType::ORCHARD),
-                20_000,
-                None,
-            )],
-        )
-        .await
-    }
-
-    #[tokio::test]
-    async fn a_mixnet_send_crosses_the_tunnel_to_the_session_indexer() {
-        let (stage, mut recipient) = stage().await;
-        bind(&mut recipient, ACCEPTOR_URI);
-
-        let reports = send(&mut recipient).await.unwrap();
-
-        for report in &reports {
-            assert_eq!(
-                report.route,
-                TransmitRoute::Mixnet {
-                    destination: "localhost".to_string(),
-                    via_socks5: stage.relay.addr().to_string(),
-                }
-            );
-        }
-        assert_eq!(
-            stage.accepting.chain.read().await.mempool_len(),
-            reports.len()
-        );
-        let acceptor = destination_of(&uri(ACCEPTOR_URI));
-        let requested = stage.relay.requested();
-        assert!(!requested.is_empty());
-        assert!(
-            requested.iter().all(|destination| *destination == acceptor),
-            "the exit learned a destination other than the Session Indexer: {requested:?}"
-        );
-    }
-
-    fn fault_of(recipient: &LightClient, host: &str) -> Option<FaultDomain> {
-        let attempts = recipient.indexer_history_handle().load();
-        attempts
-            .iter()
-            .find(|attempt| attempt.host.as_str() == host)
-            .unwrap_or_else(|| panic!("no attempt against {host}: {attempts:?}"))
-            .fault_domain
-    }
-
-    async fn refused_send(recipient: &mut LightClient) -> LightClientError {
-        let refused = send(recipient)
-            .await
-            .expect_err("the Session Indexer does not accept");
-        assert!(
-            matches!(
-                refused,
-                LightClientError::SendError(
-                    crate::lightclient::error::SendError::TransmissionError(_)
-                )
-            ),
-            "{refused}"
-        );
-        refused
-    }
-
-    #[tokio::test]
-    async fn a_suppressing_session_indexer_is_charged_as_the_destination_fault() {
-        let (stage, mut recipient) = stage().await;
-        bind(&mut recipient, SUPPRESSOR_URI);
-
-        refused_send(&mut recipient).await;
-
-        assert_eq!(
-            fault_of(&recipient, "127.0.0.1"),
-            Some(FaultDomain::Destination)
-        );
-        assert!(stage.suppressing.chain.read().await.rejected_sends > 0);
-    }
-
-    #[tokio::test]
-    async fn an_unroutable_session_indexer_is_charged_as_the_tunnel_fault() {
-        let (stage, mut recipient) = stage().await;
-        bind(&mut recipient, UNROUTED_URI);
-
-        refused_send(&mut recipient).await;
-
-        assert_eq!(
-            fault_of(&recipient, "unrouted.example"),
-            Some(FaultDomain::Tunnel)
-        );
-        assert!(
-            stage
-                .relay
-                .requested()
-                .contains(&destination_of(&uri(UNROUTED_URI))),
-            "the pull asked the exit for the Session Indexer"
-        );
-    }
-
-    #[tokio::test]
-    async fn the_network_probe_measures_the_session_indexer_through_the_tunnel() {
-        let (stage, mut recipient) = stage().await;
-        bind(&mut recipient, ACCEPTOR_URI);
-
-        let probes = recipient
-            .probe_destinations(None, PROBE_TIMEOUT)
-            .await
-            .expect("a ready mixnet probes");
-
-        let hosts: Vec<&str> = probes.iter().map(|probe| probe.host.as_str()).collect();
-        assert_eq!(hosts, vec!["localhost"]);
-        for probe in &probes {
-            assert!(probe.leg.outcome.is_ok(), "{probe:?}");
-        }
-        assert!(
-            stage
-                .relay
-                .requested()
-                .iter()
-                .all(|destination| *destination == destination_of(&uri(ACCEPTOR_URI)))
-        );
-    }
-
-    #[tokio::test]
-    async fn a_migration_part_crosses_the_tunnel() {
-        const REJECTOR_URI: &str = "https://localhost:8443";
-
-        let (relay, accepting, suppressing) = relayed().await;
-        let rejecting = MockNet::launch_tls().await;
-        for net in [&accepting, &suppressing, &rejecting] {
-            net.chain.write().await.rules = Rules::LAX;
-        }
-        rejecting.chain.write().await.answer_sends_with_error_code =
-            Some(mock_indexer::VALIDATOR_REJECTED_CODE);
-        relay.route(&uri(REJECTOR_URI), rejecting.addr());
-        let part = accepting
-            .funding_transaction(vec![(
-                &synthetic_wallet::external_address(PoolType::ORCHARD),
-                20_000,
-                None,
-            )])
-            .await;
-        let expiry = BlockHeight::from_u32(1);
-        let client_for = |target: &str| RoutedTransmissionClient {
-            wire: MigrationWire::Mixnet(crate::mixnet::MixnetConduit::over(relay.addr()).dial()),
-            indexer: uri(target),
-        };
-
-        let receipt = client_for(ACCEPTOR_URI)
-            .submit(part.clone(), expiry)
-            .await
-            .expect("the acceptor takes the part");
-        assert_eq!(
-            receipt.route,
-            TransmissionRoute::Mixnet {
-                destination: "localhost".to_string(),
-                via_socks5: relay.addr().to_string(),
-            }
-        );
-        assert_eq!(accepting.chain.read().await.mempool_len(), 1);
-
-        assert!(matches!(
-            client_for(REJECTOR_URI).submit(part.clone(), expiry).await,
-            Err(PartTransmissionError::Rejected(_))
-        ));
-        assert!(matches!(
-            client_for(SUPPRESSOR_URI)
-                .submit(part.clone(), expiry)
-                .await,
-            Err(PartTransmissionError::Transport(_))
-        ));
-        assert!(matches!(
-            client_for(UNROUTED_URI).submit(part, expiry).await,
-            Err(PartTransmissionError::Transport(_))
-        ));
     }
 }
 
@@ -5217,7 +4948,7 @@ mod boundary_pruning {
     use crate::testutils::mock_indexer::{Fault, MockChain, MockNet, Rpc};
     use crate::wallet::LightWallet;
     use crate::wallet::migration::parts::SkipReason;
-    use crate::wallet::migration::{MigrationParams, PartState, PrepareResult};
+    use crate::wallet::migration::{MigrationParams, PartState, PrepareOutcome};
 
     use super::{HOSPITAL_MUSEUM, fund};
 
@@ -5383,8 +5114,6 @@ mod boundary_pruning {
             );
         }
 
-        #[cfg(feature = "nym")]
-        recipient.set_transmit_policy(crate::mixnet::TransmitPolicy::Nakednet);
         let sent = recipient.transmit_due_parts().await.unwrap();
         assert!(sent.is_empty(), "nothing must be transmitted: {sent:?}");
         assert_eq!(
@@ -5409,13 +5138,13 @@ mod boundary_pruning {
             .prepare_part(account, &mut probe, &params)
             .expect("an unavailable boundary is a skip, not an error")
         {
-            PrepareResult::Skip(SkipReason::MissedBoundary { boundary }) => {
+            PrepareOutcome::Skip(SkipReason::MissedBoundary { boundary }) => {
                 assert_eq!(boundary, anchor_boundary);
             }
-            PrepareResult::Skip(other) => {
+            PrepareOutcome::Skip(other) => {
                 panic!("the part skipped for the wrong reason: {other:?}")
             }
-            PrepareResult::Ready { .. } => {
+            PrepareOutcome::Ready { .. } => {
                 panic!("the anchor boundary's tree state must be unavailable")
             }
         }
