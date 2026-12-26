@@ -52,6 +52,15 @@ impl SyncTask {
             SyncMode::Shutdown | SyncMode::NotRunning => SyncSession::Stopping,
         }
     }
+
+    async fn join(&mut self) -> PollOutcome<SyncReport, SyncError<WalletError>> {
+        let joined = (&mut self.task).await;
+        if self.outcome_discarded {
+            PollOutcome::NoHandle
+        } else {
+            PollOutcome::from_join(joined)
+        }
+    }
 }
 
 /// Minted log marker opening the sync engine's span.
@@ -96,7 +105,7 @@ impl LightClient {
         let wallet = self.wallet().clone();
         let (progress_sender, progress_receiver) = tokio::sync::watch::channel(None);
         self.sync_progress = progress_receiver;
-        let task = tokio::spawn(async move {
+        let sync_handle = tokio::spawn(async move {
             // The engine times its own span, so a measurement reads one
             // clock inside the task that does the work rather than polling
             // a status or watching a prompt redraw.
@@ -119,7 +128,7 @@ impl LightClient {
             outcome
         });
         self.sync_task = Some(SyncTask {
-            task,
+            task: sync_handle,
             requests,
             outcome_discarded: false,
         });
@@ -143,7 +152,7 @@ impl LightClient {
         if let Some(sync_task) = self.sync_task.as_mut() {
             sync_task.outcome_discarded = true;
             let _mode_before_the_stop = sync_task.requests.stop();
-            let _session_outcome = (&mut sync_task.task).await;
+            let _discarded_outcome = sync_task.join().await;
         }
         self.sync_task = None;
     }
@@ -237,20 +246,15 @@ impl LightClient {
         let Some(sync_task) = self.sync_task.as_mut() else {
             return PollOutcome::NoHandle;
         };
-        let outcome_discarded = sync_task.outcome_discarded;
-        let Some(joined) = (&mut sync_task.task).now_or_never() else {
-            return if outcome_discarded {
+        let Some(outcome) = sync_task.join().now_or_never() else {
+            return if sync_task.outcome_discarded {
                 PollOutcome::NoHandle
             } else {
                 PollOutcome::NotReady
             };
         };
         self.sync_task = None;
-        if outcome_discarded {
-            PollOutcome::NoHandle
-        } else {
-            PollOutcome::from_join(joined)
-        }
+        outcome
     }
 
     pub async fn wait_for_sync(&self) {
@@ -283,13 +287,14 @@ impl LightClient {
         let Some(sync_task) = self.sync_task.as_mut() else {
             return Err(LightClientError::SyncNotRunning);
         };
-        let joined = (&mut sync_task.task).await;
+        let outcome = sync_task.join().await;
         self.sync_task = None;
-        let result = match PollOutcome::from_join(joined) {
+        let result = match outcome {
             PollOutcome::Ready(result) => result.map_err(LightClientError::SyncError),
             PollOutcome::Panicked(text) => return Err(LightClientError::SyncPanicked(text)),
-            PollOutcome::NoHandle | PollOutcome::NotReady => {
-                unreachable!("a joined task reports its result or its panic")
+            PollOutcome::NoHandle => return Err(LightClientError::SyncNotRunning),
+            PollOutcome::NotReady => {
+                unreachable!("SyncTask::join returns only after the task has ended")
             }
         };
         if result.is_ok() {
@@ -318,10 +323,7 @@ impl LightClient {
     /// The stopped sync is not relaunched: a consumer that keeps sync running relaunches it
     /// with [`Self::sync`] when this returns.
     pub async fn sync_to_tip_and_await(&mut self) -> Result<SyncReport, LightClientError> {
-        if let Some(requests) = self.sync_requests() {
-            let _mode_before_the_stop = requests.stop();
-            let _stopped_session_result = self.await_sync().await;
-        }
+        self.shutdown_sync().await;
         let mut sync_config = self
             .wallet()
             .read()
@@ -651,6 +653,36 @@ mod tests {
         assert!(
             client.sync_task.is_some(),
             "the client still holds the task of the engine that shuts down"
+        );
+    }
+
+    #[tokio::test]
+    async fn await_sync_reports_no_session_for_a_discarded_outcome() {
+        let mut client = offline_client(SyncMode::NotRunning).await;
+        let mut returned = sync_task(SyncMode::NotRunning, returned_task().await);
+        returned.outcome_discarded = true;
+        client.sync_task = Some(returned);
+
+        let awaited = client.await_sync().await;
+
+        assert!(matches!(awaited, Err(LightClientError::SyncNotRunning)));
+        assert!(client.sync_task.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_dropped_sync_to_tip_discards_the_outcome_of_the_session_it_stops() {
+        let mut client = offline_client(SyncMode::Running).await;
+
+        let dropped =
+            tokio::time::timeout(std::time::Duration::ZERO, client.sync_to_tip_and_await()).await;
+
+        assert!(dropped.is_err(), "the stand-in task never returns");
+        assert!(matches!(client.poll_sync(), PollOutcome::NoHandle));
+        assert!(
+            client
+                .sync_task
+                .as_ref()
+                .is_some_and(|sync_task| sync_task.outcome_discarded)
         );
     }
 
