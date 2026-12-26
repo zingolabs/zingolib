@@ -21,7 +21,7 @@ use zcash_transparent::address::TransparentAddress;
 use pepper_sync::{
     error::SyncError,
     keys::transparent::TransparentAddressId,
-    sync::{SyncResult, SyncStatus},
+    sync::{SyncReport, SyncStatus},
     wallet::SyncMode,
 };
 use zl_netutils::Indexer as _;
@@ -34,7 +34,7 @@ use crate::{
         LightWallet, RecoveryInfo, WalletSettings,
         balance::AccountBalance,
         error::{BalanceError, KeyError, SummaryError, WalletError},
-        fees::StandardFeeReport,
+        fees::StandardFeeSummary,
         keys::unified::{ReceiverSelection, UnifiedAddressId},
         summary::data::TransactionSummaries,
     },
@@ -124,7 +124,7 @@ pub struct LightClient {
     network: session::Session,
     wallet: WalletMeta,
     sync_mode: Arc<AtomicU8>,
-    sync_handle: Option<JoinHandle<Result<SyncResult, SyncError<WalletError>>>>,
+    sync_handle: Option<JoinHandle<Result<SyncReport, SyncError<WalletError>>>>,
     /// The receiving end of the sync engine's progress channel, answering status queries without the wallet lock.
     sync_progress: tokio::sync::watch::Receiver<Option<SyncStatus>>,
     save_active: Arc<AtomicBool>,
@@ -382,15 +382,15 @@ impl LightClient {
     ///
     /// // The one-call entry pauses any running sync itself, migrates against
     /// // that stable state, and resumes sync afterwards (the `true`).
-    /// // Completion is the returned summary (not a progress value), after
+    /// // Completion is the returned report (not a progress value), after
     /// // which the handle reads `None` again.
-    /// let summary = client.quick_immediate_migration(account, true).await?;
+    /// let report = client.quick_immediate_migration(account, true).await?;
     /// reporter.abort();
     ///
     /// println!(
     ///     "migrated {} zat across {} transactions",
-    ///     summary.migrated,
-    ///     summary.txids.len(),
+    ///     report.migrated,
+    ///     report.txids.len(),
     /// );
     /// # Ok(())
     /// # }
@@ -570,7 +570,7 @@ impl LightClient {
     /// serve the RPC (an old lightwalletd answers `Unimplemented`). Priced
     /// by the wallet's effective fee rule, which never pays below the ZIP 317
     /// standard marginal fee whatever the report says.
-    pub async fn standard_fee(&self) -> Option<StandardFeeReport> {
+    pub async fn standard_fee(&self) -> Option<StandardFeeSummary> {
         self.wallet().read().await.standard_fee()
     }
 

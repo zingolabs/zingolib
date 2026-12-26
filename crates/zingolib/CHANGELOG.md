@@ -101,6 +101,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `LightClientError::IndexerError` carries `netutils::IndexerError`.
   `update_current_price` returns at once when every source is refused before
   sending (e.g. mixnet off).
+- **Breaking:** the type a call returns is named with one of four suffixes,
+  and each suffix has one meaning. An `Outcome` is an enum of the ways a call
+  ended. A `Report` is a struct of facts about what a call did. A `Verdict`
+  is a judgement about existing state, where the call did nothing. A
+  `Summary` is a read-only view of state that already exists, so the types of
+  `wallet::summary` keep their names. The suffix `Result` is retired, because
+  it collided with `std::result::Result`, as in `Result<PrepareResult, E>`.
+  The two migration types named `Summary` describe what a call did, so they
+  become `Report`. Two types named `Report` are views of existing state, so
+  they become `Summary`. A field that holds such a value is named for it. The
+  renames change no behaviour and no variant.
+  - `pepper_sync::sync::SyncResult` is `SyncReport`.
+  - `wallet::migration::parts::PrepareResult` is `PrepareOutcome`.
+  - `lightclient::migrate::PartSendResult` is `PartSendOutcome`.
+  - `lightclient::migrate::MigrationSummary` is `MigrationReport`.
+  - `lightclient::migrate::ImmediateMigrationSummary` is
+    `ImmediateMigrationReport`.
+  - `data::PollReport` is `PollOutcome`, because it is an enum.
+  - `lightclient::migrate::PartOutcome` is `PartReport`, because it is a
+    struct. Its field `result` is `outcome`.
+  - `lightclient::migrate::BatchReport::outcomes` is `part_reports`.
+  - `wallet::migration::WindowReport` is `WindowSummary`.
+  - `wallet::fees::StandardFeeReport` is `StandardFeeSummary`.
 - **Breaking:** `price::PriceError` gains `StalePrice { age_seconds }`.
   `price::get_source_price` refuses a price whose time is more than thirty
   minutes before the device clock, so a quiet market cannot win the race

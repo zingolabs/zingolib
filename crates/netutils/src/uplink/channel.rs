@@ -13,7 +13,7 @@ use tonic::body::Body;
 use tonic::transport::channel::ResponseFuture;
 use tonic::transport::{Channel, Endpoint, Error};
 
-use super::{Dial, PathReport, ServerRecorder, ServerStatus};
+use super::{Dial, PathSummary, ServerRecorder, ServerStatus};
 use crate::GetClientError;
 use crate::dns::NetworkResolver;
 use crate::error::StreamCut;
@@ -136,7 +136,7 @@ impl Nakednet {
 #[derive(Clone)]
 struct Redial {
     server: Nakednet,
-    path: watch::Receiver<PathReport>,
+    path: watch::Receiver<PathSummary>,
     current: Arc<Mutex<(u64, Channel)>>,
     built: u64,
 }
@@ -191,7 +191,7 @@ impl IndexerChannel {
     pub(crate) fn redialled(
         uri: http::Uri,
         resolver: NetworkResolver,
-        path: watch::Receiver<PathReport>,
+        path: watch::Receiver<PathSummary>,
     ) -> Result<Self, GetClientError> {
         let recorder = ServerRecorder::default();
         let server = Nakednet {

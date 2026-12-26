@@ -77,7 +77,7 @@ pub enum PathStatus {
 /// Every channel's view of the path: `changes` = OS reports of another network since start
 /// (first report ≠ a change)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PathReport {
+pub(crate) struct PathSummary {
     pub(crate) status: PathStatus,
     pub(crate) changes: u64,
 }
