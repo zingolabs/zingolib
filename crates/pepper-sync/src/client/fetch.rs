@@ -222,7 +222,7 @@ async fn fetch_from_server<C>(
 #[instrument(skip(client), name = "fetch::get_lightd_info", err, level = "info")]
 pub(super) async fn get_lightd_info<C>(
     client: &mut C,
-) -> Result<protocol::LightdInfo, protocol::Status>
+) -> Result<protocol::LightdInfo, protocol::IndexerError>
 where
     C: Indexer,
 {
@@ -230,7 +230,7 @@ where
 }
 
 #[instrument(skip(client), name = "fetch::get_latest_block", err, level = "info")]
-async fn get_latest_block<C>(client: &mut C) -> Result<protocol::BlockId, protocol::Status>
+async fn get_latest_block<C>(client: &mut C) -> Result<protocol::BlockId, protocol::IndexerError>
 where
     C: Clone + Indexer + TransparentIndexer + Sync + Send + 'static,
 {
@@ -241,7 +241,7 @@ where
 async fn get_tree_state<C>(
     client: &mut C,
     block_height: BlockHeight,
-) -> Result<blockchain::TreeStateReply, protocol::Status>
+) -> Result<blockchain::TreeStateReply, protocol::IndexerError>
 where
     C: Clone
         + Indexer<TreeState = blockchain::TreeStateReply>
@@ -260,7 +260,7 @@ where
 /// This is not called from the fetch request framework and is intended to be called independently.
 pub(crate) async fn get_mempool_stream<C>(
     client: &mut C,
-) -> Result<protocol::RawTransactions, protocol::Status>
+) -> Result<protocol::RawTransactions, protocol::IndexerError>
 where
     C: Clone + Indexer + TransparentIndexer + Sync + Send + 'static,
 {

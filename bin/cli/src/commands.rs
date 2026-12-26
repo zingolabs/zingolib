@@ -23,10 +23,10 @@ use zcash_protocol::consensus::NetworkType;
 use zcash_protocol::value::Zatoshis;
 
 use zingolib::data::parsed_address::parse_address_json;
-use zingolib::data::{PollReport, proposal};
+use zingolib::data::{PollOutcome, proposal};
 use zingolib::lightclient::migrate::{
-    ImmediateMigrationPhase, ImmediateMigrationStatus, PartSendResult, SplitOutcome, SplitPhase,
-    SplitStatus, SplitStep,
+    BatchReport, ImmediateMigrationPhase, ImmediateMigrationStatus, PartReport, PartSendOutcome,
+    SplitOutcome, SplitPhase, SplitStatus, SplitStep,
 };
 use zingolib::lightclient::{LightClient, SaveShutdown, TransmitProgressHandle};
 use zingolib::perspective::sync_progress;
@@ -176,6 +176,13 @@ fn usage(command: &str, detail: impl std::fmt::Display) -> CommandError {
 /// The indent width of every JSON object the CLI prints.
 const JSON_INDENT: u16 = 2;
 
+/// `currentprice`: sources raced until 90 s (a Nym fetch at the README's design floor takes 30–90 s)
+const PRICE_LIMITS: zingolib::netutils::HttpLimits = zingolib::netutils::HttpLimits {
+    timeout: std::time::Duration::from_secs(90),
+    max_headers: 1 << 14,
+    max_body: 1 << 20,
+};
+
 /// Wraps a failure in the transitional [`CommandError::NotYetTyped`] variant, source chain and all.
 fn not_yet_typed(e: impl std::error::Error + Send + Sync + 'static) -> CommandError {
     CommandError::NotYetTyped(Box::new(e))
@@ -250,7 +257,7 @@ async fn check_address(
 
 async fn clear(lightclient: &mut LightClient) -> Result<String, CommandError> {
     lightclient.wallet().write().await.clear_all();
-    Ok(object! { "result" => "success" }.pretty(JSON_INDENT))
+    Ok("Wallet sync data cleared.".to_string())
 }
 
 async fn confirm(lightclient: &mut LightClient) -> Result<String, CommandError> {
@@ -259,12 +266,11 @@ async fn confirm(lightclient: &mut LightClient) -> Result<String, CommandError> 
 
 async fn decline(lightclient: &mut LightClient) -> Result<String, CommandError> {
     lightclient.clear_proposal().await;
-    Ok(object! { "result" => "success" }.pretty(JSON_INDENT))
+    Ok("The wallet holds no stored proposal.".to_string())
 }
 
-#[cfg(feature = "nym")]
 async fn current_price(lightclient: &mut LightClient) -> Result<String, CommandError> {
-    match lightclient.update_current_price().await {
+    match lightclient.update_current_price(PRICE_LIMITS).await {
         Ok(fetch) => Ok(format!(
             "current price: {} USD (source: {}, rtt: {} ms, fetched over the mixnet)",
             fetch.usd,
@@ -273,16 +279,6 @@ async fn current_price(lightclient: &mut LightClient) -> Result<String, CommandE
         )),
         Err(e) => Err(not_yet_typed(e)),
     }
-}
-
-#[cfg(not(feature = "nym"))]
-async fn current_price(_lightclient: &mut LightClient) -> Result<String, CommandError> {
-    Ok(
-        "This build has no price fetch: price travels only over the Nym mixnet (ADR 0011), \
-         and this build switched off the default mixnet support at build time. Rebuild with \
-         default features (plain `cargo build`, or `makers run-cli`) to compile it in."
-            .to_string(),
-    )
 }
 
 async fn doctor(lightclient: &mut LightClient) -> Result<String, CommandError> {
@@ -296,8 +292,7 @@ async fn doctor(lightclient: &mut LightClient) -> Result<String, CommandError> {
 async fn delete(lightclient: &mut LightClient) -> Result<String, CommandError> {
     match lightclient.delete_wallet_file().await {
         Ok(()) => Ok(object! {
-            "result" => "success",
-            "wallet_path" => lightclient.wallet_path().to_str().expect("should be valid UTF-8"),
+            "wallet_path" => lightclient.wallet_path().to_string_lossy().into_owned(),
         }
         .pretty(JSON_INDENT)),
         Err(e) => Err(not_yet_typed(e)),
@@ -852,11 +847,11 @@ async fn sync(sub: SyncSubCommand, lightclient: &mut LightClient) -> Result<Stri
             )
         }
         SyncSubCommand::Poll => match lightclient.poll_sync() {
-            PollReport::NoHandle => Ok("Sync task has not been launched.".to_string()),
-            PollReport::NotReady => Ok("Sync task is not complete.".to_string()),
-            PollReport::Panicked(text) => Err(CommandError::SyncPanicked(text)),
-            PollReport::Ready(result) => match result {
-                Ok(sync_result) => Ok(sync_progress::SessionReport::from(sync_result).to_string()),
+            PollOutcome::NoHandle => Ok("Sync task has not been launched.".to_string()),
+            PollOutcome::NotReady => Ok("Sync task is not complete.".to_string()),
+            PollOutcome::Panicked(text) => Err(CommandError::SyncPanicked(text)),
+            PollOutcome::Ready(result) => match result {
+                Ok(sync_report) => Ok(sync_progress::SessionReport::from(sync_report).to_string()),
                 Err(e) => Err(not_yet_typed(e)),
             },
         },
@@ -1048,11 +1043,6 @@ pub enum NetworkCommandError {
         #[source]
         source: zingolib::lightclient::ChooseIndexerError,
     },
-    #[error(
-        "this build has no mixnet capability, so Offline Mode is its only mode. Rebuild with \
-         default features (plain `cargo build`, or `makers run-cli`) to go online."
-    )]
-    NoMixnet,
 }
 
 /// A parsed `network` command, its arguments parsed completely at the clap
@@ -1186,6 +1176,25 @@ fn render_status(status: Option<&zingolib::netutils::NetworkStatus>, mixnet: boo
     }
 }
 
+fn render_live_status(lightclient: &LightClient) -> String {
+    let status = lightclient.network_status();
+    let status = status.borrow();
+    render_status(
+        status.as_ref(),
+        travels_the_mixnet(status.as_ref(), lightclient.sends_over_nakednet()),
+    )
+}
+
+fn travels_the_mixnet(
+    status: Option<&zingolib::netutils::NetworkStatus>,
+    nakednet_sends: bool,
+) -> bool {
+    match status {
+        Some(status) => status.nym.is_some(),
+        None => !nakednet_sends,
+    }
+}
+
 /// Shown alongside every uplink status
 const IP_CORRELATION_DISCLAIMER: &str = "\
 IP-correlation risk: the mixnet covers only transaction transmission and \
@@ -1203,29 +1212,28 @@ async fn network_command(
     match sub {
         NetworkSubCommand::Status => Ok(format!(
             "{}\n\n{IP_CORRELATION_DISCLAIMER}",
-            render_status(
-                lightclient.network_status().borrow().as_ref(),
-                lightclient.nym().is_some(),
-            ),
+            render_live_status(lightclient),
         )),
         NetworkSubCommand::On => {
             // In an offline session `network on` is itself the Connectivity
             // Consent act (ADR 0026), for this session only. A session that
             // already holds an Indexer keeps it (zingo-adrs zingolib/0063).
-            let indexer = match lightclient.connected_indexer_uri() {
-                Some(held) => held,
-                None if !crate::ONLINE_CAPABLE => return Err(NetworkCommandError::NoMixnet),
-                None => lightclient
-                    .go_online()
-                    .await
-                    .map_err(|source| NetworkCommandError::Indexer { source })?,
-            };
-            Ok(format!(
-                "Session Indexer {indexer}. {}",
-                render_status(
-                    lightclient.network_status().borrow().as_ref(),
-                    lightclient.nym().is_some(),
+            let (indexer, went_online) = match lightclient.connected_indexer_uri() {
+                Some(held) => (held, false),
+                None => (
+                    lightclient
+                        .go_online()
+                        .await
+                        .map_err(|source| NetworkCommandError::Indexer { source })?,
+                    true,
                 ),
+            };
+            let notice = crate::nakednet_notice(went_online, lightclient.sends_over_nakednet())
+                .map(|notice| format!("{notice}\n\n"))
+                .unwrap_or_default();
+            Ok(format!(
+                "{notice}Session Indexer {indexer}. {}",
+                render_live_status(lightclient),
             ))
         }
         NetworkSubCommand::Off => {
@@ -1359,15 +1367,40 @@ fn txids_json<T: ToString>(txids: &[T]) -> json::JsonValue {
 /// Runs the `migrate` command. Its errors cross the dispatch seam as
 /// [`CommandError::Migration`].
 async fn run_migrate(lightclient: &mut LightClient) -> Result<String, MigrationCommandError> {
-    let summary = lightclient
+    let report = lightclient
         .migrate_to_ironwood(zip32::AccountId::ZERO)
         .await?;
     Ok(object! {
-        "split_txids" => txids_json(&summary.split_txids),
-        "part_txids" => txids_json(&summary.part_txids),
-        "residual" => summary.residual,
+        "split_txids" => txids_json(&report.split_txids),
+        "part_txids" => txids_json(&report.part_txids),
+        "residual" => report.residual,
     }
     .pretty(JSON_INDENT))
+}
+
+fn batch_report_json(report: &BatchReport) -> json::JsonValue {
+    let part_reports: Vec<json::JsonValue> =
+        report.part_reports.iter().map(part_report_json).collect();
+    object! {
+        "part_reports" => part_reports,
+        "halted" => report.halted.clone(),
+    }
+}
+
+fn part_report_json(part_report: &PartReport) -> json::JsonValue {
+    let outcome = match &part_report.outcome {
+        PartSendOutcome::Sent(txid) => object! { "sent" => txid.to_string() },
+        PartSendOutcome::Slid => object! { "slid" => true },
+        PartSendOutcome::NotDue {
+            window_opens_unix_time,
+        } => object! { "not_due_until" => *window_opens_unix_time },
+        PartSendOutcome::Failed { error } => object! { "failed" => error.clone() },
+    };
+    object! {
+        "part" => part_report.part.0,
+        "denomination" => part_report.denomination,
+        "outcome" => outcome,
+    }
 }
 
 /// Runs one `migration` sub-command.
@@ -1439,28 +1472,7 @@ async fn run_migration(
                 .await
                 .map_err(MigrationCommandError::Sync)?;
             let report = lightclient.execute_due_parts(spacing).await?;
-            object! {
-                "outcomes" => report
-                    .outcomes
-                    .iter()
-                    .map(|outcome| object! {
-                        "part" => outcome.part.0,
-                        "denomination" => outcome.denomination,
-                        "result" => match &outcome.result {
-                            PartSendResult::Sent(txid) => object! { "sent" => txid.to_string() },
-                            PartSendResult::Slid => object! { "slid" => true },
-                            PartSendResult::NotDue { window_opens_unix_time } => {
-                                object! { "not_due_until" => *window_opens_unix_time }
-                            }
-                            PartSendResult::Failed { error } => {
-                                object! { "failed" => error.clone() }
-                            }
-                        },
-                    })
-                    .collect::<Vec<_>>(),
-                "halted" => report.halted,
-            }
-            .pretty(JSON_INDENT)
+            batch_report_json(&report).pretty(JSON_INDENT)
         }
         MigrationSubCommand::Auto => {
             lightclient
@@ -1616,7 +1628,7 @@ fn split_progress_line(status: &SplitStatus) -> String {
 /// `plan` previews from wallet state and sends nothing. `now` transmits, and
 /// writes progress lines to stderr while it runs.
 ///
-/// Returns the summary as JSON.
+/// Returns the report as JSON.
 async fn run_drain(
     sub: DrainSubCommand,
     lightclient: &mut LightClient,
@@ -1635,14 +1647,14 @@ async fn run_drain(
             .pretty(JSON_INDENT)
         }
         DrainSubCommand::Now => {
-            let summary = lightclient
+            let report = lightclient
                 .quick_immediate_migration(zip32::AccountId::ZERO, true)
                 .await?;
             object! {
-                "txids" => txids_json(&summary.txids),
-                "migrated" => summary.migrated,
-                "fee" => summary.fee,
-                "residual" => summary.residual,
+                "txids" => txids_json(&report.txids),
+                "migrated" => report.migrated,
+                "fee" => report.fee,
+                "residual" => report.residual,
             }
             .pretty(JSON_INDENT)
         }
@@ -1787,15 +1799,16 @@ pub(crate) enum CliCommand {
         long_about = indoc! {r"
             Fetch the current ZEC price over the Nym mixnet. USD only.
 
-            The fetch races all three price sources (gemini, kraken,
-            coingecko) through the tunnel and reports the first answer,
+            The fetch races every price source (kraken, coinbase, bitfinex,
+            okx, mexc, bitget, poloniex, htx, binance-us) through the
+            tunnel and reports the first answer,
             naming the winning source and the round-trip time.
 
             Price travels only over the mixnet (ADR 0011): the fetch refuses
             whenever the session's transport would show the price source this
             machine's IP — the nakednet consent covers sends, never price,
             because the price source is a third party outside the Zcash
-            ecosystem. A build without the `nym` feature has no price fetch.
+            ecosystem.
         "}
     )]
     CurrentPrice,

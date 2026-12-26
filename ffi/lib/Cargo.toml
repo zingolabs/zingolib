@@ -8,7 +8,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
-zingolib = { workspace = true, features = ["nym", "perspective"] }
+zingolib = { workspace = true, features = ["perspective"] }
 
 zcash_keys = { workspace = true }
 zcash_address = { workspace = true }

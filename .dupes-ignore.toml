@@ -187,10 +187,6 @@ fingerprint = "b8db8e63c0c999cf"
 reason = "baseline at 639986655: exact group of 2, first member pepper-sync/src/keys.rs:129"
 
 [[ignore]]
-fingerprint = "bc1c399af51c0eda"
-reason = "baseline at 639986655: exact group of 2, first member zingo-price/src/lib.rs:682"
-
-[[ignore]]
 fingerprint = "632e98e36ee8ebc4"
 reason = "baseline at 639986655, fingerprinted again when the signatures named protocol::CompactTx: exact group of 2, first member pepper-sync/src/utils/transaction.rs:12"
 

@@ -20,6 +20,14 @@
     takes, where the only alternative is a wrapper around that dependency.
     Today that is nym-sdk's `Box<dyn TopologyProvider + Send + Sync>` in
     `crates/netutils/src/nym/cache.rs`. It is not licence to define one.
+- **No new globals without consent.** A global is state that the whole
+  process shares: a `static`, a `thread_local!`, a `OnceLock` or a `LazyLock`
+  at module scope, and any other value that code reaches without receiving
+  it. A `const` names a value and holds no state, and it stays allowed. Never
+  add a global without your developer's consent. Pass the state as an
+  argument, or hold it in a value that its owner constructs. When you judge a
+  global necessary, stop and ask, and name the alternatives you rejected.
+  Ruled 2026-12-20.
 - **The nightly CI run A/B benchmarks dev against the day before** with the
   online sync benchmark (`makers sync-ab`), which drives a real `run-cli
   --online` session so the mixnet boot load is present. The `sync-ab` job of

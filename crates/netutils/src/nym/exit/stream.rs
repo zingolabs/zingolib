@@ -1,30 +1,34 @@
 //! One byte stream through one exit: app halves ([`ExitStream`]) + per-stream driver task
 //!
 //! - driver: seq-numbered `Send`s, reorders `NetworkData` (`OrderedMessageBuffer`), keepalive
-//! - until the exit's first reply: writes kept for replay, refusal or silence → next exit, replayed
-//!   (TLS ClientHello only under tonic: no 0-RTT early data, so a replay re-asks, never re-sends)
+//! - one exit per stream, never another: a failed exit fails the stream ([`ExitFailure`]), its
+//!   caller dials again (→ the next exit)
+//! - until the remote's first byte: exit refused, or silent past the client's round trip
+//! - after it: a reply gap or a silent exit
+//! - exit's close = EOF (a connect that failed at the exit arrives as one)
+//! - driver never awaits outside its `select!` (frames wait in `outbox` for a client input slot)
 
+use std::collections::VecDeque;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
+use std::time::Duration;
 
 use nym_ordered_buffer::{OrderedMessageBuffer, OrderedMessageError};
-use nym_sdk::mixnet::Recipient;
+use nym_sdk::mixnet::{InputMessage, Recipient};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, MissedTickBehavior};
 use tokio_util::sync::PollSender;
 
 use super::frame::{self, ConnectionId, Reply};
-use super::{EXIT_ATTEMPTS, ExitError, ExitFailure, Inner, SEND_SURBS};
-use crate::time::{EXIT_FIRST_REPLY_DEADLINE, MIXNET_KEEPALIVE_INTERVAL};
+use super::{ExitError, ExitFailure, Inner, SEND_SURBS};
+use crate::time::{MIXNET_EXIT_SILENCE, MIXNET_KEEPALIVE_INTERVAL, MIXNET_REPLY_GAP};
 
 /// Largest payload per `Send` (socks5-client-core reads ≈ 4 sphinx plaintexts at a time)
 const MAX_WRITE: usize = 8 * 1024;
 const COMMAND_QUEUE: usize = 8;
-/// Pre-reply bytes kept for replay; past it a failed exit fails the stream
-const REPLAY_LIMIT: usize = 64 * 1024;
 
 #[derive(Debug)]
 enum Command {
@@ -44,9 +48,9 @@ pub struct ExitStream {
     offset: usize,
 }
 
+/// `Connect` already handed to the nym client by the caller
 pub(super) fn open(
     mixnet: Arc<Inner>,
-    remote: String,
     exit: Recipient,
     conn_id: ConnectionId,
     replies: mpsc::UnboundedReceiver<Reply>,
@@ -55,19 +59,23 @@ pub(super) fn open(
     let (reads_tx, reads) = mpsc::unbounded_channel();
     let driver = Driver {
         mixnet,
-        remote,
         exit,
         conn_id,
         seq: 0,
         replies,
         commands,
         reads: reads_tx,
+        outbox: VecDeque::new(),
         ordered: OrderedMessageBuffer::new(),
+        next_reply: 0,
+        last_reply: None,
         remote_closed_at: None,
+        wrote: false,
         replied: false,
-        replay: Some(Replay::default()),
-        deadline: None,
-        attempts: 1,
+        reply_by: None,
+        reply_within: Duration::ZERO,
+        gap_since: None,
+        heard_at: Instant::now(),
         local_closed: false,
     };
     tokio::spawn(driver.run());
@@ -149,12 +157,6 @@ impl AsyncWrite for ExitStream {
     }
 }
 
-#[derive(Debug, Default)]
-struct Replay {
-    chunks: Vec<Vec<u8>>,
-    len: usize,
-}
-
 /// Terminal driver states
 enum Ended {
     /// Remote closed, everything up to its close delivered
@@ -164,22 +166,36 @@ enum Ended {
     Failed(io::Error),
 }
 
+/// Which wait ran out
+#[derive(Clone, Copy)]
+enum Overdue {
+    FirstReply,
+    Gap,
+    Exit,
+}
+
+/// - `replied`: the remote's first byte delivered, in order (exit frames before it prove nothing)
+/// - `reply_by`: set once the first write has left `outbox`
+/// - `gap_since`: replies held behind a missing seq since then
 struct Driver {
     mixnet: Arc<Inner>,
-    remote: String,
     exit: Recipient,
     conn_id: ConnectionId,
     seq: u64,
     replies: mpsc::UnboundedReceiver<Reply>,
     commands: mpsc::Receiver<Command>,
     reads: mpsc::UnboundedSender<io::Result<Vec<u8>>>,
+    outbox: VecDeque<InputMessage>,
     ordered: OrderedMessageBuffer,
+    next_reply: u64,
+    last_reply: Option<u64>,
     remote_closed_at: Option<u64>,
+    wrote: bool,
     replied: bool,
-    /// `None` once over [`REPLAY_LIMIT`] (failover off) or after the first reply
-    replay: Option<Replay>,
-    deadline: Option<Instant>,
-    attempts: u32,
+    reply_by: Option<Instant>,
+    reply_within: Duration,
+    gap_since: Option<Instant>,
+    heard_at: Instant,
     local_closed: bool,
 }
 
@@ -191,50 +207,93 @@ impl Driver {
         );
         keepalive.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let ended = loop {
-            let deadline = self.deadline;
+            let overdue = self.overdue();
+            let sent_all = self.outbox.is_empty();
             let step = tokio::select! {
-                reply = self.replies.recv() => self.on_reply(reply).await,
-                command = self.commands.recv(), if !self.local_closed => self.on_command(command).await,
-                () = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
-                    self.failover(ExitFailure::Silent(EXIT_FIRST_REPLY_DEADLINE)).await
+                reply = self.replies.recv() => self.on_reply(reply),
+                slot = self.mixnet.outbound.clone().reserve_owned(), if !sent_all => match slot {
+                    Ok(slot) => {
+                        slot.send(self.outbox.pop_front().expect("non-empty outbox"));
+                        self.on_sent();
+                        Ok(())
+                    }
+                    Err(_) => Err(Ended::Failed(ExitError::Disconnected.into())),
+                },
+                command = self.commands.recv(), if sent_all && !self.local_closed => self.on_command(command),
+                () = tokio::time::sleep_until(overdue.map_or_else(Instant::now, |(at, _)| at)), if overdue.is_some() => {
+                    self.on_overdue(overdue.expect("armed").1)
                 }
-                _ = keepalive.tick(), if !self.local_closed => self.send(&[], false).await,
+                _ = keepalive.tick(), if sent_all && !self.local_closed => {
+                    self.send(&[], false);
+                    Ok(())
+                }
                 () = self.reads.closed() => Err(Ended::Abandoned),
             };
             if let Err(ended) = step {
                 break ended;
             }
         };
+        let exit_closed = matches!(ended, Ended::Eof);
         match ended {
             Ended::Failed(error) => {
+                tracing::debug!(%error, replied = self.replied, "mixnet stream failed");
                 let _ = self.reads.send(Err(error));
             }
-            Ended::Abandoned if !self.local_closed => {
-                let _ = self.send(&[], true).await;
+            Ended::Eof if !self.local_closed => {
+                tracing::debug!(replied = self.replied, "mixnet stream closed by the exit");
             }
             Ended::Abandoned | Ended::Eof => {}
+        }
+        if !exit_closed && !self.local_closed {
+            // frees the exit's socket; best effort (exit drops a stream silent for 5 min)
+            let close = self.frame(&[], true);
+            let _ = self.mixnet.outbound.try_send(close);
         }
         self.mixnet.deregister(self.conn_id);
     }
 
-    async fn on_reply(&mut self, reply: Option<Reply>) -> Result<(), Ended> {
+    /// Earliest running wait
+    fn overdue(&self) -> Option<(Instant, Overdue)> {
+        if !self.replied {
+            return self.reply_by.map(|at| (at, Overdue::FirstReply));
+        }
+        let exit = (self.heard_at + MIXNET_EXIT_SILENCE, Overdue::Exit);
+        let gap = self
+            .gap_since
+            .map(|since| (since + MIXNET_REPLY_GAP, Overdue::Gap));
+        Some(gap.filter(|(at, _)| *at < exit.0).unwrap_or(exit))
+    }
+
+    fn on_overdue(&mut self, overdue: Overdue) -> Result<(), Ended> {
+        let failure = match overdue {
+            Overdue::FirstReply => ExitFailure::Silent(self.reply_within),
+            Overdue::Gap => ExitFailure::Gap(MIXNET_REPLY_GAP),
+            Overdue::Exit => ExitFailure::Silent(MIXNET_EXIT_SILENCE),
+        };
+        Err(Ended::Failed(ExitError::Exit(failure).into()))
+    }
+
+    /// First write handed over → the exit's reply wait starts
+    fn on_sent(&mut self) {
+        if self.outbox.is_empty() && !self.replied && self.reply_by.is_none() && self.wrote {
+            self.reply_within = self.mixnet.round_trip();
+            self.reply_by = Some(Instant::now() + self.reply_within);
+        }
+    }
+
+    fn on_reply(&mut self, reply: Option<Reply>) -> Result<(), Ended> {
         match reply {
             None => Err(Ended::Failed(ExitError::Disconnected.into())),
-            Some(Reply::Refused(message)) if !self.replied => {
-                self.failover(ExitFailure::Refused(message)).await
-            }
-            Some(Reply::Refused(message)) => {
-                Err(Ended::Failed(self.failed(ExitFailure::Refused(message))))
-            }
+            Some(Reply::Refused(message)) => Err(Ended::Failed(
+                ExitError::Exit(ExitFailure::Refused(message)).into(),
+            )),
             Some(Reply::Data { seq, closed, data }) => {
-                self.replied = true;
-                self.replay = None;
-                self.deadline = None;
+                self.heard_at = Instant::now();
                 if closed {
                     self.remote_closed_at = Some(seq);
                 }
                 match self.ordered.write(seq, data) {
-                    Ok(()) => {}
+                    Ok(()) => self.last_reply = self.last_reply.max(Some(seq)),
                     Err(
                         duplicate @ (OrderedMessageError::MessageAlreadyReconstructed { .. }
                         | OrderedMessageError::AttemptedToOverwriteSequence { .. }),
@@ -247,8 +306,13 @@ impl Driver {
                     }
                 }
                 while let Some(chunk) = self.ordered.read() {
-                    if !chunk.data.is_empty() && self.reads.send(Ok(chunk.data)).is_err() {
-                        return Err(Ended::Abandoned);
+                    self.next_reply = chunk.last_sequence + 1;
+                    self.gap_since = None;
+                    if !chunk.data.is_empty() {
+                        self.replied = true;
+                        if self.reads.send(Ok(chunk.data)).is_err() {
+                            return Err(Ended::Abandoned);
+                        }
                     }
                     if self
                         .remote_closed_at
@@ -257,88 +321,40 @@ impl Driver {
                         return Err(Ended::Eof);
                     }
                 }
+                let held = self.last_reply.is_some_and(|last| last >= self.next_reply);
+                if held && self.gap_since.is_none() {
+                    self.gap_since = Some(Instant::now());
+                }
                 Ok(())
             }
         }
     }
 
-    async fn on_command(&mut self, command: Option<Command>) -> Result<(), Ended> {
+    fn on_command(&mut self, command: Option<Command>) -> Result<(), Ended> {
         match command {
             Some(Command::Data(bytes)) => {
-                if !self.replied {
-                    self.keep_for_replay(&bytes);
-                    self.deadline
-                        .get_or_insert_with(|| Instant::now() + EXIT_FIRST_REPLY_DEADLINE);
-                }
-                self.send(&bytes, false).await
+                self.wrote = true;
+                self.send(&bytes, false);
+                Ok(())
             }
             Some(Command::Close) => {
                 self.local_closed = true;
-                self.send(&[], true).await
+                self.send(&[], true);
+                Ok(())
             }
             None => Err(Ended::Abandoned),
         }
     }
 
-    fn keep_for_replay(&mut self, bytes: &[u8]) {
-        if let Some(replay) = &mut self.replay {
-            replay.len += bytes.len();
-            if replay.len > REPLAY_LIMIT {
-                self.replay = None;
-            } else {
-                replay.chunks.push(bytes.to_vec());
-            }
-        }
+    fn send(&mut self, data: &[u8], closed: bool) {
+        let frame = self.frame(data, closed);
+        self.outbox.push_back(frame);
     }
 
-    fn failed(&self, last: ExitFailure) -> std::io::Error {
-        let attempts = self.attempts;
-        ExitError::Exit { attempts, last }.into()
-    }
-
-    /// Current exit gave up before replying → next exit, Connect, replay, (close)
-    async fn failover(&mut self, cause: ExitFailure) -> Result<(), Ended> {
-        let Some(replay) = self.replay.take() else {
-            return Err(Ended::Failed(self.failed(cause)));
-        };
-        if matches!(cause, ExitFailure::Silent(_)) {
-            // slow, not dead: frees its socket
-            let _ = self.send(&[], true).await;
-        }
-        self.mixnet.deregister(self.conn_id);
-        if self.attempts >= EXIT_ATTEMPTS {
-            return Err(Ended::Failed(self.failed(cause)));
-        }
-        tracing::debug!(%cause, attempt = self.attempts, "mixnet stream moves to the next exit");
-        self.attempts += 1;
-        self.exit = self.mixnet.next_exit();
-        (self.conn_id, self.replies) = self.mixnet.register();
-        self.seq = 0;
-        self.deadline = None;
-        self.mixnet
-            .connect(self.exit, self.conn_id, &self.remote)
-            .await
-            .map_err(|error| Ended::Failed(error.into()))?;
-        for chunk in &replay.chunks {
-            self.send(chunk, false).await?;
-        }
-        if !replay.chunks.is_empty() {
-            self.deadline = Some(Instant::now() + EXIT_FIRST_REPLY_DEADLINE);
-        }
-        self.replay = Some(replay);
-        if self.local_closed {
-            self.send(&[], true).await?;
-        }
-        Ok(())
-    }
-
-    async fn send(&mut self, data: &[u8], closed: bool) -> Result<(), Ended> {
+    fn frame(&mut self, data: &[u8], closed: bool) -> InputMessage {
         let seq = self.seq;
         self.seq += 1;
         let payload = frame::send(self.conn_id, seq, closed, data);
-        self.mixnet
-            .send(self.exit, self.conn_id, payload, SEND_SURBS)
-            .await
-            .map_err(|error| Ended::Failed(error.into()))
+        Inner::message(self.exit, self.conn_id, payload, SEND_SURBS)
     }
 }

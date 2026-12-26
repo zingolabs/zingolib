@@ -14,17 +14,19 @@ default = []
 # that wants the editorial layer opts in, and the default build proves core
 # stands without it.
 perspective = []
-# In-process Nym client: transmissions + the price fetch through Nym exits
-nym = ["zl-netutils/nym", "dep:serde_json"]
 # Reads the Sapling parameters at runtime from the directory the consumer sets
 # with `wallet::sapling_params::set_directory`. The build embeds and downloads
 # no parameters. The consumer fetches the files.
 runtime-sapling-params = []
-testutils = [
+# Never part of a shipped build. Compiles the test scaffolding and the
+# nakednet send route. A client that opts in with
+# `ClientConfigBuilder::send_over_nakednet` starts no Nym client and transmits
+# over a direct connection. Without this feature no client can opt in.
+experimental = [
     "perspective",
-    "zl-netutils/testutils",
-    "portpicker",
-    "tempfile",
+    "zl-netutils/experimental",
+    "dep:portpicker",
+    "dep:tempfile",
     "pepper-sync/test-features",
     "dep:tonic",
     "dep:prost",
@@ -33,7 +35,7 @@ testutils = [
 # The testnet cells of `tests/testnet.rs`, through zingolib's
 # NetworkedTestEnvironment. Off by default: the tests dial the network,
 # spend from one shared testnet wallet, and wait for real blocks.
-testnet = ["nym"]
+testnet = []
 
 [dependencies]
 bech32 = { workspace = true }
@@ -57,7 +59,7 @@ rand = { workspace = true }
 sapling-crypto.workspace = true
 secrecy = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
-serde_json = { workspace = true, optional = true }
+serde_json = { workspace = true }
 shardtree = { workspace = true }
 tempfile = { workspace = true, optional = true }
 thiserror = { workspace = true }
@@ -97,10 +99,10 @@ required-features = ["testnet"]
 # Self dev-dependency: activates these features for every test target, so
 # the feature-gated integration tests always compile and run in
 # package-scoped invocations instead of silently building empty binaries.
-zingolib = { path = ".", features = ["perspective", "testutils"] }
+zingolib = { path = ".", default-features = false, features = ["experimental"] }
 pepper-sync = { workspace = true, features = ["test-features"] }
 # The nym tests read their temporal parameters from `time::test`.
-zl-netutils = { workspace = true, features = ["testutils"] }
+zl-netutils = { workspace = true, features = ["experimental"] }
 # `test-util` enables paused-time tests (`start_paused`) for the attached-
 # transport falsifiers; dev-only, so the shipped graph is unchanged.
 tokio = { workspace = true, features = ["full", "test-util"] }
@@ -112,7 +114,6 @@ tokio-stream.workspace = true
 tracing-subscriber = { workspace = true }
 tonic.workspace = true
 prost.workspace = true
-serde_json.workspace = true
 
 [badges]
 maintenance = { status = "actively-developed" }
