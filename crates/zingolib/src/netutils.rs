@@ -24,7 +24,8 @@
 // consent act connects mid-session via `set_indexer_uri` and models the
 // failure as a typed variant rather than a rendered string.
 pub use zl_netutils::{
-    GetClientError, GrpcIndexer, Indexer, ensure_default_crypto_provider, indexer_channel,
+    GetClientError, GrpcIndexer, Indexer, TransparentIndexer, ensure_default_crypto_provider,
+    indexer_channel,
 };
 
 pub use zl_netutils::time;
