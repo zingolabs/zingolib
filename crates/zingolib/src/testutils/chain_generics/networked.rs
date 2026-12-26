@@ -29,6 +29,28 @@ const CONFIRMATION_PATIENCE_BLOCKS: usize = 10;
 const SYNC_ATTEMPTS: usize = 5;
 const SYNC_RETRY_PAUSE: Duration = Duration::from_secs(5);
 const FAUCET_CACHE_DIR: &str = "target/testnet/faucet";
+#[cfg(feature = "nym")]
+const NYM_CACHE_DIR: &str = "target/testnet/nym";
+
+fn under_repository_root(relative: &str) -> PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("zingolib sits two levels below the repository root")
+        .join(relative)
+}
+
+#[cfg(feature = "nym")]
+fn mixnet() -> Option<zl_netutils::uplink::NymConfig> {
+    Some(zl_netutils::uplink::NymConfig {
+        cache: Some(under_repository_root(NYM_CACHE_DIR)),
+    })
+}
+
+#[cfg(not(feature = "nym"))]
+fn mixnet() -> Option<zl_netutils::uplink::NymConfig> {
+    None
+}
 const ACCOUNTS: std::num::NonZeroU32 = std::num::NonZeroU32::MIN;
 
 /// - Removes its temporary wallet directories when dropped.
@@ -174,6 +196,7 @@ impl NetworkedTestEnvironment {
             .send_over_nakednet_if_compiled()
             .set_chain_type(ChainType::Testnet)
             .set_wallet_dir(wallet_dir)
+            .set_nym(mixnet())
     }
 
     fn birthday(&self) -> u32 {
@@ -239,11 +262,7 @@ impl ConductChain for NetworkedTestEnvironment {
             .expect("every example wallet path ends in the wallet file's name")
             .to_string_lossy()
             .to_string();
-        let cache_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .nth(2)
-            .expect("zingolib sits two levels below the repository root")
-            .join(FAUCET_CACHE_DIR);
+        let cache_dir = under_repository_root(FAUCET_CACHE_DIR);
         let cached = cache_dir.join(&file_name);
         if cached.exists() {
             timestamped_test_log(

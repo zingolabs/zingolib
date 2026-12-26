@@ -139,7 +139,9 @@ jobs:
       - name: Restore the faucet wallet
         uses: actions/cache@v4
         with:
-          path: target/testnet/faucet
+          path: |
+            target/testnet/faucet
+            target/testnet/nym
           key: testnet-faucet-${{ github.run_id }}
           restore-keys: testnet-faucet-
 
