@@ -1,62 +1,71 @@
+[test-groups]
+# The testnet tests spend from one shared wallet, so they never overlap.
+testnet = { max-threads = 1 }
+# Nym clients started side by side lose their gateway connections.
+live-nym = { max-threads = 1 }
+
 [profile.default]
 fail-fast = false
 slow-timeout = { period = "60s", terminate-after = 10, grace-period = "30s" }
 
+# The testnet tests lead the list: nextest applies the first matching override.
+# Each testnet test waits for several real blocks of about 75 seconds.
 [[profile.default.overrides]]
-filter = 'package(libtonode-tests) | package(zingo-cli)'
+filter = 'binary(testnet)'
+test-group = 'testnet'
+slow-timeout = { period = "60s", terminate-after = 60, grace-period = "30s" }
 
-# Builds a ~116-block chain.
 [[profile.default.overrides]]
-filter = 'test(store_all_checkpoints_in_verification_window)'
-slow-timeout = { period = "60s", terminate-after = 30, grace-period = "30s" }
-
-# Mines and scans a ~235-block leap past the first migration bucket boundary.
-[[profile.default.overrides]]
-filter = 'test(unavailable_boundary_tree_state_skips_without_sync)'
-slow-timeout = { period = "60s", terminate-after = 20, grace-period = "30s" }
+filter = 'test(~live_nym)'
+test-group = 'live-nym'
 
 # Long-chain heavies run close to the default limit.
 [[profile.default.overrides]]
 filter = '''
-test(mempool_spend_balance_and_note_status_accounting)
-| test(sync_all_expressible_epochs)
-| test(send_mined_ironwood_to_ironwood)
-| test(multi_input_sapling_send_with_orchard_change_no_panic)
-| test(send_shield_cycle)
-| test(generate_a_range_of_value_transfers)
-| test(drain_chunks_a_fragmented_wallet)
-| test(from_t_z_o_tz_to_zo_tzo_to_orchard)
+test(send_mined_ironwood_to_ironwood)
 '''
 slow-timeout = { period = "60s", terminate-after = 20, grace-period = "30s" }
+
+# The generated sessions run a full sync after every step; slower machines
+# need headroom past the default limit.
+[[profile.default.overrides]]
+filter = 'test(every_step_of_a_generated_session_holds_the_wallet_invariants)'
+slow-timeout = { period = "60s", terminate-after = 30, grace-period = "30s" }
+
+
 
 [profile.ci]
 failure-output = "immediate-final"
 fail-fast = false
+# A flaky test fails the run. Only the live Nym tests below are retried.
+retries = 0
 slow-timeout = { period = "60s", terminate-after = 10, grace-period = "30s" }
 
+# The testnet tests lead the list: nextest applies the first matching override.
+# Each testnet test waits for several real blocks of about 75 seconds.
 [[profile.ci.overrides]]
-filter = 'package(libtonode-tests) | package(zingo-cli)'
+filter = 'binary(testnet)'
+test-group = 'testnet'
+slow-timeout = { period = "60s", terminate-after = 60, grace-period = "30s" }
 
-# Builds a ~116-block chain.
+# A live Nym test dials exits on the Nym mainnet, and one silent exit fails
+# it. Each retry starts a new Nym client, which picks new exits. A test that
+# passes on a retry is reported as flaky and does not fail the run.
 [[profile.ci.overrides]]
-filter = 'test(store_all_checkpoints_in_verification_window)'
-slow-timeout = { period = "60s", terminate-after = 30, grace-period = "30s" }
-
-# Mines and scans a ~235-block leap past the first migration bucket boundary.
-[[profile.ci.overrides]]
-filter = 'test(unavailable_boundary_tree_state_skips_without_sync)'
-slow-timeout = { period = "60s", terminate-after = 20, grace-period = "30s" }
+filter = 'test(~live_nym)'
+test-group = 'live-nym'
+retries = { backoff = "fixed", count = 2, delay = "10s" }
 
 # Long-chain heavies run close to the default limit.
 [[profile.ci.overrides]]
 filter = '''
-test(mempool_spend_balance_and_note_status_accounting)
-| test(sync_all_expressible_epochs)
-| test(send_mined_ironwood_to_ironwood)
-| test(multi_input_sapling_send_with_orchard_change_no_panic)
-| test(send_shield_cycle)
-| test(generate_a_range_of_value_transfers)
-| test(drain_chunks_a_fragmented_wallet)
-| test(from_t_z_o_tz_to_zo_tzo_to_orchard)
+test(send_mined_ironwood_to_ironwood)
 '''
 slow-timeout = { period = "60s", terminate-after = 20, grace-period = "30s" }
+
+# The generated sessions run a full sync after every step; slower machines
+# need headroom past the default limit.
+[[profile.ci.overrides]]
+filter = 'test(every_step_of_a_generated_session_holds_the_wallet_invariants)'
+slow-timeout = { period = "60s", terminate-after = 30, grace-period = "30s" }
+

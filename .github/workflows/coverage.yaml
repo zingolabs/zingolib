@@ -7,27 +7,31 @@ on:
 
 permissions:
   contents: write
+  packages: write
 
 jobs:
-  compute-image-tag:
-    uses: ./.github/workflows/compute-image-tag.yaml
+  ensure-image:
+    uses: ./.github/workflows/ensure-image.yaml
 
   coverage:
     name: Coverage
-    needs: compute-image-tag
+    needs: ensure-image
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
       RUSTFLAGS: -D warnings
     container:
-      image: zingodevops/ci-build:${{ needs.compute-image-tag.outputs.image-tag }}
+      image: ghcr.io/zingolabs/ci-build:${{ needs.ensure-image.outputs.image-tag }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
       options: --security-opt seccomp=unconfined
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
 
-      - name: Setup Rust toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@v1
+      - name: Setup Rust and the cargo cache
+        uses: ./.github/actions/rust-setup
         with:
           components: llvm-tools-preview
 
@@ -46,14 +50,6 @@ jobs:
           apt-get update
           apt-get install -y libsqlite3-dev pkg-config
 
-      - name: create binaries dir
-        run: mkdir -p ./test_binaries/bins
-
-      - name: Symlink lightwalletd and zcash binaries
-        run: ln -s /usr/bin/lightwalletd /usr/bin/zainod /usr/bin/zebrad ./test_binaries/bins/
-
-      - name: Cargo cache
-        uses: Swatinem/rust-cache@v2
 
       - name: Run instrumented tests
         run: cargo llvm-cov nextest --workspace --no-report
@@ -66,15 +62,16 @@ jobs:
 
       - name: Generate coverage badge
         run: |
-          COVERAGE=$(cargo llvm-cov report --json \
-            | jq '.data[0].totals.lines.percent' \
-            | xargs printf '%.1f')
-          if   [ "$(echo "$COVERAGE >= 80" | bc)" -eq 1 ]; then COLOR="brightgreen"
-          elif [ "$(echo "$COVERAGE >= 60" | bc)" -eq 1 ]; then COLOR="yellow"
-          else COLOR="red"; fi
-          jq -n --arg pct "${COVERAGE}%" --arg color "$COLOR" \
-            '{schemaVersion:1, label:"coverage", message:$pct, color:$color}' \
-            > coverage-html/badge.json
+          cargo llvm-cov report --json \
+            | jq '.data[0].totals.lines.percent
+                | (. * 10 | round / 10) as $pct
+                | {schemaVersion: 1,
+                   label: "coverage",
+                   message: "\($pct)%",
+                   color: (if $pct >= 80 then "brightgreen"
+                           elif $pct >= 60 then "yellow"
+                           else "red" end)}' \
+            > coverage-html/html/badge.json
 
       - name: Upload to codecov.io
         uses: codecov/codecov-action@v5
@@ -87,6 +84,6 @@ jobs:
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: ./coverage-html
+          publish_dir: ./coverage-html/html
           destination_dir: coverage
           force_orphan: true

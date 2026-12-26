@@ -1,0 +1,30 @@
+# cargo-mutants reads this file. The nightly mutants workflow is its one
+# caller in CI, and `cargo mutants` at the repository root reads it too.
+
+# The suite runs under nextest everywhere else, and its test groups and
+# slow-timeouts live in .config/nextest.toml.
+test_tool = "nextest"
+
+# The live_nym tests reach the Nym network, so their outcome is not a
+# property of the mutant under test.
+additional_cargo_test_args = ["-E", "not test(~live_nym)"]
+
+# Test scaffolding ships in no build, so a surviving mutant there says
+# nothing about the wallet. `#[cfg(test)]` code is skipped without a glob.
+exclude_globs = [
+    "**/testutils.rs",
+    "**/testutils/**",
+    "**/mock_chain_tests.rs",
+    "**/mock_chain_tests/**",
+    "crates/zingolib/src/wallet/disk/testing.rs",
+    "crates/zingolib/src/wallet/disk/testing/**",
+    "**/tests/**",
+    "**/examples/**",
+    "**/benches/**",
+    "**/build.rs",
+]
+
+# A mutant that turns a loop into a hang must lose to the clock, not hold
+# a nightly: three times the unmutated run, and never under ten minutes.
+timeout_multiplier = 3.0
+minimum_test_timeout = 600
