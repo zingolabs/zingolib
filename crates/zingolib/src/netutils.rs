@@ -35,12 +35,19 @@ pub use zl_netutils::dns;
 // is the indexer's own verdict, so a consumer carries that verdict rather
 // than a rendering of it. A consumer holding a typed rejection cannot reach
 // it without this, because the funnel is a consumer's only path to the crate.
-pub use zl_netutils::{SendRejection, SendTransactionError, Status, TimeoutExpired};
+pub use zl_netutils::{IndexerError, IndexerStream, SendRejection, SendTransactionError, Status};
 
 // Session network: mixnet setting + the indexer label apps show
 pub use crate::lightclient::NetworkStatus;
-pub use zl_netutils::TransmitterRoute;
-pub use zl_netutils::uplink::{NymConfig, NymStatus, Severity, UplinkStatus};
+pub use zl_netutils::uplink::{
+    NymConfig, NymStatus, RequestTiming, SendRoute, Severity, UplinkStatus,
+};
+
+// HTTPS over Nym (`LightClient::https_get`/`https_post`, `update_current_price`)
+pub use zl_netutils::uplink::{Bytes, HttpError, HttpLimits, HttpResponse};
+
+// Any unary lightwallet-protocol method over Nym, JSON in and out (`LightClient::grpc_json`)
+pub use zl_netutils::JsonCallError;
 
 // In-process Nym client
 pub use zl_netutils::nym;

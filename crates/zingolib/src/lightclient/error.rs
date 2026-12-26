@@ -37,7 +37,7 @@ pub enum LightClientError {
     ClientError(#[from] GetClientError),
     /// Indexer request error.
     #[error("Indexer request error.")]
-    IndexerError(#[from] zl_netutils::Status),
+    IndexerError(#[from] zl_netutils::IndexerError),
     /// File error.
     #[error("File error. {0}")]
     FileError(std::io::Error),
@@ -50,6 +50,12 @@ pub enum LightClientError {
     /// No indexer configured. Call set_indexer_uri() to connect before calling network operations.
     #[error("Offline: no indexer configured. Call set_indexer_uri() to connect.")]
     Offline,
+    /// HTTPS GET or POST through Nym failed
+    #[error("HTTPS request failed.")]
+    HttpError(#[from] zl_netutils::uplink::HttpError),
+    /// Unary gRPC call through Nym failed
+    #[error("gRPC call over Nym failed.")]
+    JsonCallError(#[from] zl_netutils::JsonCallError),
     /// Price fetch error.
     #[error("Price fetch error.")]
     PriceError(#[from] PriceError),
@@ -142,6 +148,8 @@ pub enum SendError {
     /// No proposal found in the wallet.
     #[error("No proposal found in the wallet.")]
     NoStoredProposal,
+    #[error("No route to the indexer for a transmission. {0}")]
+    Unroutable(zl_netutils::GetClientError),
     /// Transmission error.
     #[error("Transmission error.")]
     TransmissionError(#[from] TransmissionError),

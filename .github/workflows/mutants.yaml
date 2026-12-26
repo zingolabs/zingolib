@@ -1,0 +1,149 @@
+name: Mutants (Nightly)
+
+# cargo-mutants changes the code that dev gained in the last day, one
+# mutant at a time, and runs the tests of the changed crate against each
+# one. A mutant that every test passes is code that no test constrains.
+# The workspace holds several thousand mutants and each one costs a build
+# and a test run, so a night tests the day's change and nothing older.
+#
+# The run is a report and never a gate: the step summary names every
+# missed mutant, and the artifact holds the whole mutants.out directory.
+
+on:
+  schedule:
+    - cron: "30 5 * * *"
+  workflow_dispatch:
+    inputs:
+      # A dispatch can widen the window, for example to '7 days ago'.
+      since:
+        description: "Mutate what the branch gained since this moment (a git date)"
+        required: false
+        type: string
+        default: "24 hours ago"
+
+permissions:
+  contents: read
+  packages: write
+
+# A dispatch queues behind the schedule instead of sharing its runner.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+env:
+  NEXTEST_VERSION: "0.9.132"
+  CARGO_MUTANTS_VERSION: "27.1.0"
+
+jobs:
+  ensure-image:
+    uses: ./.github/workflows/ensure-image.yaml
+
+  mutants:
+    name: Mutants (the day's change)
+    needs: ensure-image
+    # Each mutant is a build and a test run, so the job is compile-bound
+    # and takes the runner the test archive build takes.
+    runs-on: ${{ vars.CI_LINUX_RUNNER || (github.repository_owner == 'zingolabs' && 'warp-ubuntu-2404-x64-16x' || 'ubuntu-24.04') }}
+    timeout-minutes: 300
+    # RUSTFLAGS stays unset here. With `-D warnings` a mutant that leaves
+    # a variable unused fails its build, and cargo-mutants then counts it
+    # as unviable instead of testing it.
+    container:
+      image: ghcr.io/zingolabs/ci-build:${{ needs.ensure-image.outputs.image-tag }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+      options: --security-opt seccomp=unconfined
+    steps:
+      # The diff needs the commit of a day ago, so the clone is complete.
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      # The container runs as another user than the one that owns the
+      # checkout, and git refuses such a repository until it is named.
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Setup Rust and the cargo cache
+        uses: ./.github/actions/rust-setup
+
+      - name: Install nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@${{ env.NEXTEST_VERSION }}
+
+      - name: Install cargo-mutants
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants@${{ env.CARGO_MUTANTS_VERSION }}
+
+      - name: Install system deps
+        run: |
+          apt-get update
+          apt-get install -y libsqlite3-dev pkg-config
+
+      # The window reaches the shell through the environment rather than
+      # by expansion into the script. A schedule has no inputs, so the
+      # empty string falls back to a day.
+      - name: Pick the day's change
+        id: change
+        env:
+          SINCE: ${{ inputs.since }}
+        run: |
+          before="$(git rev-list -n 1 --first-parent --before="${SINCE:-24 hours ago}" HEAD)"
+          git diff "$before" HEAD > mutants.diff
+          echo "before=$before" >> "$GITHUB_OUTPUT"
+          echo "mutants=$(cargo mutants --in-diff mutants.diff --list | wc -l)" >> "$GITHUB_OUTPUT"
+
+      # .cargo/mutants.toml holds the test tool, the excluded scaffolding
+      # and the timeouts. Four mutants build and test side by side. The
+      # interrupt arrives twenty minutes before the job's own limit, so
+      # cargo-mutants stops and the outcomes it has reach the artifact.
+      # Exit status 2 means that a mutant was missed, which is the report
+      # and not a failure of the job.
+      - name: Test the mutants
+        if: ${{ steps.change.outputs.mutants != '0' }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          timeout --signal=INT 240m \
+            cargo mutants --in-diff mutants.diff --jobs 4 --colors never \
+            2>&1 | tee mutants.log
+
+      - name: Summarize the outcomes
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          {
+            echo '## Mutants'
+            echo
+            echo "The change since \`${{ steps.change.outputs.before }}\` holds ${{ steps.change.outputs.mutants }} mutants."
+            echo
+            if [ -d mutants.out ]; then
+              echo '| Outcome | Mutants |'
+              echo '|---|---|'
+              for outcome in caught missed timeout unviable; do
+                echo "| $outcome | $(wc -l < "mutants.out/$outcome.txt") |"
+              done
+              echo
+              echo '### Missed'
+              echo
+              echo '```'
+              cat mutants.out/missed.txt
+              echo '```'
+            else
+              echo 'No mutant was tested.'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the report
+        if: ${{ always() && steps.change.outputs.mutants != '0' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: mutants-${{ github.sha }}
+          path: |
+            mutants.out
+            mutants.log
+            mutants.diff

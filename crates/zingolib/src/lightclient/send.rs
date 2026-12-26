@@ -155,9 +155,10 @@ fn send_failure(
 
 impl From<TransmitterRoute> for Wire {
     fn from(route: TransmitterRoute) -> Self {
-        match route {
-            TransmitterRoute::Mixnet => Wire::Mixnet,
-            TransmitterRoute::Nakednet => Wire::Nakednet,
+        if route.is_mixnet() {
+            Wire::Mixnet
+        } else {
+            Wire::Nakednet
         }
     }
 }
@@ -478,12 +479,7 @@ impl LightClient {
             .network
             .transmitter()
             .ok_or(LightClientError::Offline)?;
-        Ok(transmitter.map_err(|unroutable| {
-            SendError::TransmissionError(TransmissionError::TransmissionFailed {
-                detail: unroutable.to_string(),
-                reject: None,
-            })
-        })?)
+        Ok(transmitter.map_err(SendError::Unroutable)?)
     }
 
     /// Transmits previously calculated transactions to the Indexer, in the
@@ -636,11 +632,7 @@ impl LightClient {
                         (Some(reports), txid)
                     }
                     Err(e) => {
-                        let transmitted = matches!(
-                            e,
-                            LightClientError::SendError(SendError::TransmissionError(_))
-                        );
-                        if !transmitted {
+                        if !reached_transmission(&e) {
                             self.wallet()
                                 .write()
                                 .await
@@ -875,9 +867,33 @@ impl LightClient {
 /// `LightWallet::calculate_transactions` is the build-without-transmit
 /// seam (it proves and stores the transaction without transmitting),
 /// so these cells run offline over a synthetic wallet.
+fn reached_transmission(error: &LightClientError) -> bool {
+    matches!(
+        error,
+        LightClientError::SendError(SendError::TransmissionError(_))
+    )
+}
+
 #[cfg(test)]
 mod transmit_error_seam {
     use super::*;
+
+    #[test]
+    fn a_send_without_a_route_did_not_reach_transmission() {
+        let unroutable = LightClientError::SendError(SendError::Unroutable(
+            zl_netutils::GetClientError::InvalidScheme,
+        ));
+        let failed = LightClientError::SendError(SendError::TransmissionError(
+            TransmissionError::TransmissionFailed {
+                detail: String::new(),
+                reject: None,
+            },
+        ));
+
+        assert!(!reached_transmission(&unroutable));
+        assert!(!reached_transmission(&LightClientError::Offline));
+        assert!(reached_transmission(&failed));
+    }
 
     #[test]
     fn each_wire_records_and_reports_its_own_transport() {

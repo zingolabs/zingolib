@@ -1,56 +1,145 @@
 //! [`NetworkAccess`]: the device's way out, shared by every channel opened through it
 
-use std::io;
-use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use http::Uri;
 use hyper::body::Bytes;
-use hyper_util::client::legacy::connect::HttpConnector;
-use hyper_util::client::legacy::connect::dns::Name;
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
-use tower::{Service, ServiceExt};
 
-use super::diagnostics::REFERENCES;
+use super::LeastDeadline;
+use super::headers;
+use super::trust::TrustedRoots;
 use super::watch::PathWatch;
-use super::{Dial, IndexerChannel, Limits, PathRecorder, PathStatus, ServerRecorder};
-use crate::time::INDEXER_CONNECT_TIMEOUT;
-use crate::{GetClientError, NAKEDNET_SENDS, Transmitter, TransmitterRoute};
+use super::{IndexerChannel, PathStatus, PathSummary};
+use crate::{GetClientError, Transmitter};
 
-const GET_BODY_LIMIT: usize = 1 << 20;
+pub use crate::nym::{NymClient, NymConfig, NymStatus, RequestTiming};
 
-pub use crate::nym::{NymClient, NymConfig, NymStatus};
-
-enum Sending<'a> {
-    Mixnet(&'a NymClient),
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Route<N> {
+    Mixnet(N),
+    #[cfg(any(test, feature = "experimental"))]
     Nakednet,
+}
+
+pub type SendRoute = Route<NymConfig>;
+
+impl<N> Route<N> {
+    pub fn mixnet(&self) -> Option<&N> {
+        match self {
+            Route::Mixnet(mixnet) => Some(mixnet),
+            #[cfg(any(test, feature = "experimental"))]
+            Route::Nakednet => None,
+        }
+    }
+
+    pub fn map<M>(self, mixnet: impl FnOnce(N) -> M) -> Route<M> {
+        match self {
+            Route::Mixnet(current) => Route::Mixnet(mixnet(current)),
+            #[cfg(any(test, feature = "experimental"))]
+            Route::Nakednet => Route::Nakednet,
+        }
+    }
+
+    pub fn sends_over_nakednet(&self) -> bool {
+        self.mixnet().is_none()
+    }
+}
+
+impl SendRoute {
+    #[must_use]
+    pub fn with_nym(self, nym: NymConfig) -> Self {
+        self.map(|_| nym)
+    }
+}
+
+impl<N: Default> Default for Route<N> {
+    fn default() -> Self {
+        Route::Mixnet(N::default())
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ExitChannel(IndexerChannel);
+
+impl ExitChannel {
+    pub(crate) fn into_channel(self) -> IndexerChannel {
+        self.0
+    }
 }
 
 impl NymClient {
     pub fn transmitter(&self, uri: Uri) -> Result<Transmitter, GetClientError> {
-        let channel = self.exit_channel(uri)?;
-        Ok(Transmitter::over(channel, TransmitterRoute::Mixnet))
+        Ok(Transmitter::over_channel(self.exit_channel(uri)?))
     }
 
-    pub(crate) fn exit_channel(&self, uri: Uri) -> Result<IndexerChannel, GetClientError> {
-        let (endpoint, dial) = crate::indexer_endpoint_over(
-            uri.clone(),
-            crate::mozilla_roots(),
-            crate::nym_indexer_transport(&uri, self)?,
-            crate::time::ROUTED_CONNECT_TIMEOUT,
-            crate::time::ROUTED_DIAL_ATTEMPT,
-        )?;
+    pub(crate) fn exit_channel(&self, uri: Uri) -> Result<ExitChannel, GetClientError> {
+        let endpoint = crate::indexer_endpoint(&uri)?;
+        let transport = crate::nym_indexer_transport(&uri, self)?;
+        let deadlines = {
+            let nym = self.clone();
+            move || nym.routed_deadlines()
+        };
+        let dial = crate::indexer_dial_over(uri, crate::mozilla_roots(), transport, deadlines);
         let channel = endpoint.connect_with_connector_lazy(dial);
-        Ok(IndexerChannel::unobserved(channel))
+        let least_deadline = LeastDeadline::RoundTrips(self.clone());
+        Ok(ExitChannel(IndexerChannel::routed(channel, least_deadline)))
     }
 
     /// - Opens one fresh Nym exit and sends one `GET` request through it.
-    pub async fn get(&self, url: Uri) -> Result<HttpResponse, HttpGetError> {
-        let deadline = crate::time::ROUTED_CONNECT_TIMEOUT;
-        fetch(crate::nym_transport(self), url, deadline).await
+    pub async fn get(
+        &self,
+        url: Uri,
+        headers: http::HeaderMap,
+        limits: HttpLimits,
+    ) -> Result<HttpResponse, HttpError> {
+        self.send(http::Method::GET, url, headers, Bytes::new(), limits)
+            .await
     }
+
+    /// - Opens one fresh Nym exit and sends one `POST` request through it.
+    pub async fn post(
+        &self,
+        url: Uri,
+        headers: http::HeaderMap,
+        body: Bytes,
+        limits: HttpLimits,
+    ) -> Result<HttpResponse, HttpError> {
+        self.send(http::Method::POST, url, headers, body, limits)
+            .await
+    }
+
+    async fn send(
+        &self,
+        method: http::Method,
+        url: Uri,
+        headers: http::HeaderMap,
+        body: Bytes,
+        limits: HttpLimits,
+    ) -> Result<HttpResponse, HttpError> {
+        let request = request(method, url, headers, body)?;
+        let roots = TrustedRoots::mozilla();
+        fetch(crate::nym_transport(self), roots, request, limits).await
+    }
+}
+
+pub(crate) fn request(
+    method: http::Method,
+    url: Uri,
+    headers: http::HeaderMap,
+    body: Bytes,
+) -> Result<http::Request<http_body_util::Full<Bytes>>, HttpError> {
+    if url.scheme_str() != Some("https") {
+        return Err(HttpError::NotHttps);
+    }
+    check_content_length(&headers, body.len())?;
+    let mut request = http::Request::new(http_body_util::Full::new(body));
+    *request.method_mut() = method;
+    *request.uri_mut() = url;
+    *request.headers_mut() = headers::hidden_from_debug(headers);
+    Ok(request)
 }
 
 /// What every channel shares: the device's path and the Nym client (`None` = mixnet off).
@@ -61,29 +150,62 @@ pub struct NetworkStatus {
     pub nym: Option<NymStatus>,
 }
 
+/// Caller's bounds on one [`NymClient::get`] / [`NymClient::post`], taken as given
+///
+/// - `timeout`: whole call (exit, TLS, request, body), never stretched on a slow link (a fetch at
+///   the README's design floor takes 30–90 s)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HttpLimits {
+    pub timeout: Duration,
+    pub max_headers: usize,
+    pub max_body: usize,
+}
+
+/// Answer as sent: redirects not followed, `body` ≤ [`HttpLimits::max_body`]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpResponse {
     pub status: http::StatusCode,
+    pub headers: http::HeaderMap,
     pub body: Bytes,
 }
 
+/// - `Unreached`: nothing sent (no exit, dial or TLS failed)
+/// - `Lost`: sent, connection gone before the whole response (host may have acted)
 #[derive(Debug, thiserror::Error)]
-pub enum HttpGetError {
+pub enum HttpError {
     #[error("only https URLs are fetched")]
     NotHttps,
-    #[error("invalid request: {0}")]
-    Request(#[from] http::Error),
-    #[error("fetch: {0}")]
-    Fetch(#[from] hyper_util::client::legacy::Error),
-    #[error("response body unreadable or over {GET_BODY_LIMIT} bytes")]
-    Body,
+    #[error("refused: mixnet off, the host would see the wallet's IP")]
+    SenderExposed,
+    #[error("content-length header says {declared:?} bytes, the body has {actual}")]
+    ContentLengthMismatch {
+        declared: Option<u64>,
+        actual: usize,
+    },
+    #[error("host not reached: {0}")]
+    Unreached(hyper_util::client::legacy::Error),
+    #[error("connection lost mid-request: {0}")]
+    Lost(tower::BoxError),
+    #[error("response headers over {limit} bytes, status {status}")]
+    HeadersTooLarge {
+        limit: usize,
+        status: http::StatusCode,
+    },
+    #[error("response body over {limit} bytes, status {status}")]
+    BodyTooLarge {
+        limit: usize,
+        status: http::StatusCode,
+    },
     #[error("no answer within {0:?}")]
     Deadline(Duration),
 }
 
+/// `path`: OS's word, read by every [`NetworkAccess::grpc`] channel (redial) and the Nym client
+/// (restart, wait while down)
 struct Inner {
-    nym: Option<NymClient>,
-    path: PathRecorder,
+    route: Route<NymClient>,
+    path: watch::Sender<PathSummary>,
+    resolver: crate::dns::NetworkResolver,
     status: watch::Receiver<NetworkStatus>,
     os_changed: Arc<Notify>,
     tasks: Mutex<JoinSet<()>>,
@@ -94,7 +216,12 @@ struct Inner {
 /// ```compile_fail
 /// # use zl_netutils::NetworkAccess;
 /// # async fn fetch(access: NetworkAccess, url: http::Uri) {
-/// let _ = access.get(url).await;
+/// # let limits = zl_netutils::uplink::HttpLimits {
+/// #     timeout: std::time::Duration::from_secs(1),
+/// #     max_headers: 1,
+/// #     max_body: 1,
+/// # };
+/// let _ = access.get(url, http::HeaderMap::new(), limits).await;
 /// # }
 /// ```
 #[derive(Clone)]
@@ -107,32 +234,29 @@ impl std::fmt::Debug for NetworkAccess {
 }
 
 impl NetworkAccess {
-    /// Returns at once, dials nothing. `nym`: `Some` = mixnet on, its client started here.
-    /// Needs a tokio runtime
-    pub fn start(nym: Option<NymConfig>) -> Self {
-        Self::start_referring_to(nym, REFERENCES.to_vec())
-    }
-
-    pub(super) fn start_referring_to(nym: Option<NymConfig>, references: Vec<SocketAddr>) -> Self {
-        let path = PathRecorder::new(Limits::NAKEDNET, references);
+    /// - Spawns the path watch on the current tokio runtime.
+    /// - Starts the Nym client of a [`SendRoute::Mixnet`] on the current tokio runtime.
+    pub fn start(route: SendRoute) -> Self {
+        let path = watch::Sender::new(PathSummary {
+            status: PathStatus::Unknown,
+            changes: 0,
+        });
         let os_changed = Arc::new(Notify::new());
         let mut tasks = JoinSet::new();
-        let nym = nym.map(NymClient::start);
-        let (nym_status, on_change) = {
-            let changed = nym.clone();
-            let on_change = move || changed.iter().for_each(NymClient::network_changed);
-            (nym.as_ref().map(NymClient::status), on_change)
-        };
+        let route = route.map(|config| NymClient::start(config, path.subscribe()));
+        let nym_status = route.mixnet().map(NymClient::status);
         let first = NetworkStatus {
-            path: *path.status().borrow(),
+            path: PathStatus::Unknown,
             nym: nym_status.as_ref().map(|nym| nym.borrow().clone()),
         };
         let (status_tx, status) = watch::channel(first);
-        tasks.spawn(watch_path(path.clone(), os_changed.clone(), on_change));
-        tasks.spawn(publish(path.status(), nym_status, status_tx));
+        tasks.spawn(watch_path(path.clone(), os_changed.clone()));
+        tasks.spawn(publish(path.subscribe(), nym_status, status_tx));
+        let resolver = crate::dns::NetworkResolver::new(path.subscribe());
         Self(Arc::new(Inner {
-            nym,
+            route,
             path,
+            resolver,
             status,
             os_changed,
             tasks: Mutex::new(tasks),
@@ -144,54 +268,27 @@ impl NetworkAccess {
     }
 
     /// Lazy hardened nakednet channel to `uri`, observed: its dials and calls → its own
-    /// [`IndexerChannel::status`], its failures checked against the shared path
+    /// [`IndexerChannel::status`]
+    ///
+    /// - OS path change → its connection dropped, the next call resolves and dials on the new network
     pub fn grpc(&self, uri: Uri) -> Result<IndexerChannel, GetClientError> {
-        let tcp = timed(self.0.path.clone(), tcp_timing_dns);
-        let (endpoint, mut dial) = crate::indexer_endpoint_over(
-            uri,
-            crate::mozilla_roots(),
-            tcp,
-            INDEXER_CONNECT_TIMEOUT,
-            INDEXER_CONNECT_TIMEOUT,
-        )?;
-        let server = ServerRecorder::new(self.0.path.clone(), Limits::NAKEDNET);
-        let recorder = server.clone();
-        let dial = tower::service_fn(move |uri: Uri| {
-            let dialling = dial.call(uri);
-            let recorder = recorder.clone();
-            async move {
-                let dialled = dialling.await;
-                recorder.dialled(match dialled {
-                    Ok(_) => Dial::Connected,
-                    Err(_) => Dial::Failed,
-                });
-                dialled
-            }
-        });
-        let channel = endpoint.connect_with_connector_lazy(dial);
-        Ok(IndexerChannel::observed(channel, server))
-    }
-
-    fn sending(&self) -> Option<Sending<'_>> {
-        match self.nym() {
-            Some(nym) => Some(Sending::Mixnet(nym)),
-            None if NAKEDNET_SENDS => Some(Sending::Nakednet),
-            None => None,
-        }
+        IndexerChannel::redialled(uri, self.0.resolver.clone(), self.0.path.subscribe())
     }
 
     pub fn transmitter(&self, uri: Uri) -> Result<Transmitter, GetClientError> {
-        match self.sending().ok_or(GetClientError::MixnetOff)? {
-            Sending::Mixnet(nym) => nym.transmitter(uri),
-            Sending::Nakednet => {
-                let channel = self.grpc(uri)?;
-                Ok(Transmitter::over(channel, TransmitterRoute::Nakednet))
-            }
+        match &self.0.route {
+            Route::Mixnet(nym) => nym.transmitter(uri),
+            #[cfg(any(test, feature = "experimental"))]
+            Route::Nakednet => Ok(Transmitter::over_nakednet_channel(self.grpc(uri)?)),
         }
     }
 
     pub fn nym(&self) -> Option<&NymClient> {
-        self.0.nym.as_ref()
+        self.0.route.mixnet()
+    }
+
+    pub fn sends_over_nakednet(&self) -> bool {
+        self.0.route.sends_over_nakednet()
     }
 
     /// Host's report of a network change (Android `ConnectivityManager`: no route monitor there)
@@ -199,13 +296,13 @@ impl NetworkAccess {
         self.0.os_changed.notify_one();
     }
 
-    /// Stops the path watch and the Nym client; open channels keep working, unobserved by the path
+    /// Stops the path watch and the Nym client; open channels keep working, no longer redialled
     pub async fn shutdown(&self) {
         let tasks = self.0.tasks.lock();
         let mut tasks =
             std::mem::take(&mut *tasks.unwrap_or_else(|poisoned| poisoned.into_inner()));
         tasks.shutdown().await;
-        if let Some(nym) = &self.0.nym {
+        if let Some(nym) = self.nym() {
             nym.disconnect().await;
         }
     }
@@ -213,15 +310,16 @@ impl NetworkAccess {
 
 /// `path` + `nym` → `to`, republished whenever either changes
 async fn publish(
-    mut path: watch::Receiver<PathStatus>,
+    mut path: watch::Receiver<PathSummary>,
     mut nym: Option<watch::Receiver<NymStatus>>,
     to: watch::Sender<NetworkStatus>,
 ) {
     loop {
-        to.send_replace(NetworkStatus {
-            path: *path.borrow_and_update(),
+        let now = NetworkStatus {
+            path: path.borrow_and_update().status,
             nym: nym.as_mut().map(|nym| nym.borrow_and_update().clone()),
-        });
+        };
+        to.send_if_modified(|published| std::mem::replace(published, now.clone()) != now);
         let nym_changed = async {
             match nym.as_mut() {
                 Some(nym) => nym.changed().await,
@@ -238,19 +336,23 @@ async fn publish(
     }
 }
 
-/// OS path events → `recorder` + `on_change` (monitor unavailable: status from traffic alone)
-async fn watch_path(recorder: PathRecorder, os_changed: Arc<Notify>, on_change: impl Fn() + Send) {
+/// OS path events → `path`: first report = status only, each later one = a change too
+/// (monitor unavailable: `Unknown` for good)
+async fn watch_path(path: watch::Sender<PathSummary>, os_changed: Arc<Notify>) {
     let Ok(mut watch) = PathWatch::start().await else {
         return;
     };
-    recorder.path_changed(watch.current());
+    let first = watch.current();
+    path.send_modify(|path| path.status = first);
     loop {
         tokio::select! {
             change = watch.changed() => match change {
-                Ok(change) => {
-                    recorder.path_changed(change);
-                    on_change();
-                }
+                Ok(status) => path.send_modify(|path| {
+                    *path = PathSummary {
+                        status,
+                        changes: path.changes.wrapping_add(1),
+                    };
+                }),
                 Err(_) => return,
             },
             () = os_changed.notified() => if watch.os_reported_change().await.is_err() {
@@ -260,80 +362,121 @@ async fn watch_path(recorder: PathRecorder, os_changed: Arc<Notify>, on_change: 
     }
 }
 
-/// `make(off_path)`'s transport, each dial's time → `recorder` as the path round trip, less
-/// whatever the dial stored in `off_path` (name resolution)
-fn timed<C, S>(
-    recorder: PathRecorder,
-    make: impl Fn(Arc<OnceLock<Duration>>) -> C + Clone + Send + 'static,
-) -> impl Service<Uri, Response = S, Error = C::Error, Future: Send + 'static> + Clone + Send + 'static
-where
-    C: Service<Uri, Response = S> + Send + 'static,
-    C::Future: Send,
-{
-    tower::service_fn(move |uri: Uri| {
-        let off_path = Arc::new(OnceLock::new());
-        let dialling = make(off_path.clone()).oneshot(uri);
-        let recorder = recorder.clone();
-        async move {
-            let started = Instant::now();
-            let stream = dialling.await?;
-            let off_path = off_path.get().copied().unwrap_or_default();
-            recorder.transport_dialled(started.elapsed().saturating_sub(off_path));
-            Ok(stream)
-        }
-    })
+fn declared_content_length(value: &http::HeaderValue) -> Option<u64> {
+    value
+        .to_str()
+        .ok()
+        .filter(|text| text.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|text| text.parse().ok())
 }
 
-/// [`crate::indexer_connector`] storing its name resolution's time in `dns`
-fn tcp_timing_dns(
-    dns: Arc<OnceLock<Duration>>,
-) -> HttpConnector<
-    impl Service<Name, Response = std::vec::IntoIter<SocketAddr>, Error = io::Error, Future: Send>
-    + Clone
-    + Send
-    + Sync
-    + 'static,
-> {
-    crate::indexer_connector(tower::service_fn(move |name: Name| {
-        let resolving = crate::dns::hyper_resolver(crate::dns::Resolver::Encrypted).oneshot(name);
-        let dns = dns.clone();
-        async move {
-            let started = Instant::now();
-            let addresses = resolving.await;
-            let _already_set = dns.set(started.elapsed());
-            addresses
-        }
-    }))
+pub(super) fn check_content_length(
+    headers: &http::HeaderMap,
+    body_bytes: usize,
+) -> Result<(), HttpError> {
+    let actual = u64::try_from(body_bytes).unwrap_or(u64::MAX);
+    let contradiction = headers
+        .get_all(http::header::CONTENT_LENGTH)
+        .iter()
+        .map(declared_content_length)
+        .find(|declared| *declared != Some(actual));
+    match contradiction {
+        Some(declared) => Err(HttpError::ContentLengthMismatch {
+            declared,
+            actual: body_bytes,
+        }),
+        None => Ok(()),
+    }
 }
 
-async fn fetch<C>(transport: C, url: Uri, deadline: Duration) -> Result<HttpResponse, HttpGetError>
+pub(super) fn declares_more_than(declared: &http_body::SizeHint, max_body: usize) -> bool {
+    u64::try_from(max_body).is_ok_and(|max_body| declared.lower() > max_body)
+}
+
+pub(crate) async fn fetch<C>(
+    transport: C,
+    roots: TrustedRoots,
+    request: http::Request<http_body_util::Full<Bytes>>,
+    limits: HttpLimits,
+) -> Result<HttpResponse, HttpError>
 where
     hyper_rustls::HttpsConnector<C>:
         hyper_util::client::legacy::connect::Connect + Clone + Send + Sync + 'static,
 {
-    use http_body_util::{BodyExt, Empty, Limited};
     use hyper_rustls::HttpsConnectorBuilder;
     use hyper_util::client::legacy::Client;
     use hyper_util::rt::TokioExecutor;
 
-    if url.scheme_str() != Some("https") {
-        return Err(HttpGetError::NotHttps);
-    }
     let https = HttpsConnectorBuilder::new()
-        .with_tls_config(crate::client_tls_config(crate::mozilla_roots()))
+        .with_tls_config(crate::client_tls_config(roots.into_store()))
         .https_only()
         .enable_http1()
         .enable_http2()
         .wrap_connector(transport);
     let client = Client::builder(TokioExecutor::new()).build(https);
-    let request = http::Request::get(url).body(Empty::<Bytes>::new())?;
     let answer = async {
-        let response = client.request(request).await?;
-        let status = response.status();
-        let body = Limited::new(response.into_body(), GET_BODY_LIMIT).collect();
-        let body = body.await.map_err(|_| HttpGetError::Body)?.to_bytes();
-        Ok(HttpResponse { status, body })
+        let response = client
+            .request(request)
+            .await
+            .map_err(|error| match error.is_connect() {
+                true => HttpError::Unreached(error),
+                false => HttpError::Lost(error.into()),
+            })?;
+        read_size_limited_response(response, limits).await
     };
-    let answered = tokio::time::timeout(deadline, answer).await;
-    answered.map_err(|_| HttpGetError::Deadline(deadline))?
+    let answered = tokio::time::timeout(limits.timeout, answer).await;
+    answered.map_err(|_| HttpError::Deadline(limits.timeout))?
+}
+
+pub(super) fn check_size_limits(
+    status: http::StatusCode,
+    header_bytes: usize,
+    body_ended: bool,
+    declared: &http_body::SizeHint,
+    limits: HttpLimits,
+) -> Result<(), HttpError> {
+    if header_bytes > limits.max_headers {
+        return Err(HttpError::HeadersTooLarge {
+            limit: limits.max_headers,
+            status,
+        });
+    }
+    if !body_ended && declares_more_than(declared, limits.max_body) {
+        return Err(HttpError::BodyTooLarge {
+            limit: limits.max_body,
+            status,
+        });
+    }
+    Ok(())
+}
+
+/// - Reads the response body from the connection.
+async fn read_size_limited_response(
+    response: http::Response<hyper::body::Incoming>,
+    limits: HttpLimits,
+) -> Result<HttpResponse, HttpError> {
+    use http_body::Body as _;
+    use http_body_util::{BodyExt, LengthLimitError, Limited};
+
+    let (answer, body) = response.into_parts();
+    check_size_limits(
+        answer.status,
+        headers::size(&answer.headers),
+        body.is_end_stream(),
+        &body.size_hint(),
+        limits,
+    )?;
+    let body = Limited::new(body, limits.max_body).collect().await;
+    let body = body.map_err(|error| match error.is::<LengthLimitError>() {
+        true => HttpError::BodyTooLarge {
+            limit: limits.max_body,
+            status: answer.status,
+        },
+        false => HttpError::Lost(error),
+    })?;
+    Ok(HttpResponse {
+        status: answer.status,
+        headers: headers::hidden_from_debug(answer.headers),
+        body: body.to_bytes(),
+    })
 }
