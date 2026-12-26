@@ -119,6 +119,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and is not written to the wallet file.
 
 ### Changed
+- `SyncStateOps::set_chain_tip_scan_range` merges the adjacent chain tip
+  ranges and splits the chain tip at the start of the latest incomplete
+  shard of the newest shielded pool, leaving two `ChainTip` ranges. A
+  caller no longer merges the `ChainTip` ranges after it.
+
+### Deprecated
+
+### Removed
 - **Breaking:** `blockchain::ChainType::Regtest` holds a `zcash_protocol`
   `local_consensus::LocalNetwork`, where it held the `ActivationHeights` of
   `zingo_common_components`. The crate no longer depends on

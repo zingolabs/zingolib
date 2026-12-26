@@ -45,6 +45,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   truncated below it.
 
 ### Changed
+- The chain tip is scanned as two ranges, split at the start of the latest
+  incomplete shard of the newest shielded pool. While nullifiers are mapped
+  the upper range is scanned first, so the nullifiers of the blocks nearest
+  the chain height are mapped before the nullifier map limit is reached. At
+  0.7.0 the chain tip was one range scanned from its lowest block.
 - **Breaking:** the sync engine reads and moves the wallet's
   `zl_common::address_book::TransparentAddressBook` where it kept its own
   maps of transparent addresses. `SyncWallet::get_transparent_address_book`
