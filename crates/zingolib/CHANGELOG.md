@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `LightClient::sync_session` returns a `lightclient::sync::SyncSession`:
+  `Idle`, `Running`, `Paused`, `Stopping` or `Finished`. It reads the sync
+  mode and the task of the session together. `Finished` means that the
+  engine returned and its result waits for `poll_sync` or `await_sync`.
+  `LightClient::sync_mode` reads `NotRunning` in that state.
 - `LightClient::grpc_json`: one unary lightwallet-protocol call to any server
   over Nym, proto3 JSON in and out. `LightClientError::JsonCallError` and
   `netutils::JsonCallError` carry its failure.
@@ -101,6 +106,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `LightClientError::IndexerError` carries `netutils::IndexerError`.
   `update_current_price` returns at once when every source is refused before
   sending (e.g. mixnet off).
+- BREAKING: `LightClient::request_sync_mode` takes a `SyncModeRequest`,
+  `Pause` or `Resume`, in place of `pause_sync` and `resume_sync`, which
+  were one transition written twice.
+- `LightClient::sync_mode` reads `NotRunning` exactly when no sync engine
+  runs. The engine's own guard resets the mode, so a session that returned,
+  failed or was aborted reads `NotRunning` without a call to `poll_sync` or
+  `await_sync`. `LightClient::wait_for_sync` waits for that mode.
+- BREAKING: `LightClient::sync` and `pause_sync_scoped` fail with
+  `SyncModeError::SyncStopping` while a session shuts down, where they
+  failed with `SyncAlreadyRunning`. `sync` no longer waits for the engine
+  to start, and it no longer returns `SyncLaunchError`.
+- BREAKING: `LightClientError::SyncResultUncollected` is a new variant.
+  `LightClient::sync` fails with it when the last session has returned and
+  no call to `poll_sync` or `await_sync` has collected its result. The
+  result stays with the client. A launch never discards it.
+- `LightClient` holds its sync mode as `pepper_sync::wallet::SyncModeHandle`,
+  so the engine is notified of each pause, resume and stop request. The sync
+  launch, `await_sync` and `rescan` await the engine in place of polling it
+  at 50 ms and 500 ms.
 - **Breaking:** the type a call returns is named with one of four suffixes,
   and each suffix has one meaning. An `Outcome` is an enum of the ways a call
   ended. A `Report` is a struct of facts about what a call did. A `Verdict`

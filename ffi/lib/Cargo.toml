@@ -35,6 +35,7 @@ name = "zingo"
 [dev-dependencies]
 quote = { workspace = true }
 syn = { workspace = true }
+zingolib = { workspace = true, features = ["experimental"] }
 
 [features]
 unstable = []

@@ -28,7 +28,7 @@ use zingolib::lightclient::migrate::{
     BatchReport, ImmediateMigrationPhase, ImmediateMigrationStatus, PartReport, PartSendOutcome,
     SplitOutcome, SplitPhase, SplitStatus, SplitStep,
 };
-use zingolib::lightclient::{LightClient, SaveShutdown, TransmitProgressHandle};
+use zingolib::lightclient::{LightClient, SaveShutdown, SyncModeRequest, TransmitProgressHandle};
 use zingolib::perspective::sync_progress;
 use zingolib::utils::conversion::txid_from_hex_encoded_str;
 use zingolib::wallet::keys::AddressOwnership;
@@ -415,7 +415,7 @@ async fn relaunch_sync(lightclient: &mut LightClient) {
     match lightclient.sync().await {
         Ok(())
         | Err(zingolib::lightclient::error::LightClientError::SyncModeError(
-            zingolib::SyncModeError::SyncAlreadyRunning,
+            zingolib::SyncModeError::SyncAlreadyRunning | zingolib::SyncModeError::SyncStopping,
         )) => (),
         Err(e) => eprintln!("Error: failed to relaunch sync. {}", render_error_chain(&e)),
     }
@@ -816,7 +816,9 @@ async fn sync(sub: SyncSubCommand, lightclient: &mut LightClient) -> Result<Stri
     match sub {
         SyncSubCommand::Run => {
             if lightclient.sync_mode() == SyncMode::Paused {
-                lightclient.resume_sync().expect("sync should be paused");
+                lightclient
+                    .request_sync_mode(SyncModeRequest::Resume)
+                    .expect("sync should be paused");
                 Ok("Resuming sync task...".to_string())
             } else {
                 match lightclient.sync().await {
@@ -824,11 +826,14 @@ async fn sync(sub: SyncSubCommand, lightclient: &mut LightClient) -> Result<Stri
                     Err(zingolib::lightclient::error::LightClientError::SyncModeError(
                         zingolib::SyncModeError::SyncAlreadyRunning,
                     )) => Ok("Sync task already running.".to_string()),
+                    Err(zingolib::lightclient::error::LightClientError::SyncModeError(
+                        zingolib::SyncModeError::SyncStopping,
+                    )) => Ok("Sync task stopping.".to_string()),
                     Err(e) => Err(not_yet_typed(e)),
                 }
             }
         }
-        SyncSubCommand::Pause => match lightclient.pause_sync() {
+        SyncSubCommand::Pause => match lightclient.request_sync_mode(SyncModeRequest::Pause) {
             Ok(()) => Ok("Pausing sync task...".to_string()),
             Err(e) => Err(not_yet_typed(e)),
         },
