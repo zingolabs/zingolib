@@ -163,6 +163,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   what the calls always did: they send the shielded funds and leave the
   transparent funds in the wallet. The arguments and the answers are
   unchanged.
+- `shield` and `preview_shield` include the post-quantum transparent outputs of
+  the account, in one transaction with the legacy ones. That transaction links
+  the post-quantum address to the legacy addresses on chain. Each post-quantum
+  input adds 11 logical actions to the fee, and an output worth less than that
+  fee stays in the wallet. `value_to_shield` is what that one shield moves, and a
+  wallet with many post-quantum outputs needs more than one.
 - The schedule of a `regtest:<schedule>` chain hint accepts the key `nu8`.
   A schedule out of activation order now fails when it is parsed: an upgrade
   below an earlier one, or an upgrade scheduled above one that is `off`.

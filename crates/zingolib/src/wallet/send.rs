@@ -77,6 +77,11 @@ impl LightWallet {
 
         let expiry_height = self.proposal_expiry_height(&proposal);
 
+        let spending_keys = match self.post_quantum_signer(&proposal)? {
+            Some(post_quantum_signer) => SpendingKeys::new(usk).with_pq_signer(post_quantum_signer),
+            None => SpendingKeys::new(usk),
+        };
+
         zcash_client_backend::data_api::wallet::create_proposed_transactions(
             self,
             &chain_type,
@@ -84,7 +89,7 @@ impl LightWallet {
             &mut crate::utils::system_rng(),
             &sapling_prover,
             &sapling_prover,
-            &SpendingKeys::new(usk),
+            &spending_keys,
             zcash_client_backend::wallet::OvkPolicy::Sender,
             &proposal,
             expiry_height,

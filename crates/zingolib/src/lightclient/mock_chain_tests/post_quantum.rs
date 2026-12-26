@@ -1,22 +1,29 @@
 use pepper_sync::config::TransparentAddressDiscovery;
 use zcash_address::unified;
+use zcash_client_backend::proposal::MaxTransactionSize;
 use zcash_keys::address::TransparentReceiver;
-use zcash_protocol::PoolType;
 use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
 use zcash_protocol::local_consensus::LocalNetwork;
 use zcash_protocol::value::Zatoshis;
+use zcash_protocol::{PoolType, ShieldedPool};
 use zcash_transparent::address::TransparentAddress;
 use zl_common::engine;
 use zl_common::wallet::MAX_REORG_ALLOWANCE;
 
+use super::{confirmed_balance, fund_client};
+use crate::data::proposal::ProportionalFeeShieldProposal;
 use crate::lightclient::LightClient;
+use crate::lightclient::error::{LightClientError, SendError};
 use crate::testutils::default_test_wallet_settings;
+use crate::testutils::lightclient::from_inputs;
 use crate::testutils::lightclient::get_base_address;
 use crate::testutils::mock_indexer::{
     MockChain, MockNet, Rejection, post_quantum_and_ironwood_funding_transaction,
     post_quantum_funding_transaction,
 };
+use crate::testutils::synthetic_wallet;
 use crate::testutils::test_vectors::seeds::HOSPITAL_MUSEUM_SEED;
+use crate::wallet::error::ProposeSendError;
 
 #[tokio::test]
 async fn sync_finds_a_post_quantum_payment_and_its_spend_once_the_chain_admits_a_valid_signature() {
@@ -294,6 +301,231 @@ async fn a_later_post_quantum_payment_is_seen_before_it_is_mined() {
         unconfirmed_balance_after_a_payment_enters_the_mempool(&net, &mut client).await,
         Some(Zatoshis::const_from_u64(PAYMENT))
     );
+}
+
+#[tokio::test]
+async fn a_send_spends_no_post_quantum_output_and_pays_from_it_once_it_is_shielded() {
+    let mut net = nu8_net().await;
+    let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+    let recipient = synthetic_wallet::external_address(PoolType::Transparent);
+    let receiver = post_quantum_receiver(&client).await;
+
+    // wallet holds one post-quantum output of 1_000_000 zatoshis and no shielded note
+    {
+        let mut chain = net.chain.write().await;
+        let funding = post_quantum_funding_transaction(
+            nu8_from_block_1(),
+            chain.next_height(),
+            &receiver,
+            1_000_000,
+        );
+        chain.mine_block(vec![funding]);
+        chain.mine_empty_blocks(1);
+    }
+    assert_eq!(
+        synced_transparent_balance(&mut client).await,
+        Some(Zatoshis::const_from_u64(1_000_000))
+    );
+
+    // send of 100_000: refused, the output is not offered to a send
+    let refused = from_inputs::quick_send(&mut client, vec![(&recipient, 100_000, None)]).await;
+    let Err(LightClientError::SendError(SendError::ProposeSendError(ProposeSendError::Proposal(
+        refusal,
+    )))) = refused
+    else {
+        panic!("expected a refused proposal, got {refused:?}")
+    };
+    let zcash_client_backend::data_api::error::Error::InsufficientFunds { available, .. } =
+        *refusal
+    else {
+        panic!("expected InsufficientFunds, got {refusal:?}")
+    };
+    assert_eq!(available, Zatoshis::ZERO);
+    assert_eq!(
+        synced_transparent_balance(&mut client).await,
+        Some(Zatoshis::const_from_u64(1_000_000))
+    );
+
+    // shield: fee = 13 actions at 5_000 (11 for the post-quantum input, 2 Ironwood actions)
+    shield_and_mine(&net, &mut client).await;
+    assert_eq!(
+        synced_transparent_balance(&mut client).await,
+        Some(Zatoshis::ZERO)
+    );
+    assert_eq!(
+        confirmed_balance(&client, ShieldedPool::Ironwood).await,
+        935_000
+    );
+
+    // the same send of 100_000: the shielded note pays it, at a fee of 3 actions
+    let paid = from_inputs::quick_send(&mut client, vec![(&recipient, 100_000, None)]).await;
+    assert!(paid.is_ok(), "{paid:?}");
+    {
+        let mut chain = net.chain.write().await;
+        chain.mine_mempool();
+        chain.mine_empty_blocks(1);
+    }
+    assert_eq!(
+        synced_transparent_balance(&mut client).await,
+        Some(Zatoshis::ZERO)
+    );
+    assert_eq!(
+        confirmed_balance(&client, ShieldedPool::Ironwood).await,
+        820_000
+    );
+}
+
+const ACTION_FEE: u64 = 5_000;
+const POST_QUANTUM_INPUT_ACTIONS: u64 = 11;
+const SHIELDED_OUTPUT_ACTIONS: u64 = 2;
+
+async fn mine_payments_of(net: &MockNet, receiver: &unified::PqP2shReceiver, values: &[u64]) {
+    let mut chain = net.chain.write().await;
+    for value in values {
+        let funding = post_quantum_funding_transaction(
+            nu8_from_block_1(),
+            chain.next_height(),
+            receiver,
+            *value,
+        );
+        chain.mine_block(vec![funding]);
+    }
+    chain.mine_empty_blocks(1);
+}
+
+fn source_values(proposal: &ProportionalFeeShieldProposal) -> Vec<u64> {
+    proposal
+        .steps()
+        .first()
+        .transparent_inputs()
+        .iter()
+        .map(|input| input.value().into_u64())
+        .collect()
+}
+
+async fn shield_and_mine(net: &MockNet, client: &mut LightClient) {
+    let shielded = client.quick_shield(zip32::AccountId::ZERO).await;
+    assert!(shielded.is_ok(), "{shielded:?}");
+    let mut chain = net.chain.write().await;
+    chain.mine_mempool();
+    chain.mine_empty_blocks(1);
+}
+
+#[tokio::test]
+async fn a_shield_moves_a_post_quantum_output_into_the_shielded_pool() {
+    let mut net = nu8_net().await;
+    let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+    let receiver = post_quantum_receiver(&client).await;
+    mine_payments_of(&net, &receiver, &[PAYMENT]).await;
+    synced_transparent_balance(&mut client).await;
+
+    shield_and_mine(&net, &mut client).await;
+
+    assert_eq!(
+        synced_transparent_balance(&mut client).await,
+        Some(Zatoshis::ZERO)
+    );
+    let fee = (POST_QUANTUM_INPUT_ACTIONS + SHIELDED_OUTPUT_ACTIONS) * ACTION_FEE;
+    assert_eq!(
+        confirmed_balance(&client, ShieldedPool::Ironwood).await,
+        PAYMENT - fee
+    );
+}
+
+#[tokio::test]
+async fn one_shield_moves_post_quantum_and_legacy_outputs_together() {
+    const LEGACY_PAYMENT: u64 = 500_000;
+    let mut net = nu8_net().await;
+    let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+    let receiver = post_quantum_receiver(&client).await;
+    fund_client(&net, &client, &[(PoolType::Transparent, LEGACY_PAYMENT)], 1).await;
+    mine_payments_of(&net, &receiver, &[PAYMENT]).await;
+    assert_eq!(
+        synced_transparent_balance(&mut client).await,
+        Some(Zatoshis::const_from_u64(LEGACY_PAYMENT + PAYMENT))
+    );
+
+    shield_and_mine(&net, &mut client).await;
+
+    assert_eq!(
+        synced_transparent_balance(&mut client).await,
+        Some(Zatoshis::ZERO)
+    );
+    let fee = (1 + POST_QUANTUM_INPUT_ACTIONS + SHIELDED_OUTPUT_ACTIONS) * ACTION_FEE;
+    assert_eq!(
+        confirmed_balance(&client, ShieldedPool::Ironwood).await,
+        LEGACY_PAYMENT + PAYMENT - fee
+    );
+}
+
+#[tokio::test]
+async fn a_shield_leaves_a_post_quantum_output_worth_less_than_the_fee_of_its_input() {
+    const WORTHLESS: u64 = POST_QUANTUM_INPUT_ACTIONS * ACTION_FEE - 1;
+    let mut net = nu8_net().await;
+    let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+    let receiver = post_quantum_receiver(&client).await;
+
+    mine_payments_of(&net, &receiver, &[WORTHLESS]).await;
+    synced_transparent_balance(&mut client).await;
+    let worthless_alone = client.preview_shield(zip32::AccountId::ZERO).await;
+    assert!(worthless_alone.is_err(), "{worthless_alone:?}");
+
+    mine_payments_of(&net, &receiver, &[PAYMENT]).await;
+    synced_transparent_balance(&mut client).await;
+    let proposal = client
+        .preview_shield(zip32::AccountId::ZERO)
+        .await
+        .expect("an output worth more than its fee can be shielded");
+    let sources = source_values(&proposal);
+    assert_eq!(sources, vec![PAYMENT]);
+}
+
+#[tokio::test]
+async fn a_shield_of_many_post_quantum_outputs_takes_the_most_valuable_that_fit() {
+    const PAYMENTS: u64 = 40;
+    let mut net = nu8_net().await;
+    let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+    let receiver = post_quantum_receiver(&client).await;
+    let ascending: Vec<u64> = (1..=PAYMENTS).map(|rank| rank * PAYMENT).collect();
+    mine_payments_of(&net, &receiver, &ascending).await;
+    synced_transparent_balance(&mut client).await;
+
+    let proposal = client
+        .preview_shield(zip32::AccountId::ZERO)
+        .await
+        .expect("the most valuable outputs that fit cover their fee");
+
+    let size =
+        proposal.check_transaction_size(&client.chain_type(), MaxTransactionSize::ZIP_273_DEFAULT);
+    assert!(size.is_ok(), "{size:?}");
+    let mut sources = source_values(&proposal);
+    sources.sort_unstable();
+    assert!(!sources.is_empty() && sources.len() < ascending.len());
+    assert_eq!(sources, ascending[ascending.len() - sources.len()..]);
+}
+
+#[tokio::test]
+async fn the_transparent_balance_is_the_value_a_shield_proposal_spends() {
+    let mut net = nu8_net().await;
+    let mut client = net.client(HOSPITAL_MUSEUM_SEED, None).await;
+    let receiver = post_quantum_receiver(&client).await;
+    mine_a_payment(&net, &receiver).await;
+    let reported = synced_transparent_balance(&mut client).await;
+
+    let shieldable = client.propose_shield(zip32::AccountId::ZERO).await.map_or(
+        Some(Zatoshis::ZERO),
+        |proposal| {
+            proposal
+                .steps()
+                .first()
+                .transparent_inputs()
+                .iter()
+                .map(|input| input.value())
+                .sum::<Option<Zatoshis>>()
+        },
+    );
+
+    assert_eq!(reported, shieldable);
 }
 
 const ADDED_ACCOUNT: zip32::AccountId = zip32::AccountId::const_from_u32(1);

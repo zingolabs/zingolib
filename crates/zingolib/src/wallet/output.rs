@@ -373,6 +373,9 @@ impl LightWallet {
     /// Any transparent outputs from a coinbase transaction will not be returned without
     /// [`COINBASE_MATURITY_BLOCKS`](zcash_protocol::consensus::COINBASE_MATURITY_BLOCKS)
     /// additional confirmations.
+    ///
+    /// Unless `include_potentially_spent_transparent_outputs` is set, an output is left out while a
+    /// block range above it that may hold its spend awaits a scan.
     pub(crate) fn spendable_transparent_outputs(
         &self,
         target_height: BlockHeight,
@@ -408,14 +411,11 @@ impl LightWallet {
                         .filter(move |&transparent_output| {
                             transparent_output.spending_transaction().is_none()
                                 && !pending_spends.contains_key(&transparent_output.output_id())
-                                && if include_potentially_spent_transparent_outputs {
-                                    // checks all ranges with `FoundNote` priority or higher above the transparent output height are
-                                    // scanned as all relevant transactions containing transparent spends are known and
-                                    // targetted before scanning begins.
-                                    transaction.status().get_height() >= spend_evidence_floor
-                                } else {
-                                    true
-                                }
+                                // checks all ranges with `FoundNote` priority or higher above the transparent output height are
+                                // scanned as all relevant transactions containing transparent spends are known and
+                                // targetted before scanning begins.
+                                && (include_potentially_spent_transparent_outputs
+                                    || transaction.status().get_height() >= spend_evidence_floor)
                         })
                         .collect()
                 } else {

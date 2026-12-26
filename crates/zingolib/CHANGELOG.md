@@ -73,9 +73,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `LightWallet::address_ownership` reports such an address as
   `AddressOwnership::Transparent` with the scope
   `TransparentScope::PQExternal`. The wallet finds payments to
-  the address and counts them in its transparent balance. It cannot spend
-  or shield them yet: that arrives with post-quantum spending in
-  `zcash_client_backend` (zcash/librustzcash#3540). The ZIP 333 key
+  the address and counts them in its transparent balance. A shield moves
+  them into the shielded pool, and a send spends none. The ZIP 333 key
   derivation is provisional, so an address may change when the ZIP is final.
 - `LightClient::https_get` and `https_post`: HTTPS through a fresh Nym exit,
   bounded by the caller's `HttpLimits`. The returned future holds no borrow.
@@ -139,6 +138,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in its transparent address book. From NU8 activation on, each sync of such
   a wallet asks the indexer for the transactions of that receiver, so it
   fails with the error of an indexer that refuses the request.
+- **Breaking:** `CalculateTransactionError` has the new variant
+  `PostQuantumSigner`, which holds the new `PostQuantumSignerError`.
+- `LightClient::propose_shield`, `preview_shield` and `quick_shield` move the
+  post-quantum transparent outputs of the account into the shielded pool beside
+  its legacy ones, in one version 7 transaction. That transaction links the
+  post-quantum address to the legacy addresses on chain. Each post-quantum input
+  costs 11 logical actions under ZIP 317 Revision 3, and an output worth less
+  than that fee stays in the wallet. A shield takes the most valuable outputs
+  that fit, so a wallet with many post-quantum outputs needs more than one. A
+  post-quantum output needs the confirmations the wallet asks of a note.
 - **Breaking:** the type a call returns is named with one of four suffixes,
   and each suffix has one meaning. An `Outcome` is an enum of the ways a call
   ended. A `Report` is a struct of facts about what a call did. A `Verdict`
@@ -220,6 +229,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A send to a transparent-only unified address (`tu`) with a P2PKH or P2SH
   receiver names that address in its value transfer, read from the change
   memo, where it named the bare transparent address.
+- A shield spends a transparent output only once the wallet has scanned every
+  block range above it that may hold its spend. Through 9.0.0 a shield during
+  a sync could select an output whose spend the wallet had not scanned yet.
 - A migration part and the price fetch take their route from the running
   session, as a send does. After `LightClient::set_nym(None)` on a session
   that ran the mixnet, a part went over nakednet while a send still used a
