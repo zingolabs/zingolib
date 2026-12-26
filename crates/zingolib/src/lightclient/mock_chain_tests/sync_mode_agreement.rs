@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use futures::future::MaybeDone;
 use pepper_sync::error::SyncModeError;
 use pepper_sync::sync;
 use pepper_sync::wallet::SyncMode;
@@ -31,7 +32,7 @@ async fn client_scanned_to_the_tip(net: &mut MockNet) -> LightClient {
     client
 }
 
-async fn engine_returned(client: &LightClient) {
+async fn engine_returned(client: &mut LightClient) {
     tokio::time::timeout(ONE_NEW_BLOCK_CHECK, client.wait_for_sync())
         .await
         .expect("an engine told to stop returns within one new-block check");
@@ -40,12 +41,12 @@ async fn engine_returned(client: &LightClient) {
 #[tokio::test]
 async fn a_stopped_session_reads_not_running_once_its_engine_returns_with_no_poll() {
     let mut net = MockNet::launch().await;
-    let client = client_scanned_to_the_tip(&mut net).await;
+    let mut client = client_scanned_to_the_tip(&mut net).await;
 
     client
         .stop_sync()
         .expect("the continuous session was launched and never stopped, so it is stoppable");
-    engine_returned(&client).await;
+    engine_returned(&mut client).await;
 
     assert_eq!(client.sync_mode(), SyncMode::NotRunning);
 }
@@ -60,7 +61,7 @@ async fn a_session_whose_shutdown_was_dropped_reads_not_running_and_relaunches()
         dropped.is_err(),
         "the engine cannot return before the shutdown future is first polled"
     );
-    engine_returned(&client).await;
+    engine_returned(&mut client).await;
 
     assert_eq!(client.sync_mode(), SyncMode::NotRunning);
     client
@@ -75,12 +76,15 @@ async fn an_aborted_engine_reads_not_running() {
     let mut net = MockNet::launch().await;
     let mut client = client_scanned_to_the_tip(&mut net).await;
 
-    let engine = client
-        .sync_handle
-        .take()
-        .expect("the launch one call above stored the engine's handle");
+    let sync_task = client
+        .sync_task
+        .as_ref()
+        .expect("the launch one call above stored the engine's task");
+    let MaybeDone::Future(engine) = &sync_task.task else {
+        panic!("no call has awaited the task since the launch one call above");
+    };
     engine.abort();
-    let _cancelled = engine.await;
+    engine_returned(&mut client).await;
 
     assert_eq!(client.sync_mode(), SyncMode::NotRunning);
 }

@@ -16,10 +16,9 @@ use zcash_protocol::consensus::BlockHeight;
 use zcash_transparent::address::TransparentAddress;
 
 use pepper_sync::{
-    error::SyncError,
     keys::transparent::TransparentAddressId,
     sync::{SyncReport, SyncStatus},
-    wallet::{SyncMode, SyncModeHandle},
+    wallet::SyncMode,
 };
 use zl_netutils::Indexer as _;
 
@@ -121,8 +120,7 @@ pub enum ChooseIndexerError {
 pub struct LightClient {
     network: session::Session,
     wallet: WalletMeta,
-    sync_mode: SyncModeHandle,
-    sync_handle: Option<JoinHandle<Result<SyncReport, SyncError<WalletError>>>>,
+    sync_task: Option<sync::SyncTask>,
     /// The receiving end of the sync engine's progress channel, answering status queries without the wallet lock.
     sync_progress: tokio::sync::watch::Receiver<Option<SyncStatus>>,
     save_active: Arc<AtomicBool>,
@@ -257,8 +255,7 @@ impl LightClient {
         LightClient {
             network,
             wallet: WalletMeta::new(wallet_path, wallet),
-            sync_mode: SyncModeHandle::default(),
-            sync_handle: None,
+            sync_task: None,
             sync_progress: tokio::sync::watch::channel(None).1,
             save_active: Arc::new(AtomicBool::new(false)),
             save_handle: None,

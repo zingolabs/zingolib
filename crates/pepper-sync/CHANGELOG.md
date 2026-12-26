@@ -8,14 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- `wallet::SyncModeHandle`, the sync mode shared between the engine and its
-  consumer: `get`, `set`, `apply` and `transition` read and write the one
-  mode from every clone, and `subscribe` returns a watch receiver that
-  sends a notification on each change.
-- `wallet::SyncState::new_with_scan_targets` makes a new sync state that
-  holds one scan target for each `(BlockHeight, TxId)` pair it is given.
-  `add_scan_targets` stays. A target that it adds to the sync state of a
-  running engine is not seen by that engine until its next event.
+- `wallet::SyncModeHandle`, the sync mode that one session shares between
+  the engine and its consumer. `SyncModeHandle::session` makes the two
+  halves of one session: the handle, which the consumer keeps, and a
+  `wallet::SyncSessionGuard`, which `sync` takes. The mode starts at
+  `Running`. `get` reads the mode, `pause`, `resume` and `stop` change it,
+  and `subscribe` returns a watch receiver that sends a notification on
+  each change.
+- `wallet::SyncSessionGuard`, the engine half of a session. It cannot be
+  cloned and no handle makes one, so one session runs one engine. When the
+  guard drops, the mode reads `NotRunning`, whether `sync` returned, its
+  future was dropped or its task panicked.
 
 ### Changed
 - **Breaking:** `ServerError::RequestFailed` carries `zl_netutils::IndexerError`.
@@ -23,21 +26,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Every request is retried up to 3 times, 3 s apart, after a failure the same
   server may recover from (`MaybeRecoverableServer`). A cut block or
   subtree-root stream resumes after the last item received.
-- BREAKING: `sync` takes the sync mode as `wallet::SyncModeHandle` in place
-  of `Arc<AtomicU8>`. The engine awaits the mode, so a pause, a resume and
+- BREAKING: `sync` takes the sync mode as `wallet::SyncSessionGuard` in
+  place of `Arc<AtomicU8>`. The engine awaits the mode, so a pause, a resume and
   a shutdown request are handled when they are made. The 50 ms tick, the
   one-second pause tick and the 50 ms shutdown polls of the session-start
   requests and of the mempool monitor are gone with it.
-- BREAKING: `sync` takes a `wallet::SyncSessionGuard` in place of the
-  `wallet::SyncModeHandle`. `SyncModeHandle::begin_session` moves the mode
-  from `NotRunning` to `Running` and returns the guard, and the guard moves
-  the mode to `NotRunning` when the engine returns, panics or is dropped. A
-  consumer no longer resets the mode after a session.
+- BREAKING: a handle belongs to one session. A consumer calls
+  `SyncModeHandle::session` for each call to `sync`, and never resets the
+  mode after a session. `sync` cannot start on a handle that an earlier
+  session used, or beside an engine that shares its handle, because only a
+  new pair holds a guard. A handle whose session has ended reads
+  `NotRunning`, and no request changes it.
 - BREAKING: a consumer changes the mode with `SyncModeHandle::pause`,
   `resume` and `stop` alone. `new`, `set`, `apply` and `transition` are no
   longer public, so no consumer can write `NotRunning`.
-- BREAKING: `SyncModeError::SyncStopping` is a new variant.
-  `begin_session` returns it while a session shuts down.
+- BREAKING: `SyncModeError::SyncStopping` is a new variant, for a consumer
+  to return while a session shuts down. The engine does not return it.
 - A shutdown request made before the mempool stream connects no longer
   holds the scan loop. The engine still reads scan results and mempool
   messages while it waits for the stream or for
@@ -57,6 +61,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `SyncMode::from_u8`, `SyncMode::from_atomic_u8`, `SyncMode::apply` and
   `SyncMode::transition`, whose work `wallet::SyncModeHandle` does, and
   `SyncModeError::InvalidSyncMode`, which a typed mode cannot produce.
+- **Breaking:** `add_scan_targets` is removed, with its re-export at
+  `sync::add_scan_targets`. A consumer could add scan targets to the sync
+  state of a running engine, and the engine does not see such a change
+  until its next event. `wallet::SyncState::new_with_scan_targets` makes a
+  new sync state that holds the targets.
 
 ### Fixed
 - The mempool stream request is held until the server answers it or the

@@ -17,7 +17,7 @@ use crate::engine::SyncStateOps;
 use crate::engine::{WalletBlockOps, WalletBlockParts};
 use crate::{
     client::FetchRequest,
-    error::{ServerError, SyncModeError},
+    error::ServerError,
     scan::compact_blocks::calculate_block_tree_bounds,
     utils::{block, transaction},
 };
@@ -67,15 +67,36 @@ impl SyncMode {
 #[derive(Clone, Debug)]
 pub struct SyncModeHandle(watch::Sender<SyncMode>);
 
-impl Default for SyncModeHandle {
-    fn default() -> Self {
-        Self::new(SyncMode::NotRunning)
+#[derive(Debug)]
+pub struct SyncSessionGuard(SyncModeHandle);
+
+impl SyncSessionGuard {
+    pub(crate) fn requests(&self) -> &SyncModeHandle {
+        &self.0
+    }
+}
+
+impl Drop for SyncSessionGuard {
+    /// - Writes `NotRunning` to the mode of the session and notifies every receiver.
+    fn drop(&mut self) {
+        let _mode_at_the_end = self.0.apply(|_mode_at_the_end| SyncMode::NotRunning);
     }
 }
 
 impl SyncModeHandle {
+    pub fn session() -> (Self, SyncSessionGuard) {
+        let requests = Self::new(SyncMode::Running);
+        let engine = SyncSessionGuard(requests.clone());
+        (requests, engine)
+    }
+
     pub(crate) fn new(mode: SyncMode) -> Self {
         Self(watch::Sender::new(mode))
+    }
+
+    #[cfg(any(test, feature = "test-features"))]
+    pub fn without_an_engine_for_test(mode: SyncMode) -> Self {
+        Self::new(mode)
     }
 
     /// Returns the mode held.
@@ -83,6 +104,7 @@ impl SyncModeHandle {
         *self.0.borrow()
     }
 
+    #[cfg(any(test, feature = "test-features"))]
     pub(crate) fn set(&self, mode: SyncMode) -> SyncMode {
         self.apply(|_replaced| mode)
     }
@@ -99,16 +121,6 @@ impl SyncModeHandle {
 
     pub(crate) fn transition(&self, from: SyncMode, to: SyncMode) -> SyncMode {
         self.apply(|mode| if mode == from { to } else { mode })
-    }
-
-    /// - Moves the mode from `NotRunning` to `Running`.
-    /// - The guard returned moves the mode to `NotRunning` when it is dropped.
-    pub fn begin_session(&self) -> Result<SyncSessionGuard, SyncModeError> {
-        match self.transition(SyncMode::NotRunning, SyncMode::Running) {
-            SyncMode::NotRunning => Ok(SyncSessionGuard(self.clone())),
-            SyncMode::Running | SyncMode::Paused => Err(SyncModeError::SyncAlreadyRunning),
-            SyncMode::Shutdown => Err(SyncModeError::SyncStopping),
-        }
     }
 
     /// - Moves the mode from `Running` to `Paused`.
@@ -138,21 +150,6 @@ impl SyncModeHandle {
     /// Returns a receiver whose [`watch::Receiver::changed`] resolves on the next change of mode after this call.
     pub fn subscribe(&self) -> watch::Receiver<SyncMode> {
         self.0.subscribe()
-    }
-}
-
-#[derive(Debug)]
-pub struct SyncSessionGuard(SyncModeHandle);
-
-impl SyncSessionGuard {
-    pub(crate) fn mode(&self) -> &SyncModeHandle {
-        &self.0
-    }
-}
-
-impl Drop for SyncSessionGuard {
-    fn drop(&mut self) {
-        self.0.set(SyncMode::NotRunning);
     }
 }
 
@@ -267,9 +264,8 @@ impl SyncDomain for Ironwood {
 }
 
 #[cfg(test)]
-mod sync_session_guard_tests {
+mod sync_mode_handle_tests {
     use super::{SyncMode, SyncModeHandle};
-    use crate::error::SyncModeError;
 
     const EVERY_MODE: [SyncMode; 4] = [
         SyncMode::NotRunning,
@@ -279,65 +275,43 @@ mod sync_session_guard_tests {
     ];
 
     #[test]
-    fn a_session_reads_running_while_its_guard_lives_and_not_running_once_it_drops() {
-        let sync_mode = SyncModeHandle::default();
-        let session = sync_mode
-            .begin_session()
-            .expect("a new handle holds NotRunning, so a session begins");
-        assert_eq!(sync_mode.get(), SyncMode::Running);
-        drop(session);
-        assert_eq!(sync_mode.get(), SyncMode::NotRunning);
+    fn a_session_holds_running_until_its_engine_half_drops() {
+        let (requests, engine) = SyncModeHandle::session();
+        let modes = requests.subscribe();
+        let mode_while_the_engine_half_lives = requests.get();
+
+        drop(engine);
+
+        assert_eq!(mode_while_the_engine_half_lives, SyncMode::Running);
+        assert_eq!(requests.get(), SyncMode::NotRunning);
+        assert!(matches!(modes.has_changed(), Ok(true)));
     }
 
     #[test]
-    fn a_guard_dropped_in_any_active_mode_leaves_not_running() {
-        for request in [SyncModeHandle::pause, SyncModeHandle::stop] {
-            let sync_mode = SyncModeHandle::default();
-            let session = sync_mode
-                .begin_session()
-                .expect("a new handle holds NotRunning, so a session begins");
-            request(&sync_mode);
-            drop(session);
-            assert_eq!(sync_mode.get(), SyncMode::NotRunning);
+    fn the_engine_half_ends_the_session_from_every_mode() {
+        for request in [
+            SyncModeHandle::get,
+            SyncModeHandle::pause,
+            SyncModeHandle::stop,
+        ] {
+            let (requests, engine) = SyncModeHandle::session();
+            let _mode_before_the_request = request(&requests);
+
+            drop(engine);
+
+            assert_eq!(requests.get(), SyncMode::NotRunning);
         }
     }
 
     #[test]
-    fn a_second_session_is_refused_with_the_mode_of_the_first() {
-        let sync_mode = SyncModeHandle::default();
-        let _session = sync_mode
-            .begin_session()
-            .expect("a new handle holds NotRunning, so a session begins");
-        assert!(matches!(
-            sync_mode.begin_session(),
-            Err(SyncModeError::SyncAlreadyRunning)
-        ));
-        sync_mode.pause();
-        assert!(matches!(
-            sync_mode.begin_session(),
-            Err(SyncModeError::SyncAlreadyRunning)
-        ));
-        sync_mode.stop();
-        assert!(matches!(
-            sync_mode.begin_session(),
-            Err(SyncModeError::SyncStopping)
-        ));
-        assert_eq!(sync_mode.get(), SyncMode::Shutdown);
-    }
+    fn no_request_revives_a_session_that_has_ended() {
+        let (requests, engine) = SyncModeHandle::session();
+        drop(engine);
 
-    #[tokio::test]
-    async fn an_aborted_task_that_holds_the_guard_leaves_not_running() {
-        let sync_mode = SyncModeHandle::default();
-        let session = sync_mode
-            .begin_session()
-            .expect("a new handle holds NotRunning, so a session begins");
-        let task = tokio::spawn(async move {
-            let _session = session;
-            std::future::pending::<()>().await;
-        });
-        task.abort();
-        let _cancelled = task.await;
-        assert_eq!(sync_mode.get(), SyncMode::NotRunning);
+        let answers = [requests.pause(), requests.resume(), requests.stop()];
+
+        assert_eq!(answers, [SyncMode::NotRunning; 3]);
+        assert_eq!(requests.get(), SyncMode::NotRunning);
     }
 
     #[test]

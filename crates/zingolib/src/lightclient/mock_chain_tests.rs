@@ -3636,15 +3636,14 @@ mod strict_chain {
     }
 
     #[tokio::test]
-    async fn wait_for_sync_on_a_shared_reference_closes_the_status_channel() {
+    async fn wait_for_sync_closes_the_status_channel() {
         let mut net = MockNet::launch().await;
         let mut client = net.client(HOSPITAL_MUSEUM, None).await;
         net.chain.write().await.mine_empty_blocks(2);
 
         client.sync().await.unwrap();
         let mut status = client.subscribe_sync_status();
-        let shared = &client;
-        shared.wait_for_sync().await;
+        client.wait_for_sync().await;
 
         assert!(
             status.changed().await.is_ok(),

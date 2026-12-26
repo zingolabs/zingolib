@@ -62,7 +62,6 @@ pub mod truncate;
 pub(crate) use zl_common::engine::overlaps;
 pub use zl_common::sync::{
     MAX_REORG_ALLOWANCE, SHARDTREE_CHECKPOINT_ROLLING_WINDOW_SIZE, ScanPriority, ScanRange,
-    add_scan_targets,
 };
 
 // TODO: investigate a potential case where:
@@ -205,12 +204,12 @@ where
 
 /// Syncs a wallet to the latest state of the blockchain.
 ///
-/// `session` is the guard of [`SyncModeHandle::begin_session`], which set the mode to `Running`. The mode returns
-/// to `NotRunning` when this future ends, whether it returns, panics or is dropped.
-/// `sync_mode` may also be set to `Paused` externally to pause scanning so the wallet lock can be acquired multiple
-/// times in quick sucession without the sync engine interrupting.
-/// Set `sync_mode` back to `Running` to resume scanning.
-/// Set `sync_mode` to `Shutdown` to stop the sync process.
+/// `session` is the engine half of a pair from `SyncModeHandle::session`, and the consumer holds the other half.
+/// `SyncModeHandle::pause` pauses scanning so the wallet lock can be acquired multiple times in quick sucession
+/// without the sync engine interrupting.
+/// `SyncModeHandle::resume` resumes scanning.
+/// `SyncModeHandle::stop` stops the sync process.
+/// The mode reads `NotRunning` once this function has returned or its future has been dropped.
 /// With `shutdown_on_completion` set, a scan that reaches the chain tip moves a `Running` engine to `Shutdown` and
 /// leaves a `Paused` engine paused, which then shuts down once it is resumed and completes again.
 /// Wallet keys must not change while sync is running. Sync must be stoppped and run again after the key material has
@@ -239,9 +238,8 @@ where
         + SyncShardTrees
         + Send,
 {
-    let sync_mode = session.mode().clone();
-
     tracing::info!("Starting sync...");
+    let sync_mode = session.requests().clone();
 
     // transparent and ironwood data is required in compact blocks so the server must be checked before any tasks are
     // launched.
@@ -2181,7 +2179,9 @@ where
     let sync_state = wallet
         .get_sync_state_mut()
         .map_err(SyncError::WalletError)?;
-    add_scan_targets(sync_state, &scan_targets);
+    for scan_target in scan_targets {
+        sync_state.insert_scan_target(scan_target);
+    }
     wallet.set_save_flag().map_err(SyncError::WalletError)?;
 
     Ok(())
