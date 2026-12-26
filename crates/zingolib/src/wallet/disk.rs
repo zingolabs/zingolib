@@ -6,7 +6,7 @@ use zcash_protocol::consensus;
 
 use zl_file_format::{MigrationSection, WalletFile, WalletFileParts, WalletFileRef};
 
-use pepper_sync::wallet::OutputInterface as _;
+use pepper_sync::wallet::OutputInterface;
 use zl_common::address_book::BookError;
 
 use super::{LightWallet, transparent_book_of};
@@ -98,7 +98,7 @@ impl LightWallet {
             birthday,
             unified_key_store,
             unified_addresses,
-            transparent_addresses,
+            transparent_address_ids,
             wallet_blocks,
             wallet_transactions,
             nullifier_map,
@@ -110,9 +110,11 @@ impl LightWallet {
             migration,
         } = file.into_parts();
         let mut transparent_book = transparent_book_of(
+            chain_type,
+            mnemonic.as_ref(),
             &unified_key_store,
             &wallet_settings,
-            transparent_addresses.into_keys(),
+            transparent_address_ids,
         )?;
         // used counts = not on file, rebuilt from the confirmed payments the wallet holds
         for transaction in wallet_transactions.values() {
@@ -159,7 +161,7 @@ impl LightWallet {
             birthday: self.birthday,
             unified_key_store: &self.unified_key_store,
             unified_addresses: &self.unified_addresses,
-            transparent_addresses: self.transparent_addresses(),
+            transparent_address_ids: self.transparent_book.reserved().map(|(id, _)| id).collect(),
             wallet_blocks: &self.wallet_blocks,
             wallet_transactions: &self.wallet_transactions,
             nullifier_map: &self.nullifier_map,

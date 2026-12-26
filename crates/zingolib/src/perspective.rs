@@ -76,7 +76,7 @@ impl TransactionSummary {
         self.transparent_outputs
             .iter()
             .filter(|transparent_output| {
-                transparent_output.key_id.scope() == TransparentScope::Refund
+                transparent_output.key_id.scope() == TransparentScope::SingleUse
             })
             .map(|transparent_output| transparent_output.value)
             .sum()
@@ -85,9 +85,9 @@ impl TransactionSummary {
     /// Whether this transaction pays one of the wallet's own refund
     /// (ephemeral) addresses, as step one of a TEX or OP_RETURN send does.
     pub(crate) fn pays_refund_address(&self) -> bool {
-        self.transparent_outputs
-            .iter()
-            .any(|transparent_output| transparent_output.key_id.scope() == TransparentScope::Refund)
+        self.transparent_outputs.iter().any(|transparent_output| {
+            transparent_output.key_id.scope() == TransparentScope::SingleUse
+        })
     }
 
     pub(crate) fn ironwood_received_value(&self) -> u64 {

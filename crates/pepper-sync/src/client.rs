@@ -11,6 +11,7 @@ use std::{
 
 use tokio::sync::{mpsc::UnboundedSender, oneshot};
 
+use zcash_keys::address::{TransparentReceiver, UnifiedAddress};
 use zcash_keys::encoding::AddressCodec;
 use zcash_primitives::transaction::{
     Transaction, TxId,
@@ -18,7 +19,6 @@ use zcash_primitives::transaction::{
     zip248::BundleId,
 };
 use zcash_protocol::consensus::{self, BlockHeight};
-use zcash_transparent::address::TransparentAddress;
 
 use zl_common::blockchain;
 use zl_netutils::{Indexer, TransparentIndexer};
@@ -131,10 +131,7 @@ pub enum FetchRequest {
 /// v0.5.0 added the Ironwood pool.
 const MIN_LIGHTWALLET_PROTOCOL_VERSION: (u64, u64, u64) = (0, 5, 0);
 
-/// Checks the server's lightwallet protocol version is at least [`MIN_LIGHTWALLET_PROTOCOL_VERSION`] so that it serves
-/// the transparent and Ironwood data in compact blocks required for sync.
-///
-/// Servers that pre-date the protocol version field do not set it and are rejected.
+/// - Requests the server's `LightdInfo`.
 pub(crate) async fn check_lightwallet_protocol_version<C>(client: &mut C) -> Result<(), ServerError>
 where
     C: Indexer,
@@ -371,19 +368,34 @@ pub(crate) async fn get_utxo_metadata(
     .await
 }
 
-/// Gets transactions relevant to a given `transparent address` in the specified `block_range`.
+/// Address string a server is asked for the history of `receiver` under.
+/// - post-quantum receiver → unified address holding it alone (lightwalletd protocol names no post-quantum receiver yet)
+fn server_address(
+    consensus_parameters: &impl consensus::Parameters,
+    receiver: &TransparentReceiver,
+) -> String {
+    match receiver {
+        TransparentReceiver::Legacy(address) => address.encode(consensus_parameters),
+        TransparentReceiver::PqP2sh(post_quantum) => {
+            UnifiedAddress::from_pq_p2sh_receiver(None, *post_quantum, None, None)
+                .encode(consensus_parameters)
+        }
+    }
+}
+
+/// Gets transactions relevant to a given transparent `receiver` in the specified `block_range`.
 ///
 /// Requires [`crate::client::fetch::fetch`] to be running concurrently, connected via the `fetch_request` channel.
 pub(crate) async fn get_transparent_address_transactions(
     fetch_request_sender: UnboundedSender<FetchRequest>,
     consensus_parameters: &impl consensus::Parameters,
-    transparent_address: TransparentAddress,
+    receiver: &TransparentReceiver,
     block_range: Range<BlockHeight>,
 ) -> Result<Vec<(BlockHeight, Transaction)>, ServerError> {
     let Some(block_span) = protocol::BlockSpan::of(&block_range) else {
         return Ok(Vec::new());
     };
-    let address = transparent_address.encode(consensus_parameters);
+    let address = server_address(consensus_parameters, receiver);
     let mut retry_count = 0;
     let raw_transactions = 'fetched: loop {
         let mut raw_transactions: Vec<protocol::RawTransaction> = Vec::new();
@@ -624,7 +636,9 @@ mod tests {
         );
     }
 
-    const TRANSPARENT_ADDRESS: TransparentAddress = TransparentAddress::PublicKeyHash([0; 20]);
+    const TRANSPARENT_RECEIVER: TransparentReceiver = TransparentReceiver::Legacy(
+        zcash_transparent::address::TransparentAddress::PublicKeyHash([0; 20]),
+    );
 
     #[tokio::test]
     async fn an_empty_block_range_holds_no_transparent_transaction() {
@@ -633,7 +647,7 @@ mod tests {
         let transactions = get_transparent_address_transactions(
             fetch_request_sender,
             &NETWORK,
-            TRANSPARENT_ADDRESS,
+            &TRANSPARENT_RECEIVER,
             mocks::empty_block_range(),
         )
         .await;

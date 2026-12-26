@@ -203,10 +203,6 @@ fingerprint = "c12497acc24751a7"
 reason = "baseline at 639986655: exact group of 2, first member zingo-cli/src/commands.rs:1135"
 
 [[ignore]]
-fingerprint = "ce91a4c6b5bc9c12"
-reason = "baseline at 639986655: exact group of 3, first member pepper-sync/src/config.rs:180"
-
-[[ignore]]
 fingerprint = "d31e82c99ac43416"
 reason = "baseline at 639986655: exact group of 2, first member pepper-sync/src/wallet.rs:410"
 

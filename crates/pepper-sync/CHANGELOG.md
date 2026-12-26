@@ -10,6 +10,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 ### Changed
+- A scan of a full transaction reads its incoming transparent outputs from its
+  legacy outputs and its post-quantum outputs (ZIP 273), where 0.8.0 read the
+  legacy outputs alone. It matches both
+  against the receivers of the wallet's transparent address book. It stores a
+  post-quantum output under its index in the shared outpoint space of ZIP
+  248, after the legacy outputs.
+- Transparent address discovery asks the server for the history of each
+  post-quantum receiver the wallet watches, once NU8 is active at the chain
+  height. The request carries the post-quantum lookup address of the
+  lightwallet protocol: the unified address that holds the receiver alone. A
+  discovery config with every BIP 44 scope off still searches the
+  post-quantum receivers.
+- A scan of compact blocks requests `PoolType::PQ_TRANSPARENT` beside the
+  transparent pool when the last requested block is at or above NU8
+  activation. It matches each `CompactTx.pqVout` of ZIP 273 format 0 against
+  the wallet's post-quantum receivers, and reads `CompactTx.pqVin` for spend
+  detection.
+- From NU8 activation on, a sync with a server that refuses a request for
+  post-quantum data fails with the error of the server.
+- The wallet watches one post-quantum receiver per account, that of ZIP 333
+  key index 0. No gap limit applies to it, and a payment to it adds no
+  receiver to the search.
+- Transparent address discovery searches each post-quantum receiver from NU8
+  activation in every sync session. Before, it started `MAX_REORG_ALLOWANCE`
+  blocks below the last known chain height. A payment in a block that no scan
+  task will read is recorded directly, with its spend. A wallet that gains
+  post-quantum keys or an account after a sync therefore finds its older
+  payments. Legacy receivers keep their start height.
 - **Breaking:** `ServerError::RequestFailed` carries `zl_netutils::IndexerError`.
   A stalled stream is `ServerError::StreamStalled`.
 - Every request is retried up to 3 times, 3 s apart, after a failure the same

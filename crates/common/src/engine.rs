@@ -9,9 +9,7 @@ use zcash_protocol::{
     ShieldedPool,
     consensus::{self, BlockHeight},
     memo::Memo,
-    value::Zatoshis,
 };
-use zcash_transparent::bundle::TxOut;
 use zip32::Scope;
 
 use crate::{
@@ -20,10 +18,10 @@ use crate::{
     status::ConfirmationStatus,
     sync::{InitialSyncState, ScanPriority, ScanRange, SyncState},
     wallet::{
-        IronwoodNote, OrchardNote, OutgoingIronwoodNote, OutgoingNote, OutgoingOrchardNote,
-        OutgoingSaplingNote, OutputId, SHARDTREE_CHECKPOINT_ROLLING_WINDOW_SIZE, SaplingNote,
-        ScanTarget, ShardTrees, TransactionRecord, TransparentOutput, TreeBounds, WalletBlock,
-        WalletNote,
+        IronwoodNote, OnChainTransparentOutput, OrchardNote, OutgoingIronwoodNote, OutgoingNote,
+        OutgoingOrchardNote, OutgoingSaplingNote, OutputId,
+        SHARDTREE_CHECKPOINT_ROLLING_WINDOW_SIZE, SaplingNote, ScanTarget, ShardTrees,
+        TransactionRecord, TransparentOutput, TreeBounds, WalletBlock, WalletNote,
     },
 };
 
@@ -142,6 +140,8 @@ pub trait TransactionRecordOps: sealed::Sealed {
     #[must_use]
     fn from_parts(parts: TransactionRecordParts) -> Self;
     fn set_refetch_nullifier_ranges(&mut self, refetch_nullifier_ranges: &[Range<BlockHeight>]);
+    #[must_use]
+    fn with_transparent_outputs_of(self, scanned: Self) -> Self;
 }
 
 pub trait TransparentOutputOps: sealed::Sealed {
@@ -149,7 +149,7 @@ pub trait TransparentOutputOps: sealed::Sealed {
     fn from_parts(
         output_id: OutputId,
         key_id: TransparentAddressId,
-        txout: TxOut<Zatoshis>,
+        on_chain: OnChainTransparentOutput,
     ) -> Self;
 }
 

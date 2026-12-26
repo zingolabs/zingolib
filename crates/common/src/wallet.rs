@@ -1,12 +1,19 @@
 use std::{
-    collections::BTreeMap, convert::Infallible, fmt::Debug, marker::PhantomData, ops::Range,
+    collections::{BTreeMap, BTreeSet},
+    convert::Infallible,
+    fmt::Debug,
+    marker::PhantomData,
+    ops::Range,
 };
 
 use incrementalmerkletree::Position;
 use orchard::tree::MerkleHashOrchard;
 use shardtree::{ShardTree, store::memory::MemoryShardStore};
-use zcash_address::unified::ParseError;
-use zcash_keys::{address::UnifiedAddress, encoding::encode_payment_address};
+use zcash_address::unified::{ParseError, PqP2shReceiver, PqScheme};
+use zcash_keys::{
+    address::{TransparentReceiver, UnifiedAddress},
+    encoding::encode_payment_address,
+};
 use zcash_primitives::{block::BlockHash, transaction::TxId};
 use zcash_protocol::{
     PoolType, ShieldedPool,
@@ -15,7 +22,7 @@ use zcash_protocol::{
     value::Zatoshis,
 };
 use zcash_transparent::address::TransparentAddress;
-use zcash_transparent::bundle::{OutPoint, TxOut};
+use zcash_transparent::bundle::{OutPoint, TxOut, pq};
 
 use crate::status::ConfirmationStatus;
 
@@ -409,6 +416,23 @@ impl TransactionRecordOps for TransactionRecord {
         }
         for note in self.ironwood_notes.as_mut_slice() {
             note.refetch_nullifier_ranges = refetch_nullifier_ranges.to_vec();
+        }
+    }
+
+    fn with_transparent_outputs_of(self, scanned: Self) -> Self {
+        let held: BTreeSet<OutputId> = self
+            .transparent_outputs
+            .iter()
+            .map(TransparentOutput::output_id)
+            .collect();
+        let unheld = scanned
+            .transparent_outputs
+            .into_iter()
+            .filter(|output| !held.contains(&output.output_id()));
+
+        Self {
+            transparent_outputs: self.transparent_outputs.into_iter().chain(unheld).collect(),
+            ..self
         }
     }
 }
@@ -984,10 +1008,59 @@ pub trait NoteInterface: OutputInterface {
     fn refetch_nullifier_ranges(&self) -> &[Range<BlockHeight>];
 }
 
+/// Transparent output as a transaction carries it: value + legacy script or ZIP 273 post-quantum commitment.
+/// Wallet's record of one it owns = [`TransparentOutput`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OnChainTransparentOutput {
+    Legacy(TxOut<Zatoshis>),
+    PostQuantum(pq::Output<Zatoshis>),
+}
+
+impl OnChainTransparentOutput {
+    #[must_use]
+    pub fn value(&self) -> Zatoshis {
+        match self {
+            OnChainTransparentOutput::Legacy(txout) => txout.value(),
+            OnChainTransparentOutput::PostQuantum(output) => output.value(),
+        }
+    }
+
+    /// Receiver the output pays (`None` for a legacy script that pays no address).
+    #[must_use]
+    pub fn receiver(&self) -> Option<TransparentReceiver> {
+        match self {
+            OnChainTransparentOutput::Legacy(txout) => {
+                let address = txout.recipient_address()?;
+
+                Some(TransparentReceiver::Legacy(address))
+            }
+            OnChainTransparentOutput::PostQuantum(output) => {
+                // ZIP 273 receiver data = scheme byte + commitment of the output paying it
+                let scheme = PqScheme::from_u8(output.scheme().to_byte());
+                let commitment = *output.commitment().as_bytes();
+
+                Some(TransparentReceiver::PqP2sh(PqP2shReceiver::from_parts(
+                    scheme, commitment,
+                )))
+            }
+        }
+    }
+}
+
+/// ZIP 273 output paying `value` to `receiver` (inverse of [`OnChainTransparentOutput::receiver`]).
+#[must_use]
+pub fn post_quantum_output(receiver: &PqP2shReceiver, value: Zatoshis) -> pq::Output<Zatoshis> {
+    let scheme = pq::Scheme::from_byte(receiver.scheme().to_u8());
+    let commitment = pq::Commitment::from_bytes(*receiver.commitment());
+
+    pq::Output::new(value, scheme, commitment)
+}
+
+/// Wallet's record of a transparent output it owns: [`OnChainTransparentOutput`] + where it sits, key that owns it, spender.
 #[derive(Debug, Clone)]
 pub struct TransparentOutput {
     pub(crate) output_id: OutputId,
-    pub(crate) txout: TxOut<Zatoshis>,
+    pub(crate) on_chain: OnChainTransparentOutput,
     pub(crate) key_id: TransparentAddressId,
     pub(crate) spending_transaction: Option<TxId>,
 }
@@ -996,11 +1069,11 @@ impl TransparentOutputOps for TransparentOutput {
     fn from_parts(
         output_id: OutputId,
         key_id: TransparentAddressId,
-        txout: TxOut<Zatoshis>,
+        on_chain: OnChainTransparentOutput,
     ) -> Self {
         Self {
             output_id,
-            txout,
+            on_chain,
             key_id,
             spending_transaction: None,
         }
@@ -1009,13 +1082,23 @@ impl TransparentOutputOps for TransparentOutput {
 
 impl TransparentOutput {
     #[must_use]
-    pub fn txout(&self) -> &TxOut<Zatoshis> {
-        &self.txout
+    pub fn on_chain(&self) -> &OnChainTransparentOutput {
+        &self.on_chain
     }
 
+    /// `None` for a post-quantum output.
+    #[must_use]
+    pub fn legacy_txout(&self) -> Option<&TxOut<Zatoshis>> {
+        match &self.on_chain {
+            OnChainTransparentOutput::Legacy(txout) => Some(txout),
+            OnChainTransparentOutput::PostQuantum(_) => None,
+        }
+    }
+
+    /// `None` for a post-quantum output and for a script that pays no address.
     #[must_use]
     pub fn address(&self) -> Option<TransparentAddress> {
-        self.txout.recipient_address()
+        self.legacy_txout()?.recipient_address()
     }
 }
 
@@ -1042,7 +1125,7 @@ impl OutputInterface for TransparentOutput {
     }
 
     fn value(&self) -> u64 {
-        self.txout.value().into_u64()
+        self.on_chain.value().into_u64()
     }
 
     fn spend_link(&self) -> Option<Self::Input> {

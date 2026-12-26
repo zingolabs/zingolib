@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 ### Changed
+- **Breaking:** `WalletFileParts` and `WalletFileRef` hold the transparent
+  addresses of a wallet file as `transparent_address_ids`, a set of
+  `TransparentAddressId`, where `transparent_addresses` mapped each id to a
+  `TransparentAddress`. The reader derives no address: the consumer derives the
+  receiver of each id. A stored id may have the scope byte 3,
+  `TransparentScope::PQExternal`, which takes Wallet Version 46. A
+  version 45 file still reads, and an earlier release refuses a version 46
+  file by its version.
+- The wallet file stores a transparent output as version 3 of the `zl-common`
+  record, which adds the output format: legacy or post-quantum. A version 1 or
+  version 2 record still reads.
 
 ### Deprecated
 

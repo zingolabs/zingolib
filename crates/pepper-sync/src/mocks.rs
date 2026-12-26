@@ -228,7 +228,7 @@ pub(super) enum MockWalletError {
 }
 
 pub(crate) fn book_of_no_account() -> TransparentAddressBook {
-    TransparentAddressBook::new([], TransparentAddressDiscovery::default(), [])
+    TransparentAddressBook::new([], None, TransparentAddressDiscovery::default(), [])
         .expect("a book of no account derives nothing")
 }
 

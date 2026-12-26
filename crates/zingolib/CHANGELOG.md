@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Required updates for post-quantum receiving
+- **Indexer operators** must run zingod 1.3.0 or later, with the
+  transparent-address index and the compact-block index enabled. A wallet
+  finds older post-quantum payments through the transparent-address index. An
+  indexer without it cannot return them.
+- **Wallet users** must update to this release and then complete one sync. The
+  wallet needs no rescan and no restore from seed. The sync searches each
+  post-quantum receiver from NU8 activation, and it finds payments in blocks
+  that an earlier release scanned. An account that is added to a synced wallet
+  is searched in the same way by the next sync.
+- **Application developers** change no call for this fix, and the wallet file
+  format does not change. A Mainnet wallet gets this search too, from the NU8
+  activation height of 3,685,000.
+
 ### Added
 - `LightClient::grpc_json`: one unary lightwallet-protocol call to any server
   over Nym, proto3 JSON in and out. `LightClientError::JsonCallError` and
@@ -49,6 +63,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   P2PKH, P2SH and post-quantum P2SH apart. A failure is a
   `ParseAddressError`. `parse_address_json` renders the answer of the
   `parse_address` commands.
+- `LightWallet::post_quantum_address` gives the one post-quantum address of
+  an account: a unified address that
+  holds the receiver of ZIP 333 key index 0 alone. Each call returns the same
+  address and changes no wallet state. zingolib uses no other key index, as
+  the "Initial restrictions" of ZIP 333 recommend, so a wallet restored from
+  its seed watches the same receiver. It does not find a payment to a higher
+  key index that another wallet issued from the same seed.
+  `LightWallet::address_ownership` reports such an address as
+  `AddressOwnership::Transparent` with the scope
+  `TransparentScope::PQExternal`. The wallet finds payments to
+  the address and counts them in its transparent balance. It cannot spend
+  or shield them yet: that arrives with post-quantum spending in
+  `zcash_client_backend` (zcash/librustzcash#3540). The ZIP 333 key
+  derivation is provisional, so an address may change when the ZIP is final.
 - `LightClient::https_get` and `https_post`: HTTPS through a fresh Nym exit,
   bounded by the caller's `HttpLimits`. The returned future holds no borrow.
 - **Breaking:** `update_current_price(limits)` races every source again until
@@ -101,6 +129,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `LightClientError::IndexerError` carries `netutils::IndexerError`.
   `update_current_price` returns at once when every source is refused before
   sending (e.g. mixnet off).
+- **Breaking:** The transparent gap limit is a `wallet::GapLimit`, from 1 to
+  100, where it was a `u8`. `GapLimit::new` returns `None` outside those
+  bounds. A wallet file that stores 0 or more than 100 loads with the nearest
+  bound, so a wallet always looks at least one transparent receiver ahead in
+  each scope it searches.
+- A wallet that holds its seed derives the ZIP 333 post-quantum receiver of
+  key index 0 of each account on mainnet, testnet and regtest, and keeps it
+  in its transparent address book. From NU8 activation on, each sync of such
+  a wallet asks the indexer for the transactions of that receiver, so it
+  fails with the error of an indexer that refuses the request.
 - **Breaking:** the type a call returns is named with one of four suffixes,
   and each suffix has one meaning. An `Outcome` is an enum of the ways a call
   ended. A `Report` is a struct of facts about what a call did. A `Verdict`

@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{self, Read, Write};
 use std::num::NonZeroU32;
 
@@ -8,7 +8,6 @@ use bip0039::Mnemonic;
 use zcash_keys::address::UnifiedAddress;
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::consensus::BlockHeight;
-use zcash_transparent::address::TransparentAddress;
 
 use zl_common::price::PriceList;
 use zl_common::{
@@ -92,7 +91,7 @@ pub struct WalletFileParts<M> {
     pub birthday: BlockHeight,
     pub unified_key_store: BTreeMap<zip32::AccountId, UnifiedKeyStore>,
     pub unified_addresses: BTreeMap<UnifiedAddressId, UnifiedAddress>,
-    pub transparent_addresses: BTreeMap<TransparentAddressId, TransparentAddress>,
+    pub transparent_address_ids: BTreeSet<TransparentAddressId>,
     pub wallet_blocks: BTreeMap<BlockHeight, WalletBlock>,
     pub wallet_transactions: HashMap<TxId, TransactionRecord>,
     pub nullifier_map: NullifierMap,
@@ -111,7 +110,7 @@ pub struct WalletFileRef<'a, M> {
     pub birthday: BlockHeight,
     pub unified_key_store: &'a BTreeMap<zip32::AccountId, UnifiedKeyStore>,
     pub unified_addresses: &'a BTreeMap<UnifiedAddressId, UnifiedAddress>,
-    pub transparent_addresses: BTreeMap<TransparentAddressId, TransparentAddress>,
+    pub transparent_address_ids: BTreeSet<TransparentAddressId>,
     pub wallet_blocks: &'a BTreeMap<BlockHeight, WalletBlock>,
     pub wallet_transactions: &'a HashMap<TxId, TransactionRecord>,
     pub nullifier_map: &'a NullifierMap,
@@ -146,30 +145,37 @@ impl MigrationSection for RawMigration {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, HashMap};
+    use std::collections::{BTreeMap, BTreeSet, HashMap};
 
     use super::{MigrationSection, RawMigration, WalletFile, WalletFileRef, WalletSettings};
+    use byteorder::{LittleEndian, ReadBytesExt as _};
+    use zcash_keys::keys::transparent::NonHardenedChildIndex;
     use zcash_protocol::consensus::BlockHeight;
+    use zip32::AccountId;
     use zl_common::blockchain::ChainType;
+    use zl_common::keys::UnifiedKeyStore;
+    use zl_common::keys::transparent::{TransparentAddressId, TransparentScope};
     use zl_common::price::PriceList;
     use zl_common::shardtree_ext::{DOWNSTREAM_BOUNDARY_PATH, assert_raw_boolean_calls_confined};
     use zl_common::sync::SyncState;
     use zl_common::wallet::{NullifierMap, ShardTrees};
 
-    #[test]
-    fn into_parts_returns_what_the_writer_wrote() {
-        const BIRTHDAY: u32 = 1_000_000;
-        const SECTION: [u8; 3] = [7, 8, 9];
-        let chain_type = ChainType::Mainnet;
+    const BIRTHDAY: u32 = 1_000_000;
 
+    fn wallet_file(
+        chain_type: ChainType,
+        unified_key_store: &BTreeMap<AccountId, UnifiedKeyStore>,
+        transparent_address_ids: BTreeSet<TransparentAddressId>,
+        migration: Option<&RawMigration>,
+    ) -> Vec<u8> {
         let mut bytes = Vec::new();
         WalletFileRef {
             chain_type,
             mnemonic: None,
             birthday: BlockHeight::from_u32(BIRTHDAY),
-            unified_key_store: &BTreeMap::new(),
+            unified_key_store,
             unified_addresses: &BTreeMap::new(),
-            transparent_addresses: BTreeMap::new(),
+            transparent_address_ids,
             wallet_blocks: &BTreeMap::new(),
             wallet_transactions: &HashMap::new(),
             nullifier_map: &NullifierMap::new(),
@@ -178,10 +184,54 @@ mod tests {
             sync_state: &mut SyncState::new(),
             wallet_settings: &mut WalletSettings::default(),
             price_list: &PriceList::new(),
-            migration: Some(&RawMigration(SECTION.to_vec())),
+            migration,
         }
         .write(&mut bytes, &chain_type)
         .expect("writing into an in-memory Vec<u8> never returns an io::Error");
+
+        bytes
+    }
+
+    #[test]
+    fn a_post_quantum_address_id_takes_a_wallet_version_release_8_refuses() {
+        const RELEASE_8_WALLET_VERSION: u64 = 45;
+        const SEED: [u8; 64] = [7; 64];
+        let chain_type = ChainType::Testnet;
+        let keys = UnifiedKeyStore::new_from_seed(chain_type, &SEED, AccountId::ZERO)
+            .expect("a 64-byte seed derives account zero");
+
+        let bytes = wallet_file(
+            chain_type,
+            &BTreeMap::from([(AccountId::ZERO, keys)]),
+            BTreeSet::from([TransparentAddressId::new(
+                AccountId::ZERO,
+                TransparentScope::PQExternal,
+                NonHardenedChildIndex::ZERO,
+            )]),
+            None,
+        );
+        let wallet_version = bytes
+            .as_slice()
+            .read_u64::<LittleEndian>()
+            .expect("a wallet file begins with its version word");
+
+        assert!(
+            wallet_version > RELEASE_8_WALLET_VERSION,
+            "the file holds scope byte 3 under Wallet Version {wallet_version}, which release 8.0.0 accepts"
+        );
+    }
+
+    #[test]
+    fn into_parts_returns_what_the_writer_wrote() {
+        const SECTION: [u8; 3] = [7, 8, 9];
+        let chain_type = ChainType::Mainnet;
+
+        let bytes = wallet_file(
+            chain_type,
+            &BTreeMap::new(),
+            BTreeSet::new(),
+            Some(&RawMigration(SECTION.to_vec())),
+        );
 
         let parts = WalletFile::<RawMigration>::read(bytes.as_slice(), chain_type)
             .expect("the bytes were written by the writer of this crate")

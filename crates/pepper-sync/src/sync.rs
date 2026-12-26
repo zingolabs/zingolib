@@ -11,7 +11,6 @@ use std::time::{Duration, Instant, SystemTime};
 use shardtree::ShardTree;
 use shardtree::store::memory::MemoryShardStore;
 use tokio::sync::{RwLock, mpsc, watch};
-use zcash_transparent::address::TransparentAddress;
 
 use incrementalmerkletree::{Marking, Retention};
 use orchard::tree::MerkleHashOrchard;
@@ -50,6 +49,7 @@ use crate::wallet::{
     ScanTarget, SyncMode, TransactionRecord, WalletBlock,
 };
 use crate::witness::{ANCHOR_RETENTION_INTERVALS, LocatedTreeData};
+use zl_common::address_book::ReceiverIds;
 
 use crate::witness;
 
@@ -281,10 +281,10 @@ where
 
     // create channel for sending fetch requests and launch fetcher task
     let (fetch_request_sender, fetch_request_receiver) = mpsc::unbounded_channel();
-    let fetcher_handle =
-        tokio::spawn(
-            async move { client::fetch::fetch(fetch_request_receiver, client_clone).await },
-        );
+    let nu8_activation = consensus_parameters.activation_height(consensus::NetworkUpgrade::Nu8);
+    let fetcher_handle = tokio::spawn(async move {
+        client::fetch::fetch(fetch_request_receiver, client_clone, nu8_activation).await
+    });
 
     // create channel for receiving mempool transactions and launch mempool monitor
     let (mempool_transaction_sender, mut mempool_transaction_receiver) = mpsc::channel(100);
@@ -1076,11 +1076,10 @@ where
     }
 
     // reserved receivers only (unconfirmed payment = no use, so no window receiver gets an output)
-    let transparent_addresses: HashMap<TransparentAddress, TransparentAddressId> = wallet
+    let transparent_receiver_ids: ReceiverIds = wallet
         .get_transparent_address_book()
         .map_err(SyncError::WalletError)?
         .reserved()
-        .filter_map(|(address_id, receiver)| Some((*receiver.legacy()?, address_id)))
         .collect();
     let mut pending_transaction_nullifiers = NullifierMap::new();
     let mut pending_transaction_outpoints = BTreeMap::new();
@@ -1093,7 +1092,7 @@ where
         None,
         &mut pending_transaction_nullifiers,
         &mut pending_transaction_outpoints,
-        &transparent_addresses,
+        &transparent_receiver_ids,
         datetime,
     )?;
 
@@ -3907,7 +3906,7 @@ mod test {
         pub(super) fn funding_transaction(spending_transaction: Option<TxId>) -> TransactionRecord {
             let (_, recipient) = spending_key()
                 .sapling()
-                .expect("a seed derives every key")
+                .expect("a key derived from a seed holds every component")
                 .default_address();
             let crypto_note = sapling_crypto::Note::from_parts(
                 recipient,
@@ -4120,8 +4119,8 @@ mod test {
             mocks::{self, MockWallet, MockWalletBuilder, MockWalletError},
             sync::spend,
             wallet::{
-                OutputId, OutputInterface as _, ScanTarget, TransactionRecord, TransparentOutput,
-                TreeBounds, WalletBlock,
+                OnChainTransparentOutput, OutputId, OutputInterface, ScanTarget, TransactionRecord,
+                TransparentOutput, TreeBounds, WalletBlock,
                 traits::{SyncOutPoints, SyncTransactions},
             },
         };
@@ -4151,7 +4150,10 @@ mod test {
                     TransparentScope::External,
                     NonHardenedChildIndex::ZERO,
                 ),
-                TxOut::new(Zatoshis::const_from_u64(100_000), Script::default()),
+                OnChainTransparentOutput::Legacy(TxOut::new(
+                    Zatoshis::const_from_u64(100_000),
+                    Script::default(),
+                )),
             );
             let funding_transaction = TransactionRecord::new_for_test(
                 FUNDING_TXID,

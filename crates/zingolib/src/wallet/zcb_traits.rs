@@ -48,10 +48,18 @@ use zcash_transparent::address::TransparentAddress;
 use zcash_transparent::bundle::{OutPoint, pq::bonsai};
 
 use super::note_selection::{self, Selection};
-use super::{LightWallet, error::WalletError, migration, output::OutputRef};
+use super::{
+    LightWallet,
+    error::{KeyError, WalletError},
+    migration,
+    output::OutputRef,
+};
 use pepper_sync::{
     error::SyncError,
-    keys::{KeyId, transparent::TransparentScope},
+    keys::{
+        KeyId,
+        transparent::{DerivationScheme, TransparentAddressId, TransparentScope},
+    },
     wallet::{
         IronwoodNote, KeyIdInterface, NoteInterface, OrchardNote, OrchardShardStore,
         OutputInterface, SaplingNote, SaplingShardStore, TransparentOutput, traits::SyncWallet,
@@ -87,6 +95,21 @@ impl Account for ZingoAccount {
     fn uivk(&self) -> zcash_keys::keys::UnifiedIncomingViewingKey {
         unimplemented!()
     }
+}
+
+fn derived_metadata(
+    address_id: TransparentAddressId,
+) -> Result<TransparentAddressMetadata, KeyError> {
+    let DerivationScheme::Bip44(key_scope) = address_id.scope().scheme() else {
+        return Err(KeyError::PostQuantumReceiverUnsupported);
+    };
+
+    Ok(TransparentAddressMetadata::derived(
+        key_scope,
+        address_id.address_index(),
+        Exposure::CannotKnow, // TODO: add exposure to wallet transparent address metadata
+        None,
+    ))
 }
 
 impl WalletRead for LightWallet {
@@ -290,17 +313,14 @@ impl WalletRead for LightWallet {
         self.transparent_addresses()
             .iter()
             .filter(|(address_id, _)| {
-                address_id.account_id() == account && address_id.scope() != TransparentScope::Refund
+                address_id.account_id() == account
+                    && address_id.scope() != TransparentScope::SingleUse
             })
             .map(|(address_id, address)| {
-                let address_metadata = TransparentAddressMetadata::derived(
-                    address_id.scope().into(),
-                    address_id.address_index(),
-                    Exposure::CannotKnow, // TODO: add exposure to wallet transparent address metadata
-                    None,
-                );
-
-                Ok((TransparentReceiver::Legacy(*address), address_metadata))
+                Ok((
+                    TransparentReceiver::Legacy(*address),
+                    derived_metadata(*address_id)?,
+                ))
             })
             .collect()
     }
@@ -314,18 +334,10 @@ impl WalletRead for LightWallet {
         self.transparent_addresses()
             .iter()
             .filter(|(address_id, _)| {
-                address_id.account_id() == account && address_id.scope() == TransparentScope::Refund
+                address_id.account_id() == account
+                    && address_id.scope() == TransparentScope::SingleUse
             })
-            .map(|(address_id, address)| {
-                let address_metadata = TransparentAddressMetadata::derived(
-                    address_id.scope().into(),
-                    address_id.address_index(),
-                    Exposure::CannotKnow, // TODO: add exposure to wallet transparent address metadata
-                    None,
-                );
-
-                Ok((*address, address_metadata))
-            })
+            .map(|(address_id, address)| Ok((*address, derived_metadata(*address_id)?)))
             .collect()
     }
 
@@ -1090,9 +1102,11 @@ impl InputSource for LightWallet {
             .into_iter()
             .filter(|&output| output.address().as_ref() == address.legacy())
             .filter_map(|output| {
+                // post-quantum output holds no `TxOut` (upstream wallet layer selects legacy outputs only)
+                let txout = output.legacy_txout()?.clone();
                 WalletTransparentOutput::from_parts(
                     output.output_id().into(),
-                    output.txout().clone(),
+                    txout,
                     Some(
                         self.output_transaction(output)
                             .status()

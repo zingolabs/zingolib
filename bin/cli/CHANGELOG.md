@@ -34,6 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `network status` prints `Indexer: <state>, Nym: <state>`.
 - **Breaking:** `parse_address` prints the Orchard-only address of a unified
   address as `shielded_only_ua`, where it printed `only_orchard_ua`.
+- **Breaking.** `settings transparent_gap_limit` takes 1 to 100, where it
+  took 0 to 255, and refuses any other value.
 - **Breaking:** the `execute` subcommand of the migration command prints new
   JSON keys. The list `outcomes` is `part_reports`, and the key `result` of
   each entry is `outcome`. Zingolib now names an enum of the ways a call ended
