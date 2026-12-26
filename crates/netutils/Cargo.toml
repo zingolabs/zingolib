@@ -19,8 +19,9 @@ tokio-rustls.workspace = true
 tonic.workspace = true
 webpki-roots.workspace = true
 prost.workspace = true
+prost-reflect.workspace = true
 tonic-prost.workspace = true
-tokio-stream = { workspace = true, optional = true }
+tokio-stream.workspace = true
 
 # A direct dependency: GrpcIndexer builds
 # its own HTTP connector so the connect timeout covers the TLS handshake (see
@@ -33,69 +34,52 @@ tower = "0.5"
 netwatch = "0.20"
 n0-watcher = "1"
 hyper.workspace = true
+http-body.workspace = true
 http-body-util.workspace = true
 tokio = { workspace = true, features = [
     "sync",
     "net",
     "time",
+    "rt",
     "rt-multi-thread",
     "macros",
     "signal",
+    "io-util",
+    "fs",
 ] }
 rand = "0.10"
 serde = { version = "1.0.229", features = ["derive"] }
 
-# `nym` feature: in-process Nym client, every nym crate pinned with `=` at one release (cohort publish)
+# In-process Nym client, every nym crate pinned with `=` at one release (cohort publish)
 # - rustls provider = aws-lc-rs, as the rest of the workspace (`nym-sdk/tls-aws-lc-rs`, nymtech/nym#7454)
 # - no nym-socks5-requests (its nym-service-providers-common defaults -> runtime sqlx; framing hand-rolled)
-nym-sdk = { version = "=4.0.0", optional = true, default-features = false }
-nym-ordered-buffer = { version = "=4.0.0", optional = true }
-nym-http-api-client = { version = "=4.0.0", optional = true, default-features = false, features = [
+nym-sdk = { version = "=4.0.0", default-features = false, features = ["tls-aws-lc-rs"] }
+nym-ordered-buffer = { version = "=4.0.0" }
+# directory snapshot (`NymConfig.cache`) + its key rotation's cutoff
+nym-http-api-client = { version = "=4.0.0", default-features = false, features = [
     "tls-aws-lc-rs",
     "tunneling",
+    "network-defaults",
 ] }
-nym-validator-client = { version = "=4.0.0", optional = true, default-features = false }
-tokio-util = { version = "0.7", optional = true }
-async-trait = { version = "0.1", optional = true }
-serde_json = { workspace = true, optional = true }
-tracing = { workspace = true, optional = true }
+nym-validator-client = { version = "=4.0.0", default-features = false }
+tokio-util = { version = "0.7" }
+async-trait = { version = "0.1" }
+serde_json.workspace = true
+tracing.workspace = true
 
-# `nym` feature: `TCP_USER_TIMEOUT` on the gateway socket (no such option off Linux + Android)
-[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
-socket2 = { version = "0.6", features = ["all"], optional = true }
+# Nym gateway socket's delivered bytes (`TCP_INFO`, `TCP_CONNECTION_INFO`)
+[target.'cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))'.dependencies]
+libc = { version = "0.2" }
 
 [features]
-globally-public-transparent = ["dep:tokio-stream"]
-ping-very-insecure = []
+globally-public-transparent = []
 diag-serde = []
-# Exposes `time::test`, the temporal parameters owned by tests. Enabled by
-# downstream crates' dev-dependencies only, never by a production build.
-testutils = []
-# A session that runs no Nym client sends a transaction
-# over a direct connection: the wallet of a user who reaches an indexer of
-# their own over a tailnet, a VPN or a local network. Without this feature
-# such a session is refused.
-nakednet = []
-# `nym::NymClient`: one in-process client, TCP streams to any host:port through public exits (tonic / hyper connector)
-nym = [
-    "dep:nym-sdk",
-    "nym-sdk/tls-aws-lc-rs",
-    "dep:nym-ordered-buffer",
-    "dep:tokio-stream",
-    "dep:tokio-util",
-    "dep:tracing",
-    "dep:socket2",
-    # directory snapshot (`NymConfig.cache`) + its key rotation's cutoff
-    "dep:nym-http-api-client",
-    "dep:nym-validator-client",
-    "dep:async-trait",
-    "dep:serde_json",
-    "tokio/sync",
-    "tokio/io-util",
-    "tokio/rt",
-    "tokio/time",
-    "tokio/fs",
-]
+# Never part of a shipped build. Exposes `time::test`, the temporal parameters
+# owned by tests, the localhost certificate, and the server stubs for mock
+# indexers. Also lets an access that runs no Nym client send a transaction
+# over a direct connection. Without this feature such an access is refused.
+# Enabled by the dev-dependencies of downstream crates.
+experimental = []
 
 [build-dependencies]
 protox.workspace = true
@@ -103,7 +87,6 @@ tonic-prost-build.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-tokio-stream.workspace = true
 hyper-rustls = { workspace = true, features = ["http1"] }
 hyper-util.workspace = true
 hyper.workspace = true
@@ -113,5 +96,4 @@ rustls-pemfile.workspace = true
 tokio = { workspace = true, features = ["test-util", "macros", "rt-multi-thread"] }
 http-body-util.workspace = true
 x509-parser.workspace = true
-serde_json.workspace = true
 

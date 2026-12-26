@@ -3,7 +3,6 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     ops::Range,
     sync::Arc,
-    time::Duration,
 };
 
 use futures::FutureExt;
@@ -22,7 +21,7 @@ use crate::engine::{SyncStateOps, TransactionRecordOps};
 use crate::{
     client::{self, FetchRequest},
     config::PerformanceLevel,
-    error::{ScanError, ServerError, SyncError, stream_error_is_retryable},
+    error::{ScanError, ServerError, SyncError},
     protocol,
     sync::{self, ScanPriority, ScanRange},
     utils::block,
@@ -498,22 +497,30 @@ where
                     }
                 };
 
+                // reset per block received (a stream cut after progress = a fresh failure)
+                let mut retry_count = 0;
                 loop {
-                    let msg_res: Result<Option<protocol::CompactBlock>, protocol::Status> =
-                        client::next_stream_item(&mut block_stream, "stream message timeout").await;
-
-                    let maybe_block = match msg_res {
-                        Ok(b) => b,
-                        Err(e) if stream_error_is_retryable(&e) => {
+                    let next =
+                        client::next_stream_item(&mut block_stream, "CompactBlockRange").await;
+                    let maybe_block = match next {
+                        Ok(maybe_block) => maybe_block,
+                        Err(failure) => {
+                            if let Err(failure) =
+                                client::retry_or_fail(failure, &mut retry_count).await
+                            {
+                                return Err(fetch_failure(
+                                    fetch_request_sender.clone(),
+                                    scan_task.scan_range.block_range(),
+                                    failure,
+                                )
+                                .await);
+                            }
                             let unfetched_blocks =
                                 retry_height..scan_task.scan_range.block_range().end;
                             let Some(unfetched_span) = protocol::BlockSpan::of(&unfetched_blocks)
                             else {
                                 break;
                             };
-
-                            tokio::time::sleep(Duration::from_secs(3)).await;
-
                             block_stream = match open_block_stream(
                                 fetch_request_sender.clone(),
                                 unfetched_span,
@@ -535,41 +542,13 @@ where
                                     .await);
                                 }
                             };
-
-                            let first_msg_res: Result<
-                                Option<protocol::CompactBlock>,
-                                protocol::Status,
-                            > = client::next_stream_item(
-                                &mut block_stream,
-                                "stream message timeout after retry",
-                            )
-                            .await;
-
-                            match first_msg_res {
-                                Ok(b) => b,
-                                Err(e) => {
-                                    return Err(fetch_failure(
-                                        fetch_request_sender.clone(),
-                                        scan_task.scan_range.block_range(),
-                                        e.into(),
-                                    )
-                                    .await);
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            return Err(fetch_failure(
-                                fetch_request_sender.clone(),
-                                scan_task.scan_range.block_range(),
-                                e.into(),
-                            )
-                            .await);
+                            continue;
                         }
                     };
-
                     let Some(compact_block) = maybe_block else {
                         break;
                     };
+                    retry_count = 0;
 
                     if fetch_nullifiers_only {
                         current_block_sapling_nullifier_count =

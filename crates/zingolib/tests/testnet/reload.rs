@@ -27,6 +27,7 @@ async fn reload_wallet_after_short_sync() {
         let config = ClientConfig::builder()
             .set_chain_type(ChainType::Testnet)
             .set_indexer_uri(testnet_uri())
+            .send_over_nakednet()
             .set_wallet_config(WalletConfig::MnemonicPhrase {
                 mnemonic_phrase: HOSPITAL_MUSEUM_SEED.to_string(),
                 no_of_accounts: 1.try_into().expect("hard-coded non-zero"),
@@ -66,6 +67,7 @@ async fn reload_wallet_after_short_sync() {
         let config = ClientConfig::builder()
             .set_chain_type(ChainType::Testnet)
             .set_indexer_uri(testnet_uri())
+            .send_over_nakednet()
             .set_wallet_config(WalletConfig::Read)
             .set_wallet_dir(wallet_dir.path().to_path_buf())
             .build()

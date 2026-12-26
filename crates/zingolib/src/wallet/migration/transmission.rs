@@ -60,8 +60,7 @@ pub trait TransmissionClient: Send + Sync {
 /// Why a submission failed.
 #[derive(Debug, thiserror::Error)]
 pub enum PartTransmissionError {
-    /// The endpoint could not be reached. The transaction was not consumed
-    /// and the attempt can be retried.
+    /// Connection failed before the endpoint's answer (resubmitting = safe: a duplicate is refused)
     #[error("transmission transport failure: {0}")]
     Transport(String),
     /// The endpoint rejected the transaction.

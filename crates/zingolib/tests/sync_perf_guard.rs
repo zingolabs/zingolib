@@ -57,6 +57,7 @@ async fn syncing_the_top_window_holds_this_machines_baseline() {
 
     let wallet_dir = tempfile::tempdir().expect("a wallet tempdir opens");
     let config = ClientConfig::builder()
+        .send_over_nakednet()
         .set_wallet_dir(wallet_dir.path().to_path_buf())
         .set_wallet_config(WalletConfig::MnemonicPhrase {
             mnemonic_phrase: GUARD_MNEMONIC.to_string(),

@@ -149,7 +149,7 @@ pub struct LightWallet {
     /// first contact and read back by [`Self::effective_fee_rule`].
     /// Process-lifetime state beside the proposal locks, never written to
     /// the wallet file, so an event can carry it (zingolabs/zingolib#2820).
-    standard_fee: Option<fees::StandardFeeReport>,
+    standard_fee: Option<fees::StandardFeeSummary>,
     /// Advisory output locks reserving an in-flight proposal's inputs. Process
     /// -lifetime state beside `send_proposal`, never written to the wallet file.
     output_locks: locks::OutputLocks,
@@ -290,13 +290,13 @@ impl LightWallet {
     /// fetch that failed (an old backend answers `Unimplemented`). Each
     /// connect overwrites the previous indexer's report.
     pub(crate) fn record_standard_fee(&mut self, fetched: Option<StandardFee>) {
-        self.standard_fee = fetched.map(fees::StandardFeeReport::from);
+        self.standard_fee = fetched.map(fees::StandardFeeSummary::from);
     }
 
     /// Returns the cached `GetStandardFee` report of the indexer this
     /// session last connected to.
     #[must_use]
-    pub(crate) fn standard_fee(&self) -> Option<fees::StandardFeeReport> {
+    pub(crate) fn standard_fee(&self) -> Option<fees::StandardFeeSummary> {
         self.standard_fee
     }
 

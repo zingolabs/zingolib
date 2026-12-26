@@ -7,24 +7,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+- **Breaking:** the `ping-very-insecure` feature and the `Indexer::ping`
+  method it compiled. No crate in the workspace enabled the feature, and the
+  mobile app does not use it. A consumer that called `Indexer::ping` has no
+  replacement.
+
 ### Added
-- The `nakednet` feature. With it, an access that runs no Nym client sends a
-  transaction over a direct connection. A `GET` exists only on a `NymClient`,
-  in every build. It serves a user
-  who reaches an indexer of their own over a tailnet, a VPN or a local
-  network. Without it, such an access is refused. `NAKEDNET_SENDS` reports
-  the feature.
+- `NymClient::unary_json(server, method, request, timeout)`: any unary
+  lightwallet-protocol method over a fresh Nym exit, proto3 JSON in and out,
+  failing with `JsonCallError`. `timeout` bounds the whole call as given.
+- **Breaking:** the `experimental` feature, which replaces
+  `testutils`. It is never part of a shipped build. It exposes what
+  `testutils` exposed. A consumer that enabled `testutils` must enable
+  `experimental`.
+- With the `experimental` feature, `SendRoute::Nakednet` exists, and an
+  access started with that route runs no Nym client and sends a transaction
+  over a direct connection. An access started with `SendRoute::Mixnet` runs a
+  Nym client, as it does without the feature. Without the feature, every
+  access runs a Nym client. A `GET` exists only on a `NymClient`, in every
+  build.
+- `Route<N>`, a send route that carries `N` on the mixnet: `Mixnet(N)`, or
+  `Nakednet` in an `experimental` build. `Route::map` changes the
+  carried value and keeps the route, `Route::mixnet` lends the value, and
+  `Route::sends_over_nakednet` reports the route. The default is `Mixnet`
+  with the default `N`.
+- `SendRoute`, an alias of `Route<NymConfig>`: the route a caller chooses
+  when it starts a `NetworkAccess`. `SendRoute::with_nym` returns the route
+  with a new Nym configuration, and it returns a nakednet route unchanged.
+  `NetworkAccess::sends_over_nakednet` reports the route of the access.
 - `Transmitter`, the one value that sends a transaction, and
   `TransmitterRoute`, the route it sends over. `NetworkAccess::transmitter`
-  makes one: through a Nym exit when the access runs a Nym client, direct in
-  a `nakednet` build, and otherwise `GetClientError::MixnetOff`. A
+  makes one over the route the access was started with: through a Nym exit
+  for `SendRoute::Mixnet`, direct for `SendRoute::Nakednet`. A
   `Transmitter` also asks the indexer for a transaction by id.
+  `TransmitterRoute::Nakednet` exists only in a build with
+  `experimental`, as `SendRoute::Nakednet` does.
+  `TransmitterRoute::is_mixnet` reads the route in every build, so a
+  dependent crate needs no feature gate to tell the two routes apart.
 - `NetworkAccess::nym`, the Nym client that the access started, or `None`.
-- `NymClient::transmitter` and `NymClient::get`, which always use a Nym exit.
+- `NymClient::transmitter`, `NymClient::get(url, limits)` and
+  `NymClient::post(url, body, content_type, limits)`, which always use a Nym
+  exit.
 - `parse_send_response` is public.
-- `NetworkAccess`: `start(nym)`, `grpc(uri)`, `nym_grpc(uri)`, `get(url)`,
+- `NetworkAccess`: `start(route)`, `grpc(uri)`, `transmitter(uri)`, `nym()`,
   `status()`, `os_reported_change()`, `shutdown()`. One per session, any
   number of servers, one Nym client.
+- `uplink::HttpLimits { timeout, max_headers, max_body }`: the caller's bounds on a
+  `get`/`post`, taken as given. `uplink::HttpError` names each failure
+  (`BodyTooLarge`, `Deadline`, `SenderExposed`, ...).
 - Attributed status: `PathStatus` on `NetworkAccess::status`, `ServerStatus`
   on `IndexerChannel::status`; `UplinkStatus::of` joins them into one label.
 - `nym::NymClient` (`nym` feature), an in-process nym-sdk 4.0 client that
@@ -32,14 +63,104 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   crossed the mixnet and returned. No key is written to disk.
 
 ### Changed
+- **Breaking:** `NymClient::get(url, headers, limits)` and
+  `NymClient::post(url, headers, body, limits)` take the caller's request
+  headers as an `http::HeaderMap`. The `content_type` argument of `post` is
+  gone: a caller that sends a body passes `content-type` in `headers`.
+- **Breaking:** `uplink::HttpResponse` carries `headers`, every response
+  header as the host sent it.
+- **Breaking:** `HttpLimits` has a new field, `max_headers`: the caller's bound
+  on the bytes of the response header names and values. A response over it
+  fails with the new `HttpError::HeadersTooLarge { limit, status }` before the
+  body is read. The HTTP library refuses a larger header block first, as
+  `HttpError::Lost`: over about 400 kB on HTTP/1.1 and over 16 kB on HTTP/2.
+- A response that declares a `Content-Length` over `HttpLimits::max_body`
+  fails with `HttpError::BodyTooLarge` before the body is read. The count of
+  the bytes that arrive still applies. A response that has ended when its
+  headers arrive, such as a `304 Not Modified`, is returned whatever length
+  it declares.
+- **Breaking:** `HttpError::HeadersTooLarge` and `HttpError::BodyTooLarge`
+  are struct variants, `{ limit, status }`. `status` is the status of the
+  response that was refused. Both arrive after the host has answered, and
+  `Lost` and `Deadline` can arrive after the host has acted, so a caller
+  repeats only an idempotent request after any of the four. Only `NotHttps`,
+  `SenderExposed` and `Unreached` mean that nothing was sent.
+- **Breaking:** `HttpError::Request` is gone. A request is built from parts
+  that are already valid, so that failure cannot occur.
+- **Breaking:** `HttpError::ContentLengthMismatch { declared, actual }` is a
+  new variant. A request whose `Content-Length` header is not the byte count
+  of its body is refused before anything is sent. `declared` is `None` when
+  the header is not a plain number. A request with no `Content-Length`, or
+  with the true count, is sent as the caller wrote it.
+- zingolib inspects no other request header and refuses none by name. The
+  caller owns three duties. A header that names the device, such as
+  `Forwarded`, `Via`, `X-Forwarded-For` or `X-Real-IP`, reaches the host and
+  tells it the address the mixnet hides: never pass one. A `Host` header can
+  contradict the URL: never pass one. A `Connection`, `Transfer-Encoding` or
+  other hop-by-hop header can contradict the framing of the request: never
+  pass one.
+- Privacy of request headers. zingolib adds no header, stores no header
+  between calls, and follows no redirect, so a header reaches only the host of
+  the URL. The exit sees the request's encrypted length, which grows with the
+  headers. A header whose value is the same on every call lets the host link
+  those calls across fresh exits: a key shared by every user of an app narrows
+  the caller to that app, and a value unique to an install or a user is a
+  lasting pseudonym. A `Cookie` or an `If-None-Match` that the caller sends
+  back links calls the same way. zingolib reads no header name, so a caller
+  must not put the device's address in any header.
+- Request and response header values are marked sensitive, so the `Debug`
+  output of a header map shows no value.
 - The `nym` feature builds on Nym 4.0.0 with aws-lc-rs and no longer links
   `ring`.
 - Indexer sockets set TCP keepalive and `TCP_USER_TIMEOUT`, so the kernel
   drops a half-open connection within about 30 seconds.
+- BREAKING: `PathStatus` is the OS's report only: `Unknown`, `Down`, `Up`.
+  `Down` = no address; an address with no default route read = `Unknown`.
+- BREAKING: speed is each server's median answer time,
+  `ServerStatus::Answering { answer }`; `Overloaded` only when the server
+  says so. `ServerRecorder::new` is now `default()`.
+- Nym is `Ready` after two self-pings in a row back within 10 s; a later one
+  shows `Stalled`. Only two not back within 30 s replace the client, so a slow
+  link no longer restarts it.
+- Each Nym start that times out gives the next one 60 s more, up to 180 s.
+- Nym client tuning: loop cover 1/s (default 5/s), ack wait 6 s (default
+  1.5 s), at most 10 resends per packet (default: forever).
+- BREAKING: `Indexer` and `TransparentIndexer` return `IndexerError`
+  (`Unreached`, `Lost`, `Deadline`, `Answered`), and streams come back as
+  `IndexerStream`. A stream cut before the server's `grpc-status` is `Lost`
+  (it never ends cleanly). `Streaming` and `TimeoutExpired` are no longer
+  re-exported.
+- BREAKING: `SendTransactionError::Rpc` is `Failed(IndexerError)`;
+  `GetClientError::Unreachable` is `ProbeFailed(IndexerError)`;
+  `HttpError::Fetch`/`Body` are `Unreached` (nothing sent) / `Lost`.
+- BREAKING: `NymConfig.request_timing`: `RequestTiming::Hidden` (default,
+  constant-rate sending hides when the wallet talks) or `Immediate`. A link
+  whose gateway acknowledges under 60% of the stream for a minute (not on
+  Windows) restarts `Hidden` at the rate it carries (20, 80 or 160 ms per
+  packet), shown as `Starting`; faster is tried again after 10 min, doubled
+  per slowdown. It never falls back to `Immediate`.
+- Routed waits follow the client's round trip (4 × median self-ping, 10–30 s):
+  an exit's first reply, dial attempts, the whole connect, and each RPC (a
+  caller's shorter deadline raised to 3 round trips). BREAKING:
+  `time::EXIT_FIRST_REPLY_DEADLINE` removed.
+- A mixnet stream keeps its one exit: an exit that refuses, stays silent, or
+  leaves a reply gap fails the stream (`ExitError::Exit(ExitFailure)`), and the
+  indexer dial or the caller tries again on a fresh exit.
+- Every Nym start uses the cached directory while its rotation is valid, even
+  after a failed start (the client refreshes its topology from nym-api).
+- The Nym client routes only through gateways at 95% performance or more (nym
+  default 50% admitted lossy gateways that stalled a fresh client).
+- An OS path change redials `grpc` channels and restarts the Nym client at
+  once; with no network the client waits for one instead of retrying.
 
 ### Deprecated
 
 ### Removed
+- BREAKING: the `nym` feature. Every build compiles the in-process Nym
+  client and its `nym-sdk` dependencies. The `nym` module, `NymClient`,
+  `NymConfig` and `NymStatus` exist in every build. The uninhabited
+  `NymConfig`, `NymClient` and `NymStatus` of a build without the feature
+  are gone. A consumer that named the feature must drop it.
 - BREAKING: `Indexer::send_transaction`. Send with a `Transmitter`.
 - BREAKING: `NetworkAccess::nym_grpc`. Use `NetworkAccess::transmitter`.
 - BREAKING: `NetworkAccess::get` and `HttpGetError::SenderExposed`. Call
@@ -54,8 +175,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Socks5Indexer`, `ConduitDial`, `ProxyHosting`, the `exit`, `provider` and
   `arm_race` modules, the `socks5-transmit` and `socks5-fetch` features, and
   the `zingolib-nym-proxy-ffi` crate.
+- BREAKING: `diag::NetOpStage::{ProxyLaunch, LocalProxyConnect, SocksHandshake}`.
+- BREAKING: the reference dials to 1.1.1.1 and 8.8.8.8, with `PathRecorder`,
+  `PathChange`, `PathObservations`, `UplinkStatus::Intermittent` and
+  `NymClient::{start, network_changed}` (`NetworkAccess` starts the client).
 
 ### Fixed
+- A Nym start after a network change no longer hangs about 30 s on a nym-api
+  socket from the old network: each start gets its own nym-api client and
+  DNS resolver, used by the mixnet client too, with 3 retries.
+- `grpc` channels resolve names on the current network: `NetworkAccess`
+  rebuilds its encrypted resolver on each OS-reported change.
 
 ## [8.0.0] - 2026-12-17
 
