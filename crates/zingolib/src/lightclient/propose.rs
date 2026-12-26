@@ -1969,12 +1969,13 @@ mod proposal_shape {
 /// pause discipline lands later on this branch.
 #[cfg(test)]
 mod sync_pause_contract {
-    use pepper_sync::wallet::SyncMode;
+    use pepper_sync::wallet::{SyncMode, SyncModeHandle};
     use zcash_protocol::PoolType;
     use zcash_protocol::value::Zatoshis;
 
     use crate::data::receivers::{Receiver, transaction_request_from_receivers};
     use crate::lightclient::LightClient;
+    use crate::lightclient::sync::SyncTask;
     use crate::testutils::synthetic_wallet::{self, SyntheticWalletBuilder};
     use crate::wallet::LightWallet;
 
@@ -1983,9 +1984,24 @@ mod sync_pause_contract {
     /// batches. No engine task exists, so every mode transition observed
     /// (or leaked) is the code under test's own.
     async fn client_with_running_engine(wallet: LightWallet) -> LightClient {
-        let client = LightClient::new_for_test(wallet).await;
-        client.sync_mode.set_for_test(SyncMode::Running);
+        let mut client = LightClient::new_for_test(wallet).await;
+        let requests = SyncModeHandle::default();
+        requests.set_for_test(SyncMode::Running);
+        client.sync_task = Some(SyncTask {
+            task: tokio::spawn(std::future::pending()),
+            requests,
+            outcome_discarded: false,
+        });
         client
+    }
+
+    fn sync_requests(client: &LightClient) -> SyncModeHandle {
+        client
+            .sync_task
+            .as_ref()
+            .expect("client_with_running_engine gave the client a sync task")
+            .requests
+            .clone()
     }
 
     /// The pause a proposal takes exists for the proposal it stores. A
@@ -2053,7 +2069,7 @@ mod sync_pause_contract {
         .transparent_output(100_000)
         .build();
         let mut client = client_with_running_engine(wallet).await;
-        let sync_mode = client.sync_mode.clone();
+        let sync_mode = sync_requests(&client);
         let wallet_handle = client.wallet().clone();
         let engine_holds_wallet = wallet_handle.write().await;
 
@@ -2087,7 +2103,7 @@ mod sync_pause_contract {
         .orchard_note(100_000)
         .build();
         let mut client = client_with_running_engine(wallet).await;
-        let sync_mode = client.sync_mode.clone();
+        let sync_mode = sync_requests(&client);
         let wallet_handle = client.wallet().clone();
         let engine_holds_wallet = wallet_handle.write().await;
 

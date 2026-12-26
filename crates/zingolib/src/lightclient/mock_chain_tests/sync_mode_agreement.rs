@@ -73,14 +73,15 @@ async fn a_session_whose_shutdown_was_dropped_reads_not_running_and_relaunches()
 #[tokio::test]
 async fn an_aborted_engine_reads_not_running() {
     let mut net = MockNet::launch().await;
-    let mut client = client_scanned_to_the_tip(&mut net).await;
+    let client = client_scanned_to_the_tip(&mut net).await;
 
-    let engine = client
-        .sync_handle
-        .take()
-        .expect("the launch one call above stored the engine's handle");
-    engine.abort();
-    let _cancelled = engine.await;
+    client
+        .sync_task
+        .as_ref()
+        .expect("the launch one call above stored the engine's task")
+        .task
+        .abort();
+    engine_returned(&client).await;
 
     assert_eq!(client.sync_mode(), SyncMode::NotRunning);
 }
