@@ -161,6 +161,10 @@ impl LightClient {
         self.sync_task.as_ref().map(|sync_task| &sync_task.requests)
     }
 
+    fn session_mode(&self, ask: fn(&SyncModeHandle) -> SyncMode) -> SyncMode {
+        self.sync_requests().map_or(SyncMode::NotRunning, ask)
+    }
+
     /// Returns the sync engine's most recently published status without touching the wallet lock.
     // TODO: should hold a result with either a sync status or the error returned when calling sync status.
     // when the lightclient is created it should call sync status to update the channel with the stored
@@ -191,8 +195,7 @@ impl LightClient {
 
     /// Returns the lightclient's sync mode.
     pub fn sync_mode(&self) -> SyncMode {
-        self.sync_requests()
-            .map_or(SyncMode::NotRunning, SyncModeHandle::get)
+        self.session_mode(SyncModeHandle::get)
     }
 
     /// Pauses or resumes the sync engine as `request` specifies.
@@ -201,19 +204,13 @@ impl LightClient {
     /// [`SyncModeError::SyncNotPaused`] for a resume of an engine that is not paused.
     pub fn request_sync_mode(&self, request: SyncModeRequest) -> Result<(), SyncModeError> {
         match request {
-            SyncModeRequest::Pause => match self
-                .sync_requests()
-                .map_or(SyncMode::NotRunning, SyncModeHandle::pause)
-            {
+            SyncModeRequest::Pause => match self.session_mode(SyncModeHandle::pause) {
                 SyncMode::Running => Ok(()),
                 SyncMode::NotRunning | SyncMode::Paused | SyncMode::Shutdown => {
                     Err(SyncModeError::SyncNotRunning)
                 }
             },
-            SyncModeRequest::Resume => match self
-                .sync_requests()
-                .map_or(SyncMode::NotRunning, SyncModeHandle::resume)
-            {
+            SyncModeRequest::Resume => match self.session_mode(SyncModeHandle::resume) {
                 SyncMode::Paused => Ok(()),
                 SyncMode::NotRunning | SyncMode::Running | SyncMode::Shutdown => {
                     Err(SyncModeError::SyncNotPaused)
@@ -226,10 +223,7 @@ impl LightClient {
     ///
     /// Returns an error if sync is not running.
     pub fn stop_sync(&self) -> Result<(), SyncModeError> {
-        match self
-            .sync_requests()
-            .map_or(SyncMode::NotRunning, SyncModeHandle::stop)
-        {
+        match self.session_mode(SyncModeHandle::stop) {
             SyncMode::NotRunning => Err(SyncModeError::SyncNotRunning),
             SyncMode::Running | SyncMode::Paused | SyncMode::Shutdown => Ok(()),
         }
