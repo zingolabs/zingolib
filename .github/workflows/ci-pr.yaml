@@ -358,6 +358,12 @@ jobs:
       - name: Test zingolib-cli with the experimental feature
         run: cargo test -p zingolib-cli --features experimental --lib
 
+      # The one build shape that sends over nakednet: the `nakednet` feature
+      # compiled, so the session starts no Nym client. The binary must reach
+      # its indexer.
+      - name: Test that zingolib-cli with nakednet sends
+        run: cargo test -p zingolib-cli --features nakednet --test nakednet_send
+
   run-doc-tests:
     name: Run doc tests
     runs-on: ubuntu-24.04
