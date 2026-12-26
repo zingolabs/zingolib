@@ -8,10 +8,8 @@ use pepper_sync::config::SyncConfig;
 use pepper_sync::error::{SyncError, SyncModeError, SyncRecoveryObservables};
 use pepper_sync::wallet::{SyncMode, SyncModeHandle};
 use tokio::task;
-use zl_common::blockchain;
 
 use crate::data::PollOutcome;
-use crate::netutils;
 use crate::wallet::error::WalletError;
 
 use super::LightClient;
@@ -95,72 +93,31 @@ impl LightClient {
     /// `sync_handle` field.
     // TODO: add realtime sync updates to zingolib-cli when it can handle printing during user input
     pub async fn sync(&mut self) -> Result<(), LightClientError> {
-        let sync_config = self.stored_sync_config().await;
-        self.sync_with_config(sync_config).await
-    }
-
-    /// - Takes the wallet's read lock to read the stored sync config.
-    /// - Spawns the sync engine as the client's one sync task. The engine reads the chain through `indexer`.
-    /// - Replaces the receiver of the sync status.
-    pub async fn sync_with_indexer<C>(&mut self, indexer: C) -> Result<(), LightClientError>
-    where
-        C: Clone
-            + netutils::Indexer<TreeState = blockchain::TreeStateReply>
-            + netutils::TransparentIndexer
-            + Sync
-            + Send
-            + 'static,
-    {
-        self.require_no_sync_session()?;
-        let sync_config = self.stored_sync_config().await;
-        self.launch_sync(indexer, sync_config);
-        Ok(())
-    }
-
-    /// - Takes the wallet's read lock.
-    async fn stored_sync_config(&self) -> SyncConfig {
-        self.wallet()
+        let sync_config = self
+            .wallet()
             .read()
             .await
             .wallet_settings
             .sync_config
-            .clone()
-    }
-
-    fn require_no_sync_session(&self) -> Result<(), LightClientError> {
-        match self.sync_session() {
-            SyncSession::Idle => Ok(()),
-            SyncSession::Finished => Err(LightClientError::SyncResultUncollected),
-            SyncSession::Running | SyncSession::Paused => {
-                Err(SyncModeError::SyncAlreadyRunning.into())
-            }
-            SyncSession::Stopping => Err(SyncModeError::SyncStopping.into()),
-        }
+            .clone();
+        self.sync_with_config(sync_config).await
     }
 
     /// Launches sync as [`Self::sync`] does, with `sync_config` in place of the wallet's
     /// stored sync config. The stored config is not modified.
     async fn sync_with_config(&mut self, sync_config: SyncConfig) -> Result<(), LightClientError> {
-        self.require_no_sync_session()?;
+        match self.sync_session() {
+            SyncSession::Idle => {}
+            SyncSession::Finished => return Err(LightClientError::SyncResultUncollected),
+            SyncSession::Running | SyncSession::Paused => {
+                return Err(SyncModeError::SyncAlreadyRunning.into());
+            }
+            SyncSession::Stopping => return Err(SyncModeError::SyncStopping.into()),
+        }
         let client = self
             .require_indexer()?
             .clone()
             .with_vocabulary::<pepper_sync::vocabulary::Zcash>();
-        self.launch_sync(client, sync_config);
-        Ok(())
-    }
-
-    /// - Spawns the sync engine and stores its task as the client's one sync task.
-    /// - Replaces the receiver of the sync status.
-    fn launch_sync<C>(&mut self, client: C, sync_config: SyncConfig)
-    where
-        C: Clone
-            + netutils::Indexer<TreeState = blockchain::TreeStateReply>
-            + netutils::TransparentIndexer
-            + Sync
-            + Send
-            + 'static,
-    {
         let (requests, session) = SyncModeHandle::session();
         let chain_type = self.chain_type();
         let wallet = self.wallet().clone();
@@ -189,6 +146,8 @@ impl LightClient {
             outcome
         });
         self.sync_task = Some(SyncTask::new(sync_handle, requests));
+
+        Ok(())
     }
 
     /// Clear the wallet data obtained from the blockchain and launch sync from wallet birthday.
@@ -378,7 +337,13 @@ impl LightClient {
     /// with [`Self::sync`] when this returns.
     pub async fn sync_to_tip_and_await(&mut self) -> Result<SyncReport, LightClientError> {
         self.shutdown_sync().await;
-        let mut sync_config = self.stored_sync_config().await;
+        let mut sync_config = self
+            .wallet()
+            .read()
+            .await
+            .wallet_settings
+            .sync_config
+            .clone();
         sync_config.shutdown_on_completion = true;
         self.sync_with_config(sync_config).await?;
         self.await_sync().await

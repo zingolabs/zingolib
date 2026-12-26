@@ -14,15 +14,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Finished` means that the task ended and its result waits for `poll_sync`
   or `await_sync`. `LightClient::sync_mode` reads `NotRunning` in that
   state.
-- `LightClient::sync_with_indexer` launches a sync session that reads the
-  chain through an indexer the caller gives, in place of the indexer of the
-  client. The session is the one sync task of the client, so `sync_session`,
-  `stop_sync`, `request_sync_mode`, `poll_sync` and `await_sync` apply to
-  it, and the client pauses it for its own proposals. A consumer with its
-  own transport calls it in place of `pepper_sync::sync`. It launches on a
-  client that is offline.
-- `netutils::TransparentIndexer` is re-exported, because the bound of
-  `sync_with_indexer` names it.
 - `LightClient::grpc_json`: one unary lightwallet-protocol call to any server
   over Nym, proto3 JSON in and out. `LightClientError::JsonCallError` and
   `netutils::JsonCallError` carry its failure.
@@ -146,8 +137,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   private to the crate. No public function takes the guard. A consumer
   pauses and resumes the engine with `LightClient::request_sync_mode`. The
   guard pauses the session of the client alone, so a consumer that ran
-  `pepper_sync::sync` itself received a guard that paused nothing. Such a
-  consumer launches with `LightClient::sync_with_indexer`.
+  `pepper_sync::sync` itself received a guard that paused nothing.
 - `LightClient` makes a `pepper_sync::wallet::SyncModeHandle` and its
   `SyncSessionGuard` for each session. It gives the guard to the engine
   and holds the handle with the task of that session, so the engine is
