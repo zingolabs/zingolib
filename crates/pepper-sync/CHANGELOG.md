@@ -9,10 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `wallet::SyncModeHandle`, the sync mode that one session shares between
-  the engine and its consumer. A consumer makes a handle with `default`,
-  which holds `Running`, and gives a clone to `sync`. `get` reads the mode,
-  `pause`, `resume` and `stop` change it, and `subscribe` returns a watch
-  receiver that sends a notification on each change.
+  the engine and its consumer. `SyncModeHandle::session` makes the two
+  halves of one session: the handle, which the consumer keeps, and a
+  `wallet::SyncSessionGuard`, which `sync` takes. The mode starts at
+  `Running`. `get` reads the mode, `pause`, `resume` and `stop` change it,
+  and `subscribe` returns a watch receiver that sends a notification on
+  each change.
+- `wallet::SyncSessionGuard`, the engine half of a session. It cannot be
+  cloned and no handle makes one, so one session runs one engine. When the
+  guard drops, the mode reads `NotRunning`, whether `sync` returned, its
+  future was dropped or its task panicked.
 
 ### Changed
 - **Breaking:** `ServerError::RequestFailed` carries `zl_netutils::IndexerError`.
@@ -20,15 +26,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Every request is retried up to 3 times, 3 s apart, after a failure the same
   server may recover from (`MaybeRecoverableServer`). A cut block or
   subtree-root stream resumes after the last item received.
-- BREAKING: `sync` takes the sync mode as `wallet::SyncModeHandle` in place
-  of `Arc<AtomicU8>`. The engine awaits the mode, so a pause, a resume and
+- BREAKING: `sync` takes the sync mode as `wallet::SyncSessionGuard` in
+  place of `Arc<AtomicU8>`. The engine awaits the mode, so a pause, a resume and
   a shutdown request are handled when they are made. The 50 ms tick, the
   one-second pause tick and the 50 ms shutdown polls of the session-start
   requests and of the mempool monitor are gone with it.
-- BREAKING: a handle belongs to one session. The engine never writes
-  `NotRunning`, and a consumer never resets the mode after a session. The
-  task that runs `sync` says when the session is over, so a consumer makes
-  a new handle for each call to `sync`.
+- BREAKING: a handle belongs to one session. A consumer calls
+  `SyncModeHandle::session` for each call to `sync`, and never resets the
+  mode after a session. `sync` cannot start on a handle that an earlier
+  session used, or beside an engine that shares its handle, because only a
+  new pair holds a guard. A handle whose session has ended reads
+  `NotRunning`, and no request changes it.
 - BREAKING: a consumer changes the mode with `SyncModeHandle::pause`,
   `resume` and `stop` alone. `new`, `set`, `apply` and `transition` are no
   longer public, so no consumer can write `NotRunning`.

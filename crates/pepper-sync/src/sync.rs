@@ -48,7 +48,7 @@ use crate::wallet::traits::{
 };
 use crate::wallet::{
     KeyIdInterface, NoteInterface, NullifierMap, OutputId, OutputInterface, PoolActivation,
-    ScanTarget, SyncMode, SyncModeHandle, TransactionRecord, WalletBlock,
+    ScanTarget, SyncMode, SyncModeHandle, SyncSessionGuard, TransactionRecord, WalletBlock,
 };
 use crate::witness::{ANCHOR_RETENTION_INTERVALS, LocatedTreeData};
 
@@ -204,10 +204,12 @@ where
 
 /// Syncs a wallet to the latest state of the blockchain.
 ///
-/// `sync_mode` may be set to `Paused` externally to pause scanning so the wallet lock can be acquired multiple
-/// times in quick sucession without the sync engine interrupting.
-/// Set `sync_mode` back to `Running` to resume scanning.
-/// Set `sync_mode` to `Shutdown` to stop the sync process.
+/// `session` is the engine half of a pair from `SyncModeHandle::session`, and the consumer holds the other half.
+/// `SyncModeHandle::pause` pauses scanning so the wallet lock can be acquired multiple times in quick sucession
+/// without the sync engine interrupting.
+/// `SyncModeHandle::resume` resumes scanning.
+/// `SyncModeHandle::stop` stops the sync process.
+/// The mode reads `NotRunning` once this function has returned or its future has been dropped.
 /// With `shutdown_on_completion` set, a scan that reaches the chain tip moves a `Running` engine to `Shutdown` and
 /// leaves a `Paused` engine paused, which then shuts down once it is resumed and completes again.
 /// Wallet keys must not change while sync is running. Sync must be stoppped and run again after the key material has
@@ -216,7 +218,7 @@ pub async fn sync<C, P, W>(
     client: C,
     consensus_parameters: &P,
     wallet: Arc<RwLock<W>>,
-    sync_mode: SyncModeHandle,
+    session: SyncSessionGuard,
     progress: watch::Sender<Option<SyncStatus>>,
     config: SyncConfig,
 ) -> Result<SyncReport, SyncError<W::Error>>
@@ -237,6 +239,7 @@ where
         + Send,
 {
     tracing::info!("Starting sync...");
+    let sync_mode = session.requests().clone();
 
     // transparent and ironwood data is required in compact blocks so the server must be checked before any tasks are
     // launched.

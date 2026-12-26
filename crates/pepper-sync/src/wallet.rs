@@ -67,15 +67,36 @@ impl SyncMode {
 #[derive(Clone, Debug)]
 pub struct SyncModeHandle(watch::Sender<SyncMode>);
 
-impl Default for SyncModeHandle {
-    fn default() -> Self {
-        Self::new(SyncMode::Running)
+#[derive(Debug)]
+pub struct SyncSessionGuard(SyncModeHandle);
+
+impl SyncSessionGuard {
+    pub(crate) fn requests(&self) -> &SyncModeHandle {
+        &self.0
+    }
+}
+
+impl Drop for SyncSessionGuard {
+    /// - Writes `NotRunning` to the mode of the session and notifies every receiver.
+    fn drop(&mut self) {
+        let _mode_at_the_end = self.0.apply(|_mode_at_the_end| SyncMode::NotRunning);
     }
 }
 
 impl SyncModeHandle {
+    pub fn session() -> (Self, SyncSessionGuard) {
+        let requests = Self::new(SyncMode::Running);
+        let engine = SyncSessionGuard(requests.clone());
+        (requests, engine)
+    }
+
     pub(crate) fn new(mode: SyncMode) -> Self {
         Self(watch::Sender::new(mode))
+    }
+
+    #[cfg(any(test, feature = "test-features"))]
+    pub fn without_an_engine_for_test(mode: SyncMode) -> Self {
+        Self::new(mode)
     }
 
     /// Returns the mode held.
@@ -254,8 +275,43 @@ mod sync_mode_handle_tests {
     ];
 
     #[test]
-    fn a_new_handle_holds_running() {
-        assert_eq!(SyncModeHandle::default().get(), SyncMode::Running);
+    fn a_session_holds_running_until_its_engine_half_drops() {
+        let (requests, engine) = SyncModeHandle::session();
+        let modes = requests.subscribe();
+        let mode_while_the_engine_half_lives = requests.get();
+
+        drop(engine);
+
+        assert_eq!(mode_while_the_engine_half_lives, SyncMode::Running);
+        assert_eq!(requests.get(), SyncMode::NotRunning);
+        assert!(matches!(modes.has_changed(), Ok(true)));
+    }
+
+    #[test]
+    fn the_engine_half_ends_the_session_from_every_mode() {
+        for request in [
+            SyncModeHandle::get,
+            SyncModeHandle::pause,
+            SyncModeHandle::stop,
+        ] {
+            let (requests, engine) = SyncModeHandle::session();
+            let _mode_before_the_request = request(&requests);
+
+            drop(engine);
+
+            assert_eq!(requests.get(), SyncMode::NotRunning);
+        }
+    }
+
+    #[test]
+    fn no_request_revives_a_session_that_has_ended() {
+        let (requests, engine) = SyncModeHandle::session();
+        drop(engine);
+
+        let answers = [requests.pause(), requests.resume(), requests.stop()];
+
+        assert_eq!(answers, [SyncMode::NotRunning; 3]);
+        assert_eq!(requests.get(), SyncMode::NotRunning);
     }
 
     #[test]

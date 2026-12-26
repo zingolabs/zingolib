@@ -1985,11 +1985,9 @@ mod sync_pause_contract {
     /// (or leaked) is the code under test's own.
     async fn client_with_running_engine(wallet: LightWallet) -> LightClient {
         let mut client = LightClient::new_for_test(wallet).await;
-        let requests = SyncModeHandle::default();
-        requests.set_for_test(SyncMode::Running);
         client.sync_task = Some(SyncTask::new(
             tokio::spawn(std::future::pending()),
-            requests,
+            SyncModeHandle::without_an_engine_for_test(SyncMode::Running),
         ));
         client
     }

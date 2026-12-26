@@ -161,8 +161,7 @@ impl LightClient {
             + Send
             + 'static,
     {
-        let requests = SyncModeHandle::default();
-        let sync_mode = requests.clone();
+        let (requests, session) = SyncModeHandle::session();
         let chain_type = self.chain_type();
         let wallet = self.wallet().clone();
         let (progress_sender, progress_receiver) = tokio::sync::watch::channel(None);
@@ -177,7 +176,7 @@ impl LightClient {
                 client,
                 &chain_type,
                 wallet,
-                sync_mode,
+                session,
                 progress_sender,
                 sync_config,
             )
@@ -310,9 +309,18 @@ impl LightClient {
         outcome
     }
 
-    pub async fn wait_for_sync(&mut self) {
-        if let Some(sync_task) = self.sync_task.as_mut() {
-            (&mut sync_task.task).await;
+    pub async fn wait_for_sync(&self) {
+        let Some(sync_task) = self.sync_task.as_ref() else {
+            return;
+        };
+        let _handle_dropped = sync_task
+            .requests
+            .subscribe()
+            .wait_for(|mode| *mode == SyncMode::NotRunning)
+            .await
+            .is_err();
+        while !sync_task.has_ended() {
+            task::yield_now().await;
         }
     }
 
@@ -530,9 +538,7 @@ mod tests {
     }
 
     fn sync_task(mode: SyncMode, task: SyncJoinHandle) -> SyncTask {
-        let requests = SyncModeHandle::default();
-        requests.set_for_test(mode);
-        SyncTask::new(task, requests)
+        SyncTask::new(task, SyncModeHandle::without_an_engine_for_test(mode))
     }
 
     async fn returned_task() -> SyncJoinHandle {
@@ -723,12 +729,14 @@ mod tests {
     async fn wait_for_sync_returns_only_when_the_outcome_is_collectable() {
         let mut client = offline_client(SyncMode::NotRunning).await;
         let (end_the_task, task_may_end) = tokio::sync::oneshot::channel::<()>();
+        let (requests, session) = SyncModeHandle::session();
         client.sync_task = Some(SyncTask::new(
             tokio::spawn(async move {
                 let _sender_dropped = task_may_end.await;
+                drop(session);
                 Ok(session_without_scanning())
             }),
-            SyncModeHandle::default(),
+            requests,
         ));
         assert!(
             client.wait_for_sync().now_or_never().is_none(),
@@ -761,8 +769,33 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn wait_for_sync_resolves_at_once_without_an_engine() {
+    async fn a_stop_reaches_the_session_while_a_wait_borrows_the_client() {
         let mut client = offline_client(SyncMode::NotRunning).await;
+        let (requests, session) = SyncModeHandle::session();
+        let sync_mode = requests.clone();
+        client.sync_task = Some(SyncTask::new(
+            tokio::spawn(async move {
+                let _handle_dropped = sync_mode
+                    .subscribe()
+                    .wait_for(|mode| *mode == SyncMode::Shutdown)
+                    .await
+                    .is_err();
+                drop(session);
+                Ok(session_without_scanning())
+            }),
+            requests,
+        ));
+
+        let ((), stopped) = tokio::join!(client.wait_for_sync(), async { client.stop_sync() });
+
+        assert!(matches!(stopped, Ok(())));
+        assert_eq!(client.sync_session(), SyncSession::Finished);
+        assert!(matches!(client.poll_sync(), PollOutcome::Ready(Ok(_))));
+    }
+
+    #[tokio::test]
+    async fn wait_for_sync_resolves_at_once_without_an_engine() {
+        let client = offline_client(SyncMode::NotRunning).await;
         assert!(
             client.wait_for_sync().now_or_never().is_some(),
             "no engine holds the status channel open"
@@ -776,12 +809,14 @@ mod tests {
         client.sync_progress = status;
         let mut subscriber = client.subscribe_sync_status();
         let (stop_the_engine, engine_stopped) = tokio::sync::oneshot::channel::<()>();
+        let (requests, session) = SyncModeHandle::session();
         client.sync_task = Some(SyncTask::new(
             tokio::spawn(async move {
                 let _sender_dropped = engine_stopped.await;
+                drop(session);
                 Ok(session_without_scanning())
             }),
-            SyncModeHandle::default(),
+            requests,
         ));
 
         engine.send_replace(None);
@@ -809,7 +844,7 @@ mod tests {
     #[tokio::test]
     async fn going_offline_waits_for_the_engine_to_shut_down() {
         let mut client = offline_client(SyncMode::NotRunning).await;
-        let requests = SyncModeHandle::default();
+        let (requests, session) = SyncModeHandle::session();
         let sync_mode = requests.clone();
         let (shut_down, engine_shut_down) = tokio::sync::oneshot::channel();
         client.sync_task = Some(SyncTask::new(
@@ -820,6 +855,7 @@ mod tests {
                     .await
                     .expect("the client holds the handle");
                 let _receiver_outlives_the_engine = shut_down.send(());
+                drop(session);
                 Ok(session_without_scanning())
             }),
             requests,

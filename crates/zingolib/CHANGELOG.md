@@ -124,10 +124,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   aborted reads `NotRunning` without a call to `poll_sync` or `await_sync`.
   A pause, a resume or a stop request to such a session fails as it does
   when no session exists.
-- BREAKING: `LightClient::wait_for_sync` takes `&mut self`, where it took
-  `&self`. It awaits the task of the session and keeps the result for
-  `poll_sync` or `await_sync`, so `poll_sync` then answers with the result
-  and never with `NotReady`.
+- `LightClient::wait_for_sync` takes `&self`, so `stop_sync` and
+  `request_sync_mode` reach the session during the wait. It waits for the
+  engine to end the session and then for the task to end, and it leaves
+  the result for `poll_sync` or `await_sync`, so `poll_sync` then answers
+  with the result and never with `NotReady`.
 - `LightClient::shutdown_sync`, `rescan`, `go_offline` and
   `sync_to_tip_and_await` await the sync task where the client holds it. A
   caller that drops one of these futures leaves the task with the client,
@@ -147,8 +148,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   guard pauses the session of the client alone, so a consumer that ran
   `pepper_sync::sync` itself received a guard that paused nothing. Such a
   consumer launches with `LightClient::sync_with_indexer`.
-- `LightClient` makes a `pepper_sync::wallet::SyncModeHandle` for each
-  session and holds it with the task of that session, so the engine is
+- `LightClient` makes a `pepper_sync::wallet::SyncModeHandle` and its
+  `SyncSessionGuard` for each session. It gives the guard to the engine
+  and holds the handle with the task of that session, so the engine is
   notified of each pause, resume and stop request. The sync
   launch, `await_sync` and `rescan` await the engine in place of polling it
   at 50 ms and 500 ms.
