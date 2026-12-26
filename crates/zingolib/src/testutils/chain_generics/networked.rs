@@ -146,9 +146,10 @@ impl NetworkedTestEnvironment {
         let uri = self
             .lightserver_uri()
             .expect("the networked environment always holds its indexer URI");
-        let mut indexer = zl_netutils::GrpcIndexer::new(uri)
+        let channel = zl_netutils::indexer_channel(uri)
             .await
             .unwrap_or_else(|error| panic!("{TESTNET_INDEXER} refused a connection: {error}"));
+        let mut indexer = zl_netutils::GrpcIndexer::over_channel(channel);
         let latest = indexer
             .get_latest_block(DEFAULT_REQUEST_TIMEOUT)
             .await
@@ -170,6 +171,7 @@ impl NetworkedTestEnvironment {
     fn config_for(&self, wallet_dir: PathBuf) -> crate::config::ClientConfigBuilder {
         ClientConfig::builder()
             .set_indexer_uri(self.indexer_uri.clone())
+            .send_over_nakednet_if_compiled()
             .set_chain_type(ChainType::Testnet)
             .set_wallet_dir(wallet_dir)
     }
@@ -277,12 +279,9 @@ impl ConductChain for NetworkedTestEnvironment {
             .set_wallet_config(WalletConfig::Read)
             .build()
             .expect("every required field of the faucet config is set above");
-        let mut faucet = timed(
-            "create_faucet::open",
-            LightClient::new_nakednet_consented(config, false),
-        )
-        .await
-        .unwrap_or_else(|error| panic!("the cached faucet wallet does not open: {error}"));
+        let mut faucet = timed("create_faucet::open", LightClient::new(config, false))
+            .await
+            .unwrap_or_else(|error| panic!("the cached faucet wallet does not open: {error}"));
         // The wallet file asks for continuous sync, under which `sync_and_await` never returns.
         faucet
             .wallet()

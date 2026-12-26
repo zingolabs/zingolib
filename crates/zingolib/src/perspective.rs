@@ -10,7 +10,6 @@ use std::collections::{HashMap, HashSet};
 
 use pepper_sync::keys::transparent::TransparentScope;
 use zcash_address::ZcashAddress;
-use zcash_keys::address::Address;
 use zcash_protocol::PoolType;
 
 use crate::lightclient::LightClient;
@@ -175,12 +174,9 @@ fn create_send_value_transfers(
     let outgoing_transparent_outputs = &transaction.outgoing_transparent_outputs;
     let mut addresses = HashSet::new();
 
-    let chain_type = wallet.chain_type();
     let holds_recipient = |recipient: &str| {
-        let recipient = ZcashAddress::try_from_encoded(recipient)?;
-        let recipient = Address::try_from_zcash_address(&chain_type, recipient)
-            .map_err(KeyError::AddressConversion)?;
-        Ok::<bool, KeyError>(wallet.holds_address(&recipient))
+        let ownership = wallet.address_ownership(&ZcashAddress::try_from_encoded(recipient)?)?;
+        Ok::<bool, KeyError>(ownership.is_some())
     };
     outgoing_notes.iter().try_for_each(|&(note, _)| {
         if note.scope == Scope::External && !holds_recipient(&note.recipient)? {

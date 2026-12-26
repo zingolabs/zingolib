@@ -37,9 +37,7 @@ const MILLIS_SUFFIX: &str = "ms";
 /// markers this reads.
 const LOG_FILTER: &str = "info";
 
-/// The zingolib-cli feature a nakednet arm needs to go online at all, since a
-/// build without the mixnet otherwise refuses every online consent act.
-const NAKEDNET_ONLINE_FEATURE: &str = "nakednet-test-mode";
+const NAKEDNET_ONLINE_FEATURE: &str = "experimental";
 
 /// The processes whose CPU is attributed across a session's windows.
 ///
@@ -437,7 +435,7 @@ fn run_cli(root: &Path, arm: Arm) -> Command {
     if arm.is_nakednet() {
         // Naming the feature here rather than letting `run-cli` assume it:
         // a build without the mixnet refuses every online consent act (ADR
-        // 0024), and `nakednet-test-mode` is what suspends that refusal.
+        // 0024), and `experimental` is what suspends that refusal.
         // Suspending a ratified refusal is a deliberate act, so the tool
         // that wants it says so.
         command

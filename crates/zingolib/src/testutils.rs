@@ -49,7 +49,6 @@ pub mod lightclient;
 pub mod macros;
 pub mod migration;
 pub mod mock_indexer;
-pub mod socks5_relay;
 pub mod synthetic_wallet;
 pub mod test_vectors;
 
