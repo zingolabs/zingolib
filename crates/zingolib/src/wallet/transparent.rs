@@ -110,7 +110,7 @@ pub enum OpReturnDataError {
 
 /// The build configuration for a transparent-only transaction. Every
 /// shielded anchor is absent.
-pub(super) fn transparent_only_build_config() -> BuildConfig {
+fn transparent_only_build_config() -> BuildConfig {
     BuildConfig::Standard {
         sapling_anchor: None,
         orchard_anchor: None,

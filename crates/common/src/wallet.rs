@@ -1,15 +1,11 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
-    convert::Infallible,
-    fmt::Debug,
-    marker::PhantomData,
-    ops::Range,
+    collections::BTreeMap, convert::Infallible, fmt::Debug, marker::PhantomData, ops::Range,
 };
 
 use incrementalmerkletree::Position;
 use orchard::tree::MerkleHashOrchard;
 use shardtree::{ShardTree, store::memory::MemoryShardStore};
-use zcash_address::unified::{ParseError, PqP2shReceiver, PqScheme};
+use zcash_address::unified::ParseError;
 use zcash_keys::{
     address::{TransparentReceiver, UnifiedAddress},
     encoding::encode_payment_address,
@@ -416,23 +412,6 @@ impl TransactionRecordOps for TransactionRecord {
         }
         for note in self.ironwood_notes.as_mut_slice() {
             note.refetch_nullifier_ranges = refetch_nullifier_ranges.to_vec();
-        }
-    }
-
-    fn with_transparent_outputs_of(self, scanned: Self) -> Self {
-        let held: BTreeSet<OutputId> = self
-            .transparent_outputs
-            .iter()
-            .map(TransparentOutput::output_id)
-            .collect();
-        let unheld = scanned
-            .transparent_outputs
-            .into_iter()
-            .filter(|output| !held.contains(&output.output_id()));
-
-        Self {
-            transparent_outputs: self.transparent_outputs.into_iter().chain(unheld).collect(),
-            ..self
         }
     }
 }
@@ -1034,26 +1013,11 @@ impl OnChainTransparentOutput {
 
                 Some(TransparentReceiver::Legacy(address))
             }
-            OnChainTransparentOutput::PostQuantum(output) => {
-                // ZIP 273 receiver data = scheme byte + commitment of the output paying it
-                let scheme = PqScheme::from_u8(output.scheme().to_byte());
-                let commitment = *output.commitment().as_bytes();
-
-                Some(TransparentReceiver::PqP2sh(PqP2shReceiver::from_parts(
-                    scheme, commitment,
-                )))
-            }
+            OnChainTransparentOutput::PostQuantum(output) => Some(TransparentReceiver::PqP2sh(
+                zcash_keys::keys::transparent::pq::output_receiver(output),
+            )),
         }
     }
-}
-
-/// ZIP 273 output paying `value` to `receiver` (inverse of [`OnChainTransparentOutput::receiver`]).
-#[must_use]
-pub fn post_quantum_output(receiver: &PqP2shReceiver, value: Zatoshis) -> pq::Output<Zatoshis> {
-    let scheme = pq::Scheme::from_byte(receiver.scheme().to_u8());
-    let commitment = pq::Commitment::from_bytes(*receiver.commitment());
-
-    pq::Output::new(value, scheme, commitment)
 }
 
 /// Wallet's record of a transparent output it owns: [`OnChainTransparentOutput`] + where it sits, key that owns it, spender.

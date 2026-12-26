@@ -32,34 +32,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   account's ZIP 333 post-quantum receivers, whose address index is the ZIP 333
   key index. `derive_address` returns a `DeriveAddressError`, where it returned
   a `bip32::Error`.
-- **Breaking:** `TransparentAddressBook::new` takes an optional `PqKeySource`,
-  which derives the ZIP 333 keys of each account from the wallet seed. The
-  book holds the post-quantum receivers in the `PQExternal` hd_keychain, in the
-  external scope, with the Bonsai scheme and the regular mode. The book holds
-  the receiver of key index 0 of each account and no other, as the "Initial
-  restrictions" of ZIP 333 recommend. No gap limit applies to it, and use of
-  the receiver moves no window. `post_quantum_receiver` gives that receiver
-  and its id. `reserve_next` fails with `BookError::UnsupportedScope` for the
-  scope, and an id with another key index fails with
-  `BookError::PostQuantumIndexNotZero`. `pq_signing_key`
-  gives the key origin and public key of a receiver. A book without a key
-  source holds no post-quantum receiver, and `post_quantum_receiver` fails with
-  `BookError::NoPostQuantumKeySource`. The book accepts a key source
-  of any network.
+- **Breaking:** `TransparentAddressBook::new` and `add_account` take the
+  `PqKey` of an account: the ZIP 333 origin and public key of key index 0,
+  which `derive_pq_key` gives. The book holds no seed. `post_quantum_receiver`
+  gives the one receiver of an account, and `pq_signing_key` gives its key.
+- An account without a `PqKey` has no post-quantum receiver, and
+  `post_quantum_receiver` fails with `BookError::NoPostQuantumKeySource`.
 - **Breaking:** a `wallet::TransparentOutput`, the wallet's record of an
   output it owns, holds an `OnChainTransparentOutput`, the output as its
   transaction carries it: a legacy `TxOut` or a ZIP 273 post-quantum output.
   `on_chain` returns it. `legacy_txout` returns the legacy `TxOut` as an
   `Option` and replaces `txout`. `TransparentOutputOps::from_parts` takes an
   `OnChainTransparentOutput`. `OnChainTransparentOutput::receiver` gives the
-  receiver that the output pays, and
-  `wallet::post_quantum_output` gives the post-quantum output that pays a
-  receiver. The record is written as version 3, which stores the output
+  receiver that the output pays. The record is written as version 3, which stores the output
   format. Versions 1 and 2 still read, and an earlier release refuses a
   version 3 record.
-- `engine::TransactionRecordOps` gains `with_transparent_outputs_of`, which
-  gives a transaction record the transparent outputs that only a second scan
-  of the same transaction found.
 
 ### Deprecated
 

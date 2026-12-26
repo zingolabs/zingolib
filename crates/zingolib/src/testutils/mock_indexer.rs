@@ -78,12 +78,8 @@ use zcash_transparent::bundle::{
 };
 use zcash_transparent::sighash::{TransparentAuthorizingContext, TransparentSigningContext};
 
-use pepper_sync::wallet::{
-    OnChainTransparentOutput, OutputId, TransactionRecord, TransparentOutput, post_quantum_output,
-};
+use pepper_sync::wallet::OnChainTransparentOutput;
 use zcash_address::unified::PqP2shReceiver;
-use zl_common::engine::TransparentOutputOps;
-use zl_common::status::ConfirmationStatus;
 
 use crate::config::{ChainType, ClientConfig, ClientConfigBuilder, WalletConfig};
 use crate::lightclient::LightClient;
@@ -3032,7 +3028,7 @@ fn faucet_tip(height: BlockHeight) -> u32 {
 }
 
 /// Version 7 transaction for `height` that pays `value` to post-quantum `receiver`.
-/// - Faucet wallet spends a post-quantum output no chain holds → mine with `mine_block`, never submit
+/// - One unsigned legacy input of an outpoint no chain holds → mine with `mine_block`, never submit
 /// - Panics unless NU8 is active at `height`
 pub fn post_quantum_funding_transaction(
     activation_heights: LocalNetwork,
@@ -3040,93 +3036,36 @@ pub fn post_quantum_funding_transaction(
     receiver: &PqP2shReceiver,
     value: u64,
 ) -> Vec<u8> {
-    let mut faucet =
-        SyntheticWalletBuilder::new(crate::testutils::test_vectors::seeds::ABANDON_ART_SEED)
-            .activation_heights(activation_heights)
-            .tip(faucet_tip(height))
-            .build();
-    let (faucet_address_id, faucet_address) = faucet
-        .post_quantum_address(zip32::AccountId::ZERO)
-        .expect("a seeded regtest wallet holds a post-quantum address");
-    let faucet_receiver = faucet_address
-        .pq_p2sh()
-        .expect("the address holds its post-quantum receiver");
-    let held_txid = TxId::from_bytes([0xFA; 32]);
-    let held = post_quantum_output(
-        faucet_receiver,
-        Zatoshis::const_from_u64(value + FAUCET_HEADROOM),
-    );
-    faucet.wallet_transactions.insert(
-        held_txid,
-        TransactionRecord::new_for_test(
-            held_txid,
-            ConfirmationStatus::Confirmed(BlockHeight::from_u32(2)),
-        )
-        .with_transparent_outputs_for_test(vec![TransparentOutput::from_parts(
-            OutputId::new(held_txid, 0),
-            faucet_address_id,
-            OnChainTransparentOutput::PostQuantum(held),
-        )]),
-    );
-
-    faucet
-        .build_post_quantum_send_raw(
-            zip32::AccountId::ZERO,
-            &TransparentReceiver::PqP2sh(*receiver),
-            Zatoshis::const_from_u64(value),
-            height,
-        )
-        .expect("the faucet's post-quantum payment builds")
-}
-
-/// - Runs the Halo2 prover for the Ironwood bundle.
-/// - Panics unless NU8 is active at `height`.
-pub async fn post_quantum_and_ironwood_funding_transaction(
-    activation_heights: LocalNetwork,
-    height: BlockHeight,
-    receiver: &PqP2shReceiver,
-    unified_address: &str,
-    value: u64,
-) -> Vec<u8> {
     let branch_id = BranchId::for_height(&ChainType::Regtest(activation_heights), height);
-    let parse = |bytes: Vec<u8>| {
-        Transaction::read(bytes.as_slice(), branch_id)
-            .expect("the faucet's own transaction parses on the branch it was aimed at")
-    };
-    let post_quantum = parse(post_quantum_funding_transaction(
-        activation_heights,
-        height,
+    let unsigned_input =
+        TxIn::from_parts(OutPoint::new([0xFA; 32], 0), Script::default(), u32::MAX);
+    let payment = zcash_keys::keys::transparent::pq::receiver_output(
         receiver,
-        value,
-    ));
-    let shielded = parse(
-        faucet_funding_transaction_on(
-            activation_heights,
-            height,
-            vec![(unified_address, value, None)],
-        )
-        .await,
+        Zatoshis::const_from_u64(value),
     );
-    let transparent_fee = post_quantum
-        .fee_amount()
-        .expect("a version 7 transaction states its fee");
-    let held_by_the_faucet = Zatoshis::const_from_u64(value + FAUCET_HEADROOM);
+    let bundle = zcash_transparent::bundle::Bundle::from_parts(
+        vec![unsigned_input],
+        vec![],
+        vec![],
+        vec![payment],
+        TransparentAuthorized,
+    );
     let mut bytes = vec![];
     TransactionData::<Authorized>::from_parts_v7_balanced(
         branch_id,
-        post_quantum.lock_time(),
-        post_quantum.expiry_height(),
-        ZatBalance::from(transparent_fee),
-        |_| Some(held_by_the_faucet),
+        0,
+        height + 40,
+        ZatBalance::const_from_u64(FAUCET_HEADROOM),
+        |_| Some(Zatoshis::const_from_u64(value + FAUCET_HEADROOM)),
         Zatoshis::ZERO,
-        post_quantum.transparent_bundle().cloned(),
+        Some(bundle),
         None,
         None,
-        shielded.ironwood_bundle().cloned(),
+        None,
     )
-    .expect("each bundle pays its own fee, so their sum is a fee in range")
+    .expect("input value less output value = FAUCET_HEADROOM, a fee in range")
     .freeze()
-    .expect("a transaction with authorized bundles freezes")
+    .expect("a transaction with an authorized bundle freezes")
     .write(&mut bytes)
     .expect("in-memory serialization is infallible");
     bytes

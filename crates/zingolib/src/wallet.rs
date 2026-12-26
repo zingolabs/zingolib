@@ -22,8 +22,9 @@ use pepper_sync::{
     wallet::{NullifierMap, OutputId, SyncState, TransactionRecord, WalletBlock},
 };
 use secrecy::SecretVec;
+use zcash_keys::keys::transparent::pq::SeedPqSigner;
 use zcash_protocol::consensus::Parameters;
-use zl_common::address_book::{BookError, PqKeySource, TransparentAddressBook};
+use zl_common::address_book::{BookError, PqKey, TransparentAddressBook, derive_pq_key};
 use zl_common::price::PriceList;
 
 use crate::config::{ChainType, WalletConfig};
@@ -48,8 +49,6 @@ pub mod migration;
 pub(crate) mod note_selection;
 pub mod output;
 mod post_quantum_spend;
-#[cfg(any(test, feature = "experimental"))]
-pub(crate) mod post_quantum_test_spend;
 pub mod propose;
 pub mod sapling_params;
 pub mod send;
@@ -75,31 +74,46 @@ pub(crate) fn transparent_book_of(
     wallet_settings: &WalletSettings,
     reserved: impl IntoIterator<Item = TransparentAddressId>,
 ) -> Result<TransparentAddressBook, BookError> {
-    let network = chain_type.network_type();
-    let pq_key_source = match mnemonic {
-        Some(mnemonic) => {
-            // same ZIP 32 seed the account spending keys derive from
-            let seed = SecretVec::new(mnemonic.to_seed("").to_vec());
-            let source =
-                PqKeySource::new(network, seed).map_err(BookError::PostQuantumDerivation)?;
-            Some(source)
-        }
-        None => None,
-    };
-    let viewing_keys = unified_key_store
+    let viewing_keys: Vec<(zip32::AccountId, UnifiedFullViewingKey)> = unified_key_store
         .iter()
         .filter_map(|(account_id, unified_key)| {
             Some((
                 *account_id,
                 UnifiedFullViewingKey::try_from(unified_key).ok()?,
             ))
-        });
+        })
+        .collect();
+    let mut pq_keys = Vec::new();
+    for (account_id, _viewing_key) in &viewing_keys {
+        if let Some(pq_key) = post_quantum_key_of(chain_type, mnemonic, *account_id)? {
+            pq_keys.push((*account_id, pq_key));
+        }
+    }
     let discovery = wallet_settings
         .sync_config
         .transparent_address_discovery
         .clone();
 
-    TransparentAddressBook::new(viewing_keys, pq_key_source, discovery, reserved)
+    TransparentAddressBook::new(viewing_keys, pq_keys, discovery, reserved)
+}
+
+/// ZIP 333 key of `account_id`'s post-quantum receiver (`None` = wallet without its seed).
+/// Signer over the seed lives for this call alone.
+fn post_quantum_key_of(
+    chain_type: ChainType,
+    mnemonic: Option<&Mnemonic>,
+    account_id: zip32::AccountId,
+) -> Result<Option<PqKey>, BookError> {
+    let Some(mnemonic) = mnemonic else {
+        return Ok(None);
+    };
+    // same ZIP 32 seed the account spending keys derive from
+    let seed = SecretVec::new(mnemonic.to_seed("").to_vec());
+    let signer = SeedPqSigner::new(seed).map_err(BookError::PostQuantumDerivation)?;
+    let pq_key = derive_pq_key(&signer, chain_type.network_type(), account_id)
+        .map_err(BookError::PostQuantumDerivation)?;
+
+    Ok(Some(pq_key))
 }
 
 /// Base data required to construct a new [`crate::wallet::LightWallet`].
@@ -441,10 +455,12 @@ impl LightWallet {
             account_id,
         )?;
         let ufvk = UnifiedFullViewingKey::try_from(&unified_key)?;
+        let pq_key = post_quantum_key_of(self.chain_type(), self.mnemonic(), account_id)
+            .map_err(KeyError::TransparentAddressBook)?;
         // window of a new account: nothing reserved, searched by the next sync's address discovery
         let _searched_by_next_discovery = self
             .transparent_book
-            .add_account(account_id, ufvk)
+            .add_account(account_id, ufvk, pq_key)
             .map_err(KeyError::TransparentAddressBook)?;
         self.unified_key_store.insert(account_id, unified_key);
         self.save_required = true;

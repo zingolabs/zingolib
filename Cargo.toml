@@ -69,7 +69,6 @@ zcash_primitives = { version = "0.32.1", features = [
 ] }
 zcash_proofs = "0.32.0"
 zcash_protocol = { version = "0.12.1", features = ["local-consensus"] } # public API (TODO: remove from public API)
-zcash_script = { version = "0.7.1", default-features = false }
 zcash_transparent = "0.13.1"
 
 ### Blockchain Protocol

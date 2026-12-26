@@ -91,6 +91,12 @@ pub(crate) fn effective_fee_rule(
                 .clamp(standard_marginal, weight_ratio_cap * standard_marginal)
         })
         .unwrap_or(standard_marginal);
+    // - `non_standard` keeps its input bytes per action at every height (160 from NU8 in the standard rule)
+    // - unknown height → 150 (smaller denominator = higher fee, still relays)
+    let input_bytes_per_action = match expected_height {
+        Some(height) => zip317::FeeRule::standard().legacy_input_bytes_per_action(chain, height),
+        None => zip317::P2PKH_STANDARD_INPUT_SIZE,
+    };
     // The clamp bounds the fee at the cap, well inside Zatoshis' range, and
     // `non_standard` refuses only zero P2PKH sizes, which the standard sizes
     // are not. The revision's standard rule is the safe answer in both
@@ -98,7 +104,7 @@ pub(crate) fn effective_fee_rule(
     zip317::FeeRule::non_standard(
         Zatoshis::from_u64(marginal_fee).unwrap_or(REVISION_1_MARGINAL_FEE),
         zip317::GRACE_ACTIONS,
-        zip317::P2PKH_STANDARD_INPUT_SIZE,
+        input_bytes_per_action,
         zip317::P2PKH_STANDARD_OUTPUT_SIZE,
     )
     .unwrap_or_else(zip317::FeeRule::standard)
@@ -390,5 +396,23 @@ mod tests {
             REVISION_1_MARGINAL_FEE,
             "a wallet that cannot name the mining height overpays rather than underpays"
         );
+    }
+
+    #[test]
+    fn a_single_key_post_quantum_input_costs_10_actions_from_nu8_and_53_before() {
+        let testnet = ChainType::Testnet;
+        let nu8 = testnet
+            .activation_height(NetworkUpgrade::Nu8)
+            .expect("testnet names NU8");
+        let actions_at = |height: BlockHeight| {
+            let rule = effective_fee_rule(None, &testnet, Some(height));
+            let fee = rule
+                .fee_required(&testnet, height, [InputSize::Pq(7_903)], [], 0, 0, 0, 0)
+                .expect("the fee of one input cannot overflow");
+            fee.into_u64() / marginal_fee_of(&rule).into_u64()
+        };
+
+        assert_eq!(actions_at(nu8), 10);
+        assert_eq!(actions_at(nu8 - 1), 53);
     }
 }
