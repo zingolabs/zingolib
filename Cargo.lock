@@ -11436,7 +11436,6 @@ dependencies = [
  "json",
  "lazy_static",
  "log",
- "once_cell",
  "quote",
  "serde_json",
  "syn 2.0.119",
