@@ -114,6 +114,7 @@ prost-reflect = { version = "0.16", features = ["serde"] }
 ### Async
 futures = "0.3"
 tokio = "1"
+tokio-util = "0.7"
 
 ### Error interface
 thiserror = "2"

@@ -35,7 +35,7 @@ pub enum ScanTargetOrigin {
     // Trial decryption, spend detection or transparent address discovery. A transaction the server does not serve
     // is an inconsistency in the served data.
     Internal,
-    // `crate::add_scan_targets`. A transaction the server does not serve, or a block height outside the chain, is a
+    // `SyncState::new_with_scan_targets`. A transaction the server does not serve, or a block height outside the chain, is a
     // consumer error and the target is dropped.
     External,
 }

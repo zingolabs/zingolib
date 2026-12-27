@@ -4,13 +4,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::convert::Infallible;
 use std::future::Future;
 use std::ops::{Bound, Range};
-use std::sync::atomic::{self, AtomicBool, AtomicU8, AtomicU32};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
+use std::sync::atomic::{self, AtomicU32};
 use std::time::{Duration, Instant, SystemTime};
 
 use shardtree::ShardTree;
 use shardtree::store::memory::MemoryShardStore;
 use tokio::sync::{RwLock, mpsc, watch};
+use tokio::task;
+use tokio_util::sync::CancellationToken;
 use zcash_transparent::address::TransparentAddress;
 
 use incrementalmerkletree::{Marking, Retention};
@@ -33,8 +35,7 @@ use crate::engine::{
     InitialSyncStateOps, ScanTargetOps, ShardTreesOps, SyncStateOps, TransactionRecordOps,
 };
 use crate::error::{
-    ContinuityError, MempoolError, ScanError, ServerError, SyncError, SyncModeError,
-    SyncStatusError,
+    ContinuityError, MempoolError, ScanError, ServerError, SyncError, SyncStatusError,
 };
 use crate::keys::transparent::TransparentAddressId;
 use crate::scan::ScanResults;
@@ -47,7 +48,7 @@ use crate::wallet::traits::{
 };
 use crate::wallet::{
     KeyIdInterface, NoteInterface, NullifierMap, OutputId, OutputInterface, PoolActivation,
-    ScanTarget, SyncMode, TransactionRecord, WalletBlock,
+    ScanTarget, SyncMode, SyncModeHandle, SyncSessionGuard, TransactionRecord, WalletBlock,
 };
 use crate::witness::{ANCHOR_RETENTION_INTERVALS, LocatedTreeData};
 
@@ -189,49 +190,23 @@ enum MempoolMessage {
     NewBlockMined,
 }
 
-/// Sets `shutdown_mempool` when dropped, so the mempool monitor stops on every exit from [`sync`]: a return, an error
-/// or a cancelled future.
-struct MempoolShutdownGuard(Arc<AtomicBool>);
-
-impl Drop for MempoolShutdownGuard {
-    fn drop(&mut self) {
-        self.0.store(true, atomic::Ordering::Release);
-    }
-}
-
-/// How often a session-start request checks the sync mode for a shutdown request.
-const SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(50);
-
 /// Awaits `request` unless `sync_mode` is set to `Shutdown` first, in which case `request` is dropped and `None` is
 /// returned.
-async fn unless_shutdown<F>(
-    sync_mode: &AtomicU8,
-    request: F,
-) -> Result<Option<F::Output>, SyncModeError>
+async fn unless_shutdown<F>(sync_mode: &SyncModeHandle, request: F) -> Option<F::Output>
 where
     F: Future,
 {
-    let mut interval = tokio::time::interval(SHUTDOWN_POLL_INTERVAL);
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    tokio::pin!(request);
-    loop {
-        tokio::select! {
-            output = &mut request => return Ok(Some(output)),
-            _ = interval.tick() => {
-                if SyncMode::from_atomic_u8(sync_mode)? == SyncMode::Shutdown {
-                    return Ok(None);
-                }
-            }
-        }
+    let mut sync_mode = sync_mode.subscribe();
+    tokio::select! {
+        output = request => Some(output),
+        _shutdown = sync_mode.wait_for(|mode| *mode == SyncMode::Shutdown) => None,
     }
 }
 
 /// Syncs a wallet to the latest state of the blockchain.
 ///
-/// `sync_mode` is intended to be stored in a struct that owns the wallet(s) (i.e. lightclient) and has a non-atomic
-/// counterpart [`crate::wallet::SyncMode`]. The sync engine will set the `sync_mode` to `Running` at the start of sync.
-/// However, the consumer is required to set the `sync_mode` back to `NotRunning` when sync is succussful or returns an
-/// error. This allows more flexibility and safety with sync task handles etc.
+/// `session` is the guard of [`SyncModeHandle::begin_session`], which set the mode to `Running`. The mode returns
+/// to `NotRunning` when this future ends, whether it returns, panics or is dropped.
 /// `sync_mode` may also be set to `Paused` externally to pause scanning so the wallet lock can be acquired multiple
 /// times in quick sucession without the sync engine interrupting.
 /// Set `sync_mode` back to `Running` to resume scanning.
@@ -244,7 +219,7 @@ pub async fn sync<C, P, W>(
     client: C,
     consensus_parameters: &P,
     wallet: Arc<RwLock<W>>,
-    sync_mode: Arc<AtomicU8>,
+    session: SyncSessionGuard,
     progress: watch::Sender<Option<SyncStatus>>,
     config: SyncConfig,
 ) -> Result<SyncReport, SyncError<W::Error>>
@@ -264,13 +239,7 @@ where
         + SyncShardTrees
         + Send,
 {
-    let mut sync_mode_enum = SyncMode::from_atomic_u8(&sync_mode)?;
-    if sync_mode_enum == SyncMode::NotRunning {
-        sync_mode_enum = SyncMode::Running;
-        sync_mode.store(sync_mode_enum as u8, atomic::Ordering::Release);
-    } else {
-        return Err(SyncModeError::SyncAlreadyRunning.into());
-    }
+    let sync_mode = session.mode().clone();
 
     tracing::info!("Starting sync...");
 
@@ -288,20 +257,20 @@ where
 
     // create channel for receiving mempool transactions and launch mempool monitor
     let (mempool_transaction_sender, mut mempool_transaction_receiver) = mpsc::channel(100);
-    let shutdown_mempool = Arc::new(AtomicBool::new(false));
-    let _mempool_shutdown_guard = MempoolShutdownGuard(shutdown_mempool.clone());
+    let shutdown_mempool = CancellationToken::new();
+    let _mempool_shutdown_guard = shutdown_mempool.clone().drop_guard();
     let shutdown_mempool_clone = shutdown_mempool.clone();
     let unprocessed_mempool_transactions_count = Arc::new(AtomicU32::new(0));
     let unprocessed_mempool_transactions_count_clone =
         unprocessed_mempool_transactions_count.clone();
-    let mempool_stream_connected_at = Arc::new(OnceLock::new());
-    let mempool_stream_connected_at_clone = mempool_stream_connected_at.clone();
+    let (mempool_stream_connected_at_sender, mut mempool_stream_connected_at) =
+        watch::channel(None);
     let mempool_handle = tokio::spawn(async move {
         mempool_monitor(
             client,
             mempool_transaction_sender,
             unprocessed_mempool_transactions_count_clone,
-            mempool_stream_connected_at_clone,
+            mempool_stream_connected_at_sender,
             shutdown_mempool_clone,
         )
         .await
@@ -339,8 +308,7 @@ where
     let mut continuous_sync_interval =
         tokio::time::interval(Duration::from_secs(CHECK_NEW_BLOCKS_INTERVAL));
     continuous_sync_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut interval = tokio::time::interval(Duration::from_millis(50));
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut sync_mode_changes = sync_mode.subscribe();
     'continuous_sync: loop {
         continuous_sync_interval.reset();
         let mut reorg_occured = false;
@@ -352,7 +320,7 @@ where
             &sync_mode,
             client::get_chain_height(fetch_request_sender.clone()),
         )
-        .await?
+        .await
         else {
             break 'continuous_sync;
         };
@@ -392,7 +360,7 @@ where
                     tree_bounds_source,
                 ),
             )
-            .await?
+            .await
             else {
                 break 'continuous_sync;
             };
@@ -440,7 +408,7 @@ where
                     &sync_mode,
                     client::get_compact_block(fetch_request_sender.clone(), chain_height),
                 )
-                .await?
+                .await
                 else {
                     break 'continuous_sync;
                 };
@@ -482,7 +450,7 @@ where
                             tree_bounds_source,
                         ),
                     )
-                    .await?
+                    .await
                     else {
                         break 'continuous_sync;
                     };
@@ -548,7 +516,7 @@ where
                 &sync_mode,
                 fetch_subtree_roots(fetch_request_sender.clone(), fetch_start),
             )
-            .await?
+            .await
             else {
                 break 'continuous_sync;
             };
@@ -574,7 +542,7 @@ where
                             birthday,
                         ),
                     )
-                    .await?
+                    .await
                     else {
                         break 'continuous_sync;
                     };
@@ -604,6 +572,36 @@ where
         tracing::debug!("Sync stage: scanning.");
 
         'scan: loop {
+            let sync_mode_enum = *sync_mode_changes
+                .wait_for(|mode| *mode != SyncMode::Paused)
+                .await
+                .expect("the engine holds a sync mode handle");
+            let mempool_drain_wait = match scan_step_for_mode(
+                sync_mode_enum,
+                &sync_mode,
+                &mut scanner,
+                &wallet,
+                check_for_new_blocks,
+                nullifier_map_limit_exceeded,
+                config.shutdown_on_completion,
+                &shutdown_mempool,
+                &unprocessed_mempool_transactions_count,
+                &mut mempool_shutdown_timer,
+                &mut mempool_stream_connected_at,
+            )
+            .await?
+            {
+                ScanStep::EndSession => break 'continuous_sync,
+                ScanStep::CheckForNewBlocks => {
+                    check_for_new_blocks = false;
+                    first_verification_complete = true;
+                    continue 'continuous_sync;
+                }
+                ScanStep::Reevaluate => continue 'scan,
+                ScanStep::AwaitEvents => None,
+                ScanStep::AwaitMempoolDrain(wait) => Some(wait),
+            };
+
             tokio::select! {
                 Some((load, scan_results)) = scan_results_receiver.recv() => {
                     for (load, scan_results) in scanner.admit_scan_results(load, scan_results) {
@@ -669,53 +667,17 @@ where
                     }
                 }
 
-                _update_scanner = interval.tick() => {
-                    sync_mode_enum = SyncMode::from_atomic_u8(&sync_mode)?;
-                    match sync_mode_enum {
-                        SyncMode::Paused => {
-                            let mut pause_interval = tokio::time::interval(Duration::from_secs(1));
-                            pause_interval.tick().await;
-                            while sync_mode_enum == SyncMode::Paused {
-                                pause_interval.tick().await;
-                                sync_mode_enum = SyncMode::from_atomic_u8(&sync_mode)?;
-                            }
-                        },
-                        SyncMode::Shutdown => {
-                            let drain_verdict = mempool_drain_verdict(
-                                shutdown_mempool.clone(),
-                                unprocessed_mempool_transactions_count.clone(), mempool_shutdown_timer.get_or_insert_with(Instant::now).elapsed(),
-                                mempool_stream_connected_at.get().map(|at| at.elapsed())
-                            ).await;
-                            tracing::debug!("Sync stage: shutdown requested, mempool drain verdict {drain_verdict:?}.");
-                            match drain_verdict {
-                                MempoolDrainVerdict::NotShutdown | MempoolDrainVerdict::ShutdownNotDrained => {
-                                    continue 'scan;
-                                }
-                                MempoolDrainVerdict::ShutdownAndDrainComplete => {
-                                    break 'continuous_sync;
-                                }
-                            }
-                        }
-                        SyncMode::Running => (),
-                        SyncMode::NotRunning => {
-                            panic!("sync mode should not be manually set to NotRunning!");
-                        },
-                    }
-
-                    if check_for_new_blocks && scanner.is_verified() {
-                        tracing::debug!("Sync stage: leaving the scan to check for new blocks.");
-                        check_for_new_blocks = false;
-                        first_verification_complete = true;
-                        continue 'continuous_sync;
-                    }
-
-                    scanner.update(&mut *wallet.write().await, nullifier_map_limit_exceeded).await?;
-
-                    if matches!(scanner.state, ScannerState::Complete) && config.shutdown_on_completion {
-                        tracing::debug!("Sync stage: the scan is complete, requesting shutdown.");
-                        let _ignore_mode_before_completion = SyncMode::apply(&sync_mode, SyncMode::on_completion)?;
-                    }
+                loader_event = scanner.loader_event(), if scanner.loader_running() => {
+                    scanner.apply_loader_event(loader_event)?;
                 }
+
+                changed = sync_mode_changes.changed() => {
+                    changed.expect("the engine holds a sync mode handle");
+                }
+
+                () = tokio::time::sleep(mempool_drain_wait.unwrap_or_default()), if mempool_drain_wait.is_some() => (),
+
+                Ok(()) = mempool_stream_connected_at.changed(), if mempool_drain_wait.is_some() => (),
 
                 _check_new_block_mined = continuous_sync_interval.tick() => {
                     // if the mempool has not triggered a new block within the time expected, force a new block check.
@@ -729,14 +691,7 @@ where
 
     tracing::debug!("Sync stage: the scan loop ended, stopping the workers.");
     // shutdown workers and loader
-    while scanner.worker_poolsize() != 0 {
-        let worker_id = scanner
-            .workers
-            .first()
-            .expect("non empty in this scope!")
-            .id();
-        scanner.shutdown_worker(worker_id).await;
-    }
+    shutdown_workers(&mut scanner).await;
     tracing::debug!("Sync stage: stopping the loader.");
     scanner.shutdown_loader().await?;
     tracing::debug!("Sync stage: publishing the final sync status.");
@@ -745,18 +700,7 @@ where
     wallet_guard
         .set_save_flag()
         .map_err(SyncError::WalletError)?;
-    let sync_status = match sync_status(&*wallet_guard).await {
-        Ok(status) => status,
-        Err(SyncStatusError::WalletError(e)) => {
-            return Err(SyncError::WalletError(e));
-        }
-        Err(SyncStatusError::NoSyncData) => {
-            panic!("sync data must exist!");
-        }
-        Err(SyncStatusError::SyncProgressChannelClosed) => {
-            panic!("unreachable. outside of the context of progress channel.");
-        }
-    };
+    let sync_status = final_sync_status(&*wallet_guard).await?;
     // error is ignored as correct sync status data will be returned in the SyncReport return
     let _ignore_error = progress.send(Some(sync_status.clone()));
 
@@ -765,7 +709,7 @@ where
     drop(fetch_request_sender);
 
     // a session shut down before scanning began has not asked the mempool monitor to stop.
-    shutdown_mempool.store(true, atomic::Ordering::Release);
+    shutdown_mempool.cancel();
     tracing::debug!("Sync stage: joining the mempool monitor.");
     match mempool_handle.await.expect("task panicked") {
         Ok(()) => (),
@@ -775,12 +719,7 @@ where
     // the fetcher is aborted rather than joined: the only request it can still be serving is one that a shutdown
     // abandoned, whose reply nobody awaits, and a slow server must not hold the shutdown for it.
     tracing::debug!("Sync stage: joining the fetcher.");
-    fetcher_handle.abort();
-    if let Err(join_error) = fetcher_handle.await
-        && join_error.is_panic()
-    {
-        std::panic::resume_unwind(join_error.into_panic());
-    }
+    abort_and_join_fetcher(fetcher_handle).await;
     tracing::info!("Sync successfully shutdown.");
 
     // a session shut down before its first scan range was created ends where it started.
@@ -802,6 +741,122 @@ where
         total_outputs: sync_status.total_outputs,
         nullifier_retrieval_pending: sync_status.nullifier_retrieval_pending(),
     })
+}
+
+/// - Shuts down every scan worker and waits for each to end.
+async fn shutdown_workers<P>(scanner: &mut Scanner<P>)
+where
+    P: consensus::Parameters + Sync + Send + 'static,
+{
+    while let Some(worker_id) = scanner.workers.first().map(|worker| worker.id()) {
+        scanner.shutdown_worker(worker_id).await;
+    }
+}
+
+/// - Panics when the wallet holds no sync data.
+async fn final_sync_status<W>(wallet: &W) -> Result<SyncStatus, SyncError<W::Error>>
+where
+    W: SyncWallet + SyncBlocks,
+{
+    match sync_status(wallet).await {
+        Ok(status) => Ok(status),
+        Err(SyncStatusError::WalletError(e)) => Err(SyncError::WalletError(e)),
+        Err(SyncStatusError::NoSyncData) => {
+            panic!("sync data must exist!");
+        }
+        Err(SyncStatusError::SyncProgressChannelClosed) => {
+            panic!("unreachable. outside of the context of progress channel.");
+        }
+    }
+}
+
+/// - Aborts the fetcher task and waits for it to end.
+/// - Resumes a panic of the fetcher task on the calling task.
+async fn abort_and_join_fetcher(fetcher_handle: task::JoinHandle<()>) {
+    fetcher_handle.abort();
+    if let Err(join_error) = fetcher_handle.await
+        && join_error.is_panic()
+    {
+        std::panic::resume_unwind(join_error.into_panic());
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScanStep {
+    EndSession,
+    CheckForNewBlocks,
+    Reevaluate,
+    AwaitEvents,
+    AwaitMempoolDrain(Duration),
+}
+
+/// - Takes the wallet write lock while the scanner updates.
+/// - Starts `mempool_shutdown_timer` on the first shutdown step.
+/// - Moves a running engine to `Shutdown` through `sync_mode` when the scan is complete and
+///   `shutdown_on_completion` is set.
+/// - Panics when `mode` is `NotRunning` or `Paused`.
+#[allow(clippy::too_many_arguments)]
+async fn scan_step_for_mode<P, W>(
+    mode: SyncMode,
+    sync_mode: &SyncModeHandle,
+    scanner: &mut Scanner<P>,
+    wallet: &RwLock<W>,
+    check_for_new_blocks: bool,
+    nullifier_map_limit_exceeded: bool,
+    shutdown_on_completion: bool,
+    shutdown_mempool: &CancellationToken,
+    unprocessed_mempool_transactions_count: &AtomicU32,
+    mempool_shutdown_timer: &mut Option<Instant>,
+    mempool_stream_connected_at: &mut watch::Receiver<Option<Instant>>,
+) -> Result<ScanStep, SyncError<W::Error>>
+where
+    P: consensus::Parameters + Sync + Send + 'static,
+    W: SyncWallet + SyncBlocks + SyncNullifiers + SyncTransactions,
+{
+    match mode {
+        SyncMode::Shutdown => {
+            let drain = mempool_drain(
+                shutdown_mempool,
+                unprocessed_mempool_transactions_count,
+                mempool_shutdown_timer
+                    .get_or_insert_with(Instant::now)
+                    .elapsed(),
+                mempool_stream_connected_at
+                    .borrow_and_update()
+                    .map(|at| at.elapsed()),
+            );
+            tracing::debug!("Sync stage: shutdown requested, mempool drain {drain:?}.");
+            match drain {
+                MempoolDrain::Complete => Ok(ScanStep::EndSession),
+                MempoolDrain::Pending => Ok(ScanStep::AwaitEvents),
+                MempoolDrain::Waiting(wait) => Ok(ScanStep::AwaitMempoolDrain(wait)),
+            }
+        }
+        SyncMode::Running => {
+            if check_for_new_blocks && scanner.is_verified() {
+                tracing::debug!("Sync stage: leaving the scan to check for new blocks.");
+                return Ok(ScanStep::CheckForNewBlocks);
+            }
+
+            scanner
+                .update(&mut *wallet.write().await, nullifier_map_limit_exceeded)
+                .await?;
+
+            if check_for_new_blocks && scanner.is_verified() {
+                return Ok(ScanStep::Reevaluate);
+            }
+
+            if matches!(scanner.state, ScannerState::Complete) && shutdown_on_completion {
+                tracing::debug!("Sync stage: the scan is complete, requesting shutdown.");
+                let _ignore_mode_before_completion = sync_mode.apply(SyncMode::on_completion);
+            }
+            Ok(ScanStep::AwaitEvents)
+        }
+        SyncMode::NotRunning => {
+            panic!("sync mode should not be manually set to NotRunning!");
+        }
+        SyncMode::Paused => unreachable!("a pause is waited out above"),
+    }
 }
 
 /// This ensures that the wallet height used to calculate the lower bound for scan range creation is valid.
@@ -1207,45 +1262,37 @@ pub(crate) fn set_transactions_failed_unchecked(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MempoolDrainVerdict {
-    ///  The mempool stream has been connected for sufficient duration to be shutdown and all recieved mempool
-    /// transactions are processed.
-    ShutdownAndDrainComplete,
-    ///  The mempool stream has been connected for sufficient duration to be shutdown but not all recieved mempool
-    /// transactions have been processed.
-    ShutdownNotDrained,
-    /// The mempool stream has not been connected for sufficient duration to be shutdown.
-    NotShutdown,
+enum MempoolDrain {
+    Complete,
+    Pending,
+    Waiting(Duration),
 }
 
-async fn mempool_drain_verdict(
-    shutdown_mempool: Arc<AtomicBool>,
-    unprocessed_mempool_transactions_count: Arc<AtomicU32>,
-    mempool_shutdown_timer: Duration,
-    mempool_stream_connection_timer: Option<Duration>,
-) -> MempoolDrainVerdict {
+/// - Cancels `shutdown_mempool` unless the answer is [`MempoolDrain::Waiting`].
+fn mempool_drain(
+    shutdown_mempool: &CancellationToken,
+    unprocessed_mempool_transactions_count: &AtomicU32,
+    since_shutdown_request: Duration,
+    since_stream_connected: Option<Duration>,
+) -> MempoolDrain {
     use zl_netutils::time::{MEMPOOL_DRAIN_CEILING, MEMPOOL_DRAIN_SETTLE};
 
-    if mempool_shutdown_timer < MEMPOOL_DRAIN_CEILING {
-        let Some(mempool_elapsed) = mempool_stream_connection_timer else {
-            // if mempool stream has not connected yet, continue scanning unless its timed out
-            return MempoolDrainVerdict::NotShutdown;
-        };
-        // wait if the mempool stream has not been connected for sufficient time to receive mempool transactions
-        if let Some(mempool_startup_remaining) = MEMPOOL_DRAIN_SETTLE.checked_sub(mempool_elapsed) {
-            tokio::time::sleep(mempool_startup_remaining).await;
-        }
+    let until_ceiling = MEMPOOL_DRAIN_CEILING.saturating_sub(since_shutdown_request);
+    let until_settled = match since_stream_connected {
+        None => until_ceiling,
+        Some(connected_for) => MEMPOOL_DRAIN_SETTLE.saturating_sub(connected_for),
+    };
+    let wait = until_settled.min(until_ceiling);
+    if !wait.is_zero() {
+        return MempoolDrain::Waiting(wait);
     }
 
-    // shutdown mempool monitor
-    shutdown_mempool.store(true, atomic::Ordering::Release);
-
-    // continue scanning if mempool transaction have been received but haven't finished being preocessed
+    shutdown_mempool.cancel();
     if unprocessed_mempool_transactions_count.load(atomic::Ordering::Acquire) > 0 {
-        return MempoolDrainVerdict::ShutdownNotDrained;
+        MempoolDrain::Pending
+    } else {
+        MempoolDrain::Complete
     }
-
-    MempoolDrainVerdict::ShutdownAndDrainComplete
 }
 
 /// Wallet updates from [`process_scan_results`] that must also be applied to the [`Scanner`].
@@ -2687,30 +2734,25 @@ where
 ///
 /// If there is some raw transaction, send to be scanned.
 /// If the mempool stream message is `None` (a block was mined) or the request failed, setup a new mempool stream.
-/// Returns once `shutdown_mempool` is set.
+/// Returns once `shutdown_mempool` is cancelled. The cancellation ends a pending stream request, a wait on the
+/// stream and a retry back-off.
 async fn mempool_monitor<C>(
     mut client: C,
     mempool_transaction_sender: mpsc::Sender<MempoolMessage>,
     unprocessed_transactions_count: Arc<AtomicU32>,
-    stream_connected_at: Arc<std::sync::OnceLock<std::time::Instant>>,
-    shutdown_mempool: Arc<AtomicBool>,
+    stream_connected_at: watch::Sender<Option<Instant>>,
+    shutdown_mempool: CancellationToken,
 ) -> Result<(), MempoolError>
 where
     C: Clone + Indexer + TransparentIndexer + Sync + Send + 'static,
 {
-    // The tick only bounds how quickly the monitor notices the shutdown
-    // flag; sync() joins this task at session end, so the tick interval
-    // is paid on the critical path of every sync session.
-    let mut interval = tokio::time::interval(Duration::from_millis(50));
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     'main: loop {
         // checked before every stream request so a refused request is only retried while the sync session is running.
-        if shutdown_mempool.load(atomic::Ordering::Acquire) {
+        if shutdown_mempool.is_cancelled() {
             break 'main;
         }
 
-        let response =
-            client::get_mempool_transaction_stream(&mut client, shutdown_mempool.clone()).await;
+        let response = client::get_mempool_transaction_stream(&mut client, &shutdown_mempool).await;
 
         match response {
             Ok(mut mempool_stream) => {
@@ -2718,9 +2760,14 @@ where
                 // grace window keys on this instant. Deliberately not
                 // reset on reconnect, since any successful connect
                 // proves the indexer serves the stream.
-                let _already_set = stream_connected_at.set(std::time::Instant::now());
+                stream_connected_at.send_if_modified(|connected_at| {
+                    if connected_at.is_some() {
+                        return false;
+                    }
+                    *connected_at = Some(Instant::now());
+                    true
+                });
                 tracing::debug!("Mempool monitor: the stream is connected.");
-                interval.reset();
                 loop {
                     tokio::select! {
                         mempool_stream_message = mempool_stream.next() => {
@@ -2735,7 +2782,7 @@ where
                                             Ok(_) => (),
                                             Err(_) => {
                                                 unprocessed_transactions_count.store(0, atomic::Ordering::Release);
-                                                shutdown_mempool.store(true, atomic::Ordering::Release);
+                                                shutdown_mempool.cancel();
                                                 break 'main;
                                             }
                                         }
@@ -2750,7 +2797,7 @@ where
                                             }
                                             Err(_) => {
                                                 unprocessed_transactions_count.store(0, atomic::Ordering::Release);
-                                                shutdown_mempool.store(true, atomic::Ordering::Release);
+                                                shutdown_mempool.cancel();
                                                 break 'main;
                                             }
                                         }
@@ -2763,11 +2810,7 @@ where
 
                         }
 
-                        _ = interval.tick() => {
-                            if shutdown_mempool.load(atomic::Ordering::Acquire) {
-                                break 'main;
-                            }
-                        }
+                        () = shutdown_mempool.cancelled() => break 'main,
                     }
                 }
             }
@@ -2777,7 +2820,10 @@ where
                     "Mempool stream request failed! Status: {}.\nRetrying...",
                     crate::error::cause_chain_text(&e)
                 );
-                tokio::time::sleep(Duration::from_secs(3)).await;
+                tokio::select! {
+                    () = tokio::time::sleep(Duration::from_secs(3)) => (),
+                    () = shutdown_mempool.cancelled() => break 'main,
+                }
             }
         }
     }
@@ -3693,11 +3739,9 @@ mod test {
         }
     }
 
-    /// The mode a completed scan leaves behind, exercised as a table on the pure step and once through the atomic.
+    /// The mode a completed scan leaves behind, exercised as a table on the pure step and once through the handle.
     mod on_completion {
-        use std::sync::atomic::AtomicU8;
-
-        use crate::wallet::SyncMode;
+        use crate::wallet::{SyncMode, SyncModeHandle};
 
         #[test]
         fn running_sync_is_shutdown() {
@@ -3721,131 +3765,122 @@ mod test {
 
         #[test]
         fn apply_stores_the_step_and_returns_the_mode_it_replaced() {
-            let sync_mode = AtomicU8::new(SyncMode::Running as u8);
+            let sync_mode = SyncModeHandle::new(SyncMode::Running);
 
-            let before = SyncMode::apply(&sync_mode, SyncMode::on_completion).unwrap();
+            let before = sync_mode.apply(SyncMode::on_completion);
 
             assert_eq!(before, SyncMode::Running);
-            assert_eq!(
-                SyncMode::from_atomic_u8(&sync_mode).unwrap(),
-                SyncMode::Shutdown
-            );
+            assert_eq!(sync_mode.get(), SyncMode::Shutdown);
         }
 
         #[test]
         fn transition_leaves_another_mode_in_place_and_reports_it() {
-            let sync_mode = AtomicU8::new(SyncMode::Paused as u8);
+            let sync_mode = SyncModeHandle::new(SyncMode::Paused);
 
-            let before =
-                SyncMode::transition(&sync_mode, SyncMode::Running, SyncMode::Shutdown).unwrap();
+            let before = sync_mode.transition(SyncMode::Running, SyncMode::Shutdown);
 
             assert_eq!(before, SyncMode::Paused);
-            assert_eq!(
-                SyncMode::from_atomic_u8(&sync_mode).unwrap(),
-                SyncMode::Paused
-            );
+            assert_eq!(sync_mode.get(), SyncMode::Paused);
+        }
+
+        /// A change of mode notifies a subscriber. A step that leaves the mode in place does not.
+        #[tokio::test]
+        async fn a_subscriber_is_woken_by_a_change_alone() {
+            use futures::FutureExt as _;
+
+            let sync_mode = SyncModeHandle::new(SyncMode::Paused);
+            let mut changes = sync_mode.subscribe();
+
+            sync_mode.apply(SyncMode::on_completion);
+            assert!(changes.changed().now_or_never().is_none());
+
+            sync_mode.set(SyncMode::Running);
+            assert!(changes.changed().now_or_never().is_some());
         }
     }
 
     /// The drain policy for scanner shutdown, exercised as a table:
     /// pure inputs, no runtime, no clocks.
     mod drain_verdict {
-        use std::{
-            sync::{
-                Arc,
-                atomic::{AtomicBool, AtomicU32},
-            },
-            time::Duration,
-        };
+        use std::{sync::atomic::AtomicU32, time::Duration};
 
+        use tokio_util::sync::CancellationToken;
         use zl_netutils::time::MEMPOOL_DRAIN_CEILING;
 
-        use crate::sync::{MempoolDrainVerdict, mempool_drain_verdict};
+        use zl_netutils::time::MEMPOOL_DRAIN_SETTLE;
 
-        /// One row of the drain-policy table:
-        /// (workers, unprocessed, connected_for, poll_elapsed, verdict, label).
-        type DrainCase = (
-            Arc<AtomicBool>,
-            Arc<AtomicU32>,
-            Duration,
-            Option<Duration>,
-            MempoolDrainVerdict,
-            &'static str,
-        );
+        use crate::sync::{MempoolDrain, mempool_drain};
 
-        #[tokio::test]
-        async fn table() {
+        const NO_TIME: Duration = Duration::ZERO;
+        const SHORT_OF_SETTLED: Duration = Duration::from_millis(50);
+        const SINCE_REQUEST_WHILE_SETTLING: Duration = Duration::from_millis(100);
+        const LONG_PAST_THE_CEILING: Duration = Duration::from_millis(3_000);
+        const UNPROCESSED_TRANSACTIONS: u32 = 3;
+
+        type DrainCase = (u32, Duration, Option<Duration>, MempoolDrain, &'static str);
+
+        #[test]
+        fn table() {
             let cases: &[DrainCase] = &[
-                // The reported bug: first-loop shutdown on a fully
-                // synced chain, stream not yet connected. Hold the
-                // session open instead of closing it instantly.
                 (
-                    Arc::new(AtomicBool::new(false)),
-                    Arc::new(AtomicU32::new(0)),
-                    Duration::from_millis(0),
+                    0,
+                    NO_TIME,
                     None,
-                    MempoolDrainVerdict::NotShutdown,
+                    MempoolDrain::Waiting(MEMPOOL_DRAIN_CEILING),
                     "no stream yet",
                 ),
-                // Connected but inside the settle window: waits before checking whether there is work to process.
                 (
-                    Arc::new(AtomicBool::new(false)),
-                    Arc::new(AtomicU32::new(0)),
-                    Duration::from_millis(100),
-                    Some(Duration::from_millis(50)),
-                    MempoolDrainVerdict::ShutdownAndDrainComplete,
+                    0,
+                    SINCE_REQUEST_WHILE_SETTLING,
+                    Some(SHORT_OF_SETTLED),
+                    MempoolDrain::Waiting(MEMPOOL_DRAIN_SETTLE - SHORT_OF_SETTLED),
                     "settling",
                 ),
-                // The typical session: stream connected long ago,
-                // scanner drained. Immediate shutdown, no added cost.
                 (
-                    Arc::new(AtomicBool::new(false)),
-                    Arc::new(AtomicU32::new(0)),
-                    Duration::from_millis(0),
-                    Some(Duration::from_millis(1_400)),
-                    MempoolDrainVerdict::ShutdownAndDrainComplete,
+                    0,
+                    MEMPOOL_DRAIN_CEILING - SHORT_OF_SETTLED,
+                    Some(NO_TIME),
+                    MempoolDrain::Waiting(SHORT_OF_SETTLED),
+                    "settling ends at the ceiling",
+                ),
+                (
+                    0,
+                    NO_TIME,
+                    Some(MEMPOOL_DRAIN_SETTLE),
+                    MempoolDrain::Complete,
                     "settled and drained",
                 ),
-                // Unprocessed work always re-enters the processing
-                // loop, whatever the stream state. No deadline caps
-                // the processing itself.
                 (
-                    Arc::new(AtomicBool::new(false)),
-                    Arc::new(AtomicU32::new(3)),
-                    Duration::from_millis(3_000),
-                    Some(Duration::from_millis(1_400)),
-                    MempoolDrainVerdict::ShutdownNotDrained,
+                    UNPROCESSED_TRANSACTIONS,
+                    LONG_PAST_THE_CEILING,
+                    Some(MEMPOOL_DRAIN_SETTLE),
+                    MempoolDrain::Pending,
                     "unprocessed work",
                 ),
-                // Ceiling with a stream that never connected: the
-                // pre-c90f8d309 semantics. A dead stream must not
-                // hold the session open.
-                // Written as the ceiling itself: a literal chosen against
-                // one value of it stops testing the ceiling the moment the
-                // constant moves.
                 (
-                    Arc::new(AtomicBool::new(false)),
-                    Arc::new(AtomicU32::new(0)),
+                    0,
                     MEMPOOL_DRAIN_CEILING,
                     None,
-                    MempoolDrainVerdict::ShutdownAndDrainComplete,
+                    MempoolDrain::Complete,
                     "ceiling without stream",
                 ),
             ];
-            for (shutdown_mempool, unprocessed, connected_ms, elapsed_ms, expected, name) in cases {
-                assert_eq!(
-                    mempool_drain_verdict(
-                        shutdown_mempool.clone(),
-                        unprocessed.clone(),
-                        *connected_ms,
-                        *elapsed_ms,
-                    )
-                    .await,
-                    *expected,
-                    "{name}"
+            for (unprocessed, since_request, since_connected, expected, name) in cases {
+                let shutdown_mempool = CancellationToken::new();
+
+                let drain = mempool_drain(
+                    &shutdown_mempool,
+                    &AtomicU32::new(*unprocessed),
+                    *since_request,
+                    *since_connected,
                 );
 
-                // TODO: assert shutdown_mempool is true is cases where mempool should be shutdown
+                assert_eq!(drain, *expected, "{name}");
+                assert_eq!(
+                    shutdown_mempool.is_cancelled(),
+                    !matches!(expected, MempoolDrain::Waiting(_)),
+                    "{name}: the monitor is stopped exactly when the wait is over"
+                );
             }
         }
     }
@@ -6388,28 +6423,27 @@ mod test {
     }
 
     mod unless_shutdown {
-        use std::sync::atomic::{AtomicU8, Ordering};
         use std::time::Duration;
 
-        use crate::sync::{SHUTDOWN_POLL_INTERVAL, unless_shutdown};
-        use crate::wallet::SyncMode;
+        use crate::sync::unless_shutdown;
+        use crate::wallet::{SyncMode, SyncModeHandle};
 
         #[tokio::test]
         async fn a_request_that_completes_while_running_is_served() {
-            let sync_mode = AtomicU8::new(SyncMode::Running as u8);
+            let sync_mode = SyncModeHandle::new(SyncMode::Running);
 
-            let outcome = unless_shutdown(&sync_mode, async { 7 }).await.unwrap();
+            let outcome = unless_shutdown(&sync_mode, async { 7 }).await;
 
             assert_eq!(outcome, Some(7));
         }
 
         #[tokio::test]
         async fn a_pending_request_is_abandoned_when_shutdown_is_requested() {
-            let sync_mode = AtomicU8::new(SyncMode::Running as u8);
+            let sync_mode = SyncModeHandle::new(SyncMode::Running);
             let request = std::future::pending::<()>();
             let stop = async {
-                tokio::time::sleep(SHUTDOWN_POLL_INTERVAL / 2).await;
-                sync_mode.store(SyncMode::Shutdown as u8, Ordering::Release);
+                tokio::time::sleep(Duration::from_millis(25)).await;
+                sync_mode.set(SyncMode::Shutdown);
             };
 
             let (outcome, ()) = tokio::time::timeout(
@@ -6417,22 +6451,32 @@ mod test {
                 futures::future::join(unless_shutdown(&sync_mode, request), stop),
             )
             .await
-            .expect("the request is abandoned within the poll interval");
+            .expect("the request is abandoned as shutdown is requested");
 
-            assert_eq!(outcome.unwrap(), None);
+            assert_eq!(outcome, None);
         }
 
         #[tokio::test]
         async fn a_request_pending_under_pause_is_kept() {
-            let sync_mode = AtomicU8::new(SyncMode::Paused as u8);
+            let sync_mode = SyncModeHandle::new(SyncMode::Paused);
             let request = async {
-                tokio::time::sleep(SHUTDOWN_POLL_INTERVAL * 3).await;
+                tokio::time::sleep(Duration::from_millis(150)).await;
                 "served"
             };
 
-            let outcome = unless_shutdown(&sync_mode, request).await.unwrap();
+            let outcome = unless_shutdown(&sync_mode, request).await;
 
             assert_eq!(outcome, Some("served"));
+        }
+
+        /// A request made under a shutdown already requested is abandoned at once.
+        #[tokio::test]
+        async fn a_request_under_a_requested_shutdown_is_abandoned_at_once() {
+            let sync_mode = SyncModeHandle::new(SyncMode::Shutdown);
+
+            let outcome = unless_shutdown(&sync_mode, std::future::pending::<()>()).await;
+
+            assert_eq!(outcome, None);
         }
     }
 }

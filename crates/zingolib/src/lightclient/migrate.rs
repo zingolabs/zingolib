@@ -1720,18 +1720,6 @@ impl LightClient {
     /// pause-before-proposing invariant the `send`/`shield` mutation paths
     /// establish. The plan, the chunked transmission, and the idempotent cleanup
     /// on partial failure are identical to the syncing variant.
-    ///
-    /// Calling without the guard does not compile. A stable wallet state
-    /// across plan and build is a compile-time precondition, not a runtime
-    /// courtesy:
-    ///
-    /// ```compile_fail
-    /// # async fn caller(client: &mut zingolib::lightclient::LightClient) {
-    /// let _ = client
-    ///     .migrate_immediately_presynced(zip32::AccountId::ZERO)
-    ///     .await;
-    /// # }
-    /// ```
     pub(crate) async fn migrate_immediately_presynced(
         &mut self,
         account: zip32::AccountId,
@@ -1787,7 +1775,7 @@ impl LightClient {
     /// [`Self::migrate_immediately`] self-syncs and so stops a consumer's
     /// continuous sync, and the internal
     /// `migrate_immediately_presynced` takes a
-    /// [`SyncPauseGuard`] that cannot cross FFI. The caller keeps the wallet
+    /// `SyncPauseGuard` that cannot cross FFI. The caller keeps the wallet
     /// synced, exactly as it must before any send.
     ///
     /// Preview the plan first with [`Self::plan_immediate_migration`] (its

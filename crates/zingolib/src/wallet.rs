@@ -487,27 +487,23 @@ impl LightWallet {
     /// sync is stopped to recover.
     pub fn clear_all(&mut self) {
         let chain_height_opt = self.sync_state.last_known_chain_height();
-        self.sync_state = SyncState::new();
-        if let Some(chain_height) = chain_height_opt {
-            pepper_sync::add_scan_targets(
-                &mut self.sync_state,
-                &self
-                    .wallet_transactions
-                    .values()
-                    .filter(|transaction| {
+        self.sync_state = SyncState::new_with_scan_targets(
+            self.wallet_transactions
+                .values()
+                .filter(|transaction| {
+                    chain_height_opt.is_some_and(|chain_height| {
                         transaction
                             .status()
                             .is_confirmed_before(&(chain_height - MAX_REORG_ALLOWANCE))
                     })
-                    .filter_map(|transaction| {
-                        transaction
-                            .status()
-                            .get_confirmed_height()
-                            .map(|height| ScanTarget::new(height, Some(transaction.txid())))
-                    })
-                    .collect::<Vec<_>>(),
-            );
-        }
+                })
+                .filter_map(|transaction| {
+                    transaction
+                        .status()
+                        .get_confirmed_height()
+                        .map(|height| (height, transaction.txid()))
+                }),
+        );
 
         self.wallet_blocks.clear();
         self.wallet_transactions.clear();

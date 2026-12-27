@@ -4,10 +4,7 @@ use std::{
     fs::File,
     io::{BufReader, Cursor, Read},
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicU8},
-    },
+    sync::{Arc, atomic::AtomicBool},
 };
 
 use json::JsonValue;
@@ -22,7 +19,7 @@ use pepper_sync::{
     error::SyncError,
     keys::transparent::TransparentAddressId,
     sync::{SyncReport, SyncStatus},
-    wallet::SyncMode,
+    wallet::{SyncMode, SyncModeHandle},
 };
 use zl_netutils::Indexer as _;
 
@@ -55,6 +52,7 @@ pub use session::NetworkStatus;
 pub(crate) mod transmit;
 
 pub use save::SaveShutdown;
+pub use sync::SyncModeRequest;
 pub use transmit::TransmitProgressHandle;
 
 #[cfg(test)]
@@ -123,7 +121,7 @@ pub enum ChooseIndexerError {
 pub struct LightClient {
     network: session::Session,
     wallet: WalletMeta,
-    sync_mode: Arc<AtomicU8>,
+    sync_mode: SyncModeHandle,
     sync_handle: Option<JoinHandle<Result<SyncReport, SyncError<WalletError>>>>,
     /// The receiving end of the sync engine's progress channel, answering status queries without the wallet lock.
     sync_progress: tokio::sync::watch::Receiver<Option<SyncStatus>>,
@@ -259,7 +257,7 @@ impl LightClient {
         LightClient {
             network,
             wallet: WalletMeta::new(wallet_path, wallet),
-            sync_mode: Arc::new(AtomicU8::new(SyncMode::NotRunning as u8)),
+            sync_mode: SyncModeHandle::default(),
             sync_handle: None,
             sync_progress: tokio::sync::watch::channel(None).1,
             save_active: Arc::new(AtomicBool::new(false)),

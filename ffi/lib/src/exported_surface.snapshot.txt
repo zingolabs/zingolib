@@ -48,7 +48,9 @@ get_developer_donation_address() -> Result<String, ZingolibError>
 get_zennies_for_zingo_donation_address() -> Result<String, ZingolibError>
 get_value_transfers() -> Result<String, ZingolibError>
 poll_sync() -> Result<String, ZingolibError>
-run_sync() -> Result<String, ZingolibError>
+#[derive(uniffi::Enum)] RunState = Launched | Resumed | AlreadyRunning
+#[derive(uniffi::Enum)] RunSyncOutcome = Running { state: RunState } | Stopping | ResultUncollected
+run_sync() -> Result<RunSyncOutcome, ZingolibError>
 pause_sync() -> Result<String, ZingolibError>
 stop_sync() -> Result<String, ZingolibError>
 sync_caught_up() -> Result<String, ZingolibError>

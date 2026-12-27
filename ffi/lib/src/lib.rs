@@ -44,8 +44,8 @@ use zingolib::data::proposal::{ProportionalFeeProposal, ProportionalFeeShieldPro
 use zingolib::data::receivers::Receivers;
 use zingolib::data::receivers::transaction_request_from_receivers;
 use zingolib::lightclient;
-use zingolib::lightclient::LightClient;
 use zingolib::lightclient::error::{LightClientError, SendError, TransmissionError};
+use zingolib::lightclient::{LightClient, SyncModeRequest};
 use zingolib::netutils::{self, GrpcIndexer, Indexer, time};
 
 /// One-shot indexer outside any session, dialled before it returns
@@ -318,6 +318,7 @@ fn ffi_error(e: LightClientError) -> ZingolibError {
     match e {
         LightClientError::SyncLaunchError
         | LightClientError::SyncNotRunning
+        | LightClientError::SyncResultUncollected
         | LightClientError::SyncError(_)
         | LightClientError::SyncModeError(_) => FailureKind::Sync.with(detail),
         LightClientError::SyncPanicked(panic_message) => FailureKind::Panic.with(panic_message),
@@ -1635,7 +1636,7 @@ mod init_error_channel_tests {
 mod sync_error_channel_tests {
     use super::*;
 
-    fn assert_uninitialized(result: Result<String, ZingolibError>, ffi: &str) {
+    fn assert_uninitialized<T: std::fmt::Debug>(result: Result<T, ZingolibError>, ffi: &str) {
         let error = result.expect_err("an uninitialized client must fail typed");
         assert!(
             matches!(error, ZingolibError::LightclientNotInitialized),
@@ -1643,9 +1644,12 @@ mod sync_error_channel_tests {
         );
     }
 
-    type Launch = (fn() -> Result<String, ZingolibError>, &'static str);
+    type Launch = (fn() -> Result<(), ZingolibError>, &'static str);
 
-    const LAUNCHES: [Launch; 2] = [(run_sync, "run_sync"), (run_rescan, "run_rescan")];
+    const LAUNCHES: [Launch; 2] = [
+        (|| run_sync().map(drop), "run_sync"),
+        (|| run_rescan().map(drop), "run_rescan"),
+    ];
 
     #[test]
     fn a_launch_gives_offline_for_a_wallet_with_no_indexer() {
@@ -1666,6 +1670,51 @@ mod sync_error_channel_tests {
     #[test]
     fn run_sync_fails_typed_without_a_client() {
         assert_uninitialized(run_sync(), "run_sync");
+    }
+
+    #[test]
+    fn run_sync_answers_result_uncollected_over_a_finished_session() {
+        const SESSION_END_POLLS: usize = 600;
+        const SESSION_END_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+        let _serial = lock_discipline_tests::serialized();
+        lock_discipline_tests::init_offline_wallet();
+        let closed_port = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|listener| listener.local_addr())
+            .expect("the loopback interface binds an ephemeral port")
+            .port();
+        let closed_indexer: http::Uri = format!("https://127.0.0.1:{closed_port}")
+            .parse()
+            .expect("a loopback address with a port is a well-formed URI");
+        let attached = with_initialized_lightclient(move |lightclient| {
+            let _runtime = RT.enter();
+            lightclient
+                .set_indexer_uri_lazy(closed_indexer)
+                .map_err(|error| FailureKind::Sync.with(chain_text(&error)))
+        });
+        let first_launch = run_sync();
+        let session_finished = (0..SESSION_END_POLLS).any(|_| {
+            std::thread::sleep(SESSION_END_POLL_INTERVAL);
+            matches!(
+                with_initialized_lightclient_read(|lightclient| Ok(lightclient.sync_session())),
+                Ok(lightclient::sync::SyncSession::Finished)
+            )
+        });
+        let second_launch = run_sync();
+        reset_lightclient();
+
+        assert!(attached.is_ok(), "the lazy indexer attaches: {attached:?}");
+        assert_eq!(
+            first_launch.ok(),
+            Some(RunSyncOutcome::Running {
+                state: RunState::Launched
+            })
+        );
+        assert!(
+            session_finished,
+            "the session against a closed port ends with its result uncollected"
+        );
+        assert_eq!(second_launch.ok(), Some(RunSyncOutcome::ResultUncollected));
     }
 
     #[test]
@@ -2474,22 +2523,40 @@ fn attach_pending_indexer() {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum RunState {
+    Launched,
+    Resumed,
+    AlreadyRunning,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum RunSyncOutcome {
+    Running { state: RunState },
+    Stopping,
+    ResultUncollected,
+}
+
 #[uniffi::export]
-fn run_sync() -> Result<String, ZingolibError> {
+fn run_sync() -> Result<RunSyncOutcome, ZingolibError> {
     attach_pending_indexer();
     with_initialized_lightclient(|lightclient| {
         if lightclient.sync_mode() == SyncMode::Paused {
             // resume_sync can race: sync_mode() was Paused a moment ago but the
             // task may have advanced before we got here. Return the error typed
             // instead of `expect` — panicking would poison LIGHTCLIENT.
-            match lightclient.resume_sync() {
-                Ok(_) => Ok("Resuming sync task...".to_string()),
+            match lightclient.request_sync_mode(SyncModeRequest::Resume) {
+                Ok(_) => Ok(RunSyncOutcome::Running {
+                    state: RunState::Resumed,
+                }),
                 Err(e) => Err(FailureKind::Sync.with(chain_text(&e))),
             }
         } else {
             RT.block_on(async {
                 match lightclient.sync().await {
-                    Ok(_) => Ok("Launching sync task...".to_string()),
+                    Ok(_) => Ok(RunSyncOutcome::Running {
+                        state: RunState::Launched,
+                    }),
                     // Launching is idempotent: a concurrent launch means the
                     // desired state — a running sync — already holds, so it
                     // reports as status, not failure. Before the typed-error
@@ -2497,7 +2564,15 @@ fn run_sync() -> Result<String, ZingolibError> {
                     // ignored; throwing it broke the send integration test's
                     // (historically benign) second launch.
                     Err(LightClientError::SyncModeError(SyncModeError::SyncAlreadyRunning)) => {
-                        Ok("Sync task already running.".to_string())
+                        Ok(RunSyncOutcome::Running {
+                            state: RunState::AlreadyRunning,
+                        })
+                    }
+                    Err(LightClientError::SyncModeError(SyncModeError::SyncStopping)) => {
+                        Ok(RunSyncOutcome::Stopping)
+                    }
+                    Err(LightClientError::SyncResultUncollected) => {
+                        Ok(RunSyncOutcome::ResultUncollected)
                     }
                     Err(e) => Err(ffi_error(e)),
                 }
@@ -2508,9 +2583,11 @@ fn run_sync() -> Result<String, ZingolibError> {
 
 #[uniffi::export]
 pub fn pause_sync() -> Result<String, ZingolibError> {
-    with_initialized_lightclient(|lightclient| match lightclient.pause_sync() {
-        Ok(_) => Ok("Pausing sync task...".to_string()),
-        Err(e) => Err(FailureKind::Sync.with(chain_text(&e))),
+    with_initialized_lightclient(|lightclient| {
+        match lightclient.request_sync_mode(SyncModeRequest::Pause) {
+            Ok(_) => Ok("Pausing sync task...".to_string()),
+            Err(e) => Err(FailureKind::Sync.with(chain_text(&e))),
+        }
     })
 }
 

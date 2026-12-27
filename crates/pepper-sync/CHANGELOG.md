@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `wallet::SyncModeHandle`, the sync mode shared between the engine and its
+  consumer: `get`, `set`, `apply` and `transition` read and write the one
+  mode from every clone, and `subscribe` returns a watch receiver that
+  sends a notification on each change.
+- `wallet::SyncState::new_with_scan_targets` makes a new sync state that
+  holds one scan target for each `(BlockHeight, TxId)` pair it is given.
+  `add_scan_targets` stays. A target that it adds to the sync state of a
+  running engine is not seen by that engine until its next event.
 
 ### Changed
 - **Breaking:** `ServerError::RequestFailed` carries `zl_netutils::IndexerError`.
@@ -15,6 +23,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Every request is retried up to 3 times, 3 s apart, after a failure the same
   server may recover from (`MaybeRecoverableServer`). A cut block or
   subtree-root stream resumes after the last item received.
+- BREAKING: `sync` takes the sync mode as `wallet::SyncModeHandle` in place
+  of `Arc<AtomicU8>`. The engine awaits the mode, so a pause, a resume and
+  a shutdown request are handled when they are made. The 50 ms tick, the
+  one-second pause tick and the 50 ms shutdown polls of the session-start
+  requests and of the mempool monitor are gone with it.
+- BREAKING: `sync` takes a `wallet::SyncSessionGuard` in place of the
+  `wallet::SyncModeHandle`. `SyncModeHandle::begin_session` moves the mode
+  from `NotRunning` to `Running` and returns the guard, and the guard moves
+  the mode to `NotRunning` when the engine returns, panics or is dropped. A
+  consumer no longer resets the mode after a session.
+- BREAKING: a consumer changes the mode with `SyncModeHandle::pause`,
+  `resume` and `stop` alone. `new`, `set`, `apply` and `transition` are no
+  longer public, so no consumer can write `NotRunning`.
+- BREAKING: `SyncModeError::SyncStopping` is a new variant.
+  `begin_session` returns it while a session shuts down.
+- A shutdown request made before the mempool stream connects no longer
+  holds the scan loop. The engine still reads scan results and mempool
+  messages while it waits for the stream or for
+  `zl_netutils::time::MEMPOOL_DRAIN_CEILING`.
+- The scanner dispatches loads and scan tasks on the events the loader and
+  the workers send: a load ready, the loader idle, a worker's results. The
+  wallet write lock is taken on those events alone, where a timer took it
+  twenty times a second for the length of every session, idle or not.
 - **Breaking:** `sync::SyncResult` is renamed `sync::SyncReport`. Its fields
   are unchanged. The type is a struct of facts about a finished sync, which
   the project names a `Report`. The suffix `Result` is retired because it
@@ -23,8 +54,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 
 ### Removed
+- `SyncMode::from_u8`, `SyncMode::from_atomic_u8`, `SyncMode::apply` and
+  `SyncMode::transition`, whose work `wallet::SyncModeHandle` does, and
+  `SyncModeError::InvalidSyncMode`, which a typed mode cannot produce.
 
 ### Fixed
+- The mempool stream request is held until the server answers it or the
+  session shuts down. A three-second tick dropped and reissued the pending
+  request, so an indexer that took longer to answer never served the
+  mempool stream and new blocks were noticed by the ten-second check alone.
 
 ## [0.8.0] - 2026-12-17
 

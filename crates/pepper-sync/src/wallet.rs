@@ -3,10 +3,8 @@
 //! The structs will be (or be transposed into) the fundamental wallet components for the wallet interfacing with this
 //! sync engine.
 
-use std::sync::atomic::{self, AtomicU8};
-
 use shardtree::store::ShardStore;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use zcash_protocol::{
     ShieldedPool,
     consensus::{self, BlockHeight},
@@ -53,24 +51,6 @@ pub enum SyncMode {
 }
 
 impl SyncMode {
-    /// Constructor from u8.
-    ///
-    /// Returns `None` if `mode` is not a valid enum variant.
-    pub fn from_u8(mode: u8) -> Result<Self, SyncModeError> {
-        match mode {
-            0 => Ok(Self::NotRunning),
-            1 => Ok(Self::Paused),
-            2 => Ok(Self::Running),
-            3 => Ok(Self::Shutdown),
-            _ => Err(SyncModeError::InvalidSyncMode(mode)),
-        }
-    }
-
-    /// Reads the mode held in `atomic_sync_mode`, failing when the byte is no variant of this enum.
-    pub fn from_atomic_u8(atomic_sync_mode: &AtomicU8) -> Result<SyncMode, SyncModeError> {
-        SyncMode::from_u8(atomic_sync_mode.load(atomic::Ordering::Acquire))
-    }
-
     /// Returns the mode a completed scan leaves behind, which is `Shutdown` for a running engine and the same mode for every other.
     pub fn on_completion(self) -> Self {
         match self {
@@ -78,32 +58,101 @@ impl SyncMode {
             other => other,
         }
     }
+}
 
-    /// Replaces the mode held in `atomic_sync_mode` with `step` of it in one atomic exchange and returns the mode it replaced.
-    pub fn apply(
-        atomic_sync_mode: &AtomicU8,
-        step: impl Fn(Self) -> Self,
-    ) -> Result<Self, SyncModeError> {
-        atomic_sync_mode
-            .try_update(
-                atomic::Ordering::AcqRel,
-                atomic::Ordering::Acquire,
-                |mode| Self::from_u8(mode).ok().map(|mode| step(mode) as u8),
-            )
-            .map_err(SyncModeError::InvalidSyncMode)
-            .and_then(Self::from_u8)
+/// The sync mode shared between the sync engine and the consumer that launched it.
+///
+/// Every clone reads and writes the one mode. A write that changes the mode notifies every receiver of
+/// [`Self::subscribe`].
+#[derive(Clone, Debug)]
+pub struct SyncModeHandle(watch::Sender<SyncMode>);
+
+impl Default for SyncModeHandle {
+    fn default() -> Self {
+        Self::new(SyncMode::NotRunning)
+    }
+}
+
+impl SyncModeHandle {
+    pub(crate) fn new(mode: SyncMode) -> Self {
+        Self(watch::Sender::new(mode))
     }
 
-    /// Moves `atomic_sync_mode` from `from` to `to` when it holds `from` and returns the mode it held before.
-    pub fn transition(
-        atomic_sync_mode: &AtomicU8,
-        from: Self,
-        to: Self,
-    ) -> Result<Self, SyncModeError> {
-        Self::apply(
-            atomic_sync_mode,
-            |mode| if mode == from { to } else { mode },
-        )
+    /// Returns the mode held.
+    pub fn get(&self) -> SyncMode {
+        *self.0.borrow()
+    }
+
+    pub(crate) fn set(&self, mode: SyncMode) -> SyncMode {
+        self.apply(|_replaced| mode)
+    }
+
+    pub(crate) fn apply(&self, step: impl FnOnce(SyncMode) -> SyncMode) -> SyncMode {
+        let mut replaced = SyncMode::NotRunning;
+        self.0.send_if_modified(|mode| {
+            replaced = *mode;
+            *mode = step(replaced);
+            *mode != replaced
+        });
+        replaced
+    }
+
+    pub(crate) fn transition(&self, from: SyncMode, to: SyncMode) -> SyncMode {
+        self.apply(|mode| if mode == from { to } else { mode })
+    }
+
+    /// - Moves the mode from `NotRunning` to `Running`.
+    /// - The guard returned moves the mode to `NotRunning` when it is dropped.
+    pub fn begin_session(&self) -> Result<SyncSessionGuard, SyncModeError> {
+        match self.transition(SyncMode::NotRunning, SyncMode::Running) {
+            SyncMode::NotRunning => Ok(SyncSessionGuard(self.clone())),
+            SyncMode::Running | SyncMode::Paused => Err(SyncModeError::SyncAlreadyRunning),
+            SyncMode::Shutdown => Err(SyncModeError::SyncStopping),
+        }
+    }
+
+    /// - Moves the mode from `Running` to `Paused`.
+    pub fn pause(&self) -> SyncMode {
+        self.transition(SyncMode::Running, SyncMode::Paused)
+    }
+
+    /// - Moves the mode from `Paused` to `Running`.
+    pub fn resume(&self) -> SyncMode {
+        self.transition(SyncMode::Paused, SyncMode::Running)
+    }
+
+    /// - Moves the mode from `Running` or `Paused` to `Shutdown`.
+    pub fn stop(&self) -> SyncMode {
+        self.apply(|mode| match mode {
+            SyncMode::NotRunning => SyncMode::NotRunning,
+            SyncMode::Running | SyncMode::Paused | SyncMode::Shutdown => SyncMode::Shutdown,
+        })
+    }
+
+    /// - Replaces the mode held with `mode`.
+    #[cfg(any(test, feature = "test-features"))]
+    pub fn set_for_test(&self, mode: SyncMode) -> SyncMode {
+        self.set(mode)
+    }
+
+    /// Returns a receiver whose [`watch::Receiver::changed`] resolves on the next change of mode after this call.
+    pub fn subscribe(&self) -> watch::Receiver<SyncMode> {
+        self.0.subscribe()
+    }
+}
+
+#[derive(Debug)]
+pub struct SyncSessionGuard(SyncModeHandle);
+
+impl SyncSessionGuard {
+    pub(crate) fn mode(&self) -> &SyncModeHandle {
+        &self.0
+    }
+}
+
+impl Drop for SyncSessionGuard {
+    fn drop(&mut self) {
+        self.0.set(SyncMode::NotRunning);
     }
 }
 
@@ -214,5 +263,99 @@ impl SyncDomain for Ironwood {
 
     fn notes_mut(wallet_transaction: &mut TransactionRecord) -> Vec<&mut Self::Note> {
         wallet_transaction.ironwood_notes_mut()
+    }
+}
+
+#[cfg(test)]
+mod sync_session_guard_tests {
+    use super::{SyncMode, SyncModeHandle};
+    use crate::error::SyncModeError;
+
+    const EVERY_MODE: [SyncMode; 4] = [
+        SyncMode::NotRunning,
+        SyncMode::Running,
+        SyncMode::Paused,
+        SyncMode::Shutdown,
+    ];
+
+    #[test]
+    fn a_session_reads_running_while_its_guard_lives_and_not_running_once_it_drops() {
+        let sync_mode = SyncModeHandle::default();
+        let session = sync_mode
+            .begin_session()
+            .expect("a new handle holds NotRunning, so a session begins");
+        assert_eq!(sync_mode.get(), SyncMode::Running);
+        drop(session);
+        assert_eq!(sync_mode.get(), SyncMode::NotRunning);
+    }
+
+    #[test]
+    fn a_guard_dropped_in_any_active_mode_leaves_not_running() {
+        for request in [SyncModeHandle::pause, SyncModeHandle::stop] {
+            let sync_mode = SyncModeHandle::default();
+            let session = sync_mode
+                .begin_session()
+                .expect("a new handle holds NotRunning, so a session begins");
+            request(&sync_mode);
+            drop(session);
+            assert_eq!(sync_mode.get(), SyncMode::NotRunning);
+        }
+    }
+
+    #[test]
+    fn a_second_session_is_refused_with_the_mode_of_the_first() {
+        let sync_mode = SyncModeHandle::default();
+        let _session = sync_mode
+            .begin_session()
+            .expect("a new handle holds NotRunning, so a session begins");
+        assert!(matches!(
+            sync_mode.begin_session(),
+            Err(SyncModeError::SyncAlreadyRunning)
+        ));
+        sync_mode.pause();
+        assert!(matches!(
+            sync_mode.begin_session(),
+            Err(SyncModeError::SyncAlreadyRunning)
+        ));
+        sync_mode.stop();
+        assert!(matches!(
+            sync_mode.begin_session(),
+            Err(SyncModeError::SyncStopping)
+        ));
+        assert_eq!(sync_mode.get(), SyncMode::Shutdown);
+    }
+
+    #[tokio::test]
+    async fn an_aborted_task_that_holds_the_guard_leaves_not_running() {
+        let sync_mode = SyncModeHandle::default();
+        let session = sync_mode
+            .begin_session()
+            .expect("a new handle holds NotRunning, so a session begins");
+        let task = tokio::spawn(async move {
+            let _session = session;
+            std::future::pending::<()>().await;
+        });
+        task.abort();
+        let _cancelled = task.await;
+        assert_eq!(sync_mode.get(), SyncMode::NotRunning);
+    }
+
+    #[test]
+    fn no_consumer_request_leaves_not_running_or_enters_it() {
+        let requests = [
+            SyncModeHandle::pause,
+            SyncModeHandle::resume,
+            SyncModeHandle::stop,
+        ];
+        for held in EVERY_MODE {
+            for request in requests {
+                let sync_mode = SyncModeHandle::new(held);
+                assert_eq!(request(&sync_mode), held);
+                assert_eq!(
+                    sync_mode.get() == SyncMode::NotRunning,
+                    held == SyncMode::NotRunning
+                );
+            }
+        }
     }
 }

@@ -638,10 +638,8 @@ impl<M: MigrationSection> WalletFile<M> {
         }
 
         // setup targetted scanning from zingo 1.x transaction data
-        let mut sync_state = SyncState::new();
-        zl_common::sync::add_scan_targets(
-            &mut sync_state,
-            &transactions
+        let sync_state = SyncState::new_with_scan_targets(
+            transactions
                 .transaction_records_by_id
                 .0
                 .values()
@@ -649,9 +647,8 @@ impl<M: MigrationSection> WalletFile<M> {
                     transaction
                         .status
                         .get_confirmed_height()
-                        .map(|height| ScanTarget::new(height, Some(transaction.txid)))
-                })
-                .collect::<Vec<_>>(),
+                        .map(|height| (height, transaction.txid))
+                }),
         );
 
         let lw = Self(WalletFileParts {

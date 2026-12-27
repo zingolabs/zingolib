@@ -146,6 +146,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   enable zingolib's `experimental` feature, and it always sets the
   mixnet, so a
   session it builds is not affected.
+- **Breaking:** `run_sync` answers the typed `RunSyncOutcome`, where it
+  answered a string. `Running { state }` means that a session runs, and
+  `state` is a `RunState`: `Launched`, `Resumed` or `AlreadyRunning`.
+  `Stopping` means that a session is shutting down and nothing was launched.
+  `ResultUncollected` means that the last session ended and nothing was
+  launched: call `poll_sync` to collect its result, then call `run_sync`
+  again. That last state threw a `Sync` failure.
 - **Breaking:** `change_server` restarts a running or paused sync, running, on
   the new indexer and drops a stored proposal. Do not call `stop_sync` before
   it or `run_sync` after it.

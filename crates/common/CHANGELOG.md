@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `sync::SyncState::new_with_scan_targets` makes a new sync state that holds
+  one scan target for each `(BlockHeight, TxId)` pair it is given. The
+  blocks of those transactions are scanned first.
 
 ### Changed
 
