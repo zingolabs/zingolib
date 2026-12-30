@@ -65,6 +65,8 @@ pub(super) async fn fetch(api: &nym_http_api_client::Client) -> Result<Directory
         .map_err(|error| ExitError::Directory(error.to_string()))?;
     let exits: Vec<Recipient> = nodes
         .into_iter()
+        // every nym-node describes a requester address, mixnodes included: only `exit_nr` runs one
+        .filter(|node| node.description.declared_role.exit_nr)
         .filter_map(|node| node.description.network_requester)
         .filter(|requester| requester.uses_exit_policy)
         .filter_map(|requester| requester.address.parse::<Recipient>().ok())
