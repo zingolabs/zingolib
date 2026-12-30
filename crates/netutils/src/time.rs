@@ -60,6 +60,10 @@ pub const MIXNET_DELIVERY_SAMPLE: Duration = Duration::from_secs(1);
 /// [`MIXNET_SEND_DELAYS`] step (30 s: jitter and loss at the README floor trip it)
 pub const MIXNET_DELIVERY_WINDOW: Duration = Duration::from_secs(60);
 
+/// Tail of [`MIXNET_DELIVERY_WINDOW`] that says what a just-slowed link carries (the window's
+/// start may predate the slowdown)
+pub const MIXNET_DELIVERY_RECENT: Duration = Duration::from_secs(15);
+
 /// Slowed Nym client restarted one [`MIXNET_SEND_DELAYS`] step faster (while no stream is open)
 /// after `MIN`, doubled per slowdown on one network up to `MAX`
 pub const MIXNET_FASTER_RETRY_MIN: Duration = Duration::from_secs(10 * 60);
