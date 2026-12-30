@@ -44,7 +44,7 @@ pub const MIXNET_PING_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Nym's wait for a packet's ack, on top of the packet's own mix delays (nym default 1.5 s)
 ///
-/// - default < the README floor's 2 s round trip: every packet sent twice there
+/// - default < a slow link's 2–3 s round trip: every packet sent twice there
 pub const MIXNET_ACK_WAIT: Duration = Duration::from_secs(6);
 
 /// Mean gap between the Nym client's loop cover packets (nym default 200 ms)

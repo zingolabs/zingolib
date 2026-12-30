@@ -206,11 +206,33 @@ fn indexer_endpoint(uri: &http::Uri) -> Result<Endpoint, GetClientError> {
     Ok(Endpoint::from_shared(format!("http://{authority}"))?.origin(uri.clone()))
 }
 
+/// `https` dial of `uri`, a fresh attempt after each one stalled past `attempt` or ended by
+/// [`no_verdict_on_server`] (routed: fresh exit); nothing of a request sent yet, caller's deadline
+/// ends it
+pub(crate) async fn dial_until_verdict<C, T>(
+    https: IndexerHttps<C>,
+    uri: http::Uri,
+    attempt: Duration,
+) -> Result<MaybeHttpsStream<T>, IndexerDialError<C>>
+where
+    IndexerHttps<C>: tower::Service<http::Uri, Response = MaybeHttpsStream<T>> + Clone,
+    IndexerDialError<C>: std::ops::Deref<Target = dyn std::error::Error + Send + Sync>,
+{
+    loop {
+        let dialing = https.clone().oneshot(uri.clone());
+        match tokio::time::timeout(attempt, dialing).await {
+            Ok(Ok(dialed)) => return Ok(dialed),
+            Ok(Err(error)) if !no_verdict_on_server(&*error) => return Err(error),
+            Ok(Err(_no_verdict)) => {}
+            Err(_stalled) => {}
+        }
+    }
+}
+
 /// Dial for `uri` over `transport`: TLS (resumption off, h2 required) wraps whatever byte stream
 /// `transport` yields
-/// - `deadlines()`, read at each dial = (whole dial, one attempt): an attempt stalled past its bound
-///   is dropped for a fresh one (a routed transport's follow its link)
-/// - attempt < whole dial: one ended by [`no_verdict_on_server`] → next one too (routed: fresh exit)
+/// - `deadlines()`, read at each dial = (whole dial, one attempt)
+/// - attempt < whole dial: [`dial_until_verdict`]; else one attempt, its error the dial's
 fn indexer_dial_over<C, T>(
     uri: http::Uri,
     roots: rustls::RootCertStore,
@@ -242,17 +264,11 @@ where
         let (https, uri) = (https.clone(), uri.clone());
         let (connect, attempt) = deadlines();
         let attempts = async move {
-            loop {
-                let dialing = https.clone().oneshot(uri.clone());
-                match tokio::time::timeout(attempt, dialing).await {
-                    Ok(Ok(dialed)) => return Ok(require_h2(dialed)?),
-                    Ok(Err(error)) if attempt >= connect || !no_verdict_on_server(&*error) => {
-                        return Err(error);
-                    }
-                    Ok(Err(_no_verdict)) => {}
-                    Err(_stalled) => {}
-                }
-            }
+            let dialed = match attempt < connect {
+                true => dial_until_verdict(https, uri, attempt).await?,
+                false => https.oneshot(uri).await?,
+            };
+            Ok(require_h2(dialed)?)
         };
         async move {
             match tokio::time::timeout(connect, attempts).await {
@@ -1329,7 +1345,73 @@ mod tests {
         let request = uplink::request(http::Method::GET, uri, headers, Bytes::new())?;
         let transport = indexer_connector(dns::hyper_resolver(dns::Resolver::Encrypted));
         let roots = uplink::TrustedRoots::for_tests(with_localhost_cert(RootCertStore::empty()));
-        uplink::fetch(transport, roots, request, limits).await
+        uplink::fetch(uplink::fetch_tls(transport, roots), request, limits).await
+    }
+
+    /// Mixnet exits gone quiet, closing mid-handshake or refusing before the host is reached:
+    /// transport's 1st stream answers nothing, its 2nd is closed at once, its 3rd is refused, its
+    /// 4th reaches the host
+    #[tokio::test]
+    async fn a_request_is_sent_once_over_the_first_stream_that_completes_its_handshake() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let host = RecordingHost::start(answer_ok).await;
+        let host_address = format!("127.0.0.1:{}", host.uri.port_u16().expect("port"));
+        let silent = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let silent_address = silent.local_addr().expect("bound").to_string();
+        let closing = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let closing_address = closing.local_addr().expect("bound").to_string();
+        let unbound = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let refusing_address = unbound.local_addr().expect("bound").to_string();
+        drop(unbound);
+        let exits = tokio::spawn(async move {
+            let (held_silent, _) = silent.accept().await.expect("first stream");
+            let (closed, _) = closing.accept().await.expect("second stream");
+            drop(closed);
+            std::future::pending::<()>().await;
+            drop(held_silent);
+        });
+
+        let transport_calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let calls = transport_calls.clone();
+        let transport = tower::service_fn(move |_: http::Uri| {
+            let address = match calls.fetch_add(1, Ordering::SeqCst) {
+                0 => silent_address.clone(),
+                1 => closing_address.clone(),
+                2 => refusing_address.clone(),
+                _ => host_address.clone(),
+            };
+            async move {
+                tokio::net::TcpStream::connect(address)
+                    .await
+                    .map(TokioIo::new)
+            }
+        });
+        let roots = uplink::TrustedRoots::for_tests(with_localhost_cert(RootCertStore::empty()));
+        let https = uplink::fetch_tls(transport, roots);
+        let dial = tower::service_fn(move |uri: http::Uri| {
+            Box::pin(dial_until_verdict(
+                https.clone(),
+                uri,
+                Duration::from_millis(200),
+            ))
+        });
+        let request = uplink::request(
+            http::Method::GET,
+            host.uri.clone(),
+            http::HeaderMap::new(),
+            Bytes::new(),
+        )
+        .expect("the recording host's URI has the https scheme");
+
+        let answered = uplink::fetch(dial, request, RECORDED_LIMITS).await;
+
+        let answer = answered.expect("the fourth stream reaches the host");
+        assert_eq!(answer.status, http::StatusCode::OK);
+        assert_eq!(answer.body, Bytes::from_static(b"ok"));
+        assert_eq!(transport_calls.load(Ordering::SeqCst), 4);
+        assert_eq!(host.stop().await.len(), 1, "requests the host received");
+        exits.abort();
     }
 
     #[tokio::test]
@@ -1344,7 +1426,8 @@ mod tests {
         .expect("the recording host's URI has the https scheme");
         let transport = indexer_connector(dns::hyper_resolver(dns::Resolver::Encrypted));
         let roots = uplink::TrustedRoots::mozilla();
-        let answered = uplink::fetch(transport, roots, request, RECORDED_LIMITS).await;
+        let https = uplink::fetch_tls(transport, roots);
+        let answered = uplink::fetch(https, request, RECORDED_LIMITS).await;
         assert!(
             matches!(answered, Err(uplink::HttpError::Unreached(_))),
             "the shipped trust must refuse the test certificate, got {answered:?}"

@@ -20,7 +20,7 @@ pub use access::{
     NymStatus, RequestTiming, Route, SendRoute,
 };
 #[cfg(test)]
-pub(crate) use access::{fetch, request};
+pub(crate) use access::{fetch, fetch_tls, request};
 pub use channel::{IndexerChannel, ObservedCall};
 pub(crate) use channel::{LeastDeadline, Observed};
 pub use hyper::body::Bytes;

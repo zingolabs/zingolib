@@ -180,6 +180,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `NymClient::{start, network_changed}` (`NetworkAccess` starts the client).
 
 ### Fixed
+- `NymClient::get` / `post`: an exit that stays silent, refuses or closes before
+  the request is sent is replaced by a fresh one within `limits.timeout`, as
+  routed gRPC dials already were. The request is still sent at most once.
 - Nym exits are only nodes that run a network requester (`declared_role.exit_nr`):
   mixnodes and entry-only gateways, about 1 in 10 of the list, never answered.
 - A Nym start after a network change no longer hangs about 30 s on a nym-api
