@@ -122,7 +122,6 @@ thiserror = "2"
 uniffi = "0.32.2"
 android_logger = "0.15"
 lazy_static = "1.4.0"
-once_cell = "1"
 
 ### Internal data
 append-only-vec = "0.1.7"
