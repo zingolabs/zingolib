@@ -180,6 +180,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `NymClient::{start, network_changed}` (`NetworkAccess` starts the client).
 
 ### Fixed
+- Nym exits are only nodes that run a network requester (`declared_role.exit_nr`):
+  mixnodes and entry-only gateways, about 1 in 10 of the list, never answered.
 - A Nym start after a network change no longer hangs about 30 s on a nym-api
   socket from the old network: each start gets its own nym-api client and
   DNS resolver, used by the mixnet client too, with 3 retries.
