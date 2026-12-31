@@ -42,32 +42,26 @@ pub const MIXNET_STABLE_AFTER: Duration = Duration::from_secs(60);
 /// Self-ping cadence of a running Nym client (proof the mixnet round trip is alive)
 pub const MIXNET_PING_INTERVAL: Duration = Duration::from_secs(30);
 
-/// Mean gap between a rate-hidden client's main stream packets (2.4 kB each), fastest first
+/// Mean gap between a rate-hidden client's main stream packets, fastest first (nym stretches each
+/// up to 6 × by itself)
 ///
-/// - 20 ms = nym default (≈ 1.1 Mbit/s up), 80 ms ≈ 280 kbit/s, 160 ms ≈ 150 kbit/s
-/// - README floor (500 kbit/s, 2 s round trip, 1% loss): requests complete at 160 ms, not at 20 ms
-///   (2026-12-23)
-pub const MIXNET_SEND_DELAYS: [Duration; 3] = [
-    Duration::from_millis(20),
-    Duration::from_millis(80),
-    Duration::from_millis(160),
-];
+/// - 20 ms = nym default (≈ 1.1 Mbit/s up), 160 ms ≈ 135 kbit/s
+/// - no step between (80 ms ≈ 270 kbit/s > what a 500 kbit/s, 2 s round trip link carries)
+pub const MIXNET_SEND_DELAYS: [Duration; 2] =
+    [Duration::from_millis(20), Duration::from_millis(160)];
 
-/// Gateway socket's delivered bytes read this often (every OS but Windows)
-pub const MIXNET_DELIVERY_SAMPLE: Duration = Duration::from_secs(1);
+/// Of a client's last 8 self-pings, this many not back within [`MIXNET_PING_DEADLINE`] (late or
+/// lost) = link too slow for the current [`MIXNET_SEND_DELAYS`] step (2 = one outage's worth)
+pub const MIXNET_SLOW_PINGS: usize = 3;
 
-/// Under 60% of the stream acknowledged over this = link too slow for the current
-/// [`MIXNET_SEND_DELAYS`] step (30 s: jitter and loss at the README floor trip it)
-pub const MIXNET_DELIVERY_WINDOW: Duration = Duration::from_secs(60);
-
-/// Slowed Nym client restarted one [`MIXNET_SEND_DELAYS`] step faster (while no stream is open)
+/// Slowed Nym client restarted one [`MIXNET_SEND_DELAYS`] step faster (`Ready`, no stream open)
 /// after `MIN`, doubled per slowdown on one network up to `MAX`
 pub const MIXNET_FASTER_RETRY_MIN: Duration = Duration::from_secs(10 * 60);
 pub const MIXNET_FASTER_RETRY_MAX: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// Nym's wait for a packet's ack, on top of the packet's own mix delays (nym default 1.5 s)
 ///
-/// - default < the README floor's 2 s round trip: every packet sent twice there
+/// - default < a slow link's 2–3 s round trip: every packet sent twice there
 pub const MIXNET_ACK_WAIT: Duration = Duration::from_secs(6);
 
 /// Mean gap between the Nym client's loop cover packets (nym default 200 ms)
@@ -235,23 +229,6 @@ pub const CONFIRMATION_POLL_INTERVAL: Duration = Duration::from_secs(5);
 /// command that completes before the first tick stays silent.
 pub const PROGRESS_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 
-// ---------------------------------------------------------------------------
-// Diagnostics and server selection
-// ---------------------------------------------------------------------------
-
-/// ```
-/// // One Nym network epoch: the hourly topology rotation after which an
-/// // observation about an Exit Node describes a network that no longer
-/// // exists.
-/// use zl_netutils::time::NYM_EPOCH;
-/// assert_eq!(NYM_EPOCH, std::time::Duration::from_secs(60 * 60));
-/// ```
-// TODO: implement sensitivity to, and policy around, real Nym epoch
-// boundaries: the live epoch's bounds are queryable from the same API the
-// exit discovery uses, and this constant approximates the rotation cadence
-// as a sliding window.
-pub const NYM_EPOCH: Duration = Duration::from_secs(60 * 60);
-
 /// Temporal parameters owned by tests. Gated so production code cannot
 /// reference it: this crate's own unit tests see it via `cfg(test)`, and
 /// downstream crates' test code opts in through the `experimental`
@@ -267,18 +244,4 @@ pub mod test {
 
     /// Deadline for a log line to reach the log file on disk.
     pub const LOG_FLUSH_DEADLINE: Duration = Duration::from_secs(15);
-
-    /// Poll cadence while an integration test waits for chain state to
-    /// settle.
-    pub const SETTLE_POLL_INTERVAL: Duration = Duration::from_secs(5);
-
-    /// Bound on the indexer ingesting a submitted transaction into its
-    /// mempool view.
-    pub const MEMPOOL_INGEST_BOUND: Duration = Duration::from_secs(10);
-
-    /// Bound on one mempool stream request while polling for a transaction.
-    pub const MEMPOOL_STREAM_BOUND: Duration = Duration::from_secs(5);
-
-    /// The simulated duration of a transmission in the CLI heartbeat tests.
-    pub const SIMULATED_TRANSMIT: Duration = Duration::from_secs(5);
 }

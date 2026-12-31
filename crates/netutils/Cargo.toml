@@ -67,9 +67,9 @@ async-trait = { version = "0.1" }
 serde_json.workspace = true
 tracing.workspace = true
 
-# Nym gateway socket's delivered bytes (`TCP_INFO`, `TCP_CONNECTION_INFO`)
-[target.'cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))'.dependencies]
-libc = { version = "0.2" }
+# Nym gateway socket's send buffer size (already in the tree under tokio)
+[target.'cfg(unix)'.dependencies]
+socket2 = { version = "0.6" }
 
 [features]
 globally-public-transparent = []
@@ -95,5 +95,4 @@ rustls-pemfile.workspace = true
 # timeout regression test; dev-only, so the shipped graph is unchanged.
 tokio = { workspace = true, features = ["test-util", "macros", "rt-multi-thread"] }
 http-body-util.workspace = true
-x509-parser.workspace = true
 

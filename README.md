@@ -42,26 +42,28 @@ Do not retry, time out or restart network work yourself. A lost Nym client
 shows as `Reconnecting` and comes back on its own; with no network it waits
 for one.
 
-**Design floor:** edge-of-coverage cellular. That is 500 kbit/s each way,
-a 2 s round trip, 1% loss and 10 s handover gaps. On a link at least that
-good, Nym reaches `Ready`, and every sync and send made while it is `Ready`
-completes, slowly if the link is slow: zingolib asks again when a connection
-fails. Below that floor it stays `Stalled` or `Reconnecting` and never reports
-`Ready`.
+**Design floor:** slow cellular. That is 500 kbit/s each way, 1% loss and
+10 s handover gaps, at a round trip of a few hundred milliseconds. On a link at
+least that good, Nym reaches `Ready`, and every sync and send made while it is
+`Ready` completes, slowly if the link is slow: zingolib asks again when a
+connection fails. Below that floor (a 2 s round trip at the edge of coverage,
+for one) it is mostly `Stalled` or `Reconnecting`.
 
 **Rate hiding:** Nym sends at a constant rate, so even a global observer cannot
-tell when the wallet is active. On a slow link (measured on the gateway socket,
-not on Windows) zingolib restarts Nym at the constant rate the link
-carries (about 7 s, shown as `Starting`), and tries the faster rate again
-after 10 minutes (longer each time) once nothing is in flight. A link too slow
-for the lowest rate stays `Stalled`; the constant rate is never dropped. That
+tell when the wallet is active. On a slow link Nym slows that rate by itself
+(not on Windows, where a slow link backs up instead). If its self-pings still
+come back late, zingolib restarts Nym at a slower constant rate (about 7 s,
+shown as `Starting`) and tries the faster one again after 10 minutes (longer
+each time) once nothing is in flight. The constant rate is never dropped. That
 is `RequestTiming::Hidden`, the default. `Immediate` sends with no constant
-rate: servers still never see the device's IP, but an observer of its link sees
-when the wallet sends.
+rate: servers still never see the device's IP, but an observer of its link
+sees when the wallet sends.
 
 `LightClient::https_get` and `https_post` (Rust) are the exception: they take your
-`HttpLimits { timeout, max_headers, max_body }` as given and never retry. Pick a timeout the
-floor can meet; a fetch at the floor takes 30–90 s. zingolib sets no minimum
+`HttpLimits { timeout, max_headers, max_body }` as given and never send a
+request twice. Until the request is sent, an exit that stays silent, refuses or
+closes is replaced by a fresh one, for as long as the timeout allows. Pick a
+timeout the floor can meet; a fetch at the floor takes 30–90 s. zingolib sets no minimum
 and no maximum on the timeout, so the choice is yours: a slow host holds the
 call and its exit until the timeout ends. Retry on
 `HttpError::Unreached` (nothing was sent). After `Lost` or `Deadline` the host

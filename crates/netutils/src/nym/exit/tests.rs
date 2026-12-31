@@ -8,7 +8,7 @@ use nym_sdk::mixnet::{
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::mpsc;
 
 use super::frame::{self, FrameError, Reply};
 use super::{Conns, ExitClient, ExitError, ExitFailure, Exits, Pings, lock, remote_address, route};
@@ -32,21 +32,13 @@ fn exits() -> Vec<Recipient> {
         .collect()
 }
 
-/// Supervisor tests' nym client: requests receiver dropped = the client gone; sender = readings of
-/// the bytes its gateway acknowledged
-pub(in crate::nym) fn fake_client(
-    seed: u64,
-) -> (
-    ExitClient,
-    mpsc::Receiver<InputMessage>,
-    watch::Sender<Option<u64>>,
-) {
+/// Supervisor tests' nym client: requests receiver dropped = the client gone
+pub(in crate::nym) fn fake_client(seed: u64) -> (ExitClient, mpsc::Receiver<InputMessage>) {
     let (outbound, requests) = mpsc::channel(64);
     let walk = Exits::new(exits(), StdRng::seed_from_u64(seed)).expect("non-empty");
     let (address, conns, pings) = (exits()[0], Conns::default(), Pings::default());
-    let (readings, acked) = watch::channel(None);
-    let client = ExitClient::from_parts(address, outbound, conns, pings, walk, acked, None);
-    (client, requests, readings)
+    let client = ExitClient::from_parts(address, outbound, conns, pings, walk, None);
+    (client, requests)
 }
 
 /// Supervisor tests' mixnet: `ping` (a request of [`fake_client`]) delivered back to `mixnet`
@@ -66,9 +58,8 @@ fn fake_mixnet(seed: u64) -> (ExitClient, mpsc::Receiver<InputMessage>, Conns) {
     let conns = Conns::default();
     let walk = Exits::new(exits(), StdRng::seed_from_u64(seed)).expect("non-empty");
     let (address, pings) = (exits()[0], Pings::default());
-    let (_no_readings, acked) = watch::channel(None);
     let conns_seen = conns.clone();
-    let mixnet = ExitClient::from_parts(address, outbound, conns, pings, walk, acked, None);
+    let mixnet = ExitClient::from_parts(address, outbound, conns, pings, walk, None);
     (mixnet, requests, conns_seen)
 }
 

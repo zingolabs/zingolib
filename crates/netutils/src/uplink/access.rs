@@ -88,7 +88,8 @@ impl NymClient {
         Ok(ExitChannel(IndexerChannel::routed(channel, least_deadline)))
     }
 
-    /// - Opens one fresh Nym exit and sends one `GET` request through it.
+    /// - Sends one `GET` request through a fresh Nym exit: exits that stay silent, refuse or close
+    ///   before it is sent are replaced within `limits.timeout`.
     pub async fn get(
         &self,
         url: Uri,
@@ -99,7 +100,7 @@ impl NymClient {
             .await
     }
 
-    /// - Opens one fresh Nym exit and sends one `POST` request through it.
+    /// - Sends one `POST` request through a fresh Nym exit, as [`Self::get`]: never sent twice.
     pub async fn post(
         &self,
         url: Uri,
@@ -120,8 +121,13 @@ impl NymClient {
         limits: HttpLimits,
     ) -> Result<HttpResponse, HttpError> {
         let request = request(method, url, headers, body)?;
-        let roots = TrustedRoots::mozilla();
-        fetch(crate::nym_transport(self), roots, request, limits).await
+        let https = fetch_tls(crate::nym_transport(self), TrustedRoots::mozilla());
+        let nym = self.clone();
+        let dial = tower::service_fn(move |uri: Uri| {
+            let (_whole_dial, attempt) = nym.routed_deadlines();
+            Box::pin(crate::dial_until_verdict(https.clone(), uri, attempt))
+        });
+        fetch(dial, request, limits).await
     }
 }
 
@@ -393,27 +399,29 @@ pub(super) fn declares_more_than(declared: &http_body::SizeHint, max_body: usize
     u64::try_from(max_body).is_ok_and(|max_body| declared.lower() > max_body)
 }
 
-pub(crate) async fn fetch<C>(
-    transport: C,
-    roots: TrustedRoots,
-    request: http::Request<http_body_util::Full<Bytes>>,
-    limits: HttpLimits,
-) -> Result<HttpResponse, HttpError>
-where
-    hyper_rustls::HttpsConnector<C>:
-        hyper_util::client::legacy::connect::Connect + Clone + Send + Sync + 'static,
-{
-    use hyper_rustls::HttpsConnectorBuilder;
-    use hyper_util::client::legacy::Client;
-    use hyper_util::rt::TokioExecutor;
-
-    let https = HttpsConnectorBuilder::new()
+/// [`fetch`]'s TLS over `transport` (`https` only, h1 or h2)
+pub(crate) fn fetch_tls<C>(transport: C, roots: TrustedRoots) -> hyper_rustls::HttpsConnector<C> {
+    hyper_rustls::HttpsConnectorBuilder::new()
         .with_tls_config(crate::client_tls_config(roots.into_store()))
         .https_only()
         .enable_http1()
         .enable_http2()
-        .wrap_connector(transport);
-    let client = Client::builder(TokioExecutor::new()).build(https);
+        .wrap_connector(transport)
+}
+
+/// One request over one connection from `dial`; `limits.timeout` bounds dial + answer
+pub(crate) async fn fetch<D>(
+    dial: D,
+    request: http::Request<http_body_util::Full<Bytes>>,
+    limits: HttpLimits,
+) -> Result<HttpResponse, HttpError>
+where
+    D: hyper_util::client::legacy::connect::Connect + Clone + Send + Sync + 'static,
+{
+    use hyper_util::client::legacy::Client;
+    use hyper_util::rt::TokioExecutor;
+
+    let client = Client::builder(TokioExecutor::new()).build(dial);
     let answer = async {
         let response = client
             .request(request)

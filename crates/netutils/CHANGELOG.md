@@ -134,11 +134,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `GetClientError::Unreachable` is `ProbeFailed(IndexerError)`;
   `HttpError::Fetch`/`Body` are `Unreached` (nothing sent) / `Lost`.
 - BREAKING: `NymConfig.request_timing`: `RequestTiming::Hidden` (default,
-  constant-rate sending hides when the wallet talks) or `Immediate`. A link
-  whose gateway acknowledges under 60% of the stream for a minute (not on
-  Windows) restarts `Hidden` at the rate it carries (20, 80 or 160 ms per
-  packet), shown as `Starting`; faster is tried again after 10 min, doubled
-  per slowdown. It never falls back to `Immediate`.
+  constant-rate sending hides when the wallet talks) or `Immediate`. On a
+  slow link Nym stretches `Hidden`'s rate itself: the gateway socket's send
+  buffer is held at 64 KiB so Nym sees the link (not on Windows). Three
+  of the last 8 self-pings late or lost restart it at the slow rate (160 ms
+  per packet, from 20), shown as `Starting`; the fast rate is tried again
+  after 10 min, doubled per slowdown. It never falls back to `Immediate`.
 - Routed waits follow the client's round trip (4 × median self-ping, 10–30 s):
   an exit's first reply, dial attempts, the whole connect, and each RPC (a
   caller's shorter deadline raised to 3 round trips). BREAKING:
@@ -161,6 +162,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `NymConfig` and `NymStatus` exist in every build. The uninhabited
   `NymConfig`, `NymClient` and `NymStatus` of a build without the feature
   are gone. A consumer that named the feature must drop it.
+- BREAKING: `time::NYM_EPOCH`, and `time::test`'s `SETTLE_POLL_INTERVAL`,
+  `MEMPOOL_INGEST_BOUND`, `MEMPOOL_STREAM_BOUND` and `SIMULATED_TRANSMIT`:
+  nothing used them.
 - BREAKING: `Indexer::send_transaction`. Send with a `Transmitter`.
 - BREAKING: `NetworkAccess::nym_grpc`. Use `NetworkAccess::transmitter`.
 - BREAKING: `NetworkAccess::get` and `HttpGetError::SenderExposed`. Call
@@ -181,6 +185,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `NymClient::{start, network_changed}` (`NetworkAccess` starts the client).
 
 ### Fixed
+- `NymClient::get` / `post`: an exit that stays silent, refuses or closes before
+  the request is sent is replaced by a fresh one within `limits.timeout`, as
+  routed gRPC dials already were. The request is still sent at most once.
+- Nym exits are only nodes that run a network requester (`declared_role.exit_nr`):
+  mixnodes and entry-only gateways, about 1 in 10 of the list, never answered.
 - A Nym start after a network change no longer hangs about 30 s on a nym-api
   socket from the old network: each start gets its own nym-api client and
   DNS resolver, used by the mixnet client too, with 3 retries.
