@@ -42,6 +42,23 @@ pub const MIXNET_STABLE_AFTER: Duration = Duration::from_secs(60);
 /// Self-ping cadence of a running Nym client (proof the mixnet round trip is alive)
 pub const MIXNET_PING_INTERVAL: Duration = Duration::from_secs(30);
 
+/// Mean gap between a rate-hidden client's main stream packets, fastest first (nym stretches each
+/// up to 6 × by itself)
+///
+/// - 20 ms = nym default (≈ 1.1 Mbit/s up), 160 ms ≈ 135 kbit/s
+/// - no step between (80 ms ≈ 270 kbit/s > what a 500 kbit/s, 2 s round trip link carries)
+pub const MIXNET_SEND_DELAYS: [Duration; 2] =
+    [Duration::from_millis(20), Duration::from_millis(160)];
+
+/// Of a client's last 8 self-pings, this many not back within [`MIXNET_PING_DEADLINE`] (late or
+/// lost) = link too slow for the current [`MIXNET_SEND_DELAYS`] step (2 = one outage's worth)
+pub const MIXNET_SLOW_PINGS: usize = 3;
+
+/// Slowed Nym client restarted one [`MIXNET_SEND_DELAYS`] step faster (`Ready`, no stream open)
+/// after `MIN`, doubled per slowdown on one network up to `MAX`
+pub const MIXNET_FASTER_RETRY_MIN: Duration = Duration::from_secs(10 * 60);
+pub const MIXNET_FASTER_RETRY_MAX: Duration = Duration::from_secs(2 * 60 * 60);
+
 /// Nym's wait for a packet's ack, on top of the packet's own mix delays (nym default 1.5 s)
 ///
 /// - default < a slow link's 2–3 s round trip: every packet sent twice there

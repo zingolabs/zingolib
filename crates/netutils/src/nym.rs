@@ -7,7 +7,9 @@
 //! - `Ready` kept by self-pings: one late = [`NymStatus::Stalled`], [`MIXNET_PING_MISSES`] lost = restart
 //! - client gone or pings missed → [`NymStatus::Reconnecting`], restarted under capped backoff
 //! - send rate on a slow link = nym's own (its send-delay controller, fed by the gateway socket's
-//!   short send buffer, see `socket`); nothing here measures the link or restarts for it
+//!   short send buffer, see `socket`), around a [`MIXNET_SEND_DELAYS`] step
+//! - rate-hidden + [`MIXNET_SLOW_PINGS`] of the last 8 self-pings late or lost: restarted one step
+//!   slower (no failure), faster again later
 //! - OS path: another network = restart at once; no network = no start until one
 
 mod directory;
@@ -33,11 +35,11 @@ use tokio::time::{Instant, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 
 use crate::time::{
-    MIXNET_ACK_WAIT, MIXNET_LOOP_COVER_INTERVAL, MIXNET_PING_DEADLINE, MIXNET_PING_DEADLINE_RTTS,
-    MIXNET_PING_INTERVAL, MIXNET_PING_LOST, MIXNET_PING_MISSES, MIXNET_READY_PINGS,
-    MIXNET_RESTART_BACKOFF_MAX, MIXNET_RESTART_BACKOFF_MIN, MIXNET_STABLE_AFTER,
-    MIXNET_START_ATTEMPT, MIXNET_START_STRETCH, MIXNET_TEARDOWN, ROUTED_CONNECT_DEADLINES,
-    ROUTED_DIAL_ATTEMPT_DEADLINES,
+    MIXNET_ACK_WAIT, MIXNET_FASTER_RETRY_MAX, MIXNET_FASTER_RETRY_MIN, MIXNET_LOOP_COVER_INTERVAL,
+    MIXNET_PING_DEADLINE, MIXNET_PING_DEADLINE_RTTS, MIXNET_PING_INTERVAL, MIXNET_PING_LOST,
+    MIXNET_PING_MISSES, MIXNET_READY_PINGS, MIXNET_RESTART_BACKOFF_MAX, MIXNET_RESTART_BACKOFF_MIN,
+    MIXNET_SEND_DELAYS, MIXNET_SLOW_PINGS, MIXNET_STABLE_AFTER, MIXNET_START_ATTEMPT,
+    MIXNET_START_STRETCH, MIXNET_TEARDOWN, ROUTED_CONNECT_DEADLINES, ROUTED_DIAL_ATTEMPT_DEADLINES,
 };
 use crate::uplink::{PathStatus, PathSummary};
 
@@ -67,8 +69,8 @@ pub struct NymConfig {
 /// When a client's packets leave for its gateway
 ///
 /// - `Hidden`: nym's constant-rate stream, cover in every gap (a global passive observer cannot
-///   tell when or how much the wallet sends); a packet every 20 ms (≈ 1.1 Mbit/s up even idle),
-///   stretched by nym up to 6 × on a link that carries less; never `Immediate`
+///   tell when or how much the wallet sends); rate = a [`MIXNET_SEND_DELAYS`] step (≈ 1.1 Mbit/s
+///   up even idle, less on a slow link), stretched by nym up to 6 ×; never `Immediate`
 /// - `Immediate`: on arrival, no stream (idle ≈ loop cover only, full link speed; IP still hidden
 ///   from the server, but bursts visible to an observer of the gateway link)
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -78,12 +80,19 @@ pub enum RequestTiming {
     Immediate,
 }
 
+/// One client's send schedule: constant-rate stream at a mean packet gap, or none
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Schedule {
+    Every(Duration),
+    OnArrival,
+}
+
 /// `Ready` = last [`MIXNET_READY_PINGS`] self-pings (newest ≤ [`MIXNET_PING_INTERVAL`] ago) each
 /// back within [`MIXNET_PING_DEADLINE`]
 ///
 /// - `Stalled`: client up, a self-ping past [`MIXNET_PING_DEADLINE`] since (streams open only if
 ///   it was `Ready` before)
-/// - `Starting`: first start
+/// - `Starting`: first start, or a restart at another send rate
 /// - `Reconnecting`: `attempt` consecutive failed starts / lost clients, the last one's `cause`
 /// - `Starting`, `Reconnecting`: [`NymClient::open_exit`] waits; `Stopped`: it fails
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,14 +167,14 @@ impl Drop for Inner {
 /// Ephemeral client routing on `topology` first, all its nym-api calls through `api`, its tasks
 /// cancelled with `tasks`
 ///
-/// - main stream = `timing` (`Hidden`: nym's default rate and its own slowdown on a slow link)
+/// - main stream = `schedule` (`Every`: nym stretches the gap by itself on a slow link)
 /// - loop cover = [`MIXNET_LOOP_COVER_INTERVAL`] (never carries requests)
-/// - gateway socket: `Hidden` = short send buffer (`socket`), else OS defaults (a dead one is
+/// - gateway socket: `Every` = short send buffer (`socket`), else OS defaults (a dead one is
 ///   found by the self-pings; nym reconnects one the OS resets)
 async fn connect(
     topology: NymTopology,
     api: nym_http_api_client::Client,
-    timing: RequestTiming,
+    schedule: Schedule,
     tasks: ShutdownTracker,
 ) -> Result<MixnetClient, NymError> {
     let boxed = |error: nym_sdk::Error| NymError::Client(Box::new(error));
@@ -173,18 +182,21 @@ async fn connect(
     debug.cover_traffic.loop_cover_traffic_average_delay = MIXNET_LOOP_COVER_INTERVAL;
     debug.acknowledgements.ack_wait_addition = MIXNET_ACK_WAIT;
     debug.traffic.maximum_number_of_retransmissions = Some(RETRANSMISSIONS);
-    debug.traffic.disable_main_poisson_packet_distribution = timing == RequestTiming::Immediate;
+    match schedule {
+        Schedule::Every(gap) => debug.traffic.message_sending_average_delay = gap,
+        Schedule::OnArrival => debug.traffic.disable_main_poisson_packet_distribution = true,
+    }
     let builder = MixnetClientBuilder::new_ephemeral()
         .debug_config(debug)
         .custom_topology_provider(directory::provider(topology, api.clone()))
         .with_nym_api_client(api)
         .custom_shutdown(tasks);
     #[cfg(unix)]
-    let builder = match timing {
-        RequestTiming::Hidden => {
+    let builder = match schedule {
+        Schedule::Every(_) => {
             builder.with_connection_fd_callback(Arc::new(socket::shorten_send_buffer))
         }
-        RequestTiming::Immediate => builder,
+        Schedule::OnArrival => builder,
     };
     let client = builder.build().map_err(boxed)?;
     client.connect_to_mixnet().await.map_err(boxed)
@@ -195,7 +207,7 @@ async fn connect(
 /// - cached snapshot = first topology only (client's own refresh from nym-api follows)
 /// - failed or dropped before the client is up: `abandoned` cancels every task it had spawned
 ///   (no client to `disconnect` yet)
-async fn bring_up(cache: Option<&Path>, timing: RequestTiming) -> Result<ExitClient, NymError> {
+async fn bring_up(cache: Option<&Path>, schedule: Schedule) -> Result<ExitClient, NymError> {
     crate::ensure_default_crypto_provider();
     // one per start (= per network): never a pool from before a move
     let api = directory::nym_api()?;
@@ -213,7 +225,7 @@ async fn bring_up(cache: Option<&Path>, timing: RequestTiming) -> Result<ExitCli
     let tasks = ShutdownTracker::new_from_external_shutdown_token(cancelled_with);
     let abandoned = abandoned.drop_guard();
     let topology = directory.topology.clone();
-    let client = connect(topology, api.clone(), timing, tasks).await?;
+    let client = connect(topology, api.clone(), schedule, tasks).await?;
     abandoned.disarm();
     let exit = ExitClient::start(client, exits);
     let unstored = fetched.then_some(directory);
@@ -288,28 +300,80 @@ struct Held {
     end: End,
 }
 
+/// `Slower` / `Faster`: restart at another send rate, no failure
 enum End {
     Stopped,
     NetworkChanged,
     Lost(String),
+    Slower,
+    Faster,
 }
 
-/// What the supervisor knows of the network it is on; another network = [`Network::default`]
+/// What the supervisor knows of the network it is on; another network = [`Network::new`]
 ///
-/// - `pings`: last [`PING_RTT_WINDOW`] self-pings, kept across restarts (lost =
+/// - `step`: index into [`MIXNET_SEND_DELAYS`] (`Hidden` only)
+/// - `pings`: last [`PING_RTT_WINDOW`] self-pings at `step`, kept across restarts (lost =
 ///   [`MIXNET_PING_LOST`]): the client's round trip
-#[derive(Default)]
+/// - `faster_at`: `Some` while `step` > 0; `faster_retry` = the next slowdown's wait
 struct Network {
     failures: u32,
+    timing: RequestTiming,
+    step: usize,
     pings: VecDeque<Duration>,
+    faster_at: Option<Instant>,
+    faster_retry: Duration,
 }
 
 impl Network {
+    fn new(timing: RequestTiming) -> Self {
+        Self {
+            failures: 0,
+            timing,
+            step: 0,
+            pings: VecDeque::with_capacity(PING_RTT_WINDOW),
+            faster_at: None,
+            faster_retry: MIXNET_FASTER_RETRY_MIN,
+        }
+    }
+
+    fn schedule(&self) -> Schedule {
+        match self.timing {
+            RequestTiming::Hidden => Schedule::Every(MIXNET_SEND_DELAYS[self.step]),
+            RequestTiming::Immediate => Schedule::OnArrival,
+        }
+    }
+
     fn record(&mut self, ping: Duration) {
         if self.pings.len() == PING_RTT_WINDOW {
             self.pings.pop_front();
         }
         self.pings.push_back(ping);
+    }
+
+    /// [`MIXNET_SLOW_PINGS`] of `pings` past [`MIXNET_PING_DEADLINE`], a slower step left
+    /// (`Immediate`, or the last step: a link too slow = `Stalled`)
+    fn too_slow(&self) -> bool {
+        let overdue = |ping: &&Duration| **ping > MIXNET_PING_DEADLINE;
+        let slower_left =
+            self.timing == RequestTiming::Hidden && self.step + 1 < MIXNET_SEND_DELAYS.len();
+        slower_left && self.pings.iter().filter(overdue).count() >= MIXNET_SLOW_PINGS
+    }
+
+    /// Next step; faster tried after `faster_retry`, doubled for the next slowdown here
+    fn slow_down(&mut self) {
+        self.step += 1;
+        self.pings.clear();
+        self.faster_at = Some(Instant::now() + self.faster_retry);
+        self.faster_retry = self
+            .faster_retry
+            .saturating_mul(2)
+            .min(MIXNET_FASTER_RETRY_MAX);
+    }
+
+    fn speed_up(&mut self) {
+        self.step -= 1;
+        self.pings.clear();
+        self.faster_at = (self.step > 0).then(|| Instant::now() + self.faster_retry);
     }
 }
 
@@ -367,6 +431,9 @@ enum Ping {
 /// - every ping stretches `up`'s round trip ([`round_trip`]: its exits, dials, RPCs wait as long),
 ///   a lost one as [`MIXNET_PING_LOST`]
 /// - not back within [`MIXNET_PING_LOST`] = one miss; [`MIXNET_PING_MISSES`] in a row: lost
+/// - [`MIXNET_SLOW_PINGS`] of the last [`PING_RTT_WINDOW`] late or lost, a slower step left: ended
+///   for it, streams open or not
+/// - `network.faster_at` reached, `Ready`, no stream open: ended for a faster one
 async fn hold(
     up: &ExitClient,
     network: &mut Network,
@@ -414,6 +481,9 @@ async fn hold(
         };
         tracing::debug!(?took, "nym self-ping judged");
         network.record(took);
+        if network.too_slow() {
+            break End::Slower;
+        }
         if matches!(pinged, Ping::Lost) {
             passed = 0;
             misses += 1;
@@ -441,6 +511,10 @@ async fn hold(
         status.send_if_modified(|status| {
             std::mem::replace(status, NymStatus::Ready) != NymStatus::Ready
         });
+        let faster_due = network.faster_at.is_some_and(|at| at <= Instant::now());
+        if faster_due && up.idle() {
+            break End::Faster;
+        }
     };
     Held {
         ready_for: ready_since.map(|since| since.elapsed()),
@@ -475,17 +549,21 @@ enum Started {
 /// - `path` down: no start (it could only fail) until the OS reports a network
 /// - another network: start aborted / client replaced, no pause, a new [`Network`]
 /// - failure count also cleared by a client ready for [`MIXNET_STABLE_AFTER`]
+/// - [`End::Slower`] / [`End::Faster`]: `Starting`, the next start at once at the
+///   [`MIXNET_SEND_DELAYS`] step after / before (faster: [`MIXNET_FASTER_RETRY_MIN`] after a
+///   slowdown, doubled per slowdown on this network up to [`MIXNET_FASTER_RETRY_MAX`])
 async fn supervise<S, F>(
     mut start: S,
+    timing: RequestTiming,
     mut path: watch::Receiver<PathSummary>,
     stop: CancellationToken,
     status: watch::Sender<NymStatus>,
     exit: watch::Sender<Option<ExitClient>>,
 ) where
-    S: FnMut() -> F,
+    S: FnMut(Schedule) -> F,
     F: Future<Output = Result<ExitClient, NymError>>,
 {
-    let mut network = Network::default();
+    let mut network = Network::new(timing);
     let mut timed_out = 0;
     loop {
         let on = tokio::select! {
@@ -497,7 +575,7 @@ async fn supervise<S, F>(
         };
         let attempt =
             MIXNET_START_ATTEMPT.saturating_mul((timed_out + 1).min(MIXNET_START_STRETCH));
-        let starting = tokio::time::timeout(attempt, start());
+        let starting = tokio::time::timeout(attempt, start(network.schedule()));
         let started = tokio::select! {
             () = stop.cancelled() => Started::Stopped,
             off = path.wait_for(|path| off_network(path, on)) => match off {
@@ -533,13 +611,29 @@ async fn supervise<S, F>(
                     }
                     End::NetworkChanged => "network changed".to_owned(),
                     End::Lost(cause) => cause,
+                    End::Slower => {
+                        network.slow_down();
+                        tracing::info!(schedule = ?network.schedule(), "nym link slow: sending slower");
+                        // link known slow: its start = 2 × MIXNET_START_ATTEMPT at once
+                        timed_out = timed_out.max(1);
+                        status.send_replace(NymStatus::Starting);
+                        disconnect(up).await;
+                        continue;
+                    }
+                    End::Faster => {
+                        network.speed_up();
+                        tracing::info!(schedule = ?network.schedule(), "nym link idle: sending faster");
+                        status.send_replace(NymStatus::Starting);
+                        disconnect(up).await;
+                        continue;
+                    }
                 };
                 (cause, Some(up))
             }
         };
         let moved = off_network(&path.borrow(), on);
         if moved {
-            network = Network::default();
+            network = Network::new(timing);
         }
         network.failures += 1;
         let failures = network.failures;
@@ -555,7 +649,7 @@ async fn supervise<S, F>(
             () = stop.cancelled() => break,
             // another network, before the pause or during it: no pause (failures = old network's)
             off = path.wait_for(|path| off_network(path, on)) => match off {
-                Ok(_) => network = Network::default(),
+                Ok(_) => network = Network::new(timing),
                 Err(_access_gone) => break,
             },
             () = tokio::time::sleep(backoff(failures)) => {}
@@ -571,22 +665,23 @@ impl NymClient {
     /// - `path`: OS reports (another network = restart at once, none = no start); sender dropped =
     ///   client stopped
     pub(crate) fn start(config: NymConfig, path: watch::Receiver<PathSummary>) -> Self {
-        let start = move || {
+        let timing = config.request_timing;
+        let start = move |schedule| {
             let cache = config.cache.clone();
-            async move { bring_up(cache.as_deref(), config.request_timing).await }
+            async move { bring_up(cache.as_deref(), schedule).await }
         };
-        Self::supervised(start, path)
+        Self::supervised(start, timing, path)
     }
 
-    fn supervised<S, F>(start: S, path: watch::Receiver<PathSummary>) -> Self
+    fn supervised<S, F>(start: S, timing: RequestTiming, path: watch::Receiver<PathSummary>) -> Self
     where
-        S: FnMut() -> F + Send + 'static,
+        S: FnMut(Schedule) -> F + Send + 'static,
         F: Future<Output = Result<ExitClient, NymError>> + Send + 'static,
     {
         let (status_tx, status) = watch::channel(NymStatus::Starting);
         let (exit_tx, exit) = watch::channel(None);
         let stop = CancellationToken::new();
-        let supervising = supervise(start, path, stop.clone(), status_tx, exit_tx);
+        let supervising = supervise(start, timing, path, stop.clone(), status_tx, exit_tx);
         Self(Arc::new(Inner {
             status,
             exit,
@@ -687,7 +782,8 @@ mod tests {
 
     use super::exit::tests::{fake_client, pong};
     use super::{
-        ExitClient, ExitError, NymClient, NymConfig, NymError, NymStatus, RequestTiming, backoff,
+        ExitClient, ExitError, NymClient, NymConfig, NymError, NymStatus, RequestTiming, Schedule,
+        backoff,
     };
     use crate::uplink::{PathStatus, PathSummary};
 
@@ -718,7 +814,7 @@ mod tests {
             status: PathStatus::Up,
             changes: 0,
         });
-        let start = move || {
+        let start = move |_on_arrival| {
             starting.send(()).expect("test holds the receiver");
             let scripted = scripted.clone();
             async move {
@@ -730,7 +826,8 @@ mod tests {
                     .expect("a scripted start")
             }
         };
-        let nym = NymClient::supervised(start, path_summaries);
+        // Immediate: no send rate to step
+        let nym = NymClient::supervised(start, RequestTiming::Immediate, path_summaries);
         let mut status = nym.status();
         let uri = http::Uri::from_static("https://indexer.example:443");
 
@@ -998,6 +1095,126 @@ mod tests {
         assert!(matches!(ready, Err(NymError::Stopped)), "{ready:?}");
         let late = nym.open_exit(uri).await.map(|_stream| ());
         assert!(matches!(late, Err(NymError::Stopped)), "{late:?}");
+    }
+
+    /// `Hidden` on one network: three of a client's last eight self-pings late (11 s) or lost
+    /// restart it at the slow rate, as a start; fewer, or at the slow rate, keep it; ready with no
+    /// stream open 10 min after the slowdown = the fast rate again
+    #[tokio::test(start_paused = true)]
+    async fn a_link_too_slow_for_its_send_rate_is_sent_to_slower_and_an_idle_one_faster_again() {
+        let (starts, scripted) = mpsc::unbounded_channel::<Result<ExitClient, NymError>>();
+        let scripted = Arc::new(tokio::sync::Mutex::new(scripted));
+        let (starting, mut started) = mpsc::unbounded_channel::<Schedule>();
+        let (_path, path_summaries) = watch::channel(PathSummary {
+            status: PathStatus::Up,
+            changes: 0,
+        });
+        let start = move |schedule| {
+            starting.send(schedule).expect("test holds the receiver");
+            let scripted = scripted.clone();
+            async move {
+                scripted
+                    .lock()
+                    .await
+                    .recv()
+                    .await
+                    .expect("a scripted start")
+            }
+        };
+        let nym = NymClient::supervised(start, RequestTiming::Hidden, path_summaries);
+        let status = nym.status();
+        let uri = http::Uri::from_static("https://indexer.example:443");
+        let late = Duration::from_secs(11);
+
+        // start 1, 20 ms: A ready; one ping late, one lost (2 of its last 8): A still pinging
+        assert_eq!(
+            started.recv().await,
+            Some(Schedule::Every(Duration::from_millis(20))),
+            "start 1"
+        );
+        let (exit_a, mut requests_a) = fake_client(1);
+        starts.send(Ok(exit_a.clone())).expect("supervisor runs");
+        for _ in 0..2 {
+            let ping = next_ping(&mut requests_a).await;
+            pong(&exit_a, ping);
+        }
+        nym.ready().await.expect("ready on A");
+        let ping = next_ping(&mut requests_a).await;
+        tokio::time::sleep(late).await;
+        pong(&exit_a, ping);
+        let _lost = next_ping(&mut requests_a).await;
+
+        // eight in time (the late and the lost one out of the last 8), two late: A still pinging;
+        // then one lost = 3 of the last 8 → restarted at 160 ms, as a start (no failure)
+        for _ in 0..8 {
+            let ping = next_ping(&mut requests_a).await;
+            pong(&exit_a, ping);
+        }
+        nym.ready().await.expect("ready again on A");
+        for _ in 0..2 {
+            let ping = next_ping(&mut requests_a).await;
+            tokio::time::sleep(late).await;
+            pong(&exit_a, ping);
+        }
+        let _lost = next_ping(&mut requests_a).await;
+        assert_eq!(
+            started.recv().await,
+            Some(Schedule::Every(Duration::from_millis(160))),
+            "start 2"
+        );
+        assert_eq!(
+            *status.borrow(),
+            NymStatus::Starting,
+            "slower start ≠ failure"
+        );
+        let slowed = tokio::time::Instant::now();
+
+        // start 2, 160 ms = the last step, given 120 s on the slow link: B up after 90 s, ready,
+        // three pings late: B still pinging, stalled
+        tokio::time::sleep(Duration::from_secs(90)).await;
+        assert_eq!(*status.borrow(), NymStatus::Starting, "90 s into start 2");
+        let (exit_b, mut requests_b) = fake_client(2);
+        starts.send(Ok(exit_b.clone())).expect("supervisor runs");
+        for _ in 0..2 {
+            let ping = next_ping(&mut requests_b).await;
+            pong(&exit_b, ping);
+        }
+        nym.ready().await.expect("ready on B");
+        for _ in 0..3 {
+            let ping = next_ping(&mut requests_b).await;
+            tokio::time::sleep(late).await;
+            pong(&exit_b, ping);
+        }
+        let ping = next_ping(&mut requests_b).await;
+        assert_eq!(*status.borrow(), NymStatus::Stalled, "no slower step: kept");
+        pong(&exit_b, ping);
+        let ping = next_ping(&mut requests_b).await;
+        pong(&exit_b, ping);
+        nym.ready().await.expect("ready again on B");
+
+        // 10 min after the slowdown, a stream open: B kept; stream closed: next ping in time →
+        // restarted at 20 ms
+        let stream = nym.open_exit(uri).await.expect("stream while ready");
+        while slowed.elapsed() < Duration::from_secs(11 * 60) {
+            let ping = next_ping(&mut requests_b).await;
+            pong(&exit_b, ping);
+        }
+        assert!(started.try_recv().is_err(), "stream open: B kept");
+        drop(stream);
+        let ping = next_ping(&mut requests_b).await;
+        pong(&exit_b, ping);
+        assert_eq!(
+            started.recv().await,
+            Some(Schedule::Every(Duration::from_millis(20))),
+            "start 3"
+        );
+        assert_eq!(
+            *status.borrow(),
+            NymStatus::Starting,
+            "faster start ≠ failure"
+        );
+
+        nym.disconnect().await;
     }
 
     #[test]
