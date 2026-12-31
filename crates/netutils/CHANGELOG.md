@@ -162,6 +162,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `NymConfig` and `NymStatus` exist in every build. The uninhabited
   `NymConfig`, `NymClient` and `NymStatus` of a build without the feature
   are gone. A consumer that named the feature must drop it.
+- BREAKING: `time::NYM_EPOCH`, and `time::test`'s `SETTLE_POLL_INTERVAL`,
+  `MEMPOOL_INGEST_BOUND`, `MEMPOOL_STREAM_BOUND` and `SIMULATED_TRANSMIT`:
+  nothing used them.
 - BREAKING: `Indexer::send_transaction`. Send with a `Transmitter`.
 - BREAKING: `NetworkAccess::nym_grpc`. Use `NetworkAccess::transmitter`.
 - BREAKING: `NetworkAccess::get` and `HttpGetError::SenderExposed`. Call

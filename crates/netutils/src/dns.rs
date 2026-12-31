@@ -9,7 +9,6 @@ use hickory_resolver::config;
 use hickory_resolver::net as resolver_net;
 use hickory_resolver::net::runtime;
 use hyper_util::client::legacy::connect::dns as hyper_dns;
-use tower::ServiceExt as _;
 
 const UPSTREAMS: [config::ServerGroup<'static>; 2] = [config::CLOUDFLARE, config::QUAD9];
 
@@ -80,11 +79,6 @@ fn ips(addrs: impl Iterator<Item = net::SocketAddr>) -> Vec<net::IpAddr> {
     addrs.map(|addr| addr.ip()).collect()
 }
 
-fn hyper_name(host: &str) -> io::Result<hyper_dns::Name> {
-    host.parse()
-        .map_err(|invalid| io::Error::new(io::ErrorKind::InvalidInput, invalid))
-}
-
 /// - first call: installs the process crypto provider, builds the shared resolver
 /// - network: DoH/DoT query on cache miss
 async fn encrypted_lookup(host: &str) -> io::Result<Vec<net::IpAddr>> {
@@ -93,29 +87,14 @@ async fn encrypted_lookup(host: &str) -> io::Result<Vec<net::IpAddr>> {
 }
 
 async fn system_lookup(host: &str) -> io::Result<Vec<net::IpAddr>> {
-    hyper_dns::GaiResolver::new()
-        .oneshot(hyper_name(host)?)
-        .await
-        .map(ips)
-}
-
-async fn resolve_through<Encrypted, System>(
-    resolver: Resolver,
-    encrypted: Encrypted,
-    system: System,
-) -> io::Result<Vec<net::IpAddr>>
-where
-    Encrypted: Future<Output = io::Result<Vec<net::IpAddr>>>,
-    System: Future<Output = io::Result<Vec<net::IpAddr>>>,
-{
-    match resolver {
-        Resolver::Encrypted => encrypted.await,
-        Resolver::System => system.await,
-    }
+    tokio::net::lookup_host((host, URI_PORT)).await.map(ips)
 }
 
 pub async fn lookup_through(resolver: Resolver, host: &str) -> io::Result<Vec<net::IpAddr>> {
-    resolve_through(resolver, encrypted_lookup(host), system_lookup(host)).await
+    match resolver {
+        Resolver::Encrypted => encrypted_lookup(host).await,
+        Resolver::System => system_lookup(host).await,
+    }
 }
 
 pub async fn lookup(host: &str) -> io::Result<Vec<net::IpAddr>> {
@@ -209,6 +188,8 @@ pub fn hyper_resolver(
 
 #[cfg(test)]
 mod tests {
+    use tower::ServiceExt;
+
     use super::*;
     use crate::default_indexer;
 
@@ -254,31 +235,9 @@ mod tests {
         Ok(())
     }
 
-    async fn never_awaited() -> io::Result<Vec<net::IpAddr>> {
-        Err(io::Error::other("the resolver not chosen was awaited"))
-    }
-
-    async fn answers(ip: net::IpAddr) -> io::Result<Vec<net::IpAddr>> {
-        Ok(vec![ip])
-    }
-
-    #[tokio::test]
-    async fn each_resolver_awaits_its_own_lookup_and_never_the_other() -> io::Result<()> {
-        let v4 = net::IpAddr::from(net::Ipv4Addr::LOCALHOST);
-        let v6 = net::IpAddr::from(net::Ipv6Addr::LOCALHOST);
-
-        let through_system =
-            resolve_through(Resolver::System, never_awaited(), answers(v4)).await?;
-        let through_encrypted =
-            resolve_through(Resolver::Encrypted, answers(v6), never_awaited()).await?;
-
-        assert_eq!((through_system, through_encrypted), (vec![v4], vec![v6]));
-        Ok(())
-    }
-
     #[tokio::test]
     async fn the_system_hyper_resolver_answers_at_the_placeholder_port() -> io::Result<()> {
-        let name = hyper_name(&net::Ipv4Addr::LOCALHOST.to_string())?;
+        let name = "127.0.0.1".parse().expect("an address literal is a name");
         let addrs = hyper_resolver(Resolver::System).oneshot(name).await?;
         assert_eq!(
             addrs.collect::<Vec<_>>(),

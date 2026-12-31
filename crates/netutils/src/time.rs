@@ -229,23 +229,6 @@ pub const CONFIRMATION_POLL_INTERVAL: Duration = Duration::from_secs(5);
 /// command that completes before the first tick stays silent.
 pub const PROGRESS_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 
-// ---------------------------------------------------------------------------
-// Diagnostics and server selection
-// ---------------------------------------------------------------------------
-
-/// ```
-/// // One Nym network epoch: the hourly topology rotation after which an
-/// // observation about an Exit Node describes a network that no longer
-/// // exists.
-/// use zl_netutils::time::NYM_EPOCH;
-/// assert_eq!(NYM_EPOCH, std::time::Duration::from_secs(60 * 60));
-/// ```
-// TODO: implement sensitivity to, and policy around, real Nym epoch
-// boundaries: the live epoch's bounds are queryable from the same API the
-// exit discovery uses, and this constant approximates the rotation cadence
-// as a sliding window.
-pub const NYM_EPOCH: Duration = Duration::from_secs(60 * 60);
-
 /// Temporal parameters owned by tests. Gated so production code cannot
 /// reference it: this crate's own unit tests see it via `cfg(test)`, and
 /// downstream crates' test code opts in through the `experimental`
@@ -261,18 +244,4 @@ pub mod test {
 
     /// Deadline for a log line to reach the log file on disk.
     pub const LOG_FLUSH_DEADLINE: Duration = Duration::from_secs(15);
-
-    /// Poll cadence while an integration test waits for chain state to
-    /// settle.
-    pub const SETTLE_POLL_INTERVAL: Duration = Duration::from_secs(5);
-
-    /// Bound on the indexer ingesting a submitted transaction into its
-    /// mempool view.
-    pub const MEMPOOL_INGEST_BOUND: Duration = Duration::from_secs(10);
-
-    /// Bound on one mempool stream request while polling for a transaction.
-    pub const MEMPOOL_STREAM_BOUND: Duration = Duration::from_secs(5);
-
-    /// The simulated duration of a transmission in the CLI heartbeat tests.
-    pub const SIMULATED_TRANSMIT: Duration = Duration::from_secs(5);
 }
