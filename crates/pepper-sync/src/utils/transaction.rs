@@ -2,11 +2,17 @@ use zcash_protocol::{ShieldedPool, TxId};
 
 use crate::protocol;
 
+use crate::error::ServerError;
+
+use super::block::hash_length_check;
+
 /// Returns the transaction Id
-pub(crate) fn get_compact_txid(compact_tx: &protocol::CompactTx) -> TxId {
-    let mut txid_bytes = [0u8; 32];
-    txid_bytes.copy_from_slice(&compact_tx.txid);
-    TxId::from_bytes(txid_bytes)
+pub(crate) fn get_compact_txid(compact_tx: &protocol::CompactTx) -> Result<TxId, ServerError> {
+    //old code which does not check length
+    // let mut txid_bytes = [0u8; 32];
+    // txid_bytes.copy_from_slice(&compact_tx.txid);
+
+    hash_length_check(&compact_tx.txid, "tx_id").map(TxId::from_bytes)
 }
 
 pub(crate) fn shielded_output_count(compact_tx: &protocol::CompactTx, pool: ShieldedPool) -> u32 {

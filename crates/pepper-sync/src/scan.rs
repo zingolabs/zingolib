@@ -341,7 +341,7 @@ fn collect_nullifiers_compact(
     transaction: &protocol::CompactTx,
 ) -> Result<(), ScanError> {
     let scan_target =
-        ScanTarget::internal(block_height, transaction::get_compact_txid(transaction));
+        ScanTarget::internal(block_height, transaction::get_compact_txid(transaction)?);
     let sapling = transaction
         .spends
         .iter()
@@ -371,12 +371,13 @@ fn collect_nullifiers_compact(
 }
 
 /// Adds the outpoints from a compact transaction to the outpoint map.
+/// Adds the outpoints from a compact transaction to the outpoint map.
 fn collect_outpoints_compact(
     outpoint_map: &mut BTreeMap<OutputId, ScanTarget>,
     block_height: BlockHeight,
     transaction: &protocol::CompactTx,
-) {
-    let txid = transaction::get_compact_txid(transaction);
+) -> Result<(), ScanError> {
+    let txid = transaction::get_compact_txid(transaction)?;
 
     transaction.vin.iter().for_each(|outpoint| {
         let mut txid_bytes = [0u8; 32];
@@ -387,4 +388,6 @@ fn collect_outpoints_compact(
             ScanTarget::internal(block_height, txid),
         );
     });
+
+    Ok(())
 }

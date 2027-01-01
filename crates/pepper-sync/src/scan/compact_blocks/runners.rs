@@ -20,7 +20,8 @@ use zcash_protocol::ShieldedPool;
 
 use crate::protocol;
 
-use crate::error::EncodingInvalid;
+use crate::error::{EncodingInvalid, ScanError};
+
 use crate::keys::KeyId;
 use crate::keys::ScanningKeyOps;
 use crate::keys::ScanningKeys;
@@ -122,16 +123,17 @@ where
         &mut self,
         params: &P,
         block: protocol::CompactBlock,
-    ) -> Result<(), EncodingInvalid>
+    ) -> Result<(), ScanError>
     where
         P: consensus::Parameters + Send + 'static,
     {
-        let block_hash = block::get_compact_hash(&block);
+        let block_hash = block::get_compact_hash(&block)?;
+
         let block_height = block::get_compact_height(&block);
         let zip212_enforcement = zip212_enforcement(params, block_height);
 
         for tx in block.vtx {
-            let txid = transaction::get_compact_txid(&tx);
+            let txid = transaction::get_compact_txid(&tx)?;
 
             self.sapling.add_outputs(
                 block_hash,

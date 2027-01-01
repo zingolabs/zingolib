@@ -117,14 +117,14 @@ pub(crate) async fn wallet_block_from_compact_block(
 
     Ok(WalletBlock::from_parts(WalletBlockParts {
         block_height: block::get_compact_height(block),
-        block_hash: block::get_compact_hash(block),
-        prev_hash: block::get_compact_prev_hash(block),
+        block_hash: block::get_compact_hash(block)?,
+        prev_hash: block::get_compact_prev_hash(block)?,
         time: block.time,
         txids: block
             .vtx
             .iter()
             .map(transaction::get_compact_txid)
-            .collect(),
+            .collect::<Result<_, _>>()?,
         tree_bounds,
     }))
 }
