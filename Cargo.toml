@@ -126,7 +126,7 @@ lazy_static = "1.4.0"
 ### Internal data
 append-only-vec = "0.1.7"
 nonempty = "0.11.0"
-rustyline = "18.0.0"
+rustyline = "19.0.0"
 shellwords = "1"
 
 ### OS hooks
