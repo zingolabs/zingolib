@@ -190,6 +190,7 @@ impl ServerError {
             | ServerError::InvalidFrontier(_)
             | ServerError::InvalidTransaction(_)
             | ServerError::InvalidSubtreeRoot
+            | ServerError::InvalidHashLength { .. }
             | ServerError::ChainVerificationError
             | ServerError::TreeStateNotServed { .. }
             | ServerError::UnsupportedProtocolVersion { .. } => {
@@ -471,6 +472,10 @@ pub enum ServerError {
         /// The height of the last block in the scan range.
         scan_range_end: BlockHeight,
     },
+
+    /// Server sent a hash or txid that is not 32 bytes
+    #[error("length of the recieved {name} is not 32 it is {length}, corrupted data")]
+    InvalidHashLength { name: &'static str, length: usize },
 }
 
 /// Sync mode error.

@@ -90,10 +90,10 @@ where
         ironwood_initial_tree_size = ironwood_final_tree_size;
 
         let block_height = block::get_compact_height(block);
-        let block_hash = block::get_compact_hash(block);
+        let block_hash = block::get_compact_hash(block)?;
 
         for transaction in &block.vtx {
-            let txid = transaction::get_compact_txid(transaction);
+            let txid = transaction::get_compact_txid(transaction)?;
 
             // collect trial decryption results by transaction
             let incoming_sapling_outputs = runners.sapling.collect_results(block_hash, txid);
@@ -180,13 +180,13 @@ where
         let wallet_block = WalletBlock::from_parts(WalletBlockParts {
             block_height,
             block_hash,
-            prev_hash: block::get_compact_prev_hash(block),
+            prev_hash: block::get_compact_prev_hash(block)?,
             time: block.time,
             txids: block
                 .vtx
                 .iter()
                 .map(transaction::get_compact_txid)
-                .collect(),
+                .collect::<Result<_, _>>()?,
             tree_bounds: TreeBounds {
                 sapling_initial_tree_size,
                 sapling_final_tree_size,
@@ -213,7 +213,7 @@ where
     for block in transparent_scan_blocks {
         let block_height = block::get_compact_height(block);
         for transaction in &block.vtx {
-            collect_outpoints_compact(&mut outpoints, block_height, transaction);
+            collect_outpoints_compact(&mut outpoints, block_height, transaction)?;
         }
     }
 
@@ -227,7 +227,7 @@ where
             let block_height = block::get_compact_height(block);
 
             for transaction in &block.vtx {
-                let txid = transaction::get_compact_txid(transaction);
+                let txid = transaction::get_compact_txid(transaction)?;
 
                 for output in transaction.vout.iter() {
                     let output = zcash_transparent::bundle::TxOut::new(
@@ -308,7 +308,7 @@ fn check_continuity(
     compact_blocks: &[protocol::CompactBlock],
     start_seam_block: Option<&WalletBlock>,
     end_seam_block: Option<&WalletBlock>,
-) -> Result<(), ContinuityError> {
+) -> Result<(), ScanError> {
     let mut prev_height: Option<BlockHeight> = None;
     let mut prev_hash: Option<BlockHash> = None;
 
@@ -318,27 +318,32 @@ fn check_continuity(
     }
 
     for block in compact_blocks {
+        let height = block::get_compact_height(block);
+
         if let Some(prev_height) = prev_height
-            && block::get_compact_height(block) != prev_height + 1
+            && height != prev_height + 1
         {
             return Err(ContinuityError::HeightDiscontinuity {
-                height: block::get_compact_height(block),
+                height,
                 previous_block_height: prev_height,
-            });
+            }
+            .into());
         }
 
-        if let Some(prev_hash) = prev_hash
-            && block::get_compact_prev_hash(block) != prev_hash
-        {
-            return Err(ContinuityError::HashDiscontinuity {
-                height: block::get_compact_height(block),
-                prev_hash: block::get_compact_prev_hash(block),
-                previous_block_hash: prev_hash,
-            });
+        if let Some(previous_block_hash) = prev_hash {
+            let block_prev_hash = block::get_compact_prev_hash(block)?;
+            if block_prev_hash != previous_block_hash {
+                return Err(ContinuityError::HashDiscontinuity {
+                    height,
+                    prev_hash: block_prev_hash,
+                    previous_block_hash,
+                }
+                .into());
+            }
         }
 
-        prev_height = Some(block::get_compact_height(block));
-        prev_hash = Some(block::get_compact_hash(block));
+        prev_height = Some(height);
+        prev_hash = Some(block::get_compact_hash(block)?);
     }
 
     if let Some(end_seam_block) = end_seam_block {
@@ -347,7 +352,8 @@ fn check_continuity(
             return Err(ContinuityError::HeightDiscontinuity {
                 height: end_seam_block.block_height(),
                 previous_block_height: prev_height,
-            });
+            }
+            .into());
         }
 
         let prev_hash = prev_hash.expect("compact blocks should not be empty");
@@ -356,7 +362,8 @@ fn check_continuity(
                 height: end_seam_block.block_height(),
                 prev_hash: end_seam_block.prev_hash(),
                 previous_block_hash: prev_hash,
-            });
+            }
+            .into());
         }
     }
 
