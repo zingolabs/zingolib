@@ -28,7 +28,7 @@ portpicker = "0.1"
 proptest = "1.6.0"
 tempfile = "3"
 quote = "1"
-syn = { version = "2", features = ["full"] }
+syn = { version = "3", features = ["full"] }
 
 ### Documentation
 indoc = "2"
