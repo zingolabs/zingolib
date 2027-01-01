@@ -72,7 +72,7 @@ zcash_protocol = { version = "0.12.1", features = ["local-consensus"] } # public
 zcash_transparent = "0.13.1"
 
 ### Blockchain Protocol
-bip0039 = { version = "0.14", features = ["rand"] }
+bip0039 = { version = "0.15", features = ["rand"] }
 bip32 = { version = "0.6.0", default-features = false }
 zip32 = "0.3.0"
 
