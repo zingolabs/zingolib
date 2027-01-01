@@ -709,11 +709,10 @@ checksum = "a1c05f270702529040b45d3389e1245bc21c5e5df78b2a509e1e3d7bcd47a18e"
 
 [[package]]
 name = "bip0039"
-version = "0.14.2"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d58339ddac546e13214a6eea1318459d27068439565105257929527f023f38ed"
+checksum = "ae9eabf1f08cec88fbbf154063760c754f208386816286bd92ffd8028b7bfd34"
 dependencies = [
- "anyhow",
  "hmac 0.13.0",
  "pbkdf2",
  "phf 0.14.0",
@@ -9348,7 +9347,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
